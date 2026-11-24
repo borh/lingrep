@@ -1005,6 +1005,15 @@ impl CompiledCatalog {
         context: Option<&'t super::LookaroundContext<'t, S>>,
     ) -> Result<SentenceExplanation, crate::fsm::MatchPublicationError> {
         let canonical = self.try_find_matches_with_context(tokens, context)?;
+        self.explain_candidates(tokens, canonical)
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn explain_candidates<S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &S,
+        canonical: Vec<Match>,
+    ) -> Result<SentenceExplanation, crate::fsm::policy::AnchorResolutionError> {
         let policy = &self.shared.catalog_policy;
         let policy_declared = policy.declared();
         let mut published_by_raw = std::collections::HashMap::<Match, Vec<Match>>::new();

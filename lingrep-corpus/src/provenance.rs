@@ -11,7 +11,9 @@ use sqlx::{
 };
 
 use crate::{AnalysisIdentity, CorpusError, DocumentId, SentenceId, SentenceLocation};
-use lingrep_core::analysis::{AnalyzedInput, NormalizationPolicy, TextUnitKind};
+use lingrep_core::analysis::{
+    AnalyzedInput, AnalyzedSentence, NormalizationPolicy, TextUnit, TextUnitKind,
+};
 
 mod blob;
 mod candidate;
@@ -600,8 +602,15 @@ impl AnalysisRecord {
         let [sentence] = analyzed.sentences() else {
             return Err(invalid("prepared analyzed input must contain one sentence"));
         };
-        let candidate = candidate::from_analyzed_sentence(analyzed, sentence)?;
-        let input = analyzed.input();
+        Self::extract_sentence(sentence_id, analyzed.input(), sentence)
+    }
+
+    pub(crate) fn extract_sentence(
+        sentence_id: u64,
+        input: &TextUnit,
+        sentence: &AnalyzedSentence,
+    ) -> Result<Self, CorpusError> {
+        let candidate = candidate::from_analyzed_sentence(input, sentence)?;
         let provenance = input.provenance();
         let analyzer = StoredAnalysis {
             input_unit_id: sqlite_integer(input.id().get(), "input unit ID")?,
@@ -636,6 +645,10 @@ impl AnalysisRecord {
             candidate,
             analyzer,
         })
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.candidate.text
     }
 }
 

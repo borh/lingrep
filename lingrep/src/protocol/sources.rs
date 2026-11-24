@@ -96,6 +96,8 @@ pub struct SourcesRun {
     /// `corpus inspect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analyzer: Option<Box<super::query::AnalyzerRun>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

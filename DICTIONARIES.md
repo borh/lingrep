@@ -52,7 +52,13 @@ same license.
 `nix build .#vibrato-dict-cwj` (through `.#vibrato-dict-kinsei-bungo`) and the
 aggregate `.#vibrato-dictionaries` download the same release files, so their
 `share/vibrato/*.dic` outputs are identical to what `ling dictionary install`
-writes. `nix develop` exports the CWJ path as `LINGREP_DICTIONARY_PATH`.
+writes. Nix tries GitHub first and can fall back to the project homepage.
+It checks the same pinned archive hash for either source, so the decompressed
+dictionary has the same identity.
+[GitHub CWJ archive](https://github.com/borh/lingrep/releases/download/unidic-202512/unidic-cwj-202512.dic.zst) ·
+[Homepage CWJ archive](https://nlp.lang.osaka-u.ac.jp/lingrep/releases/download/unidic-202512/unidic-cwj-202512.dic.zst)
+
+`nix develop` exports the CWJ path as `LINGREP_DICTIONARY_PATH`.
 Each package includes upstream notices in `share/licenses/unidic-<name>-202512/`.
 
 ## Building from source

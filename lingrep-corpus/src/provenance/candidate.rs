@@ -1,7 +1,7 @@
 use crate::CorpusError;
+use lingrep_core::analysis::AnalyzedSentence;
 #[cfg(test)]
 use lingrep_core::analysis::ValidatedAnalysisBatch;
-use lingrep_core::analysis::{AnalyzedInput, AnalyzedSentence};
 use std::io::{self, BufReader, Read};
 
 const COMPONENT: &str = "candidate V1 provenance";
@@ -125,12 +125,11 @@ pub(super) fn from_analysis_batch(
 }
 
 pub(super) fn from_analyzed_sentence(
-    analyzed: &AnalyzedInput,
+    input: &lingrep_core::analysis::TextUnit,
     sentence: &AnalyzedSentence,
 ) -> Result<CandidateSentence, CorpusError> {
     let sentence_start = sentence.source_range().start();
-    let text = analyzed
-        .input()
+    let text = input
         .slice(sentence.source_range())
         .map_err(|_| invalid("canonical sentence range is invalid"))?
         .to_owned();

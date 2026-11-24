@@ -150,12 +150,24 @@ async fn configured_adapter_analyzes_text_edits_and_reuses_tokens_for_pattern_ed
         ),
     )
     .unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let second_config = second.path().join("analyzer.toml");
+    std::fs::copy(&config_path, &second_config).unwrap();
+    std::fs::write(
+        second.path().join("adapter.py"),
+        std::fs::read_to_string(bundle.path().join("adapter.py"))
+            .unwrap()
+            .replace(r#"else ["echo"]"#, r#"else ["second"]"#),
+    )
+    .unwrap();
     let args = lingrep_web::cli::Args::try_parse_from([
         std::ffi::OsStr::new("lingrep-web"),
         std::ffi::OsStr::new("--input"),
         artifact.path.as_os_str(),
         std::ffi::OsStr::new("--sample-analyzer-config"),
         config_path.as_os_str(),
+        std::ffi::OsStr::new("--sample-analyzer-config"),
+        second_config.as_os_str(),
     ])
     .expect("server accepts a sample analyzer bundle");
     let mut config = lingrep_web::serve::config(&args).unwrap();
@@ -199,6 +211,13 @@ async fn configured_adapter_analyzes_text_edits_and_reuses_tokens_for_pattern_ed
     )
     .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("sample.analyzer_settings_differ"), "{html}");
+    assert!(
+        html.contains("<code>family, normalization, boundary_policy</code>"),
+        "{html}"
+    );
 
     let res = post(
         &app,
@@ -212,4 +231,120 @@ async fn configured_adapter_analyzes_text_edits_and_reuses_tokens_for_pattern_ed
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let html = std::str::from_utf8(&body).unwrap();
     assert!(html.contains("data-sample-corpus-differs"), "{html}");
+
+    let res = post(
+        &app,
+        format!(
+            "{}&analyzer=configured%3A2",
+            encode_form("word := [echo.markers has second].", "猫")
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("data-sample-match="), "{html}");
+}
+
+#[tokio::test]
+async fn stored_sample_uses_the_same_document_window_as_corpus_matching() {
+    use clap::Parser;
+    use lingrep_core::token_match::TokenInfo;
+
+    let artifact = super::v6_support::build_artifact_with_sections(
+        vec![
+            (
+                "first.txt",
+                0,
+                false,
+                vec![
+                    vec![TokenInfo::default().with_orth("猫")],
+                    vec![TokenInfo::default().with_orth("犬")],
+                ],
+            ),
+            (
+                "second.txt",
+                1,
+                false,
+                vec![vec![TokenInfo::default().with_orth("猫")]],
+            ),
+        ],
+        vec![
+            vec!["included".into()],
+            vec!["excluded".into()],
+            vec!["included".into()],
+        ],
+    );
+    let args = lingrep_web::cli::Args::parse_from([
+        std::ffi::OsStr::new("lingrep-web"),
+        std::ffi::OsStr::new("--input"),
+        artifact.path.as_os_str(),
+    ]);
+    let mut config = lingrep_web::serve::config(&args).unwrap();
+    config.dict_path = None;
+    let store = lingrep_web::serve::store(&args, config).await.unwrap();
+    let app = lingrep_web::handlers::sample::routes().with_state(store.clone());
+    let pattern = "word := [text=猫] followed_by([text=犬], within=document).";
+
+    for (ordinal, expected) in [(0, true), (2, false)] {
+        let response = post(
+            &app,
+            format!(
+                "{}&corpus=default&corpus_sentence={ordinal}",
+                encode_form(pattern, "猫")
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert_eq!(html.contains("data-sample-match="), expected, "{html}");
+    }
+
+    let workbench = lingrep_web::revision::WorkbenchId::new("sample-scope");
+    let slot = store.corpora.resolve(None).unwrap();
+    let revision = store
+        .coordinators
+        .accept_revision(
+            workbench.clone(),
+            slot,
+            lingrep_web::coordinator::RevisionRequest {
+                source: "word := [text=猫].".to_owned(),
+                search_scope: lingrep_web::search_scope::SearchScope::filter(
+                    Some(vec!["included".to_owned()]),
+                    false,
+                    None,
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while store
+            .coordinators
+            .displayed_snapshot(&workbench, revision)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let response = post(
+        &app,
+        format!(
+            "{}&corpus=default&corpus_sentence=0&workbench=sample-scope&revision={}",
+            encode_form(pattern, "猫"),
+            revision.0,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("data-sample-stored"), "{html}");
+    assert!(!html.contains("data-sample-match="), "{html}");
 }

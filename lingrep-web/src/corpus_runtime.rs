@@ -23,8 +23,10 @@ use lingrep_core::{
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisIdentity, AnalysisInputs, BuildConfig, CorpusArtifact,
     CorpusBuilder, CorpusError, DictionaryFingerprint, IdentityError, ObservedSources,
-    PreparedTokenReader, ProvenanceView, ReaderIdentity, SourceObservation, TrustClass,
-    canonical_artifact_path, derive_analysis_identity, format_identity,
+    PreparedTokenReader, ProvenanceView, ReaderIdentity, SiblingScan, SourceObservation,
+    TrustClass, artifact_bytes, canonical_artifact_path, containing_directory,
+    derive_analysis_identity, foreign_entries, format_identity, is_older_format,
+    parse_artifact_name,
 };
 use rayon::ThreadPool;
 use tokio::sync::{Mutex, watch};
@@ -957,6 +959,7 @@ fn prepare_artifact(
     if destination.exists() {
         match open_published(&destination, &observed, &analysis_identity, handle) {
             Ok((artifact, provenance)) => {
+                report_retained_artifacts(inner, &destination);
                 return Ok((identity, artifact, provenance, Some(destination)));
             }
             Err(PublishedArtifactFailure::Unusable | PublishedArtifactFailure::Corrupt) => {
@@ -986,7 +989,97 @@ fn prepare_artifact(
             CacheFailureCategory::Corruption,
             "open V1 provenance view",
         ))?;
+    report_retained_artifacts(inner, &destination);
     Ok((identity, artifact, provenance, Some(destination)))
+}
+
+fn report_retained_artifacts(inner: &RuntimeInner, current: &Path) {
+    if !tracing::event_enabled!(tracing::Level::INFO) {
+        return;
+    }
+    let source = &inner.corpus_path;
+    let Some(source_name) = source.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let report = match SiblingScan::scan(containing_directory(current)) {
+        Ok(report) => report,
+        Err(error) => {
+            tracing::debug!(?source, %error, "Could not inspect adjacent prepared artifacts");
+            return;
+        }
+    };
+    let same_source = |path: &Path| {
+        path.file_name() != current.file_name()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(parse_artifact_name)
+                .is_some_and(|name| {
+                    name.source_name == source_name && name.trust == TrustClass::LocallyExecuted
+                })
+    };
+    let mut retained = report
+        .realizations
+        .iter()
+        .filter(|sibling| sibling.is_canonically_named() && same_source(&sibling.path))
+        .map(|sibling| &sibling.path)
+        .chain(
+            report
+                .diagnostics
+                .iter()
+                .filter(|(path, error)| same_source(path) && is_older_format(error))
+                .map(|(path, _)| path),
+        )
+        .collect::<Vec<_>>();
+    if retained.is_empty() {
+        return;
+    }
+    retained.sort_unstable();
+    for path in retained {
+        let apparent_bytes = foreign_entries(path)
+            .ok()
+            .filter(Vec::is_empty)
+            .and_then(|_| artifact_bytes(path).ok());
+        let absolute = std::path::absolute(path).ok();
+        let path = absolute.as_deref().unwrap_or(path);
+        tracing::info!(?path, apparent_bytes, "Retained prepared corpus artifact");
+    }
+    let inputs = (
+        shell_path(source),
+        shell_path(current),
+        inner.context.dict_path().and_then(shell_path),
+    );
+    if let (Some(source), Some(current), Some(dictionary)) = inputs {
+        use clap::ValueEnum;
+        let format = inner
+            .input_format
+            .and_then(|format| format.to_possible_value());
+        let reader_option = format.map_or_else(String::new, |value| {
+            format!(" --input-format={}", value.get_name())
+        });
+        tracing::info!(
+            command = %format_args!(
+                "ling corpus prune --source={source} --keep={current} --dict-path={dictionary}{reader_option} --include-all-superseded"
+            ),
+            "Preview cleanup of retained prepared corpus artifacts"
+        );
+    } else {
+        tracing::info!(
+            ?source,
+            ?current,
+            dictionary = ?inner.context.dict_path(),
+            input_format = ?inner.input_format,
+            "Preview cleanup with ling corpus prune --source SOURCE --keep CURRENT --dict-path DICTIONARY --include-all-superseded"
+        );
+    }
+}
+
+fn shell_path(path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(path).ok()?;
+    let text = absolute
+        .to_str()
+        .filter(|text| !text.chars().any(char::is_control))?;
+    Some(lingrep_cli_common::quote_posix(text))
 }
 
 enum PublishedArtifactFailure {

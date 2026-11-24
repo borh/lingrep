@@ -88,6 +88,63 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    for (normalization, status, differences) in [
+        ("none", 0, serde_json::json!([])),
+        ("nfc", 1, serde_json::json!(["normalization"])),
+    ] {
+        let output = lingrep_std()
+            .current_dir(root)
+            .args([
+                "doctor",
+                "--json",
+                "--analyzer-config",
+                "analyzer.toml",
+                "--normalization",
+                normalization,
+                "--probe-text",
+                "hello",
+                "--corpus",
+                "artifact",
+                "--patterns",
+                "query.lx",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let probes = report["data"]["probes"].as_array().unwrap();
+        let analyzer = probes.iter().find(|p| p["kind"] == "analyzer").unwrap();
+        assert_eq!(analyzer["ok"], true);
+        assert_eq!(
+            analyzer["evidence"]["analyzer"]["normalization"],
+            normalization
+        );
+        let comparison = probes
+            .iter()
+            .find(|p| p["kind"] == "analyzer_identity")
+            .unwrap();
+        assert_eq!(comparison["evidence"]["differences"], differences);
+    }
+    let inspected = lingrep_std()
+        .current_dir(root)
+        .args(["corpus", "inspect", "--json", "artifact"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&inspected.stdout)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["data"]["analyzer"]["segmentation"], "input");
+
     std::fs::remove_file(root.join("adapter.py")).unwrap();
     let output = lingrep_std()
         .current_dir(root)

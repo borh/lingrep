@@ -135,7 +135,7 @@
     <div class="inline-sample-controls">
         <label class="inline-sample-label" for="inline-sample-text">
             <span data-i18n="sample.label">Sample text</span>
-            <span class="muted"><span data-i18n="sample.hint">(one sentence per line)</span></span>
+            <span class="muted"><span data-i18n="sample.hint">(each line is analyzed separately)</span></span>
         </label>
         <div class="inline-sample-input-row">
             <textarea id="inline-sample-text" class="sample-input inline-sample-input" rows="3" lang="ja"
@@ -147,7 +147,7 @@
                   <span data-i18n="sample.analyzer">Analyzer</span>
                   <select id="inline-sample-analyzer" name="analyzer">
                     <option value="auto" data-i18n="sample.analyzer_auto">Automatic</option>
-                    {% match sample_analyzer_name %}{% when Some with (name) %}<option value="configured">{{ name }}</option>{% when None %}{% endmatch %}
+                    {% for (value, name) in sample_analyzer_choices %}<option value="{{ value }}">{{ name }}</option>{% endfor %}
                     {% if sample_vibrato_available %}<option value="vibrato">Vibrato</option>{% endif %}
                   </select>
                 </label>

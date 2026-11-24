@@ -2,6 +2,9 @@
 <section class="sample-results" data-sample-results>
 {% match run %}{% when Some with (run) %}
   <p class="sample-run" data-sample-run>{% if run.stored %}<span data-sample-stored data-i18n="sample.stored_tokens">Tokens read from the corpus artifact, analyzed by</span>{% else %}<span data-i18n="sample.tokenized_by">Sample analyzed by</span>{% endif %} <code>{{ run.analyzer }}</code>{% if run.corpus_analyzer_match %} <span aria-hidden="true">·</span> <span data-i18n="sample.corpus_analyzer_match">Matches the corpus configuration.</span>{% endif %}{% match run.corpus_analyzer %}{% when Some with (corpus) %} <span aria-hidden="true">·</span> <span class="sample-run-warning" data-sample-corpus-differs><span data-i18n="sample.corpus_differs">The corpus uses a different analyzer configuration. Its analyzer is</span> <code>{{ corpus }}</code><span data-i18n="sample.corpus_differs_note">. Corpus searches can return different matches.</span></span>{% when None %}{% endmatch %}</p>
+  {% if run.scoped_context_unavailable %}
+  <p class="sample-run-warning" data-i18n="sample.scoped_context_unavailable">Lookarounds check only the current sentence. Open a corpus sentence to check neighboring sentences.</p>
+  {% endif %}
   {% match run.binding %}
   {% when SampleBinding::Bound with { unavailable } %}
   {% if unavailable.len() > 0 %}
@@ -18,6 +21,8 @@
   {% when SampleClaims::Undeclared %}
   {% when SampleClaims::Unverifiable %}
   <p class="sample-claims" data-sample-claims="unverifiable" data-i18n="sample.claims_unverifiable">The sample skipped the catalog's examples and counterexamples. See the token schema diagnostics above.</p>
+  {% when SampleClaims::RequiresInputSegmentation %}
+  <p class="sample-claims" data-sample-claims="unverifiable" data-i18n="sample.claims_input_segmentation">Choose an analyzer by name to check the catalog's examples and counterexamples.</p>
   {% when SampleClaims::Failed with (reason) %}
   <p class="sample-claims" data-sample-claims="failed"><span data-i18n="sample.claims_failed">The example and counterexample checks stopped before completion.</span> <span lang="en">{{ reason }}</span></p>
   {% when SampleClaims::Checked with (report) %}
@@ -60,7 +65,7 @@
 {% when SampleNotice::FragmentsOnly %}
   <p class="empty-results" data-sample-empty="fragments" data-i18n="sample.fragments_only">This document declares only <code>fragment</code>s &mdash; nothing can match. Add a <code>pattern</code> declaration.</p>
 {% when SampleNotice::EmptySample %}
-  <p class="empty-results" data-sample-empty="sample" data-i18n="sample.empty_sample">Type or paste a sentence in the sample text. Each line is one sentence.</p>
+  <p class="empty-results" data-sample-empty="sample" data-i18n="sample.empty_sample">Type or paste text to test the pattern.</p>
 {% when SampleNotice::None %}
   <p class="sample-summary" data-sample-summary data-matches="{{ view.match_count }}"><span data-i18n="sample.counts" data-i18n-args='{"matches": {{ view.match_count }}, "sentences": {{ view.sentences.len() }}, "tokens": {{ view.token_count }}}'>Matches: {{ view.match_count }} · Sentences: {{ view.sentences.len() }} · Tokens: {{ view.token_count }}</span></p>
   {% if view.definitions.len() > 1 %}

@@ -5,6 +5,7 @@ mod markdown_args;
 pub mod packaged_dictionaries;
 pub mod release_download;
 mod safe_text;
+mod shell;
 mod terminal;
 
 pub use args::{
@@ -13,4 +14,5 @@ pub use args::{
 };
 pub use markdown_args::MarkdownReaderArgs;
 pub use safe_text::SafeText;
+pub use shell::quote_posix;
 pub use terminal::{TerminalSafeText, is_terminal_safe, sanitize_terminal};

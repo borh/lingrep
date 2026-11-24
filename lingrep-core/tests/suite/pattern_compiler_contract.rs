@@ -1775,6 +1775,15 @@ fn enhanced_where_clause_reaches_empty_nodes_from_a_surface_anchor() {
             .collect::<Vec<_>>(),
         vec![("implicit", 1, 2)]
     );
+    let explanation = bound.explain_input_in_windows(&input, &[]).unwrap();
+    assert_eq!(
+        explanation
+            .candidates
+            .into_iter()
+            .filter_map(|candidate| candidate.published)
+            .collect::<Vec<_>>(),
+        matches,
+    );
     assert_eq!(matches[0].graph_bindings.len(), 4);
     assert!(matches[0].graph_bindings.iter().any(|binding| matches!(
         binding,

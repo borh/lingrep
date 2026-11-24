@@ -159,10 +159,18 @@ To configure Sudachi, pass `--sample-sudachi-dict PATH` with a
 `system_small.dic`, `system_core.dic`, or `system_full.dic` file. Supply
 `--sample-sudachi-resources DIR` and `--sample-sudachi-split a|b|c` when
 the corpus was built with custom resources or a split other than `c`.
-Use `--sample-nfc` for a live analyzer that must reproduce a build with
-`--normalization nfc`. The server accepts one added analyzer configuration
-per process. Live samples use the morphology profile and input segmentation
-with one sentence per line.
+Repeat `--sample-analyzer-config` to register several external bundles.
+Sudachi can also be registered. For a sample attached to a corpus,
+**Automatic** selects the configured analyzer with the corpus's exact
+identity, including the recorded profile, segmentation, and normalization.
+Each nonempty line supplies one input unit. With analyzer segmentation,
+one line can produce several sentences.
+
+An explicitly selected bundle uses morphology and input segmentation. Use
+`--sample-nfc` to normalize those inputs to NFC. A sample with no corpus
+uses the first configured bundle in **Automatic**, then Sudachi or Vibrato
+when no external bundle is registered. Choose an input-segmented analyzer
+to verify catalog examples and counterexamples.
 
 For the NixOS service, set
 `services.lingrep-web.environment.LINGREP_WEB_SAMPLE_ANALYZER_CONFIG` to
@@ -174,18 +182,24 @@ if the corpus uses NFC. Keep bundle files and the interpreter in a
 service-readable location such as `/var/lib/lingrep` or the Nix store. The
 unit hides home directories.
 
-Opening a corpus sentence starts with its stored tokens. Pattern edits reuse
-those tokens. After a text edit, **Automatic** requires the exact corpus
-analyzer identity when the sample is tied to a corpus. Choose a named
-analyzer explicitly to analyze the text with a different configuration.
+Opening a corpus sentence starts with its stored tokens and any enhanced
+dependencies. Scoped lookarounds use the corpus's neighboring sentences
+within the same document or division. A hit opened from a current Workbench
+search also uses that search's scope. Pattern edits use the same stored analysis.
+With edited text, scoped lookarounds work inside each sample sentence.
+After a text edit, **Automatic** requires the exact corpus
+analyzer identity when the sample is tied to a corpus. The debugger
+lists any settings that differ from the configured analyzer. Use
+`ling doctor --analyzer-config FILE --corpus ARTIFACT` for a CLI comparison.
+Choose a named analyzer to use a different configuration.
 Restoring the original text in **Automatic** restores the stored analysis.
-If you open Sample without a corpus, **Automatic** uses the configured analyzer,
-or Vibrato when none is configured. For a pretokenized corpus, edit the
-pattern on stored tokens or choose a live analyzer for edited text.
+For a pretokenized corpus, edit the pattern on stored tokens or choose a
+live analyzer for edited text.
 
-The server checks the analyzer configuration at startup and starts the
-external process when needed. Give the service read and execute access to
-the bundle and interpreter. The TOML file selects executable code, so use
+The server verifies registered bundles at startup and resolves
+corpus-specific settings on first use. Pattern edits reuse the current
+analyzer session. Switching configurations can restart the analyzer.
+Give the service read and execute access to the bundle and interpreter. The TOML file selects executable code, so use
 operator-controlled paths and bundles. Timeout and error messages appear
 under the sample, where you can shorten the text, retry, or choose another
 analyzer.
@@ -412,6 +426,13 @@ count tables, and delete the previous directory.
 At startup `lingrep-web` checks a declared artifact's manifest and component
 lengths without hashing its contents. Run `ling corpus inspect --verify` for a
 complete check.
+
+When the server opens or builds the current artifact beside a source, its
+logs list other locally executed artifacts for that source name, including
+older formats it recognizes. Each entry includes the apparent size when
+available. The logs also print a `ling corpus prune` preview command with
+`--keep` set to the artifact the server uses. Review the plan and check
+which artifacts other processes use before applying it.
 
 ## Interrupted corpus builds
 

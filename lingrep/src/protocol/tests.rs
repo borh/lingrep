@@ -1172,6 +1172,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
                 traversal_limits: traversal_limits(),
                 aggregate_state: AggregateState::Pending,
                 artifact_path: None,
+                analyzer: None,
             }))),
         ),
         (

@@ -57,6 +57,10 @@ case "$mode" in
         "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test external_process_contract \
         locked_ginza_model_runs_through_rust_with_validated_identity_and_provenance \
         -- --exact --ignored
+      if [[ -n ${LINGREP_WORKFLOW_BINARY:-} ]]; then
+        python3 "$repo_root/scripts/check-external-workflow.py" \
+          "$LINGREP_WORKFLOW_BINARY" spacy "$adapter_python" "$ginza_model"
+      fi
     fi
 
     if [[ $run_rocm == 1 ]]; then

@@ -79,6 +79,10 @@ case "$mode" in
       LINGREP_STANZA_JA_MODEL_ROOT=$model_stage/ja \
       "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test external_process_contract stanza_ \
         -- --ignored --nocapture
+    if [[ -n ${LINGREP_WORKFLOW_BINARY:-} ]]; then
+      python3 "$repo_root/scripts/check-external-workflow.py" \
+        "$LINGREP_WORKFLOW_BINARY" stanza "$adapter_python" "$model_stage/ja"
+    fi
     ;;
   *)
     echo "usage: $0 [static|full]" >&2

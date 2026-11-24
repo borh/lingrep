@@ -1993,13 +1993,15 @@ fn corpus_build_without_output_reuses_an_existing_matching_artifact() {
         without_elapsed(&first.stdout),
         "a reuse reports the artifact exactly as the build that published it"
     );
+    let artifact = CorpusArtifact::open(&after[0]).unwrap();
     assert_eq!(
         without_elapsed(&second.stdout),
         format!(
-            "prepared corpus: {}\n1 document(s), 1 sentence(s), 2 token(s)\ncomplete: 1 source(s), 1 distinct target(s), <elapsed>",
-            after[0].display()
+            "prepared corpus: {}\n1 document(s), 1 sentence(s), 2 token(s)\nanalyzer vibrato morphology, segmentation input, normalization none, identity {}\ncomplete: 1 source(s), 1 distinct target(s), <elapsed>",
+            after[0].display(),
+            artifact.analyzer().semantic_identity
         ),
-        "reuse reports the saved corpus location and recorded counts"
+        "reuse reports the saved corpus location, counts, and analysis settings"
     );
 }
 
@@ -2812,4 +2814,217 @@ fn corpus_build_progress_labels_the_identity_pass_and_the_build_pass() {
         "identity pass: read 1 sources\n",
         "reuse runs no build pass"
     );
+}
+
+#[test]
+fn analyzer_segmentation_preserves_direct_matches_in_prepared_and_cached_corpora() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let dictionary = lingrep_core::testing::MiniDictionary::new();
+    let dictionary = dictionary.path().to_str().unwrap();
+    std::fs::write(
+        root.join("input.jsonl"),
+        concat!(
+            r#"{"sentences":[{"text":"猫。犬。","metadata":{"cue":"first"}},"鳥。"],"structure":{"divisions":[{"id":"s1","kind":"section","start":0,"end":1}]}}"#,
+            "\n",
+            r#"{"sentences":["猫。"]}"#,
+            "\n",
+        ),
+    ).unwrap();
+    let run = |args: &[&str]| {
+        let out = crate::support::lingrep_std()
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let analysis = [
+        "--dict-path",
+        dictionary,
+        "--segmentation",
+        "analyzer",
+        "input.jsonl",
+    ];
+    let query = [
+        "matches",
+        "--json",
+        "--pattern",
+        "p := (?<word> [text in {猫, 犬, 鳥}]).",
+    ];
+    let matches = |bytes: Vec<u8>| {
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["type"] == "match")
+            .map(|row| row["data"].clone())
+            .collect::<Vec<_>>()
+    };
+    let direct = matches(run(&[query.as_slice(), analysis.as_slice()].concat()));
+    assert_eq!(direct.len(), 4);
+    run(&[
+        &["corpus", "build", "--output", "sample.lingcorpus"],
+        analysis.as_slice(),
+    ]
+    .concat());
+    let prepared = matches(run(
+        &[query.as_slice(), &["--corpus", "sample.lingcorpus"]].concat()
+    ));
+    let cached = matches(run(
+        &[query.as_slice(), &["--cache"], analysis.as_slice()].concat()
+    ));
+    assert_eq!(direct, prepared);
+    assert_eq!(direct, cached);
+    let artifact = lingrep_corpus::CorpusArtifact::open(&root.join("sample.lingcorpus")).unwrap();
+    let provenance = artifact.provenance_reader().unwrap();
+    for (ordinal, text, unit, source_range) in [
+        (0, "猫。", 0, 0..6),
+        (1, "犬。", 0, 6..12),
+        (2, "鳥。", 1, 0..6),
+        (3, "猫。", 2, 0..6),
+    ] {
+        let sentence = provenance
+            .block_on(
+                provenance
+                    .view()
+                    .sentence_analysis(lingrep_corpus::SentenceId::new(ordinal)),
+            )
+            .unwrap();
+        assert_eq!(sentence.text, text);
+        assert_eq!(sentence.input_unit_id, Some(unit));
+        assert_eq!(
+            sentence.input_kind,
+            Some(lingrep_core::analysis::TextUnitKind::Segment)
+        );
+        assert_eq!(sentence.source_range, Some(source_range));
+    }
+    run(&["corpus", "inspect", "--verify", "sample.lingcorpus"]);
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn web_reports_retained_source_revisions_and_the_preview_that_keeps_its_artifact() {
+    use std::ffi::OsString;
+    use std::time::{Duration, Instant};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let root = root.as_path();
+    let source = root.join("author's work.txt");
+    let unrelated = root.join("author's work.txt.other.txt");
+    let dictionary = MiniDictionary::new();
+    let build = |path: &Path| {
+        let output = lingrep()
+            .args(["corpus", "build", "--input-format", "jsonl", "--dict-path"])
+            .arg(dictionary.path())
+            .arg(path)
+            .output()
+            .unwrap();
+        crate::support::assert_success(&output);
+        artifact_directories(root)
+            .into_iter()
+            .find(|artifact| {
+                lingrep_corpus::parse_artifact_name(artifact.file_name().unwrap().to_str().unwrap())
+                    .is_some_and(|name| {
+                        name.source_name == path.file_name().unwrap().to_str().unwrap()
+                    })
+            })
+            .unwrap()
+    };
+    fs::write(&source, "{\"sentences\":[\"猫。\"]}\n").unwrap();
+    fs::write(&unrelated, "{\"sentences\":[\"猫。\"]}\n").unwrap();
+    let retained = build(&source);
+    let unrelated = build(&unrelated);
+    let bytes = lingrep_corpus::artifact_bytes(&retained).unwrap();
+    fs::write(&source, "{\"sentences\":[\"犬。\"]}\n").unwrap();
+
+    for input in [source.clone(), PathBuf::from(source.file_name().unwrap())] {
+        let mut command =
+            crate::support::under_open_file_limit(crate::support::lingrep_binary_path());
+        command
+            .current_dir(root)
+            .arg("serve")
+            .arg("--dict-path")
+            .arg(dictionary.path())
+            .args(["--input-format", "jsonl"])
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1");
+        let args = [OsString::from("--input"), input.into_os_string()];
+        let server = crate::support::serve_command(root, command, &args).unwrap();
+        let port = server.address.rsplit_once(':').unwrap().1;
+        let log_file = root.join(format!("serve-{port}.stderr"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let log = loop {
+            let log = fs::read_to_string(&log_file).unwrap();
+            if log.contains("ling corpus prune") || Instant::now() >= deadline {
+                break log;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let current = artifact_directories(root)
+            .into_iter()
+            .find(|path| *path != retained && *path != unrelated)
+            .unwrap();
+        let preview = log
+            .lines()
+            .find(|line| line.contains("ling corpus prune"))
+            .unwrap_or_else(|| panic!("{log}"));
+        let escaped_source = source.to_str().unwrap().replace('\'', "'\\''");
+        let escaped_current = current.to_str().unwrap().replace('\'', "'\\''");
+        let reports = log
+            .lines()
+            .filter(|line| line.contains("Retained prepared corpus artifact"))
+            .collect::<Vec<_>>();
+        assert_eq!(reports.len(), 1, "{log}");
+        assert!(reports[0].contains(retained.to_str().unwrap()), "{log}");
+        assert!(log.contains(&format!("apparent_bytes={bytes}")), "{log}");
+        assert!(!log.contains(unrelated.to_str().unwrap()), "{log}");
+        assert!(
+            preview.contains(&format!("--source='{escaped_source}'")),
+            "{preview}"
+        );
+        assert!(
+            preview.contains(&format!("--keep='{escaped_current}'")),
+            "{preview}"
+        );
+        assert!(preview.contains("--input-format=jsonl"), "{preview}");
+        assert!(
+            preview.contains(&format!("--dict-path={}", dictionary.path().display())),
+            "{preview}"
+        );
+        assert!(preview.contains("--include-all-superseded"), "{preview}");
+        assert!(!preview.contains("--execute"), "{preview}");
+        let plan = lingrep()
+            .args([
+                "corpus",
+                "prune",
+                "--json",
+                "--input-format",
+                "jsonl",
+                "--dict-path",
+            ])
+            .arg(dictionary.path())
+            .arg("--source")
+            .arg(&source)
+            .arg("--keep")
+            .arg(&current)
+            .arg("--include-all-superseded")
+            .output()
+            .unwrap();
+        crate::support::assert_success(&plan);
+        let paths = parse_jsonl(&plan.stdout)
+            .into_iter()
+            .filter(|row| row["type"] == "removal")
+            .map(|row| row["data"]["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [retained.to_str().unwrap()]);
+        assert_eq!(artifact_directories(root).len(), 3);
+        assert_eq!(lingrep_corpus::artifact_bytes(&retained).unwrap(), bytes);
+    }
 }

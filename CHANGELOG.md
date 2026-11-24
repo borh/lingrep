@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lingrep-web` logs retained prepared artifacts beside configured corpus
+  sources, with their sizes and a cleanup preview that keeps the served
+  artifact.
+
+- The browser Sample debugger can register several live analyzer bundles.
+  Automatic uses the matching bundle with the corpus's recorded profile,
+  segmentation, and normalization.
+
+- `ling doctor --analyzer-config` verifies an external analyzer bundle and
+  compares its settings with a prepared corpus. `--probe-text` checks the
+  analyzer runtime. `ling corpus inspect` displays the recorded analyzer
+  settings, and the browser debugger identifies mismatched settings.
+
+### Fixed
+
+- Stored browser samples retain enhanced dependency graphs and scoped
+  lookaround windows, including the scope of the Workbench search.
+
+- `corpus build` and `--cache` preserve analyzer-selected sentence boundaries
+  and the source range of each output sentence.
+
 ## [0.10.0] - 2026-11-24
 
 See the [0.10.0 release notes](docs/release-notes/v0.10.0.md) for an overview and the upgrade steps.

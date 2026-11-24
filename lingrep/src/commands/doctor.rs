@@ -1,10 +1,12 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::terminal::TerminalArbiter;
 use lingrep_cli_common::SafeText;
 use lingrep_core::PipelineError;
 use lingrep_core::dictionary::dictionary_identity;
-use lingrep_corpus::CorpusArtifact;
+use lingrep_core::token_match::TokenSchema;
+use lingrep_corpus::{AnalyzerRecord, CorpusArtifact};
 
 use crate::catalog_input::{CatalogInput, LoadedCatalog, load_and_compile};
 use crate::cli::{DoctorArgs, ExecutionCliConfig};
@@ -21,11 +23,12 @@ use super::CommandOutcome;
 pub fn run(
     args: &DoctorArgs,
     config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
     let mut probes = Vec::with_capacity(4);
     let mut readable_dictionary = None;
-    if args.dict_path.is_some() || args.corpus.is_none() {
+    if args.dict_path.is_some() || (args.corpus.is_none() && args.analyzer_config.is_none()) {
         let dictionary = args
             .dict_path
             .clone()
@@ -52,6 +55,22 @@ pub fn run(
             },
         });
     }
+    let analyzer = args.analyzer_config.as_deref().and_then(|path| {
+        match probe_analyzer(path, args.probe_text.as_deref(), config, terminal) {
+            Ok((probe, record, schema)) => {
+                probes.push(probe);
+                Some((record, schema))
+            }
+            Err(error) => {
+                probes.push(failed_probe(
+                    ProbeKind::Analyzer,
+                    path.display().to_string(),
+                    error,
+                ));
+                None
+            }
+        }
+    });
     let catalog = args.patterns.as_deref().and_then(|path| {
         let (probe, catalog) = probe_catalog(path);
         probes.push(probe);
@@ -69,8 +88,25 @@ pub fn run(
         probes.push(probe);
         artifact.map(|artifact| (path, artifact))
     });
-    if let (Some(catalog), Some((corpus_path, artifact))) = (&catalog, &corpus) {
-        probes.push(probe_binding(catalog, artifact, corpus_path));
+    if let Some(catalog) = &catalog {
+        if let Some((path, artifact)) = &corpus {
+            let target = format!("{} against {}", catalog.source.name, path.display());
+            probes.push(match artifact.token_schema() {
+                Ok(schema) => probe_binding(catalog, &schema, target),
+                Err(error) => failed_probe(ProbeKind::Binding, target, CliError::Artifact(error)),
+            });
+        } else if args.corpus.is_none()
+            && let Some((_, schema)) = &analyzer
+        {
+            probes.push(probe_binding(
+                catalog,
+                schema,
+                format!("{} against the configured analyzer", catalog.source.name),
+            ));
+        }
+    }
+    if let (Some((record, _)), Some((path, artifact))) = (&analyzer, &corpus) {
+        probes.push(probe_analyzer_identity(artifact.analyzer(), record, path));
     }
 
     let ready = probes.iter().all(|probe| probe.ok);
@@ -94,6 +130,127 @@ pub fn run(
     } else {
         CommandOutcome::Failure
     })
+}
+
+fn probe_analyzer(
+    path: &Path,
+    text: Option<&str>,
+    config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
+) -> Result<(ProbeData, AnalyzerRecord, TokenSchema), CliError> {
+    use lingrep_core::analysis::{InputUnitId, SegmentationMode, TextUnit, TextUnitKind};
+    let resolved =
+        crate::analyzer_selection::resolve_native(config, None, terminal.cancellation())?;
+    let plan = resolved.plan;
+    let schema = plan.schema().clone();
+    let record = AnalyzerRecord::from_descriptor(plan.descriptor());
+    let sentences = text
+        .map(|text| {
+            if text.len() > config.limits.max_sentence_bytes {
+                return Err(CliError::InvalidArgs(
+                    "analyzer probe text exceeds the sentence size limit".to_owned(),
+                ));
+            }
+            let kind = match config.segmentation {
+                SegmentationMode::Input => TextUnitKind::Sentence,
+                SegmentationMode::Analyzer => TextUnitKind::Segment,
+            };
+            let input = TextUnit::admit(InputUnitId::new(0), kind, text, config.normalization)
+                .map_err(|error| CliError::InvalidArgs(format!("invalid probe text: {error:?}")))?;
+            let projection = schema
+                .bind_projection(schema.keys().iter().cloned())
+                .map_err(CliError::corpus)?;
+            let mut session = plan.create_session();
+            let batch = session
+                .analyze_bounded_batch(vec![input], &projection)
+                .map_err(CliError::from)?;
+            session.finish().map_err(CliError::from)?;
+            Ok::<_, CliError>(
+                batch
+                    .inputs()
+                    .iter()
+                    .map(|input| input.sentences().len() as u64)
+                    .sum::<u64>(),
+            )
+        })
+        .transpose()?;
+    let mut message = format!(
+        "{} {}, segmentation {}, normalization {}, identity {}",
+        record.family,
+        record.profile,
+        record.segmentation,
+        record.normalization,
+        record.semantic_identity
+    );
+    if let Some(sentences) = sentences {
+        use std::fmt::Write as _;
+        write!(message, ". Runtime probe produced {sentences} sentence(s)")
+            .expect("writing to String");
+    }
+    let fields = schema
+        .attributes()
+        .iter()
+        .map(|a| {
+            let kind = match a.kind() {
+                lingrep_core::token_match::AttributeKind::Scalar => "scalar",
+                lingrep_core::token_match::AttributeKind::StringSet => "string set",
+            };
+            format!("{} ({kind})", a.key())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    message.push_str(". Token schema ");
+    message.push_str(&fields);
+    let analyzer = Box::new(crate::protocol::query::AnalyzerRun::new(
+        &record,
+        "locally-executed",
+        &schema,
+    ));
+    Ok((
+        ProbeData {
+            name: "analyzer".into(),
+            ok: true,
+            message,
+            kind: Some(ProbeKind::Analyzer),
+            target: Some(path.display().to_string()),
+            code: None,
+            evidence: Some(ProbeEvidence::Analyzer {
+                analyzer,
+                sentences,
+            }),
+        },
+        record,
+        schema,
+    ))
+}
+
+fn probe_analyzer_identity(
+    corpus: &AnalyzerRecord,
+    configured: &AnalyzerRecord,
+    path: &Path,
+) -> ProbeData {
+    let differences = corpus.differing_settings(configured);
+    let same = corpus.semantic_identity == configured.semantic_identity;
+    ProbeData {
+        name: "analyzer identity".into(),
+        ok: same,
+        message: if same {
+            "the configured analyzer matches the prepared corpus".to_owned()
+        } else {
+            format!(
+                "analyzer configuration differs in {}",
+                differences.join(", ")
+            )
+        },
+        kind: Some(ProbeKind::AnalyzerIdentity),
+        target: Some(path.display().to_string()),
+        code: (!same).then(|| "analyzer_mismatch".to_owned()),
+        evidence: Some(ProbeEvidence::AnalyzerIdentity {
+            corpus_identity: corpus.semantic_identity.clone(),
+            configured_identity: configured.semantic_identity.clone(),
+            differences: differences.into_iter().map(str::to_owned).collect(),
+        }),
+    }
 }
 
 fn probe_dictionary(path: &Path) -> ProbeData {
@@ -180,21 +337,12 @@ fn probe_corpus(path: &Path) -> (ProbeData, Option<CorpusArtifact>) {
     }
 }
 
-fn probe_binding(
-    catalog: &LoadedCatalog,
-    artifact: &CorpusArtifact,
-    corpus_path: &Path,
-) -> ProbeData {
-    let target = format!("{} against {}", catalog.source.name, corpus_path.display());
-    let schema = match artifact.token_schema() {
-        Ok(schema) => schema,
-        Err(error) => return failed_probe(ProbeKind::Binding, target, CliError::Artifact(error)),
-    };
+fn probe_binding(catalog: &LoadedCatalog, schema: &TokenSchema, target: String) -> ProbeData {
     let projected = lingrep_core::execution::cached_run_attributes(&catalog.output.matcher);
     match catalog
         .output
         .matcher
-        .bind_with_projection(&schema, projected)
+        .bind_with_projection(schema, projected)
     {
         Ok(bound) => {
             let unavailable: Vec<UnavailableBindingAttribute> = bound
@@ -266,6 +414,8 @@ fn failed_probe(kind: ProbeKind, target: String, error: CliError) -> ProbeData {
 fn probe_name(kind: ProbeKind) -> &'static str {
     match kind {
         ProbeKind::Dictionary => "dictionary",
+        ProbeKind::Analyzer => "analyzer",
+        ProbeKind::AnalyzerIdentity => "analyzer identity",
         ProbeKind::Catalog => "catalog",
         ProbeKind::Corpus => "corpus",
         ProbeKind::Binding => "binding",
@@ -338,7 +488,9 @@ fn human_warning(probe: &ProbeData) -> Option<String> {
                 let noun = if more == 1 { "attribute" } else { "attributes" };
                 format!(" and {more} more {noun}; see --json")
             };
-            Some(format!("never supplied by this corpus: {attributes}{more}"))
+            Some(format!(
+                "never supplied by this token schema: {attributes}{more}"
+            ))
         }
         _ => None,
     }
@@ -390,7 +542,7 @@ mod tests {
         };
         assert_eq!(
             human_warning(&probe).unwrap(),
-            "never supplied by this corpus: \
+            "never supplied by this token schema: \
              `a1` (referenced by d1, d2, d3 and 2 more), \
              `a2` (referenced by the catalog configuration), \
              `a3` (referenced by d1, d2, d3 and 2 more) and 1 more attribute; see --json"

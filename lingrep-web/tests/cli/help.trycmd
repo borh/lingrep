@@ -39,7 +39,7 @@ Options:
           [env: LINGREP_VECTORS_PATH=]
 
       --sample-analyzer-config <PATH>
-          External analyzer configuration for live sample text and catalog examples
+          External analyzer bundle for live samples. Repeat to register several bundles
           
           [env: LINGREP_WEB_SAMPLE_ANALYZER_CONFIG]
 

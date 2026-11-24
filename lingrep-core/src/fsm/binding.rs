@@ -255,8 +255,7 @@ impl BoundCatalog {
 
     /// Explains one bound sentence input as
     /// [`CompiledCatalog::explain_sentence_in_context`] does, over the
-    /// windows [`Self::find_matches_input_in_windows`] reads. Enhanced-graph
-    /// relations are not evaluated, as in [`CompiledCatalog::explain_sentence`].
+    /// windows and enhanced graph [`Self::find_matches_input_in_windows`] reads.
     ///
     /// # Errors
     ///
@@ -273,20 +272,18 @@ impl BoundCatalog {
             .window_tokens(windows)
             .map_err(BoundExplanationError::Bound)?;
         let context = window_context(&tokens);
+        let canonical = self
+            .find_matches_input_with(input, Some(&context), &OutputBudget::default())
+            .map_err(BoundExplanationError::Bound)?;
         self.compiled
-            .try_explain_sentence_in_context(
+            .explain_candidates(
                 &BoundExecutionTokens {
                     tokens: input.words(),
                     projection: &self.projection,
                 },
-                &context,
+                canonical,
             )
-            .map_err(|error| match error {
-                super::MatchPublicationError::Policy(error) => BoundExplanationError::Policy(error),
-                super::MatchPublicationError::Resource(error) => {
-                    BoundExplanationError::Bound(BoundExecutionError::Resource(error))
-                }
-            })
+            .map_err(BoundExplanationError::Policy)
     }
 
     fn window_tokens<'a>(

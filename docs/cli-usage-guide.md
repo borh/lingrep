@@ -158,9 +158,11 @@ From a Workbench hit, open the Sample debugger with the corpus sentence and
 the pattern that found it. The link identifies the corpus, sentence, and
 search so it also works in a new tab. If the Workbench has moved on to a
 later search, the link opens the same sentence with the server’s default
-pattern. The debugger uses the tokens and schema stored in the corpus
-artifact and names the corpus’s analyzer. In this mode it skips catalog
-claims and enhanced dependency relations. In the sentence reader, use
+pattern. The debugger uses the stored tokens, schema, and any enhanced
+dependencies, and names the corpus’s analyzer. Scoped lookarounds use
+neighboring sentences in the corpus and respect the current Workbench
+search scope when you open a hit from that search. Use a live analyzer to
+verify catalog examples and counterexamples. In the sentence reader, use
 **Debug sentence** to inspect a sentence without a hit.
 
 Editing the text uses a live analyzer. **Automatic** uses the corpus's
@@ -2293,11 +2295,12 @@ ling matches --corpus "$ART" --patterns constructions.lx
 ling summarize --corpus "$ART" --patterns constructions.lx
 ```
 
-Use input segmentation for `corpus build` and `--cache` with external
-adapters. The build path expects one analyzer sentence per input unit.
+Use `--segmentation analyzer` with spaCy, GiNZA, or Stanza to prepare or
+cache the boundaries proposed by the analyzer. The artifact records the
+source range and input unit for each output sentence.
 Use `ling explore --corpus "$ART" --patterns constructions.lx` to browse
-matches in the terminal. To edit sample text with the same analyzer, open
-the query in Workbench.
+matches in the terminal. To edit sample text with the same analyzer, use
+[Workbench's Sample debugger](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
 
 ```bash
 LINGREP_WEB_SAMPLE_ANALYZER_CONFIG="$CFG" \
@@ -3076,9 +3079,22 @@ the contracts that command exposes. The contract index does not include every
 JSON Schema; selecting one contract returns its record schema together with
 stream ordering, coverage, pipe, and exit semantics.
 
-`doctor` checks only the inputs supplied to it. Without `--corpus`, `doctor`
-probes the default dictionary or the dictionary specified by `--dict-path`. With
-`--corpus`, `doctor` probes a dictionary only when `--dict-path` is given,
+Use `doctor --analyzer-config FILE` to verify an external bundle and list its
+settings, semantic identity, and typed token schema. Add `--probe-text TEXT`
+to run the configured analyzer. Use the same `--profile`, `--normalization`,
+and `--segmentation` flags as the corpus build. With `--corpus`, a separate
+comparison reports the settings that differ. A `semantic_identity`
+difference with matching settings can come from the model, resources, or
+implementation. `ling corpus inspect` displays the recorded analyzer settings.
+
+```bash
+ling doctor --analyzer-config "$CFG" --probe-text '猫が走る。' \
+  --patterns patterns.lx --corpus "$ART"
+```
+
+Without `--corpus` or `--analyzer-config`, `doctor` probes the default
+or explicitly selected dictionary. With either flag, `doctor` probes a
+dictionary only when `--dict-path` is given,
 because queries over a prepared corpus read its stored tokens. A supplied
 catalog is compiled and a supplied artifact is opened as separate probes, and
 `ready` reports whether every selected probe passed. Its corpus check is

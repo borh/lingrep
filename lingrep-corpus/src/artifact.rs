@@ -7,10 +7,10 @@ use std::{
 };
 
 use lingrep_core::{
-    analysis::AnalyzedInput,
+    analysis::{AnalyzedInput, TextUnitKind},
     corpus::{
-        AdmittedCorpusEvent, DiscoveryReport, InventoryStats, Metadata, SourceDocument,
-        conllu::EnhancedGraphObservation,
+        AdmittedCorpusEvent, AdmittedSentence, DiscoveryReport, InventoryStats, Metadata,
+        SourceDocument, conllu::EnhancedGraphObservation,
     },
     token_match::{
         AttributeProvider, BoundProjection, BoundTokenSentence, TokenAttributeIndex, TokenInfo,
@@ -239,6 +239,36 @@ pub struct AnalyzerRecord {
 }
 
 impl AnalyzerRecord {
+    /// Names the recorded settings that differ, or the semantic identity
+    /// when the recorded settings agree but the model or implementation may differ.
+    pub fn differing_settings(&self, other: &Self) -> Vec<&'static str> {
+        let mut fields = [
+            ("family", self.family != other.family),
+            ("profile", self.profile != other.profile),
+            ("segmentation", self.segmentation != other.segmentation),
+            (
+                "normalization",
+                self.normalization != other.normalization
+                    || self.normalization_unicode_version != other.normalization_unicode_version,
+            ),
+            (
+                "language_policy",
+                self.language_policy != other.language_policy,
+            ),
+            (
+                "boundary_policy",
+                self.boundary_policy != other.boundary_policy,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect::<Vec<_>>();
+        if fields.is_empty() && self.semantic_identity != other.semantic_identity {
+            fields.push("semantic_identity");
+        }
+        fields
+    }
+
     #[must_use]
     pub fn from_descriptor(descriptor: &lingrep_core::analysis::AnalyzerDescriptor) -> Self {
         use lingrep_core::analysis::{
@@ -542,6 +572,7 @@ struct CurrentDocument {
     ordinal: u64,
     source_name: Arc<str>,
     metadata_json: Option<String>,
+    next_sentence: u64,
 }
 
 impl CorpusBuilder {
@@ -950,6 +981,7 @@ impl CorpusBuilder {
                     ordinal: registered.ordinal,
                     source_name: Arc::from(source_name.as_str()),
                     metadata_json: metadata_json(metadata)?,
+                    next_sentence: 0,
                 });
                 self.admitted_documents += 1;
                 Ok(None)
@@ -1028,63 +1060,11 @@ impl CorpusBuilder {
                 Ok(None)
             }
             AdmittedCorpusEvent::Sentence(sentence) => {
-                let document = self
-                    .current_document
-                    .as_ref()
-                    .ok_or_else(|| invalid_builder("sentence outside document"))?;
-                if document.id != sentence.document_id || sentence.id.get() != self.sentence_count {
+                if sentence.id.get() != self.sentence_count {
                     return Err(invalid_builder("invalid admitted sentence order"));
                 }
-                let location = SentenceLocation {
-                    lookaround_divisions: None,
-                    source_metadata: None,
-                    corpus_sentence_ordinal: self.sentence_count,
-                    document_id: document.id,
-                    document_ordinal: document.ordinal,
-                    document_sentence_ordinal: sentence.document_sentence_ordinal,
-                    source_name: Arc::clone(&document.source_name),
-                };
-                let rich = RichSentenceMetadata {
-                    structure: Arc::new(lingrep_core::corpus::StructuralContext {
-                        observations: self.division_observations.clone(),
-                        divisions: self.active_divisions.values().cloned().collect(),
-                    }),
-                    region_labels: sentence.active_labels.clone(),
-                    metadata_json: document.metadata_json.clone(),
-                    sentence_metadata_json: metadata_json(&sentence.metadata)?,
-                };
-                self.location_writer
-                    .as_mut()
-                    .expect("location writer is open")
-                    .append(&location)?;
-                self.provenance_writer
-                    .as_mut()
-                    .expect("provenance writer is open")
-                    .push_sentence_with_text(
-                        &location,
-                        &rich,
-                        &sentence.text,
-                        sentence.words.as_ref(),
-                    )?;
-                match (&self.enhanced_writer, &sentence.enhanced_graph) {
-                    (Some(_), Some(observation)) => {
-                        self.pending_enhanced_graph = Some(observation.clone());
-                    }
-                    (Some(_), None) => {
-                        return Err(invalid_builder(
-                            "graph-capable schema received a sentence without graph observation",
-                        ));
-                    }
-                    (None, Some(_)) => {
-                        return Err(invalid_builder(
-                            "sentence graph observation has no graph-capable schema",
-                        ));
-                    }
-                    (None, None) => {}
-                }
-                self.sentence_count += 1;
-                self.pending_tokens = Some(location.clone());
-                Ok(Some(location))
+                self.push_sentence(sentence, &sentence.text, sentence.document_sentence_ordinal)
+                    .map(Some)
             }
             AdmittedCorpusEvent::DocumentEnd { id } => {
                 if self
@@ -1133,6 +1113,106 @@ impl CorpusBuilder {
         Ok(())
     }
 
+    fn push_sentence(
+        &mut self,
+        sentence: &AdmittedSentence,
+        text: &str,
+        document_sentence_ordinal: u64,
+    ) -> Result<SentenceLocation, CorpusError> {
+        let document = self
+            .current_document
+            .as_mut()
+            .ok_or_else(|| invalid_builder("sentence outside document"))?;
+        if document.id != sentence.document_id
+            || document.next_sentence != document_sentence_ordinal
+            || self.pending_tokens.is_some()
+        {
+            return Err(invalid_builder("invalid admitted sentence order"));
+        }
+        let location = SentenceLocation {
+            lookaround_divisions: None,
+            source_metadata: None,
+            corpus_sentence_ordinal: self.sentence_count,
+            document_id: document.id,
+            document_ordinal: document.ordinal,
+            document_sentence_ordinal,
+            source_name: Arc::clone(&document.source_name),
+        };
+        let rich = RichSentenceMetadata {
+            structure: Arc::new(lingrep_core::corpus::StructuralContext {
+                observations: self.division_observations.clone(),
+                divisions: self.active_divisions.values().cloned().collect(),
+            }),
+            region_labels: sentence.active_labels.clone(),
+            metadata_json: document.metadata_json.clone(),
+            sentence_metadata_json: metadata_json(&sentence.metadata)?,
+        };
+        self.location_writer
+            .as_mut()
+            .expect("location writer is open")
+            .append(&location)?;
+        self.provenance_writer
+            .as_mut()
+            .expect("provenance writer is open")
+            .push_sentence_with_text(&location, &rich, text, sentence.words.as_ref())?;
+        match (&self.enhanced_writer, &sentence.enhanced_graph) {
+            (Some(_), Some(observation)) => self.pending_enhanced_graph = Some(observation.clone()),
+            (Some(_), None) => {
+                return Err(invalid_builder(
+                    "graph-capable schema received a sentence without graph observation",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(invalid_builder(
+                    "sentence graph observation has no graph-capable schema",
+                ));
+            }
+            (None, None) => {}
+        }
+        document.next_sentence += 1;
+        self.sentence_count += 1;
+        self.pending_tokens = Some(location.clone());
+        Ok(location)
+    }
+
+    /// Stores each output sentence in order with the segment's structural metadata
+    /// and its source range in the original analyzer input.
+    pub fn push_segmented_input(
+        &mut self,
+        admitted: &AdmittedSentence,
+        analyzed: AnalyzedInput,
+        projection: &BoundProjection,
+    ) -> Result<(), CorpusError> {
+        let (input, sentences) = analyzed.into_parts();
+        if input.kind() != TextUnitKind::Segment || input.id().get() != admitted.id.get() {
+            return Err(invalid_builder(
+                "analysis does not belong to the admitted segment",
+            ));
+        }
+        if self.pending_tokens.is_some()
+            || self.current_document.as_ref().map(|document| document.id)
+                != Some(admitted.document_id)
+        {
+            return Err(invalid_builder("invalid admitted segment order"));
+        }
+        for sentence in sentences.into_vec() {
+            if sentence.words().schema_digest() != projection.schema_digest() {
+                return Err(invalid_builder(
+                    "analyzed sentence does not carry the complete stored schema",
+                ));
+            }
+            let ordinal = self
+                .current_document
+                .as_ref()
+                .ok_or_else(|| invalid_builder("segment outside document"))?
+                .next_sentence;
+            let record = AnalysisRecord::extract_sentence(self.sentence_count, &input, &sentence)?;
+            let location = self.push_sentence(admitted, record.text(), ordinal)?;
+            self.attach_analyzed_sentence(&location, record, sentence.into_words())?;
+        }
+        Ok(())
+    }
+
     /// Writes one validated native-analysis sentence in its complete typed schema.
     /// Takes the analysis by value: the token writer buffers the sentence
     /// until its block flushes, and every caller already owns the value.
@@ -1154,6 +1234,23 @@ impl CorpusBuilder {
                 "analyzed sentence does not carry the complete stored schema or location identity",
             ));
         }
+        let record = AnalysisRecord::extract(location.corpus_sentence_ordinal, &analyzed)?;
+        let words = analyzed
+            .into_parts()
+            .1
+            .into_vec()
+            .pop()
+            .expect("the single-sentence shape was checked above")
+            .into_words();
+        self.attach_analyzed_sentence(location, record, words)
+    }
+
+    fn attach_analyzed_sentence(
+        &mut self,
+        location: &SentenceLocation,
+        record: AnalysisRecord,
+        words: BoundTokenSentence,
+    ) -> Result<(), CorpusError> {
         let expected = self
             .pending_tokens
             .take()
@@ -1163,18 +1260,10 @@ impl CorpusBuilder {
                 "analyzed sentence location differs from admitted location",
             ));
         }
-        let record = AnalysisRecord::extract(location.corpus_sentence_ordinal, &analyzed)?;
         self.provenance_writer
             .as_mut()
             .expect("provenance writer is open")
             .attach(record)?;
-        let words = analyzed
-            .into_parts()
-            .1
-            .into_vec()
-            .pop()
-            .expect("the single-sentence shape was checked above")
-            .into_words();
         let token_count = u64::try_from(words.len())
             .map_err(|_| invalid_builder("token count does not fit u64"))?;
         self.token_writer

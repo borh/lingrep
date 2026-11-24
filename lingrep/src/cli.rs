@@ -306,6 +306,21 @@ pub struct DoctorArgs {
     /// default dictionary is checked unless --corpus is given.
     #[arg(short = 'd', long, value_name = "PATH")]
     pub dict_path: Option<PathBuf>,
+    /// Verify a trusted external analyzer bundle and compare it with the corpus.
+    #[arg(long, value_name = "FILE")]
+    pub analyzer_config: Option<PathBuf>,
+    /// Run the analyzer on this text to check the runtime as well as the bundle.
+    #[arg(long, value_name = "TEXT", requires = "analyzer_config")]
+    pub probe_text: Option<String>,
+    /// Extraction profile to resolve for the analyzer bundle.
+    #[arg(long, value_enum, default_value_t, requires = "analyzer_config")]
+    pub profile: ProfileArg,
+    /// Sentence boundary policy to resolve for the analyzer bundle.
+    #[arg(long, value_enum, default_value_t, requires = "analyzer_config")]
+    pub segmentation: SegmentationArg,
+    /// Unicode normalization to resolve for the analyzer bundle.
+    #[arg(long, value_enum, default_value_t, requires = "analyzer_config")]
+    pub normalization: NormalizationArg,
     /// lingrep patterns catalog to compile as an independent check.
     #[arg(short = 'f', long, value_name = "FILE", help_heading = "Catalog")]
     pub patterns: Option<PathBuf>,
@@ -2485,8 +2500,14 @@ impl Cli {
             Command::Corpus(CorpusArgs {
                 command: CorpusCommand::Sources(args),
             }) => ResourceArgs::with_traversal(args.traversal.clone(), args.progress),
-            Command::Doctor(_)
-            | Command::Dictionary(_)
+            Command::Doctor(args) => ResourceArgs {
+                analyzer_config: args.analyzer_config.clone(),
+                profile: args.profile,
+                segmentation: args.segmentation,
+                normalization: args.normalization,
+                ..ResourceArgs::default()
+            },
+            Command::Dictionary(_)
             | Command::Neighbors(_)
             | Command::Diff(_)
             | Command::Analyzer(_)

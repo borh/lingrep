@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 #[cfg(unix)]
 use lingrep_cli_common::external_analyzer::ExternalPlan;
@@ -6,7 +11,7 @@ use lingrep_core::{
     analysis::{
         AnalyzerDescriptor, AnalyzerPlan, AnalyzerSession, ExtractionProfile, InputUnitId,
         NormalizationPolicy, SegmentationMode, SudachiConfig, SudachiEdition, SudachiPlan,
-        SudachiResources, SudachiSplit, TextUnit,
+        SudachiResources, SudachiSplit, TextUnit, TextUnitKind, VibratoPlan,
     },
     execution::CancellationFlag,
     token_match::{BoundProjection, BoundTokenSentence, TokenSchema},
@@ -25,22 +30,270 @@ const INPUT_BYTES: usize = 64 * 1024;
 const RESIDENT_BYTES: usize = 8 * 1024 * 1024;
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct SampleMode {
+    profile: ExtractionProfile,
+    segmentation: SegmentationMode,
+    normalization: NormalizationPolicy,
+}
+
+impl SampleMode {
+    fn recorded(record: &lingrep_corpus::AnalyzerRecord) -> Option<Self> {
+        Some(Self {
+            profile: match record.profile.as_str() {
+                "morphology" => ExtractionProfile::Morphology,
+                "tokenize" => ExtractionProfile::Tokenize,
+                "syntax" => ExtractionProfile::Syntax,
+                _ => return None,
+            },
+            segmentation: match record.segmentation.as_str() {
+                "input" => SegmentationMode::Input,
+                "analyzer" => SegmentationMode::Analyzer,
+                _ => return None,
+            },
+            normalization: match record.normalization.as_str() {
+                "none" => NormalizationPolicy::None,
+                "nfc" => NormalizationPolicy::Nfc,
+                _ => return None,
+            },
+        })
+    }
+}
+
+pub(crate) enum SampleAnalyzerSource {
+    External(PathBuf),
+    Sudachi {
+        dictionary: PathBuf,
+        resources: Option<PathBuf>,
+        split: SudachiSplit,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct SampleAnalyzers {
+    configured: Vec<ConfiguredAnalyzer>,
+    worker: SampleWorker,
+}
+
+struct ConfiguredAnalyzer {
+    source: SampleAnalyzerSource,
+    default: Arc<LiveSampleAnalyzer>,
+    variants: Mutex<HashMap<SampleMode, Option<Arc<LiveSampleAnalyzer>>>>,
+}
+
+type SampleWorker = Arc<tokio::sync::Mutex<Option<Worker>>>;
+
+impl SampleAnalyzers {
+    pub(crate) fn load(
+        sources: Vec<SampleAnalyzerSource>,
+        normalization: NormalizationPolicy,
+    ) -> Result<Self, String> {
+        let worker = SampleWorker::default();
+        let mode = SampleMode {
+            profile: ExtractionProfile::Morphology,
+            segmentation: SegmentationMode::Input,
+            normalization,
+        };
+        let mut configured = Vec::new();
+        for source in sources {
+            let analyzer = source.load(mode, Arc::clone(&worker))?;
+            configured.push(ConfiguredAnalyzer {
+                source,
+                default: Arc::new(analyzer),
+                variants: Mutex::new(HashMap::new()),
+            });
+        }
+        Ok(Self { configured, worker })
+    }
+
+    pub(crate) fn default_at(&self, index: usize) -> Option<Arc<LiveSampleAnalyzer>> {
+        self.configured
+            .get(index)
+            .map(|entry| Arc::clone(&entry.default))
+    }
+
+    pub(crate) fn diagnostic(
+        &self,
+        corpus: &lingrep_corpus::AnalyzerRecord,
+    ) -> Option<Vec<&'static str>> {
+        let mode = SampleMode::recorded(corpus);
+        self.configured
+            .iter()
+            .map(|entry| {
+                let variants = entry
+                    .variants
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let analyzer = mode
+                    .and_then(|mode| variants.get(&mode))
+                    .and_then(Option::as_ref)
+                    .unwrap_or(&entry.default);
+                (
+                    analyzer.record.family != corpus.family,
+                    corpus.differing_settings(&analyzer.record),
+                )
+            })
+            .min_by_key(|(family_differs, differences)| (*family_differs, differences.len()))
+            .map(|(_, differences)| differences)
+    }
+
+    pub(crate) fn matching(
+        &self,
+        corpus: &lingrep_corpus::AnalyzerRecord,
+    ) -> Option<Arc<LiveSampleAnalyzer>> {
+        let matches = |analyzer: &Arc<LiveSampleAnalyzer>| {
+            analyzer.record.semantic_identity == corpus.semantic_identity
+        };
+        if let Some(analyzer) = self
+            .configured
+            .iter()
+            .map(|entry| &entry.default)
+            .find(|analyzer| matches(analyzer))
+        {
+            return Some(Arc::clone(analyzer));
+        }
+        let mode = SampleMode::recorded(corpus)?;
+        self.configured
+            .iter()
+            .filter(|entry| entry.default.record.family == corpus.family)
+            .filter(|entry| SampleMode::recorded(&entry.default.record) != Some(mode))
+            .find_map(|entry| {
+                let mut variants = entry
+                    .variants
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                variants
+                    .entry(mode)
+                    .or_insert_with(|| {
+                        entry
+                            .source
+                            .load(mode, Arc::clone(&entry.default.worker))
+                            .ok()
+                            .map(Arc::new)
+                    })
+                    .as_ref()
+                    .filter(|analyzer| matches(analyzer))
+                    .map(Arc::clone)
+            })
+    }
+
+    pub(crate) fn matching_vibrato(
+        &self,
+        plan: &VibratoPlan,
+        fingerprint: [u8; 32],
+        dictionary: &Path,
+        corpus: &lingrep_corpus::AnalyzerRecord,
+    ) -> Option<Arc<LiveSampleAnalyzer>> {
+        let mode = SampleMode::recorded(corpus)?;
+        let plan = plan.reconfigured(
+            fingerprint,
+            mode.profile,
+            mode.segmentation,
+            mode.normalization,
+        );
+        let analyzer = lingrep_corpus::AnalyzerRecord::from_descriptor(plan.descriptor());
+        if analyzer.semantic_identity != corpus.semantic_identity {
+            return None;
+        }
+        let name = dictionary.file_name().map_or_else(
+            || format!("vibrato {}", analyzer.profile),
+            |file| format!("vibrato {} · {}", analyzer.profile, file.to_string_lossy()),
+        );
+        LiveSampleAnalyzer::new(
+            name,
+            Plan::Vibrato(Box::new(plan)),
+            Arc::clone(&self.worker),
+        )
+        .ok()
+        .map(Arc::new)
+    }
+
+    pub(crate) fn choices(&self) -> Vec<(String, String)> {
+        self.configured
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let value = if index == 0 {
+                    "configured".to_owned()
+                } else {
+                    format!("configured:{}", index + 1)
+                };
+                let mut label = entry.default.name.clone();
+                if self
+                    .configured
+                    .iter()
+                    .filter(|other| other.default.name == entry.default.name)
+                    .count()
+                    > 1
+                {
+                    let path = entry.source.path();
+                    let component = path
+                        .parent()
+                        .and_then(Path::file_name)
+                        .or_else(|| path.file_name());
+                    if let Some(component) = component {
+                        label.push_str(" · ");
+                        label.push_str(&component.to_string_lossy());
+                    }
+                }
+                (value, label)
+            })
+            .collect()
+    }
+}
+
+impl SampleAnalyzerSource {
+    fn path(&self) -> &Path {
+        match self {
+            Self::External(path)
+            | Self::Sudachi {
+                dictionary: path, ..
+            } => path,
+        }
+    }
+
+    fn load(&self, mode: SampleMode, worker: SampleWorker) -> Result<LiveSampleAnalyzer, String> {
+        match self {
+            #[cfg(unix)]
+            Self::External(path) => LiveSampleAnalyzer::load_external(path, mode, worker),
+            #[cfg(not(unix))]
+            Self::External(path) => Err(format!(
+                "external sample analyzers require Unix ({})",
+                path.display()
+            )),
+            Self::Sudachi {
+                dictionary,
+                resources,
+                split,
+            } => LiveSampleAnalyzer::load_sudachi(
+                dictionary,
+                resources.as_deref(),
+                *split,
+                mode,
+                worker,
+            ),
+        }
+    }
+}
+
 pub(crate) struct LiveSampleAnalyzer {
     pub(crate) name: String,
-    pub(crate) semantic_identity: String,
+    pub(crate) record: lingrep_corpus::AnalyzerRecord,
     plan: Plan,
     schema: TokenSchema,
     projection: BoundProjection,
-    worker: Arc<tokio::sync::Mutex<Option<Worker>>>,
+    worker: SampleWorker,
 }
 
 enum Plan {
     #[cfg(unix)]
     External(Box<ExternalPlan>),
     Sudachi(Box<SudachiPlan>),
+    Vibrato(Box<VibratoPlan>),
 }
 
 struct Worker {
+    identity: String,
     #[cfg(unix)]
     external: Option<ExternalAnalyzerSession>,
     cancellation: CancellationFlag,
@@ -67,17 +320,9 @@ impl Drop for CancelOnDrop {
 
 impl LiveSampleAnalyzer {
     #[cfg(unix)]
-    pub(crate) fn load_external(
-        path: &Path,
-        normalization: NormalizationPolicy,
-    ) -> Result<Self, String> {
-        let plan = ExternalPlan::load(
-            path,
-            ExtractionProfile::Morphology,
-            SegmentationMode::Input,
-            normalization,
-        )
-        .map_err(|error| error.to_string())?;
+    fn load_external(path: &Path, mode: SampleMode, worker: SampleWorker) -> Result<Self, String> {
+        let plan = ExternalPlan::load(path, mode.profile, mode.segmentation, mode.normalization)
+            .map_err(|error| error.to_string())?;
         let analyzer = lingrep_corpus::AnalyzerRecord::from_descriptor(&plan.descriptor);
         let name = if plan
             .schema
@@ -98,14 +343,15 @@ impl LiveSampleAnalyzer {
         } else {
             format!("{} {}", analyzer.family, analyzer.profile)
         };
-        Self::new(name, Plan::External(Box::new(plan)))
+        Self::new(name, Plan::External(Box::new(plan)), worker)
     }
 
-    pub(crate) fn load_sudachi(
+    fn load_sudachi(
         dictionary: &Path,
         resources: Option<&Path>,
         split: SudachiSplit,
-        normalization: NormalizationPolicy,
+        mode: SampleMode,
+        worker: SampleWorker,
     ) -> Result<Self, String> {
         let edition = match dictionary.file_name().and_then(std::ffi::OsStr::to_str) {
             Some("system_small.dic") => SudachiEdition::Small,
@@ -124,16 +370,20 @@ impl LiveSampleAnalyzer {
             resource_digest,
             edition,
             split,
-            ExtractionProfile::Morphology,
-            SegmentationMode::Input,
-            normalization,
+            mode.profile,
+            mode.segmentation,
+            mode.normalization,
         )
         .map_err(|error| error.to_string())?;
         let plan = SudachiPlan::load(config).map_err(|error| error.to_string())?;
-        Self::new(format!("Sudachi {split:?}"), Plan::Sudachi(Box::new(plan)))
+        Self::new(
+            format!("Sudachi {split:?}"),
+            Plan::Sudachi(Box::new(plan)),
+            worker,
+        )
     }
 
-    fn new(name: String, plan: Plan) -> Result<Self, String> {
+    fn new(name: String, plan: Plan, worker: SampleWorker) -> Result<Self, String> {
         let schema = plan.schema().clone();
         let projection = schema
             .bind_projection(schema.keys().iter().cloned())
@@ -141,11 +391,11 @@ impl LiveSampleAnalyzer {
         let analyzer = lingrep_corpus::AnalyzerRecord::from_descriptor(plan.descriptor());
         Ok(Self {
             name,
-            semantic_identity: analyzer.semantic_identity,
+            record: analyzer,
             schema,
             plan,
             projection,
-            worker: Arc::default(),
+            worker,
         })
     }
 
@@ -159,10 +409,9 @@ impl LiveSampleAnalyzer {
         let mut worker = tokio::time::timeout_at(deadline, Arc::clone(&self.worker).lock_owned())
             .await
             .map_err(|_| LiveSampleError::TimedOut)?;
-        if worker
-            .as_ref()
-            .is_some_and(|worker| worker.cancellation.is_cancelled())
-        {
+        if worker.as_ref().is_some_and(|worker| {
+            worker.cancellation.is_cancelled() || worker.identity != self.record.semantic_identity
+        }) {
             *worker = None;
         }
         let active = worker.get_or_insert_with(|| self.new_worker());
@@ -192,6 +441,7 @@ impl LiveSampleAnalyzer {
     fn new_worker(&self) -> Worker {
         let cancellation = CancellationFlag::new();
         Worker {
+            identity: self.record.semantic_identity.clone(),
             #[cfg(unix)]
             external: self.plan.external_session(&cancellation),
             cancellation,
@@ -216,21 +466,27 @@ impl LiveSampleAnalyzer {
                 });
             }
         };
+        let segmentation = self.plan.descriptor().segmentation();
         let binding = output.matcher.bind(&self.schema);
-        let claims: Vec<_> =
-            if binding.is_ok_and(|binding| binding.unavailable_attributes().is_empty()) {
-                lingrep_core::fsm::declared_claims(&output.matcher)
-                    .take(ClaimBudget::REQUEST.claims)
-                    .map(|(_, _, text)| text)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        let mut native;
+        let claims: Vec<_> = if segmentation == SegmentationMode::Input
+            && binding.is_ok_and(|binding| binding.unavailable_attributes().is_empty())
+        {
+            lingrep_core::fsm::declared_claims(&output.matcher)
+                .take(ClaimBudget::REQUEST.claims)
+                .map(|(_, _, text)| text)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (mut sudachi, mut vibrato);
         let session: &mut dyn AnalyzerSession = match &self.plan {
             Plan::Sudachi(plan) => {
-                native = plan.create_session();
-                &mut native
+                sudachi = plan.create_session();
+                &mut sudachi
+            }
+            Plan::Vibrato(plan) => {
+                vibrato = plan.create_session();
+                &mut vibrato
             }
             #[cfg(unix)]
             Plan::External(_) => worker
@@ -253,6 +509,7 @@ impl LiveSampleAnalyzer {
                 lines,
                 &self.projection,
                 normalization,
+                segmentation,
             )?;
             worker.sample = Some((digest, words));
         }
@@ -283,6 +540,7 @@ impl LiveSampleAnalyzer {
             missing.iter().copied(),
             &self.projection,
             normalization,
+            SegmentationMode::Input,
         )?;
         worker
             .claims
@@ -297,13 +555,16 @@ impl LiveSampleAnalyzer {
             .sample
             .as_ref()
             .map_or(&[][..], |(_, words)| words.as_slice());
+        let claim_tokens = |text: &str| worker.claims[text].clone();
+        let claims = (segmentation == SegmentationMode::Input)
+            .then_some(&claim_tokens as &dyn Fn(&str) -> BoundTokenSentence);
         Ok(analyze_live_sample(
             &output,
             pattern,
             &self.schema,
             self.name.clone(),
             lines,
-            &|text| worker.claims[text].clone(),
+            claims,
             ClaimBudget {
                 claims: retained,
                 ..ClaimBudget::REQUEST
@@ -318,6 +579,7 @@ impl Plan {
             #[cfg(unix)]
             Self::External(plan) => &plan.schema,
             Self::Sudachi(plan) => plan.schema(),
+            Self::Vibrato(plan) => plan.schema(),
         }
     }
 
@@ -326,6 +588,7 @@ impl Plan {
             #[cfg(unix)]
             Self::External(plan) => &plan.descriptor,
             Self::Sudachi(plan) => plan.descriptor(),
+            Self::Vibrato(plan) => plan.descriptor(),
         }
     }
 
@@ -343,7 +606,7 @@ impl Plan {
                 Arc::new(|_| Ok(())),
                 ExternalAdapterCancellation::from_flag(cancellation),
             )),
-            Self::Sudachi(_) => None,
+            Self::Sudachi(_) | Self::Vibrato(_) => None,
         }
     }
 }
@@ -354,11 +617,16 @@ fn analyze_words<'a>(
     texts: impl IntoIterator<Item = &'a str>,
     projection: &BoundProjection,
     normalization: NormalizationPolicy,
+    segmentation: SegmentationMode,
 ) -> Result<Vec<BoundTokenSentence>, String> {
     let texts: Vec<_> = texts.into_iter().collect();
     let mut inputs = Vec::new();
+    let kind = match segmentation {
+        SegmentationMode::Input => TextUnitKind::Sentence,
+        SegmentationMode::Analyzer => TextUnitKind::Segment,
+    };
     for text in texts.iter().copied().filter(|text| !text.is_empty()) {
-        let unit = TextUnit::sentence(InputUnitId::new(*next_input), text, normalization)
+        let unit = TextUnit::admit(InputUnitId::new(*next_input), kind, text, normalization)
             .map_err(|error| format!("{error:?}"))?;
         *next_input = next_input
             .checked_add(1)
@@ -385,13 +653,15 @@ fn analyze_words<'a>(
             continue;
         }
         let input = outputs.next().ok_or("analyzer omitted a sample input")?;
-        let [sentence] = input
-            .into_parts()
-            .1
-            .into_vec()
-            .try_into()
-            .map_err(|_| "analyzer did not return one sentence per input")?;
-        words.push(sentence.into_words());
+        let sentences = input.into_parts().1.into_vec();
+        if kind == TextUnitKind::Sentence && sentences.len() != 1 {
+            return Err("analyzer did not return one sentence per input".to_owned());
+        }
+        words.extend(
+            sentences
+                .into_iter()
+                .map(lingrep_core::analysis::AnalyzedSentence::into_words),
+        );
     }
     let bytes = words.iter().try_fold(0usize, |bytes, sentence| {
         bytes.checked_add(sentence.resident_bytes().ok()?)

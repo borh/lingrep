@@ -121,7 +121,7 @@ fn block_on<F: Future>(future: F) -> std::io::Result<F::Output> {
 /// Invalid declarations or unreadable configured inputs.
 pub fn config(args: &Args) -> Result<Config, ServeError> {
     if args.sample_nfc
-        && args.sample_analyzer_config.is_none()
+        && args.sample_analyzer_config.is_empty()
         && args.sample_sudachi_dict.is_none()
     {
         return Err(ServeError::InvalidArguments(
@@ -336,44 +336,30 @@ async fn store_in(
     } else {
         NormalizationPolicy::None
     };
-    let sample_analyzer = if let Some(path) = args.sample_sudachi_dict.clone() {
-        let resources = args.sample_sudachi_resources.clone();
+    use crate::sample_analyzer::{SampleAnalyzerSource, SampleAnalyzers};
+    let mut sources: Vec<_> = args
+        .sample_analyzer_config
+        .iter()
+        .cloned()
+        .map(SampleAnalyzerSource::External)
+        .collect();
+    if let Some(dictionary) = args.sample_sudachi_dict.clone() {
         let split = match args.sample_sudachi_split.as_str() {
             "a" => SudachiSplit::A,
             "b" => SudachiSplit::B,
             _ => SudachiSplit::C,
         };
-        Some(Arc::new(
-            tokio::task::spawn_blocking(move || {
-                crate::sample_analyzer::LiveSampleAnalyzer::load_sudachi(
-                    &path,
-                    resources.as_deref(),
-                    split,
-                    normalization,
-                )
-            })
+        sources.push(SampleAnalyzerSource::Sudachi {
+            dictionary,
+            resources: args.sample_sudachi_resources.clone(),
+            split,
+        });
+    }
+    let sample_analyzers = Arc::new(
+        tokio::task::spawn_blocking(move || SampleAnalyzers::load(sources, normalization))
             .await
             .map_err(|error| error.to_string())??,
-        ))
-    } else if let Some(path) = args.sample_analyzer_config.clone() {
-        #[cfg(unix)]
-        {
-            Some(Arc::new(
-                tokio::task::spawn_blocking(move || {
-                    crate::sample_analyzer::LiveSampleAnalyzer::load_external(&path, normalization)
-                })
-                .await
-                .map_err(|error| error.to_string())??,
-            ))
-        }
-        #[cfg(not(unix))]
-        return Err(format!(
-            "external sample analyzers require Unix: {}",
-            path.display()
-        ));
-    } else {
-        None
-    };
+    );
     let labels = crate::metadata_labels::KeyLabels::read(&args.metadata_labels)?;
     let max_active_sessions =
         NonZeroUsize::new(args.max_active_sessions).unwrap_or(NonZeroUsize::MIN);
@@ -430,7 +416,7 @@ async fn store_in(
             .with_frequency(frequency)
             .with_reading_sidecars(reading_sidecars);
     let store = RequestStore {
-        sample_analyzer,
+        sample_analyzers,
         ..store
     };
     Ok(store)

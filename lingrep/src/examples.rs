@@ -1,5 +1,6 @@
 //! Typed command-local semantics and executable argv examples.
 
+use lingrep_cli_common::quote_posix;
 pub struct CommandExample {
     pub id: &'static str,
     pub purpose: &'static str,
@@ -401,18 +402,6 @@ pub fn render_posix(example: &CommandExample) -> String {
         .map(|token| quote_posix(token))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub(crate) fn quote_posix(token: &str) -> String {
-    if !token.is_empty()
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
-    {
-        token.into()
-    } else {
-        format!("'{}'", token.replace('\'', "'\\''"))
-    }
 }
 
 #[cfg(test)]

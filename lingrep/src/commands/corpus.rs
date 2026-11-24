@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lingrep_cli_common::SafeText;
-use lingrep_core::analysis::{AnalyzedInput, AnalyzerSession, InputUnitId, TextUnit};
+use lingrep_core::analysis::{
+    AnalyzedInput, AnalyzerSession, InputUnitId, SegmentationMode, TextUnit, TextUnitKind,
+};
 use lingrep_core::corpus::{
     AdmittedCorpus, AdmittedCorpusEvent, CorpusDiscovery, CorpusFormat, CorpusReadConfig,
     DiscoveryError, DiscoveryReport, MarkdownReaderConfig, SourceDocument, resolve_input_format,
@@ -395,9 +397,16 @@ pub(crate) fn ensure_artifact(
                 builder.register_admitted_document_from_source(id.get(), source_name, physical)?;
             }
             let sentence = event.sentence();
-            let analyzed_sentence = sentence
+            let mut analyzed_sentence = sentence
                 .filter(|sentence| sentence.words.is_none())
                 .and_then(|_| analyzed.next());
+            if config.segmentation == SegmentationMode::Analyzer
+                && let (Some(sentence), Some(analyzed)) = (sentence, analyzed_sentence.take())
+            {
+                stored_sentences += analyzed.sentences().len() as u64;
+                builder.push_segmented_input(sentence, analyzed, &projection)?;
+                continue;
+            }
             let bound_words = sentence.and_then(|sentence| sentence.words.clone());
             let location = builder.push_corpus_event(&event)?;
             if sentence.is_some() {
@@ -639,7 +648,7 @@ fn resolve_destination(
                 .filter(|source| !source.chars().any(char::is_control))
                 .map_or_else(
                     || "--source SOURCE".to_owned(),
-                    |source| format!("--source={}", crate::examples::quote_posix(source)),
+                    |source| format!("--source={}", lingrep_cli_common::quote_posix(source)),
                 );
             config
                 .stderr
@@ -761,6 +770,10 @@ fn analyze_window(
     config: &ExecutionCliConfig,
     limit: usize,
 ) -> Result<Vec<AnalyzedInput>, CliError> {
+    let kind = match config.segmentation {
+        SegmentationMode::Input => TextUnitKind::Sentence,
+        SegmentationMode::Analyzer => TextUnitKind::Segment,
+    };
     let mut inputs = Vec::new();
     let mut sources = Vec::new();
     let mut source = active.map(|document| document.logical_name.as_str());
@@ -772,8 +785,9 @@ fn analyze_window(
             continue;
         };
         let input = if sentence.annotations.is_empty() {
-            TextUnit::sentence(
+            TextUnit::admit(
                 InputUnitId::new(sentence.id.get()),
+                kind,
                 &sentence.text,
                 config.normalization,
             )
@@ -781,7 +795,7 @@ fn analyze_window(
         } else {
             TextUnit::annotated(
                 InputUnitId::new(sentence.id.get()),
-                lingrep_core::analysis::TextUnitKind::Sentence,
+                kind,
                 lingrep_core::analysis::AnnotatedText::new(
                     sentence.text.clone(),
                     sentence.annotations.to_vec(),
@@ -792,7 +806,7 @@ fn analyze_window(
             .map_err(CliError::corpus)?
         };
         let actual = input.len();
-        if actual > limit {
+        if kind == TextUnitKind::Sentence && actual > limit {
             return Err(ExecutionError::SentenceTooLarge {
                 ordinal: sentence.id.get(),
                 actual,
@@ -812,23 +826,45 @@ fn analyze_window(
         .map_err(CliError::from)?
         .into_inputs()
         .into_vec();
+    let mut stage_sentences = 0usize;
+    let mut stage_bytes = 0usize;
     for (analyzed, source) in analyzed.iter().zip(sources) {
-        let sentence = analyzed
-            .sentences()
-            .first()
-            .ok_or_else(|| CliError::Corpus("analyzer returned no sentence".into()))?;
-        let actual = sentence
-            .words()
-            .resident_bytes()
-            .map_err(|_| ExecutionError::ResourceAccounting)?;
-        if actual > config.limits.max_tokenized_bytes {
-            return Err(ExecutionError::TokenizedSentenceTooLarge {
-                ordinal: analyzed.input().id().get(),
-                actual,
-                limit: config.limits.max_tokenized_bytes,
-                source_name: source.map(str::to_owned),
+        for sentence in analyzed.sentences() {
+            let bytes = sentence.source_range().as_usize().len();
+            if bytes > limit {
+                return Err(ExecutionError::SentenceTooLarge {
+                    ordinal: analyzed.input().id().get(),
+                    actual: bytes,
+                    limit,
+                    source_name: source.map(str::to_owned),
+                }
+                .into());
             }
-            .into());
+            let actual = sentence
+                .words()
+                .resident_bytes()
+                .map_err(|_| ExecutionError::ResourceAccounting)?;
+            if kind == TextUnitKind::Segment {
+                stage_sentences += 1;
+                stage_bytes = stage_bytes
+                    .checked_add(actual)
+                    .ok_or(ExecutionError::ResourceAccounting)?;
+                if stage_sentences > config.limits.max_stage_sentences {
+                    return Err(CliError::Corpus(format!(
+                        "analyzer produced more than {} sentences in a build batch",
+                        config.limits.max_stage_sentences
+                    )));
+                }
+            }
+            if actual.max(stage_bytes) > config.limits.max_tokenized_bytes {
+                return Err(ExecutionError::TokenizedSentenceTooLarge {
+                    ordinal: analyzed.input().id().get(),
+                    actual: actual.max(stage_bytes),
+                    limit: config.limits.max_tokenized_bytes,
+                    source_name: source.map(str::to_owned),
+                }
+                .into());
+            }
         }
     }
     Ok(analyzed)
@@ -884,6 +920,12 @@ async fn inspect_artifact(
         return Ok(CommandOutcome::Cancelled);
     }
 
+    let record = artifact.analyzer();
+    let analyzer = Box::new(crate::protocol::query::AnalyzerRun::new(
+        record,
+        artifact.trust_class().address_component(),
+        &artifact.token_schema()?,
+    ));
     let analysis = artifact.analysis_inputs()?;
     let report = artifact.discovery_report().clone();
     let run_id = random_id();
@@ -906,6 +948,16 @@ async fn inspect_artifact(
                 artifact.token_count()
             )
             .map_err(CliError::stdout)?;
+            writeln!(
+                writer,
+                "analyzer {} {}, segmentation {}, normalization {}, identity {}",
+                record.family,
+                record.profile,
+                record.segmentation,
+                record.normalization,
+                record.semantic_identity
+            )
+            .map_err(CliError::stdout)?;
         }
         publish_projected(
             &mut writer,
@@ -919,6 +971,7 @@ async fn inspect_artifact(
                     inventory: protocol_inventory(report.inventory),
                 },
                 artifact_path: Some(args.artifact.display().to_string()),
+                analyzer: Some(analyzer),
             })),
             output,
         )?;
@@ -1089,6 +1142,7 @@ fn run_sources_to<W: Write>(
         traversal_limits: protocol_traversal_limits(config),
         aggregate_state: AggregateState::Pending,
         artifact_path: None,
+        analyzer: None,
     }));
     let started = Instant::now();
     let progress = PresentationProgress::stderr(

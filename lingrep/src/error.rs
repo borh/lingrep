@@ -379,7 +379,7 @@ impl CliError {
             ],
             Self::Artifact(CorpusError::ExpectedArtifactDirectory { path }) => vec![
                 "--corpus accepts a prepared artifact directory. For raw input, pass ROOT directly instead of --corpus ROOT.".into(),
-                format!("To prepare this input, run: ling corpus build {}", crate::examples::quote_posix(&path.to_string_lossy())),
+                format!("To prepare this input, run: ling corpus build {}", lingrep_cli_common::quote_posix(&path.to_string_lossy())),
             ],
             Self::Artifact(CorpusError::DestinationExists { .. }) => vec![
                 "The existing artifact was preserved. Choose a new --output directory, or inspect the existing artifact with ling corpus inspect ARTIFACT.".into()

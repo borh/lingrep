@@ -66,12 +66,26 @@ pub(super) async fn inspect(
     .map_err(super::server_error)?
 }
 
+pub(super) fn explain_sample(
+    catalog: &CompiledCatalog,
+    ready: &ReadyCorpus,
+    admission: &SentenceAdmission,
+    ordinal: u64,
+) -> Result<SentenceExplanation, &'static str> {
+    let failure = |_| "Could not inspect the stored sentence or its surrounding context.";
+    let windows = ScanWindows::new(catalog, ready, admission).map_err(failure)?;
+    windows
+        .explain_limited(ordinal, Some(8 * 1024 * 1024))
+        .map_err(failure)
+}
+
 struct ScanWindows {
     bound: BoundCatalog,
     ready: ReadyCorpus,
     admission: SentenceAdmission,
     provenance: Arc<lingrep_corpus::ProvenanceView>,
     division_kinds: Vec<compact_str::CompactString>,
+    scoped: bool,
 }
 
 impl ScanWindows {
@@ -96,15 +110,34 @@ impl ScanWindows {
             admission: admission.clone(),
             provenance,
             division_kinds: catalog.lookaround_division_kinds(),
+            scoped: !catalog.lookaround_reach().is_empty(),
         })
     }
 
     #[allow(clippy::result_large_err)]
     fn explain(&self, ordinal: u64) -> Result<SentenceExplanation, Response> {
+        self.explain_limited(ordinal, None)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn explain_limited(
+        &self,
+        ordinal: u64,
+        byte_limit: Option<usize>,
+    ) -> Result<SentenceExplanation, Response> {
         let corrupt =
             || super::inspection_response(super::EndpointInspectionError::CacheCorruption);
         let count = self.ready.artifact.sentence_count();
-        let mut margin = 4_u64;
+        let mut limits = ExecutionLimits::default();
+        if let Some(limit) = byte_limit {
+            limits.max_tokenized_bytes = limit;
+        }
+        let mut margin: u64 = if self.scoped { 4 } else { 0 };
+        let admission = if byte_limit.is_some() {
+            TokenizedAdmission::Fail
+        } else {
+            TokenizedAdmission::Omit
+        };
         loop {
             let range =
                 ordinal.saturating_sub(margin)..ordinal.saturating_add(margin + 1).min(count);
@@ -117,16 +150,22 @@ impl ScanWindows {
                 )
                 .map_err(|_| corrupt())?
                 .with_ordinal_range(range.clone())
-                .with_tokenized_admission(TokenizedAdmission::Omit);
+                .with_tokenized_admission(admission);
             let (mut locations, mut inputs) = (Vec::new(), Vec::new());
-            while let Some(batch) = source
-                .next_batch(&ExecutionLimits::default())
-                .map_err(|_| corrupt())?
-            {
+            let mut resident = 0usize;
+            while let Some(batch) = source.next_batch(&limits).map_err(|_| corrupt())? {
                 let ExecutionBatch::BoundTokenized { sentences, .. } = batch else {
                     return Err(corrupt());
                 };
                 for sentence in sentences {
+                    if let Some(limit) = byte_limit {
+                        resident = sentence
+                            .value
+                            .resident_bytes()
+                            .and_then(|bytes| resident.checked_add(bytes))
+                            .filter(|bytes| *bytes <= limit)
+                            .ok_or_else(corrupt)?;
+                    }
                     locations.push(sentence.location);
                     inputs.push(sentence.value);
                 }
@@ -153,6 +192,9 @@ impl ScanWindows {
             })?;
             if let Some(explanation) = explanation {
                 return Ok(explanation);
+            }
+            if byte_limit.is_some() && margin >= 512 {
+                return Err(corrupt());
             }
             margin = margin.saturating_mul(2);
         }

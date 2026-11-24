@@ -30,12 +30,16 @@
         </details>
       </div>
       <div class="sample-text-field">
-        <label for="sample-text"><span data-i18n="sample.label">Sample text</span> <span class="muted"><span data-i18n="sample.hint">(one sentence per line)</span></span></label>
+        <label for="sample-text"><span data-i18n="sample.label">Sample text</span> <span class="muted"><span data-i18n="sample.hint">(each line is analyzed separately)</span></span></label>
         {% match corpus %}{% when Some with (key) %}
         <input type="hidden" name="corpus" value="{{ key }}">
         {% when None %}{% endmatch %}
         {% match opened %}{% when Some with (sentence) %}
         <input type="hidden" name="corpus_sentence" value="{{ sentence.ordinal }}" data-corpus-sentence>
+        {% if let Some((workbench, revision)) = scoped_revision %}
+        <input type="hidden" name="workbench" value="{{ workbench }}">
+        <input type="hidden" name="revision" value="{{ revision }}">
+        {% endif %}
         <p class="sample-opened muted" data-corpus-sentence-note><span data-i18n="sample.opened_stored" data-i18n-args='{"ordinal": {{ sentence.ordinal }}}'>Corpus sentence {{ sentence.ordinal }}. Automatic uses its stored analysis until you edit the text.</span> <code>{{ sentence.corpus }}</code></p>
         <textarea id="sample-text" class="sample-input" name="sample" rows="5" lang="ja"
                   placeholder="猫が走る。">{{ sentence.text }}</textarea>
@@ -53,7 +57,7 @@
           <span data-i18n="sample.analyzer">Analyzer</span>
           <select id="sample-analyzer" name="analyzer">
             <option value="auto" data-i18n="sample.analyzer_auto">Automatic</option>
-            {% match configured_analyzer %}{% when Some with (name) %}<option value="configured">{{ name }}</option>{% when None %}{% endmatch %}
+            {% for (value, name) in configured_analyzers %}<option value="{{ value }}">{{ name }}</option>{% endfor %}
             {% if vibrato_available %}<option value="vibrato">Vibrato</option>{% endif %}
           </select>
         </label>

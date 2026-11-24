@@ -640,7 +640,7 @@ fn doctor_human_output_counts_checks_and_renders_warnings() {
              ok dictionary [{}]: dictionary readable; identity available\n  \
              warning catalog [{catalog}]: catalog compiled with 1 warning; run `ling check` for details\n  \
              ok corpus [{artifact}]: artifact admitted without full content verification\n  \
-             warning binding [{catalog} against {artifact}]: never supplied by this corpus: `unidic.pos1` (referenced by p)\n",
+             warning binding [{catalog} against {artifact}]: never supplied by this token schema: `unidic.pos1` (referenced by p)\n",
             dictionary.path().display()
         )
     );

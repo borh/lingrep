@@ -155,10 +155,10 @@ run_full_tests_and_extras() {
         python/lingrep/tests/typing_polars.py
 
     echo "Running the locked spaCy adapter suite"
-    scripts/check-spacy-adapter.sh full
+    LINGREP_WORKFLOW_BINARY="$ling_target/debug/ling" scripts/check-spacy-adapter.sh full
 
     echo "Running the locked Stanza adapter suite"
-    scripts/check-stanza-adapter.sh full
+    LINGREP_WORKFLOW_BINARY="$ling_target/debug/ling" scripts/check-stanza-adapter.sh full
 
     uv run --project python/spacy-adapter --frozen --extra cpu --extra spacy --with ./python/lingrep \
         python -m unittest discover -s python/lingrep/tests -p test_interop.py -k spacy

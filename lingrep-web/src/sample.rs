@@ -754,6 +754,7 @@ pub enum SampleClaims {
     Undeclared,
     /// Skipped because binding failed or a referenced attribute was unavailable.
     Unverifiable,
+    RequiresInputSegmentation,
     Checked(ClaimsReport),
     Failed(String),
 }
@@ -836,6 +837,7 @@ pub struct SampleRun {
     /// The corpus analyzer when the run uses a different configuration.
     pub corpus_analyzer: Option<String>,
     pub corpus_analyzer_match: bool,
+    pub scoped_context_unavailable: bool,
     pub binding: SampleBinding,
     pub claims: SampleClaims,
 }
@@ -984,6 +986,7 @@ fn sample_run_bound<S: TokenSequence>(
         analyzer,
         corpus_analyzer: None,
         corpus_analyzer_match: false,
+        scoped_context_unavailable: !output.matcher.lookaround_reach().is_empty(),
         stored: false,
         binding,
         claims,
@@ -1052,7 +1055,7 @@ pub(crate) fn analyze_live_sample(
     schema: &TokenSchema,
     analyzer: String,
     lines: &[BoundTokenSentence],
-    claims: &dyn Fn(&str) -> BoundTokenSentence,
+    claims: Option<&dyn Fn(&str) -> BoundTokenSentence>,
     budget: ClaimBudget,
 ) -> SampleReport {
     let binding = sample_binding(output, schema);
@@ -1062,7 +1065,26 @@ pub(crate) fn analyze_live_sample(
             .collect()
     };
     let analysis = analyze_sequences(output, pattern, lines, |line| Cow::Owned(display(line)));
-    let run = sample_run_bound(output, pattern, analyzer, binding, claims, display, budget);
+    let run = if let Some(claims) = claims {
+        sample_run_bound(output, pattern, analyzer, binding, claims, display, budget)
+    } else {
+        let declared = lingrep_core::fsm::declared_claims(&output.matcher)
+            .next()
+            .is_some();
+        SampleRun {
+            analyzer,
+            stored: false,
+            corpus_analyzer: None,
+            corpus_analyzer_match: false,
+            scoped_context_unavailable: !output.matcher.lookaround_reach().is_empty(),
+            binding,
+            claims: if declared {
+                SampleClaims::RequiresInputSegmentation
+            } else {
+                SampleClaims::Undeclared
+            },
+        }
+    };
     SampleReport {
         analysis,
         run: Some(run),
@@ -1117,18 +1139,53 @@ pub fn analyze_stored_sentence(
     sentence: &lingrep_core::token_match::BoundTokenSentence,
     analyzer: String,
 ) -> SampleReport {
+    analyze_stored_with(
+        pattern_source,
+        schema,
+        sentence,
+        analyzer,
+        None,
+        |_, bound| {
+            bound
+                .explain_input_in_windows(
+                    &lingrep_core::execution::BoundSentenceInput::new(
+                        sentence.clone(),
+                        lingrep_core::execution::EnhancedGraphInput::NotRequested,
+                    ),
+                    &[],
+                )
+                .map_err(|error| error.to_string())
+        },
+    )
+}
+
+pub(crate) fn analyze_stored_with(
+    pattern_source: &str,
+    schema: &TokenSchema,
+    sentence: &BoundTokenSentence,
+    analyzer: String,
+    overlaps: Option<lingrep_core::fsm::policy_program::Overlaps>,
+    explain: impl FnOnce(
+        &lingrep_core::fsm::CompiledCatalog,
+        &lingrep_core::fsm::BoundCatalog,
+    ) -> Result<lingrep_core::fsm::SentenceExplanation, String>,
+) -> SampleReport {
     let failed = |message: String, run| SampleReport {
         analysis: SampleAnalysis::Failed(SampleAnalysisError { message }),
         run,
     };
-    let output = match compile_web_pattern(pattern_source) {
+    let mut output = match compile_web_pattern(pattern_source) {
         Ok(output) => output,
         Err(error) => return failed(format_pattern_compile_error(&error), None),
     };
+    if let Some(overlaps) = overlaps {
+        output.matcher = output.matcher.with_overlaps(overlaps);
+    }
     let run = SampleRun {
         analyzer,
         corpus_analyzer: None,
         corpus_analyzer_match: false,
+        scoped_context_unavailable: false,
         stored: true,
         binding: sample_binding(&output, schema),
         claims: SampleClaims::Undeclared,
@@ -1177,13 +1234,7 @@ pub fn analyze_stored_sentence(
             };
         }
     };
-    let explanation = match bound.explain_input_in_windows(
-        &lingrep_core::execution::BoundSentenceInput::new(
-            sentence.clone(),
-            lingrep_core::execution::EnhancedGraphInput::NotRequested,
-        ),
-        &[],
-    ) {
+    let explanation = match explain(&output.matcher, &bound) {
         Ok(explanation) => explanation,
         Err(error) => {
             return failed(
@@ -1210,7 +1261,10 @@ pub fn analyze_stored_sentence(
         }
     };
     let mut line = analysis.sentence;
-    if line.matches.is_empty() {
+    if line.matches.is_empty()
+        && !bound.requires_enhanced_graph()
+        && output.matcher.lookaround_reach().is_empty()
+    {
         line.why_not = output
             .matcher
             .patterns()

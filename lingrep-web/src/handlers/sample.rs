@@ -26,6 +26,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use lingrep_core::execution::SentenceAdmission;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
@@ -58,23 +59,36 @@ pub struct SampleForm {
     /// `sample`. The page stops sending it once the text is edited.
     #[serde(default)]
     pub corpus_sentence: Option<u64>,
+    workbench: Option<String>,
+    revision: Option<u64>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String")]
 enum SampleAnalyzerChoice {
     #[default]
     Auto,
     Vibrato,
-    Configured,
+    Configured(usize),
 }
 
-/// A corpus sentence's stored tokens, its token schema and its analyzer's name.
-type StoredSentence = (
-    lingrep_core::token_match::BoundTokenSentence,
-    lingrep_core::token_match::TokenSchema,
-    String,
-);
+impl TryFrom<String> for SampleAnalyzerChoice {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "auto" => Ok(Self::Auto),
+            "vibrato" => Ok(Self::Vibrato),
+            "configured" => Ok(Self::Configured(0)),
+            value => value
+                .strip_prefix("configured:")
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| index.checked_sub(1))
+                .map(Self::Configured)
+                .ok_or("unknown sample analyzer"),
+        }
+    }
+}
 
 async fn ready_corpus(runtime: &CorpusRuntime) -> Option<ReadyCorpus> {
     runtime.start_or_observe().await;
@@ -94,41 +108,26 @@ async fn ready_corpus(runtime: &CorpusRuntime) -> Option<ReadyCorpus> {
     runtime.ready().await
 }
 
-/// `None` when the corpus is unknown or not ready, or the sentence is absent
-/// or larger than the sample limit.
-async fn stored_sentence(
-    store: &RequestStore,
-    corpus: Option<&str>,
-    sentence: u64,
-) -> Option<StoredSentence> {
-    let slot = store.corpora.resolve(corpus)?;
-    let ready = ready_corpus(&slot.runtime).await?;
-    // Stored sentences carry the schema's token attributes; the enhanced
-    // graph is stored apart from them and is not read here.
-    let schema = lingrep_core::token_match::TokenSchema::new(
-        ready
-            .artifact
-            .token_schema()
-            .ok()?
-            .attributes()
-            .iter()
-            .filter(|attribute| {
-                attribute.provider() != lingrep_core::token_match::AttributeProvider::EnhancedGraph
-            })
-            .cloned()
-            .collect::<Vec<_>>(),
-    )
-    .ok()?;
-    let analyzer = ready.artifact.analyzer();
-    let name = format!("{} {}", analyzer.family, analyzer.profile);
+async fn stored_text(ready: &ReadyCorpus, ordinal: u64) -> Option<String> {
+    let provenance = ready.provenance().await.ok()?;
+    let analysis = provenance
+        .sentence_analysis_bounded(lingrep_corpus::SentenceId::new(ordinal), MAX_SAMPLE_BYTES)
+        .await
+        .ok()??;
+    if !analysis.text.is_empty() {
+        return Some(analysis.text);
+    }
     let reader = ready.reader().ok()?.bind(&ready.identity)?;
     let words = tokio::task::spawn_blocking(move || {
-        reader.sentence_attributes_bounded(sentence, MAX_SAMPLE_BYTES)
+        reader.sentence_attributes_bounded(ordinal, MAX_SAMPLE_BYTES)
     })
     .await
     .ok()?
     .ok()??;
-    Some((words, schema, name))
+    Some(lingrep_core::token_match::display_text(
+        &words,
+        0..words.len(),
+    ))
 }
 
 pub(crate) fn debug_href(
@@ -186,7 +185,8 @@ struct SamplePage {
     catalog_keys: Vec<String>,
     corpus: Option<String>,
     analyzer_choice: bool,
-    configured_analyzer: Option<String>,
+    configured_analyzers: Vec<(String, String)>,
+    scoped_revision: Option<(String, u64)>,
     vibrato_available: bool,
 }
 
@@ -207,17 +207,21 @@ async fn sample_page(
     axum::extract::Query(query): axum::extract::Query<SampleQuery>,
 ) -> Html<String> {
     let mut opened = None;
+    let mut identity = None;
     if let Some(ordinal) = query.sentence
-        && let Some((words, ..)) = stored_sentence(&store, query.corpus.as_deref(), ordinal).await
         && let Some(slot) = store.corpora.resolve(query.corpus.as_deref())
+        && let Some(ready) = ready_corpus(&slot.runtime).await
+        && let Some(text) = stored_text(&ready, ordinal).await
     {
         opened = Some(OpenedSentence {
             corpus: slot.name.as_str().to_owned(),
             ordinal,
-            text: lingrep_core::token_match::display_text(&words, 0..words.len()),
+            text,
         });
+        identity = Some(ready.identity);
     }
     let mut seed_pattern = None;
+    let mut scoped_revision = None;
     if let (Some(workbench), Some(revision)) = (query.workbench.as_deref(), query.revision)
         && let Ok(snapshot) = store
             .coordinators
@@ -228,14 +232,19 @@ async fn sample_page(
             .await
     {
         seed_pattern = Some(snapshot.source.to_string());
+        if identity.as_ref() == Some(&snapshot.corpus_identity) {
+            scoped_revision = Some((workbench.to_owned(), revision));
+        }
     }
     let corpus = opened
         .as_ref()
         .map(|sentence| sentence.corpus.clone())
         .or(query.corpus);
-    let analyzer_choice = store.sample_analyzer.is_some() || corpus.is_some();
+    let configured_analyzers = store.sample_analyzers.choices();
+    let analyzer_choice = !configured_analyzers.is_empty() || corpus.is_some();
     SamplePage {
-        configured_analyzer: store.sample_analyzer.as_ref().map(|analyzer| analyzer.name.clone()),
+        configured_analyzers,
+        scoped_revision,
         vibrato_available: store.context.dict_path().is_some(),
         opened_unavailable: query.sentence.is_some() && opened.is_none(),
         opened,
@@ -268,6 +277,14 @@ fn fragment(status: StatusCode, key: &str, message: &str) -> Response {
     (status, Html(html)).into_response()
 }
 
+fn stored_unavailable() -> Response {
+    fragment(
+        StatusCode::NOT_FOUND,
+        "sample.stored_unavailable",
+        "This corpus sentence could not be read. Refresh the page or choose a live analyzer.",
+    )
+}
+
 pub async fn run_sample(
     State(store): State<RequestStore>,
     Form(form): Form<SampleForm>,
@@ -295,22 +312,60 @@ pub async fn run_sample(
         .corpus_sentence
         .filter(|_| form.analyzer == SampleAnalyzerChoice::Auto)
     {
-        let Some((words, schema, analyzer)) =
-            stored_sentence(&store, form.corpus.as_deref(), sentence).await
-        else {
-            return fragment(
-                StatusCode::NOT_FOUND,
-                "sample.stored_unavailable",
-                "This corpus sentence could not be read. Refresh the page or choose a live analyzer.",
-            );
+        let Some(slot) = store.corpora.resolve(form.corpus.as_deref()) else {
+            return stored_unavailable();
         };
+        let Some(ready) = ready_corpus(&slot.runtime).await else {
+            return stored_unavailable();
+        };
+        let mut admission = SentenceAdmission::All;
+        let mut overlaps = None;
+        if let (Some(workbench), Some(revision)) = (form.workbench, form.revision) {
+            let snapshot = store
+                .coordinators
+                .displayed_snapshot(
+                    &crate::revision::WorkbenchId::new(&workbench),
+                    crate::revision::RevisionId(revision),
+                )
+                .await;
+            let Some(snapshot) = snapshot
+                .ok()
+                .filter(|snapshot| snapshot.corpus_identity == ready.identity)
+            else {
+                return fragment(
+                    StatusCode::CONFLICT,
+                    "sample.scope_unavailable",
+                    "This search is no longer available. Open a result from the current search.",
+                );
+            };
+            admission = snapshot.admission.clone();
+            overlaps = Some(snapshot.overlaps);
+        }
         let report = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::sample::analyze_stored_sentence(&pattern, &schema, &words, analyzer)
+            let schema = ready.artifact.token_schema().ok()?;
+            let reader = ready.reader().ok()?.bind(&ready.identity)?;
+            let words = reader
+                .sentence_attributes_bounded(sentence, MAX_SAMPLE_BYTES)
+                .ok()??;
+            let analyzer = ready.artifact.analyzer();
+            let name = format!("{} {}", analyzer.family, analyzer.profile);
+            Some(crate::sample::analyze_stored_with(
+                &pattern,
+                &schema,
+                &words,
+                name,
+                overlaps,
+                |catalog, _| {
+                    super::overlaps::explain_sample(catalog, &ready, &admission, sentence)
+                        .map_err(str::to_owned)
+                },
+            ))
         })
         .await;
         return match report {
-            Ok(report) => render_report(report),
+            Ok(Some(report)) => render_report(report),
+            Ok(None) => stored_unavailable(),
             Err(_) => fragment(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "sample.render_failed",
@@ -332,22 +387,49 @@ pub async fn run_sample(
             );
         }
     }
-    let bound_live = store.sample_analyzer.as_ref().filter(|analyzer| {
-        corpus_record
-            .as_ref()
-            .is_some_and(|corpus| corpus.semantic_identity == analyzer.semantic_identity)
-    });
-    let live = match form.analyzer {
-        SampleAnalyzerChoice::Auto if form.corpus.as_deref().is_none_or(str::is_empty) => {
-            store.sample_analyzer.as_ref()
+    let (permit, live) = match (form.analyzer, corpus_record.as_ref()) {
+        (SampleAnalyzerChoice::Auto, Some(record)) => {
+            let analyzers = Arc::clone(&store.sample_analyzers);
+            let record = record.clone();
+            let context = Arc::clone(&store.context);
+            match tokio::task::spawn_blocking(move || {
+                let live = if record.family == "vibrato" {
+                    (|| {
+                        analyzers.matching_vibrato(
+                            context.plan().ok()?.as_ref(),
+                            context.dictionary_fingerprint().ok()?,
+                            context.dict_path()?,
+                            &record,
+                        )
+                    })()
+                } else {
+                    analyzers.matching(&record)
+                };
+                (permit, live)
+            })
+            .await
+            {
+                Ok(selection) => selection,
+                Err(_) => {
+                    return fragment(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "sample.analysis_failed",
+                        "The configured analyzer could not analyze this sample. Try again or choose another analyzer.",
+                    );
+                }
+            }
         }
-        SampleAnalyzerChoice::Auto => bound_live,
-        SampleAnalyzerChoice::Configured => store.sample_analyzer.as_ref(),
-        SampleAnalyzerChoice::Vibrato => None,
+        (SampleAnalyzerChoice::Auto, None) if form.corpus.as_deref().is_none_or(str::is_empty) => {
+            (permit, store.sample_analyzers.default_at(0))
+        }
+        (SampleAnalyzerChoice::Configured(index), _) => {
+            (permit, store.sample_analyzers.default_at(index))
+        }
+        _ => (permit, None),
     };
     if let Some(analyzer) = live {
-        let semantic_identity = analyzer.semantic_identity.clone();
-        let result = Arc::clone(analyzer).analyze(pattern, sample, permit).await;
+        let semantic_identity = analyzer.record.semantic_identity.clone();
+        let result = analyzer.analyze(pattern, sample, permit).await;
         return match result {
             Ok(mut report) => {
                 if let Some(run) = &mut report.run {
@@ -367,7 +449,7 @@ pub async fn run_sample(
             ),
         };
     }
-    if form.analyzer == SampleAnalyzerChoice::Configured {
+    if matches!(form.analyzer, SampleAnalyzerChoice::Configured(_)) {
         return fragment(
             StatusCode::SERVICE_UNAVAILABLE,
             "sample.analysis_unconfigured",
@@ -379,7 +461,10 @@ pub async fn run_sample(
             .as_ref()
             .is_some_and(|corpus| corpus.family != "vibrato" || store.context.dict_path().is_none())
     {
-        return missing_corpus_analyzer();
+        let differences = corpus_record
+            .as_ref()
+            .and_then(|corpus| store.sample_analyzers.diagnostic(corpus));
+        return missing_corpus_analyzer(differences.as_deref());
     }
     if form.analyzer == SampleAnalyzerChoice::Auto
         && form.corpus.as_deref().is_some_and(|name| !name.is_empty())
@@ -400,11 +485,10 @@ pub async fn run_sample(
         let plan = store.context.plan()?;
         let analyzer = lingrep_corpus::AnalyzerRecord::from_descriptor(plan.descriptor());
         if form.analyzer == SampleAnalyzerChoice::Auto
-            && corpus_record
-                .as_ref()
-                .is_some_and(|corpus| corpus.semantic_identity != analyzer.semantic_identity)
+            && let Some(corpus) = &corpus_record
+            && corpus.semantic_identity != analyzer.semantic_identity
         {
-            return Ok(None);
+            return Ok(Err(corpus.differing_settings(&analyzer)));
         }
         let dictionary = store
             .context
@@ -421,12 +505,12 @@ pub async fn run_sample(
         if let Some(run) = &mut report.run {
             run.compare_with_corpus(&analyzer.semantic_identity, corpus_record.as_ref());
         }
-        Ok::<_, TokenizerUnavailable>(Some(report))
+        Ok::<_, TokenizerUnavailable>(Ok(report))
     })
     .await;
     match outcome {
-        Ok(Ok(Some(report))) => render_report(report),
-        Ok(Ok(None)) => missing_corpus_analyzer(),
+        Ok(Ok(Ok(report))) => render_report(report),
+        Ok(Ok(Err(settings))) => missing_corpus_analyzer(Some(&settings)),
         Ok(Err(TokenizerUnavailable::NoDictionary)) => fragment(
             StatusCode::SERVICE_UNAVAILABLE,
             "sample.unavailable",
@@ -446,11 +530,33 @@ pub async fn run_sample(
     }
 }
 
-fn missing_corpus_analyzer() -> Response {
-    fragment(
-        StatusCode::CONFLICT,
-        "sample.analyzer_mismatch",
-        "Live analysis for this corpus is unavailable. Choose another analyzer or open a stored sentence.",
+#[derive(Template)]
+#[template(path = "fragments/sample_analyzer_mismatch.html")]
+struct AnalyzerMismatch {
+    settings: String,
+}
+
+fn missing_corpus_analyzer(settings: Option<&[&str]>) -> Response {
+    let Some(settings) = settings else {
+        return fragment(
+            StatusCode::CONFLICT,
+            "sample.analyzer_unconfigured_for_corpus",
+            "No live analyzer is configured for this corpus. Choose an analyzer or restore the original sentence.",
+        );
+    };
+    AnalyzerMismatch {
+        settings: settings.join(", "),
+    }
+    .render()
+    .map_or_else(
+        |_| {
+            fragment(
+                StatusCode::CONFLICT,
+                "sample.analyzer_mismatch",
+                "Analyzer settings differ from the corpus settings.",
+            )
+        },
+        |html| (StatusCode::CONFLICT, Html(html)).into_response(),
     )
 }
 
@@ -504,6 +610,8 @@ mod tests {
                         sample: "猫".into(),
                         corpus: None,
                         corpus_sentence: None,
+                        workbench: None,
+                        revision: None,
                         analyzer: SampleAnalyzerChoice::Auto,
                     }),
                 );

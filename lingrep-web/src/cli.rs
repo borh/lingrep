@@ -116,22 +116,21 @@ pub struct Args {
     #[arg(long, value_name = "PATH", env = "LINGREP_VECTORS_PATH")]
     pub vectors: Option<std::path::PathBuf>,
 
-    /// External analyzer configuration for live sample text and catalog examples.
+    /// External analyzer bundle for live samples. Repeat to register several bundles.
     #[arg(
         long,
         value_name = "PATH",
         env = "LINGREP_WEB_SAMPLE_ANALYZER_CONFIG",
         hide_env_values = true
     )]
-    pub sample_analyzer_config: Option<std::path::PathBuf>,
+    pub sample_analyzer_config: Vec<std::path::PathBuf>,
 
     /// Sudachi system dictionary for live samples.
     #[arg(
         long,
         value_name = "PATH",
         env = "LINGREP_WEB_SAMPLE_SUDACHI_DICT",
-        hide_env_values = true,
-        conflicts_with = "sample_analyzer_config"
+        hide_env_values = true
     )]
     pub sample_sudachi_dict: Option<std::path::PathBuf>,
 
