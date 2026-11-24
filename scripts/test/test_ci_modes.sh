@@ -203,7 +203,7 @@ assert_has "script:check-build-env.sh"
 assert_has "script:run_fuzz_smoke.sh"
 [[ $(wc -l <"$LINGREP_CI_TEST_LOG") -eq 2 ]]
 
-run_mode --performance
+(unset LINGREP_REAL_CORPUS_PATH LINGREP_REAL_PATTERNS_PATH; run_mode --performance)
 assert_has "script:check-build-env.sh"
 assert_has "cargo:bench -p lingrep-corpus --bench prepared_tokens"
 assert_has "cargo:bench -p lingrep-core --bench fsm_performance"

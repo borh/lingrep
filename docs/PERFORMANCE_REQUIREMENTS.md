@@ -14,13 +14,13 @@
 
 ### Performance Baseline (vibrato)
 
-All processing is compared against vibrato tokenization plus matching:
+The following historical reference informed the performance targets:
 
 ```
 Baseline: 200K-300K tokens/sec (single-threaded, no cache)
 ```
 
-**Aim:** Features should be faster than this baseline when measured end-to-end.
+Measure changes against a fresh end-to-end baseline on the same pinned workload.
 
 ### Memory Requirements
 
@@ -210,11 +210,25 @@ Before retaining a matcher optimization:
 
 ### Running one
 
+Use the pinned Akutagawa author archive as the morphology fallback. Build it
+with Vibrato and the packaged CWJ dictionary. The download helper verifies
+the archive before the build. Use the pinned NDC 815 archive for a short smoke
+run. The full-catalog guardrail comparison uses the author archive.
+[Archive sizes and setup](testing-guide.md#soranoha-corpus-validation)
+
+```bash
+python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+    soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+ling corpus build --input-format soranoha --dict-path "$LINGREP_DICTIONARY_PATH" \
+    --output target/soranoha/akutagawa-vibrato.lingcorpus \
+    target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+```
+
 `scripts/perf_campaign.sh` executes those six rules:
 
 ```bash
 just perf-campaign new --dir target/campaign-<slug> --campaign <slug> \
-    --baseline HEAD~1 --corpus <morphology-artifact>.lingcorpus \
+    --baseline HEAD~1 --corpus target/soranoha/akutagawa-vibrato.lingcorpus \
     --catalog-corpus patterns/double-wo-dep.lx=<dependency-artifact>.lingcorpus \
     --catalog-corpus patterns/ud-dependency.lx=<dependency-artifact>.lingcorpus \
     --bound memory-latency --runner-up-bound work \
@@ -288,6 +302,12 @@ a fresh, fixed-size confirmation campaign.
 leaves two sections for the author to fill in: where the bound went, and what
 was ruled out.
 
+Compare results only when the sealed workload identities agree. Measurements
+from before the Soranoha migration that used other source bytes are historical
+and require a new baseline. The archived campaign JSON fixtures are decoder
+and adjudicator tests with a neutral input path. They carry no benchmark result
+for the pinned Soranoha workloads.
+
 An invalid campaign is rejected rather than adjudicated, with an exit status
 distinct from every verdict: a dev-profile build, an edited manifest, a
 workload that changed after sealing, unbalanced arms, short coverage, or broken
@@ -351,22 +371,19 @@ GPU.
 
 Set up the analyzer with `lingrep-spacy-setup --model ja_ginza_bert_large`
 ([external analyzer setup](cli-usage-guide.md#use-an-external-protocol-adapter)),
-on a GPU backend where one is available, then build each artifact:
+then build each artifact:
 
 ```bash
+python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+    soranoha-Natsume_Soseki-000148-plaintext.zip \
+    soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
 ling corpus build --input-format soranoha \
     --analyzer-config /path/to/analyzer/analyzer.toml \
-    --output soseki-ginza.lingcorpus soranoha-Natsume_Soseki-000148-plaintext.zip
+    --output soseki-ginza.lingcorpus target/soranoha/soranoha-Natsume_Soseki-000148-plaintext.zip
 ling corpus build --input-format soranoha \
     --analyzer-config /path/to/analyzer/analyzer.toml \
-    --output akutagawa-ginza.lingcorpus soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+    --output akutagawa-ginza.lingcorpus target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
 ```
-
-Soranoha serves the current release under each archive name, so check a
-download before building. `scripts/student-scenario-texts.sha256` pins the
-Natsume Soseki archive; the Akutagawa archive these sizes were measured on has
-SHA-256
-`4e6f77be2699236bdf205cdfa5e0be25c853a52bb3e3da5c894be6e19c934f0a`.
 
 `ud-enhanced-argument.lx`, `ud-enhanced-consistency.lx`,
 `ud-enhanced-propagation.lx` and `psycholinguistics.lx` have no campaign

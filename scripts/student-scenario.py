@@ -12,8 +12,6 @@ SHA-256 is already there.
 """
 
 import argparse
-import hashlib
-
 import io
 import json
 import os
@@ -29,9 +27,9 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 from pathlib import Path
 
+from soranoha_archives import fetch, read_pins
+
 ROOT = Path(__file__).resolve().parent.parent
-TEXTS_BASE_URL = "https://soranoha.org/bulk/authors/"
-TEXTS_DIGESTS = Path(__file__).resolve().with_name("student-scenario-texts.sha256")
 TEXTS = {
     "natsume": "soranoha-Natsume_Soseki-000148-plaintext.zip",
     "mori": "soranoha-Mori_Ogai-000129-plaintext.zip",
@@ -127,47 +125,13 @@ def records(output, kind):
     return [r["data"] for r in map(json.loads, output.splitlines()) if r["type"] == kind]
 
 
-def pinned_digests():
-    digests = {}
-    for line in TEXTS_DIGESTS.read_text().splitlines():
-        digest, name = line.split()
-        digests[name] = digest
-    return digests
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for block in iter(lambda: file.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def fetch_texts(downloads):
-    """Returns each corpus's archive, downloading what is absent from `downloads`."""
     started = step("0. Soranoha author archives")
-    downloads.mkdir(parents=True, exist_ok=True)
-    digests = pinned_digests()
-    archives = {}
-    for corpus, name in TEXTS.items():
-        archive = downloads / name
-        if not (archive.is_file() and sha256(archive) == digests[name]):
-            partial = downloads / (name + ".partial")
-            with urllib.request.urlopen(TEXTS_BASE_URL + name, timeout=300) as response:
-                partial.write_bytes(response.read())
-            actual = sha256(partial)
-            if actual != digests[name]:
-                partial.unlink()
-            # soranoha.org serves the current release under each archive name.
-            check(
-                actual == digests[name],
-                f"{TEXTS_BASE_URL}{name} has SHA-256 {actual}, not the pinned "
-                f"{digests[name]}. Soranoha has probably published a new release: "
-                f"update {TEXTS_DIGESTS.name} and the counts in EXPECTED.",
-            )
-            partial.replace(archive)
-            print(f"    downloaded {name}", flush=True)
-        archives[corpus] = archive
+    pins = read_pins()
+    try:
+        archives = {corpus: fetch(name, downloads, pins[name]) for corpus, name in TEXTS.items()}
+    except (OSError, ValueError) as error:
+        raise ScenarioError(f"{error}. Verify the archive release and the expected counts.") from error
     done(started)
     return archives
 

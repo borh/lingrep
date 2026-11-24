@@ -1030,17 +1030,8 @@ fn normal_inspect_is_lazy_but_verify_rejects_a_corrupt_token_payload() {
     assert_eq!(diagnostic[0]["data"]["code"], "component_checksum_mismatch");
 }
 
-/// `matches` and `summarize` must answer a poisoned artifact the same way.
-///
-/// `3d031a49` gave the prepared path a recovery — omit the oversized
-/// sentence, count it, exit 1 with `oversized_sentences_skipped` and no
-/// `complete` record — because the hard failure it replaced "made `--corpus`
-/// on a poisoned artifact permanently unusable". It wired that into `matches`
-/// and not into `summarize`, so over `markdown-corpus` g5 one command scanned
-/// the artifact and the other stopped at sentence 338066 and published
-/// nothing. Same artifact, same limit, opposite answers.
-///
-/// The direct-markdown recovery is `matches`-only; this test exercises the prepared path.
+/// Prepared queries skip the same oversized sentence, report
+/// `oversized_sentences_skipped`, and exit 1 without publishing `complete`.
 #[test]
 fn matches_and_summarize_recover_from_a_poisoned_artifact_the_same_way() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

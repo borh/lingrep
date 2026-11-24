@@ -49,7 +49,7 @@ result
 # them, and `git rm --cached` leaves them on disk.
 .superpowers/sdd/
 
-# Local research corpus dir (the 1,551-paper superset of sample-markdown-corpus/)
+# Local research corpus outputs
 /markdown-corpus
 
 # npm (lingrep-web/editor vendored bundle build)

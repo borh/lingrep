@@ -5,8 +5,11 @@ which `nix develop` exports, so inside the dev shell they need no extra setup:
 
 ```bash
 scripts/run_test.sh
-scripts/measure_sentence_final_profile.sh
+LINGREP_RUN_REAL_SENTENCE_FINAL_CLI_BENCH=1 scripts/measure_sentence_final_profile.sh
 ```
+
+The sentence-final profile downloads and verifies the pinned Akutagawa
+archive. [Other workload sizes](../docs/PERFORMANCE_GUIDE.md#run-the-sentence-final-profile)
 
 To run a script against a different dictionary (CSJ, Novel, qkana,
 kindai-bungo, kinsei-edo, or kinsei-bungo), override the variable for that run:

@@ -1,6 +1,7 @@
 // Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic, clippy::unwrap_used)]
-//! Sealed campaign fixtures preserve manifest digests and adjudication.
+//! Historical campaign fixtures use a neutral input path and preserve legacy
+//! manifest encoding and adjudication.
 
 use lingrep_perf::campaign::{Campaign, adjudicate};
 

@@ -146,29 +146,17 @@ cmd_new() {
             --input) input=$2; shift 2 ;;
             --affinity) affinity=$2; shift 2 ;;
             --workers) workers=$2; shift 2 ;;
-            # One extra `ling` flag, repeatable, fixed at `new` and
-            # applied identically to both arms. It exists because a corpus is
-            # not always measurable at the defaults: one 37 MB sentence in the
-            # tracked markdown corpus exceeds `--max-tokenized-bytes`, and
-            # every run over it exits non-zero and is recorded `--failed`, so
-            # the campaign refuses before it adjudicates anything. Taken at
-            # `new` rather than at `run` so a campaign does not change what it
-            # measures halfway through, and carried into each run's execution
-            # fingerprint through argv, so the two arms cannot diverge.
-            #
-            # It reaches the manifest as part of the sealed command template
-            # below, so it is covered by the digest and `record` refuses a run
-            # whose argv does not reconstruct from it.
+            # Seal extra `ling` flags at `new` so both arms use the same
+            # limits, including when a workload needs a different
+            # `--max-tokenized-bytes`. `record` checks each run's argv against
+            # the sealed template.
             --target-flag) target_flags+=("$2"); shift 2 ;;
             # Which `ling` subcommand every run executes: `matches`
             # (default) or `summarize`. Sealed into the command template, so
             # two campaigns measuring different commands cannot share a digest.
             --template) template=$2; shift 2 ;;
-            # Pipe each run's output through the hasher rather than writing it
-            # to a file first. Nothing reads those bytes except the hasher, and
-            # `distributions.lx` writes ~42 GB per run against 43 GB of free
-            # disk — which is why a campaign whose bound was profiled on the
-            # science corpus was measured on one 2.4x smaller.
+            # Hash the output as it streams when a full result file would
+            # exceed the available disk space.
             --stream-output) stream_output=1; shift ;;
             # Where the hasher runs. Defaults to the complement of --affinity
             # when that is a simple `low-high` range starting at 0, so the

@@ -1,8 +1,5 @@
 //! Reader for the Markdown corpus dialect.
 //!
-//! The dialect is not general Markdown. Its contract, verified against a
-//! local 100-paper research sample (`sample-markdown-corpus/`, not tracked):
-//!
 //! - one sentence per line; a blank line separates paragraphs
 //! - a leading `---` block is YAML frontmatter and becomes document metadata
 //! - `:::+ {.classes}` opens a region; a bare `:::+` closes it

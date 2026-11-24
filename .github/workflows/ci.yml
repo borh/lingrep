@@ -13,9 +13,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The Release workflow runs these jobs for the tagged commit and publishes
+  # only when they pass.
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -31,6 +38,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       # `devShells.ci`, the CWJ dictionary it exports (1.31 GB in the store) and
       # a cargo target directory have to fit on one runner. The image's preinstalled SDKs are the cheapest thing to
@@ -71,6 +80,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       # rustup installs the toolchain `rust-toolchain.toml` names, the same one
       # the dev shells use, so a newer release cannot change this job's lints.
@@ -80,6 +91,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-ci
+          # A cache saved for a tag is readable only by that tag.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -110,7 +123,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/student-scenario
-          key: student-scenario-texts-${{ hashFiles('scripts/student-scenario-texts.sha256') }}
+          key: student-scenario-texts-${{ hashFiles('scripts/soranoha-archives.sha256') }}
 
       - name: Student scenario
         timeout-minutes: 15

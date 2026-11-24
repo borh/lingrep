@@ -372,8 +372,8 @@ summary grouping.
 ### Dependency evidence: `--evidence`
 
 A match's span and `--context` can omit the words on which a relation judgment
-rests. In this catalog the span is the noun and particle, and `v` is bound
-anywhere in the sentence:
+rests. Save this catalog as `npv-evidence.lx`. Its span covers the noun and
+particle, and `v` can bind anywhere in the sentence.
 
 ```pattern
 npv := (?<n> [upos in {NOUN, PROPN, PRON, NUM} & dep.rel in {nsubj, obj, obl}])
@@ -386,12 +386,20 @@ writes `lingrep.evidence-tsv/v1` in place of `lingrep.matches-tsv/v1`: one row
 per word, with the match's provenance and the whole sentence repeated on each
 row.
 
+For the examples using `natsume.lingcorpus`, prepare the pinned Natsume
+Soseki archive with a GiNZA bundle.
+[External analyzer setup](#use-an-external-protocol-adapter)
+
 ```bash
-ling matches --corpus natsume.lingcorpus --patterns class6.lx --tsv --evidence > npv-evidence.tsv
+python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-Natsume_Soseki-000148-plaintext.zip
+ling corpus build --input-format soranoha --analyzer-config /path/to/analyzer.toml \
+  --output natsume.lingcorpus target/soranoha/soranoha-Natsume_Soseki-000148-plaintext.zip
+ling matches --corpus natsume.lingcorpus --patterns npv-evidence.lx --tsv --evidence > npv-evidence.tsv
 ```
 
-For `坂を一つ上った`, the `npv` match has these rows, shown from the `word`
-column onwards (`cut -f9-`):
+The rows below show the columns from `word` onward (`cut -f9-`) for an
+example CoNLL-U parse of `坂を一つ上った`.
 
 ```text
 1	n	true	坂	坂		NOUN	名詞	4	obj	坂を一つ上った
@@ -1071,7 +1079,10 @@ unrestricted. Equality is exact, so `--key '$n.lemma=坂'` keeps `坂` and
 omits `寺坂`, unlike a substring search over printed keys:
 
 ```bash
-ling table class6.table --corpus natsume.lingcorpus --patterns class6.lx \
+ling summarize --write-table natsume.npv.lingtable \
+  --corpus natsume.lingcorpus --patterns patterns/npv-collocation.lx
+ling table natsume.npv.lingtable --corpus natsume.lingcorpus \
+  --patterns patterns/npv-collocation.lx \
   --select npv --key '$n.lemma=坂' --key '$p.lemma=を' --top all
 ```
 
@@ -1464,8 +1475,7 @@ tokens, with `"…"` available for a value containing a delimiter or a space.
 
 ```bash
 ling matches --patterns patterns/sentence-final.lx --dict-path "$DICT" \
-  --where '@section in {methods, results} & @document.year >= 2010' \
-  markdown-corpus/
+  --where '@section in {methods, results}' lingrep/tests/fixtures/labelled/paper.md
 ```
 
 | Written | True when |
@@ -1499,8 +1509,8 @@ Workbench link for the catalog, the clause and `--overlaps`, without reading
 the corpus:
 
 ```bash
-ling matches --patterns query.lx --where '@document.genre contains 化学' \
-  --link science=http://127.0.0.1:3000/
+ling matches --patterns patterns/sentence-final.lx --where '@section = methods' \
+  --link works=http://127.0.0.1:3000/ lingrep/tests/fixtures/labelled/paper.md
 ```
 
 `NAME` is the corpus name with which the server was started. When no server is
@@ -1508,8 +1518,8 @@ running, `--serve` starts one over the command's own corpus, prints the same
 link on the line after the listening address, and runs until interrupted:
 
 ```bash
-ling matches --patterns query.lx --corpus science.lingcorpus \
-  --where '@document.genre contains 化学' --serve
+ling matches --patterns patterns/sentence-final.lx --where '@section = methods' \
+  --serve lingrep/tests/fixtures/labelled/paper.md
 ```
 
 It listens on a free loopback port; `--serve=HOST:PORT` sets the address.
@@ -1631,16 +1641,18 @@ the wrong shape is counted, not fatal.
 at proportionally lower cost. It is off by default.
 
 ```bash
-# A quarter of one Soranoha author archive (see "Soranoha bulk archives"),
-# at the default seed.
+archive=$(python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip)
+
+# A quarter of the author archive at the default seed.
 ling --json summarize --patterns patterns/sentence-final.lx \
   --dict-path "$DICT" --sample 0.25 \
-  --input-format soranoha soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+  --input-format soranoha "$archive"
 
 # The same rate, a different sample.
 ling --json summarize --patterns patterns/sentence-final.lx \
   --dict-path "$DICT" --sample 0.25 --sample-seed 7 \
-  --input-format soranoha soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+  --input-format soranoha "$archive"
 ```
 
 `RATE` is a decimal greater than 0 and at most 1. `--sample 1.0` is valid and
@@ -1801,8 +1813,8 @@ dictionary, so Universal Dependencies treebank files are directly queryable:
 
 ```bash
 ling matches \
-  --pattern 'pattern root := [dep.head=0 & dep.rel=root & upos=VERB].' \
-  ja_gsd-ud-test.conllu
+  --pattern 'pattern root := [dep.head=0 & dep.rel=root & upos=ADJ].' \
+  lingrep/tests/fixtures/ud-ja-gsd-sample.conllu
 ```
 
 An entire treebank directory is accepted with an explicit format. Discovery is
@@ -1813,7 +1825,7 @@ case-insensitively and ignores README and license sidecars:
 ling matches \
   --input-format conllu \
   --pattern 'pattern root := [dep.head=0 & dep.rel=root].' \
-  UD_Japanese-GSD/
+  lingrep/tests/fixtures/
 ```
 
 The portable columns are `surface` (FORM as written), `text` (the folded key
@@ -1926,6 +1938,8 @@ one plaintext or TEI file per work and `catalog.csv` at its root. Use
 ZIP input requires an explicit format:
 
 ```bash
+archive=$(python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip)
 ling matches \
   --dict-path "$DICT" \
   --patterns patterns/sentence-final.lx \
@@ -1934,7 +1948,7 @@ ling matches \
   --source-metadata @document.identifier \
   --source-metadata @document.source_content_hash \
   --source-metadata @document.release \
-  soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+  "$archive"
 ```
 
 `--where` reads the `catalog.csv` fields whether or not anything is projected; the
@@ -2014,11 +2028,13 @@ bounds each sentence's text and annotations. These defaults support larger
 books when each record and the inflated work fit their respective limits:
 
 ```bash
+archive=$(python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-plaintext.zip)
 ling corpus build \
   --dict-path "$DICT" \
   --input-format soranoha \
   --output soranoha.lingcorpus \
-  soranoha-plaintext.zip
+  "$archive"
 ```
 
 `lingrep-web` does not read the archive; declare the prepared artifact

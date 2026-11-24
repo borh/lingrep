@@ -40,6 +40,13 @@ jobs:
     with:
       ref: ${{ inputs.tag || github.sha }}
 
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ inputs.tag || github.sha }}
+
   build:
     needs: advisories
     name: ${{ matrix.target }}
@@ -74,9 +81,12 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
 
+      # A tag reads the cache that release-cache.yml saves for main. A cache
+      # saved for a tag is readable only by that tag.
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # sqlite is linked from the bundled source (`sqlx`'s `sqlite-bundled`), so
       # no system headers are involved and the runner requires no packages.
@@ -124,12 +134,54 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The binding wheel requires no `ling` archive, so it builds beside `build`.
+  wheel:
+    name: Python wheel (${{ matrix.target }})
+    needs: advisories
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *targets
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+
+      # `third-party-notices.py` runs `cargo metadata`, which otherwise
+      # downloads the toolchain without a retry.
+      - name: Install the pinned toolchain
+        run: |
+          for _ in 1 2 3; do
+            if rustup toolchain install; then exit 0; fi
+            sleep 20
+          done
+          exit 1
+
+      - name: Collect binding license notices
+        run: |
+          python3 scripts/third-party-notices.py --package lingrep-python --target "${{ matrix.target }}" \
+            > python/lingrep/python/lingrep/THIRD-PARTY-NOTICES.md
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: "2_28"
+          args: --release --locked --manifest-path python/lingrep/Cargo.toml --out wheels
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lingrep-wheel-${{ matrix.target }}
+          path: wheels/*.whl
+          if-no-files-found: error
+
   # The class workflow at full-novel size against the uploaded archive, started
   # with a macOS login shell's soft open-file limit, which ling raises to the
   # hard limit. A failure on any target blocks publication.
   gate:
     name: Student scenario and Python wheel (${{ matrix.target }})
-    needs: build
+    needs: [build, wheel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -150,7 +202,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/student-scenario
-          key: student-scenario-texts-${{ hashFiles('scripts/student-scenario-texts.sha256') }}
+          key: student-scenario-texts-${{ hashFiles('scripts/soranoha-archives.sha256') }}
 
       - name: Unpack the archive and install the dictionary
         run: |
@@ -184,16 +236,10 @@ jobs:
           capped python3 scripts/student-scenario.py "$LING" "$RUNNER_TEMP/scenario" \
             --downloads "$HOME/.cache/student-scenario"
 
-      - name: Collect binding license notices
-        run: |
-          python3 scripts/third-party-notices.py --package lingrep-python --target "${{ matrix.target }}" \
-            > python/lingrep/python/lingrep/THIRD-PARTY-NOTICES.md
-
-      - uses: PyO3/maturin-action@v1
+      - uses: actions/download-artifact@v8
         with:
-          target: ${{ matrix.target }}
-          manylinux: "2_28"
-          args: --release --locked --manifest-path python/lingrep/Cargo.toml --out wheels
+          name: lingrep-wheel-${{ matrix.target }}
+          path: wheels
 
       - uses: astral-sh/setup-uv@v7
       - name: Test the installed bindings and type declarations
@@ -214,12 +260,6 @@ jobs:
             "$py" -m mypy --strict python/lingrep/tests/typing_usage.py python/lingrep/tests/typing_polars.py
             "$py" -c 'from importlib.metadata import version; import subprocess; assert version("lingrep") == subprocess.check_output(["ling", "--version"], text=True).split()[1]'
           done
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: lingrep-wheel-${{ matrix.target }}
-          path: wheels/*.whl
-          if-no-files-found: error
 
   adapters:
     name: Python analyzer wheels
@@ -259,7 +299,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, gate, adapters, filesystems]
+    needs: [ci, build, gate, adapters, filesystems]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 20

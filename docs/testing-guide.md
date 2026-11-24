@@ -110,29 +110,46 @@ development check, separate from GitHub CI. Use a real Soranoha plaintext author
 archive during iteration; it exercises catalog metadata and literary text that
 Markdown and constructed fixtures do not cover.
 
-[Soranoha](https://soranoha.org/) publishes the archives:
+The pin list records the SHA-256 of the full, author, and NDC archives used in
+this repository. Soranoha offers more author archives and bulk downloads for
+main NDC classes and three-digit subclasses.
+[Archive pins](../scripts/soranoha-archives.sha256) ·
+[All downloads](https://soranoha.org/) · [NDC classes](https://soranoha.org/ndc/)
 
-| Archive | URL |
+| Workload | Pinned archive |
 |---|---|
-| Full corpus, plain text | `https://soranoha.org/bulk/soranoha-plaintext.zip` |
-| Full corpus, TEI | `https://soranoha.org/bulk/soranoha-tei.zip` |
-| One author, plain text | `https://soranoha.org/bulk/authors/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip` |
+| Full-corpus validation | `soranoha-plaintext.zip` |
+| Full TEI input | `soranoha-tei.zip` |
+| Literary queries, metadata, and the sample debugger | `soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip` |
+| Student workflow | `soranoha-Natsume_Soseki-000148-plaintext.zip` and `soranoha-Mori_Ogai-000129-plaintext.zip` |
+| Small cross-author sample, NDC 6 (industry) | `soranoha-ndc-6-plaintext.zip` |
+| Short CPU smoke run, NDC 815 (Japanese grammar) | `soranoha-ndc-815-plaintext.zip` |
 
-Each URL serves the current release under a fixed name, so record the SHA-256
-of a downloaded archive when a result must be reproducible.
-Analyze the full corpus with Vibrato or Sudachi. An external analyzer such as
-GiNZA or Stanza is too slow for it, with or without a GPU; validate those on an
-author archive.
+Fetch a named archive or verify a copy already on disk:
 
-Inside the development shell:
+```bash
+python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+python3 scripts/soranoha_archives.py verify \
+  target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+```
+
+The download URLs serve the current release under fixed names. The helper
+checks the pin before publishing a download or reusing a cached copy. If the
+upstream bytes change, use the cached pinned copy for comparisons. Record a
+new pin and establish a new baseline when moving to another release.
+
+Use Vibrato or Sudachi for full-corpus validation. Use an author or NDC
+archive for smaller runs with external analyzers. For the web and metadata
+check, use the pinned Akutagawa archive:
 
 ```bash
 cargo build -p lingrep --bin ling
 python3 scripts/check-soranoha.py target/debug/ling \
-  --archive /path/to/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
+  --archive target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
 ```
 
-The check compares the first 20 complete direct and prepared match records,
+The validation compares the first 20 complete direct and prepared match records,
 verifies artifact components, scans the corpus to build a count table, and checks
 list-valued NDC
 metadata, filtered frequencies, the web search stream, concordance, and Japanese
@@ -147,7 +164,7 @@ both paths use the same analyzer. For Sudachi:
 
 ```bash
 python3 scripts/check-soranoha.py target/debug/ling \
-  --archive /path/to/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip \
+  --archive target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip \
   -- --analyzer sudachi --sudachi-dict "$LINGREP_SUDACHI_DICT_CORE"
 ```
 
@@ -159,23 +176,37 @@ uses `text`, which every supported analyzer supplies.
 Analyzer options are rejected with `--corpus`, because a prepared corpus
 records the analyzer that built it.
 
+For a short NDC query, download the subclass archive and build from it:
+
+```bash
+python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-ndc-815-plaintext.zip
+ling corpus build --input-format soranoha \
+  --output target/soranoha/ndc-815.lingcorpus \
+  target/soranoha/soranoha-ndc-815-plaintext.zip
+ling matches --corpus target/soranoha/ndc-815.lingcorpus --pattern '[text=の].'
+```
+
 Before a new version or release, run the same check against the full Soranoha
-corpus:
+corpus. Reuse an artifact already built from the pinned full archive, or
+build one in a new destination:
 
 ```bash
 cargo build --release -p lingrep --bin ling
-python3 scripts/check-soranoha.py target/release/ling --corpus /path/to/soranoha.lingcorpus
+archive=$(python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+  soranoha-plaintext.zip)
+target/release/ling corpus build --input-format soranoha \
+  --output target/soranoha/full.lingcorpus "$archive"
+python3 scripts/check-soranoha.py target/release/ling \
+  --corpus target/soranoha/full.lingcorpus
 ```
 
 The full check verifies every artifact component and scans every sentence when
 building its count table; displayed concordance and export rows are bounded.
 It fails on an unavailable or incompatible artifact rather than substituting
-Markdown or an author subset. Rebuild an incompatible artifact from the full
-Soranoha ZIP, `soranoha-plaintext.zip` in the table above, into a new
-destination with `ling corpus build --input-format soranoha --output
-NEW.lingcorpus soranoha-plaintext.zip`. Report the corpus path and the
-validation result when finishing work or preparing a release; report unavailable
-validation as pending.
+Markdown or an author subset. Report the corpus path and validation result
+when finishing work or preparing a release. If the full corpus is unavailable
+for the release check, report validation as pending.
 
 ### Matcher properties and fuzzing after parser or matcher changes
 

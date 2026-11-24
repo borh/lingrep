@@ -135,6 +135,21 @@ aggregate output or newly completed artifact after cancellation. SIGINT exits
 Artifact creation publishes its private temporary directory only after a completed
 run.
 
+## Run the sentence-final profile
+
+`./ci.sh --performance` uses the pinned Akutagawa plaintext archive and
+`patterns/sentence-final.lx` for the sentence-final CLI profile. For a
+shorter CPU run, use a pinned NDC archive:
+
+```bash
+archive=$(python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \
+    soranoha-ndc-815-plaintext.zip)
+LINGREP_REAL_CORPUS_PATH="$archive" ./ci.sh --performance
+```
+
+Use the same pinned archive and catalog for each arm of a comparison.
+[Archive choices](testing-guide.md#soranoha-corpus-validation)
+
 ## Qualify a corpus build under memory pressure
 
 The pressure harness requires Linux cgroup v2, a systemd user manager with
@@ -143,9 +158,10 @@ binaries, then run a fixed three-block comparison:
 
 ```bash
 cargo build --release -p lingrep -p lingrep-perf
-python scripts/bench-corpus-pressure.py \
+python3 scripts/soranoha_archives.py fetch --downloads target/soranoha soranoha-plaintext.zip
+python3 scripts/bench-corpus-pressure.py \
     --binary target/release/ling --estimator target/release/lingrep-perf \
-    --source soranoha-plaintext.zip --dictionary "$LINGREP_DICTIONARY_PATH" \
+    --source target/soranoha/soranoha-plaintext.zip --dictionary "$LINGREP_DICTIONARY_PATH" \
     --output /var/tmp/ling-pressure-qualification
 ```
 

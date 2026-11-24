@@ -14,6 +14,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from soranoha_archives import read_pins, verify
+
 ROOT = Path(__file__).resolve().parent.parent
 PATTERN = "particle := [text=の].\n"
 SCOPE = '@document.ndc contains "914"'
@@ -183,6 +185,12 @@ def main():
         )
     if args.build_timeout is not None and (not args.archive or args.build_timeout < 1):
         parser.error("--build-timeout requires --archive and a positive number of seconds")
+    if args.archive:
+        try:
+            if expected := read_pins().get(args.archive.name):
+                verify(args.archive, expected)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     with tempfile.TemporaryDirectory(prefix="ling-soranoha-") as directory:
         scratch = Path(directory)
         corpus = args.corpus.resolve() if args.corpus else scratch / "sample.lingcorpus"

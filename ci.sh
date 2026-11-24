@@ -81,7 +81,8 @@ run_common_checks() {
         scripts/test/test_test_reference_guards.py scripts/test/test_fs_capability_seam_guard.py \
         scripts/test/test_lx_catalog_guard.py \
         scripts/test/test_cargo_test_selected.py scripts/test/test_web_file_limit.py \
-        scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py
+        scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py \
+        scripts/test/test_soranoha_archives.py
 
     if ! command -v python3 >/dev/null; then
         echo "python3 is required for performance campaign tests" >&2
@@ -230,12 +231,12 @@ run_fuzz() {
 
 run_performance() {
     run_environment
-    if [[ -z ${LINGREP_REAL_CORPUS_PATH:-} || ! -f ${LINGREP_REAL_CORPUS_PATH:-} ]]; then
-        echo "performance CI requires LINGREP_REAL_CORPUS_PATH naming a file" >&2
+    if [[ -n ${LINGREP_REAL_CORPUS_PATH:-} && ! -f $LINGREP_REAL_CORPUS_PATH ]]; then
+        echo "LINGREP_REAL_CORPUS_PATH must name a file" >&2
         exit 2
     fi
-    if [[ -z ${LINGREP_REAL_PATTERNS_PATH:-} || ! -f ${LINGREP_REAL_PATTERNS_PATH:-} ]]; then
-        echo "performance CI requires LINGREP_REAL_PATTERNS_PATH naming a file" >&2
+    if [[ -n ${LINGREP_REAL_PATTERNS_PATH:-} && ! -f $LINGREP_REAL_PATTERNS_PATH ]]; then
+        echo "LINGREP_REAL_PATTERNS_PATH must name a file" >&2
         exit 2
     fi
 
