@@ -31,6 +31,7 @@ mod frequency_view;
 mod introspection;
 mod kwic_characterization;
 mod manpages;
+mod mine;
 mod near;
 mod neighbors;
 mod nfc_inputs;

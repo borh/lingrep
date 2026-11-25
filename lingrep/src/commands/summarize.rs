@@ -2,7 +2,8 @@
 
 use lingrep_core::fsm::metadata_projection::{MetadataPattern, PatternMetadataSelection};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,10 +12,11 @@ use lingrep_core::execution::{
     cached_run_attributes, surface_group,
 };
 use lingrep_core::fsm::{CatalogPolicy, GroupBy, Match, PublishedRecord, RecordView};
+use lingrep_core::spill::{BudgetedWriter, TempBudget, TempReservation};
 use rayon::prelude::*;
 use roaring::RoaringTreemap;
-use serde::Serialize;
 use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize};
 
 use super::CommandOutcome;
 use super::query_completion::FilesystemCompletion;
@@ -96,7 +98,15 @@ impl<W: Write> SummaryEventWriter for MachineSummaryEventWriter<'_, W> {
             )
             .map_err(execution_output_error),
             OutputMode::Tsv => {
-                let group = aggregation_group_display(&row.group);
+                let group = if let Some(width) = row.partition.token_width() {
+                    serde_json::json!({
+                        "group": summary_data(pattern, row).group,
+                        "token_width": width,
+                    })
+                    .to_string()
+                } else {
+                    aggregation_group_display(&row.group)
+                };
                 write_summary_tsv(
                     self.writer,
                     &SummaryTsvRow {
@@ -110,10 +120,13 @@ impl<W: Write> SummaryEventWriter for MachineSummaryEventWriter<'_, W> {
             }
             OutputMode::Human => writeln!(
                 self.writer,
-                "{:>8}  {}  {}",
+                "{:>8}  {}  {}{}",
                 row.count,
                 sanitize_terminal(pattern),
-                sanitize_terminal(&aggregation_group_display(&row.group))
+                sanitize_terminal(&aggregation_group_display(&row.group)),
+                row.partition
+                    .token_width()
+                    .map_or_else(String::new, |width| format!(" ({width} tokens)"))
             )
             .map_err(execution_output_io),
         }
@@ -440,7 +453,7 @@ enum SummaryAccumulator<'a> {
     Corpus(SummaryAggregator),
     ByDocument {
         aggregation: SummaryAggregator,
-        documents: BTreeMap<u64, DocumentTally>,
+        documents: DocumentTallies,
     },
     BySection {
         aggregation: SummaryAggregator,
@@ -498,18 +511,6 @@ impl SummaryAccumulator<'_> {
         }
     }
 
-    fn documents_mut(&mut self) -> Option<&mut BTreeMap<u64, DocumentTally>> {
-        match self {
-            Self::ByDocument { documents, .. } | Self::WriteTable { documents, .. } => {
-                Some(documents)
-            }
-            Self::Windows(_)
-            | Self::Corpus(_)
-            | Self::BySection { .. }
-            | Self::ByMetadata { .. } => None,
-        }
-    }
-
     fn aggregator_mut(&mut self) -> Result<&mut SummaryAggregator, ExecutionError> {
         match self {
             Self::Windows(_) => Err(ExecutionError::Sink(
@@ -526,7 +527,7 @@ impl SummaryAccumulator<'_> {
 
 enum RowExtras<'b> {
     None,
-    Documents(BTreeMap<u64, DocumentTally>),
+    Documents(FinalizedDocumentTallies),
     Sections(Box<crate::summary::SectionRecords<'b>>),
     MetadataValues(Box<crate::summary::MetadataValueRecords<'b>>),
 }
@@ -669,6 +670,7 @@ pub fn run(
                 all: false,
             },
             scope_clause: scope_clause.as_ref(),
+            exclude_sentences: args.exclude_sentences.as_deref(),
             mode: QueryMode::Summarize,
             char_offsets: needs_surface_offsets,
             metadata_projection: mode.metadata_projection().cloned(),
@@ -734,6 +736,7 @@ pub fn run(
         requested_limit: None,
         requested_top: top,
         by_span: args.by_span.clone(),
+        sentence_exclusions: session.run.sentence_exclusions.clone(),
         execution_limits: protocol_execution_limits(config),
         temporary_storage_limits: TemporaryStorageLimits {
             max_temp_bytes: config.max_temp_bytes,
@@ -753,6 +756,7 @@ pub fn run(
 
         let tallies = mode.extra_tally_count() + usize::from(args.grouping_coverage);
         let window_plan = if args.by_span.is_some()
+            || args.by_token_width
             || args.grouping_coverage
             || args.trace_policy.is_some()
             || !matches!(prepared_mode, PreparedSummarizeMode::Corpus)
@@ -768,6 +772,7 @@ pub fn run(
             tallies,
             window_plan.is_some(),
             mode.writes_table(),
+            mode.is_by_document(),
             config,
             &run_id,
         )?;
@@ -782,8 +787,8 @@ pub fn run(
                 match prepared_mode {
                     PreparedSummarizeMode::Corpus => SummaryAccumulator::Corpus(aggregation),
                     PreparedSummarizeMode::ByDocument => SummaryAccumulator::ByDocument {
+                        documents: DocumentTallies::new(aggregation.temp_budget()),
                         aggregation,
-                        documents: BTreeMap::new(),
                     },
                     PreparedSummarizeMode::BySection(labels) => {
                         let sections = SectionTally::new(
@@ -837,6 +842,7 @@ pub fn run(
             .map_err(CliError::Aggregation)?;
         let mut sink = SummarySink {
             span_grouping: SpanGrouping::new(args.by_span.as_deref()),
+            by_token_width: args.by_token_width,
             grouping_coverage,
             accumulator,
             pattern_ordinals: &pattern_ordinals,
@@ -936,7 +942,7 @@ pub fn run(
                 documents,
             } => FinalizedSummarizeOutput::Rows {
                 finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
-                extras: RowExtras::Documents(documents),
+                extras: RowExtras::Documents(documents.finish().map_err(CliError::Aggregation)?),
             },
             SummaryAccumulator::BySection {
                 aggregation,
@@ -1068,8 +1074,10 @@ pub fn run(
             } => {
                 match extras {
                     RowExtras::None => {}
-                    RowExtras::Documents(documents) => {
-                        for (ordinal, tally) in documents {
+                    RowExtras::Documents(mut documents) => {
+                        while let Some((ordinal, tally)) =
+                            documents.next().map_err(CliError::Aggregation)?
+                        {
                             write_jsonl_buffered(
                                 &mut writer,
                                 &mut scratch,
@@ -1212,6 +1220,7 @@ pub fn run(
 
 struct SummarySink<'a> {
     span_grouping: SpanGrouping<'a>,
+    by_token_width: bool,
     grouping_coverage: Option<GroupingTally>,
     accumulator: SummaryAccumulator<'a>,
     pattern_ordinals: &'a BTreeMap<String, u64>,
@@ -1267,12 +1276,142 @@ fn section_labels(
     Ok(labels)
 }
 
+#[derive(Serialize, Deserialize)]
 struct DocumentTally {
     document_id: u64,
     source_name: std::sync::Arc<str>,
     sentences: u64,
     tokens: u64,
     source_metadata: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
+}
+
+impl DocumentTally {
+    fn new(location: &lingrep_core::execution::SentenceLocation) -> Self {
+        Self {
+            document_id: location.document_id.get(),
+            source_name: Arc::clone(&location.source_name),
+            sentences: 0,
+            tokens: 0,
+            source_metadata: location.source_metadata.clone(),
+        }
+    }
+
+    fn add_sentence(&mut self, tokens: usize) -> Result<(), ExecutionError> {
+        self.sentences = self
+            .sentences
+            .checked_add(1)
+            .ok_or(ExecutionError::ResourceAccounting)?;
+        self.tokens = self
+            .tokens
+            .checked_add(tokens as u64)
+            .ok_or(ExecutionError::ResourceAccounting)?;
+        Ok(())
+    }
+}
+
+const DOCUMENT_TALLY_BUFFER_BYTES: usize = 256 * 1024;
+
+struct DocumentTallies {
+    current: Option<(u64, DocumentTally)>,
+    buffer: Vec<u8>,
+    spool: Option<BufWriter<BudgetedWriter<File>>>,
+    budget: Arc<TempBudget>,
+    records: u64,
+}
+
+impl DocumentTallies {
+    fn new(budget: Arc<TempBudget>) -> Self {
+        Self {
+            current: None,
+            buffer: Vec::new(),
+            spool: None,
+            budget,
+            records: 0,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        location: &lingrep_core::execution::SentenceLocation,
+        tokens: usize,
+    ) -> Result<(), ExecutionError> {
+        let ordinal = location.document_ordinal;
+        if let Some((previous, tally)) = self.current.as_mut() {
+            if *previous == ordinal {
+                return tally.add_sentence(tokens);
+            }
+            if *previous > ordinal {
+                return Err(ExecutionError::Sink(
+                    "document ordinals are out of order".into(),
+                ));
+            }
+        }
+        self.close_document().map_err(ExecutionError::SinkIo)?;
+        let mut tally = DocumentTally::new(location);
+        tally.add_sentence(tokens)?;
+        self.current = Some((ordinal, tally));
+        Ok(())
+    }
+
+    fn close_document(&mut self) -> io::Result<()> {
+        let Some(record) = self.current.take() else {
+            return Ok(());
+        };
+        rmp_serde::encode::write(&mut self.buffer, &record).map_err(io::Error::other)?;
+        self.records += 1;
+        if let Some(spool) = self.spool.as_mut() {
+            spool.write_all(&self.buffer)?;
+            self.buffer.clear();
+            return Ok(());
+        }
+        if self.buffer.len() > DOCUMENT_TALLY_BUFFER_BYTES {
+            let mut spool = BufWriter::new(BudgetedWriter::new(
+                tempfile::tempfile()?,
+                self.budget.reserve(0)?,
+            ));
+            spool.write_all(&std::mem::take(&mut self.buffer))?;
+            self.spool = Some(spool);
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<FinalizedDocumentTallies> {
+        self.close_document()?;
+        let (reader, reservation): (Box<dyn Read>, _) = match self.spool {
+            Some(spool) => {
+                let (mut file, reservation) = spool
+                    .into_inner()
+                    .map_err(io::IntoInnerError::into_error)?
+                    .into_parts();
+                file.rewind()?;
+                (Box::new(BufReader::new(file)), Some(reservation))
+            }
+            None => (Box::new(io::Cursor::new(self.buffer)), None),
+        };
+        Ok(FinalizedDocumentTallies {
+            reader,
+            remaining: self.records,
+            _reservation: reservation,
+        })
+    }
+}
+
+struct FinalizedDocumentTallies {
+    reader: Box<dyn Read>,
+    remaining: u64,
+    _reservation: Option<TempReservation>,
+}
+
+impl FinalizedDocumentTallies {
+    fn next(&mut self) -> io::Result<Option<(u64, DocumentTally)>> {
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        let record = rmp_serde::from_read(&mut self.reader)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        self.remaining -= 1;
+        Ok(Some(record))
+    }
 }
 
 const COUNT_TABLE_WRITER_FILES: usize = 16;
@@ -1284,6 +1423,7 @@ fn fit_spill_layout(
     tallies: usize,
     windows: bool,
     writes_table: bool,
+    document_spool: bool,
     config: &ExecutionCliConfig,
     run_id: &str,
 ) -> Result<SpillLayout, CliError> {
@@ -1291,6 +1431,7 @@ fn fit_spill_layout(
         return Ok(requested);
     };
     let other_files = RESERVED_FILES
+        + usize::from(document_spool)
         + if writes_table {
             COUNT_TABLE_WRITER_FILES
         } else {
@@ -1400,6 +1541,7 @@ fn write_count_table(
         .zip(0u32..)
         .map(|(ordinal, index)| (*ordinal, index))
         .collect::<std::collections::HashMap<_, _>>();
+    let budget = aggregation.temp_budget();
     let mut finalized = aggregation
         .finalize_by_group(cancellation)
         .map_err(CliError::Aggregation)?;
@@ -1412,7 +1554,8 @@ fn write_count_table(
         &totals,
     )
     .map_err(table_error)?
-    .with_pool(pool);
+    .with_pool(pool)
+    .with_temp_budget(Arc::clone(&budget));
     enum TableVisitError {
         Aggregation(io::Error),
         Table(lingrep_corpus::CountTableError),
@@ -1462,9 +1605,9 @@ fn write_count_table(
             VisitError::Visitor(TableVisitError::Aggregation(error)) | VisitError::Storage(error),
         ) => return Err(CliError::Aggregation(error)),
     }
-    let peak = finalized.peak_temp_bytes();
+    drop(finalized);
     let staged = writer.finish(cancellation).map_err(table_error)?;
-    Ok((staged, peak))
+    Ok((staged, budget.peak_used_bytes()))
 }
 
 /// Renders one typed group in the human and TSV surfaces.
@@ -1490,6 +1633,7 @@ fn summary_data(pattern: &str, row: &SummaryRow) -> SummaryData {
     SummaryData {
         pattern: pattern.to_owned(),
         document: row.partition.document_ordinal(),
+        token_width: row.partition.token_width(),
         group: match &row.group {
             AggregationGroup::Surface(value) => SummaryGroupData::Surface {
                 value: value.clone(),
@@ -1579,8 +1723,19 @@ impl SummarySink<'_> {
         &self,
         pattern_ordinal: u64,
         location: &lingrep_core::execution::SentenceLocation,
-    ) -> SummaryPartition {
-        self.accumulator.partition(pattern_ordinal, location)
+        start: usize,
+        end: usize,
+    ) -> Result<SummaryPartition, ExecutionError> {
+        let partition = self.accumulator.partition(pattern_ordinal, location);
+        if self.by_token_width {
+            partition
+                .with_token_width((end - start) as u64)
+                .ok_or_else(|| {
+                    ExecutionError::Sink("token width requires corpus or document grouping".into())
+                })
+        } else {
+            Ok(partition)
+        }
     }
 
     /// Records one admitted sentence: whether it carries a `--by-span` span,
@@ -1591,28 +1746,16 @@ impl SummarySink<'_> {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
     ) -> Result<(), ExecutionError> {
         self.span_grouping.observe(sentence);
-        let tokens = sentence.len();
-        let Some(documents) = self.accumulator.documents_mut() else {
-            return Ok(());
-        };
-        let tally = documents
-            .entry(location.document_ordinal)
-            .or_insert_with(|| DocumentTally {
-                document_id: location.document_id.get(),
-                source_name: std::sync::Arc::clone(&location.source_name),
-                sentences: 0,
-                tokens: 0,
-                source_metadata: location.source_metadata.clone(),
-            });
-        tally.sentences = tally
-            .sentences
-            .checked_add(1)
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        tally.tokens = tally
-            .tokens
-            .checked_add(tokens as u64)
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        Ok(())
+        match &mut self.accumulator {
+            SummaryAccumulator::ByDocument { documents, .. } => {
+                documents.observe(location, sentence.len())
+            }
+            SummaryAccumulator::WriteTable { documents, .. } => documents
+                .entry(location.document_ordinal)
+                .or_insert_with(|| DocumentTally::new(location))
+                .add_sentence(sentence.len()),
+            _ => Ok(()),
+        }
     }
 
     fn span_surface(
@@ -1719,7 +1862,8 @@ impl SummarySink<'_> {
                     .get(record.name.as_str())
                     .copied()
                     .ok_or_else(|| ExecutionError::Sink("unknown summary pattern".into()))?;
-                let partition = self.partition(pattern_ordinal, location);
+                let partition =
+                    self.partition(pattern_ordinal, location, record.start, record.end)?;
                 let grouped = self
                     .grouping_owned(location, sentence, record)?
                     .map(|group| {
@@ -1779,7 +1923,7 @@ impl SummarySink<'_> {
     ) -> Result<(), ExecutionError> {
         if let Some(coverage) = self.grouping_coverage.as_mut() {
             coverage
-                .observe(partition, grouped, records)
+                .observe(partition.without_token_width(), grouped, records)
                 .map_err(ExecutionError::SinkIo)?;
         }
         Ok(())
@@ -1827,7 +1971,7 @@ impl SummarySink<'_> {
             if self.accumulator.observes_slots() {
                 matched.push(pattern_ordinal);
             }
-            let partition = self.partition(pattern_ordinal, location);
+            let partition = self.partition(pattern_ordinal, location, record.start, record.end)?;
             let grouped = self.grouping(location, sentence, record)?;
             self.observe_grouping(partition, grouped.is_some(), 1)?;
             let Some(grouped) = grouped else {

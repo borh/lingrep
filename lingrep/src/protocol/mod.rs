@@ -143,6 +143,7 @@ pub mod disk;
 pub mod doctor;
 pub mod invocation;
 pub mod manpages;
+pub mod mining;
 pub mod neighbors;
 pub mod prune;
 pub mod query;

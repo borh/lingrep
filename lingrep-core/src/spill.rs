@@ -927,6 +927,11 @@ impl<K> SortedDrain<K>
 where
     K: Clone + Ord + Serialize + DeserializeOwned,
 {
+    /// Returns spill counters through the latest decoded entry.
+    pub fn snapshot(&self) -> SpillSnapshot {
+        self.counts.snapshot()
+    }
+
     /// The next record in sorted order, or `None` at the end of the stream.
     ///
     /// A drain over a container that never spilled has no reader: it pops the

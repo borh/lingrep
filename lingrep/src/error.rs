@@ -148,6 +148,9 @@ pub enum CliError {
         source: std::io::Error,
     },
 
+    #[error(transparent)]
+    MiningPublication(lingrep_corpus::PublicationError),
+
     #[error("Summary aggregation error: {0}")]
     Aggregation(#[source] std::io::Error),
 
@@ -278,9 +281,8 @@ impl CliError {
                 )
             }
             Self::ReadingSidecar(ReadingSidecarError::Publication(error))
-            | Self::CountTable(CountTableError::Publication(error)) => {
-                publication_classification(error)
-            }
+            | Self::CountTable(CountTableError::Publication(error))
+            | Self::MiningPublication(error) => publication_classification(error),
             Self::ReadingSidecar(ReadingSidecarError::Corpus(error)) | Self::Artifact(error) => {
                 artifact_classification(error)
             }
@@ -348,7 +350,8 @@ impl CliError {
         };
         match self.root_error() {
             Self::ReadingSidecar(lingrep_corpus::ReadingSidecarError::Publication(error))
-            | Self::CountTable(lingrep_corpus::CountTableError::Publication(error)) => match error {
+            | Self::CountTable(lingrep_corpus::CountTableError::Publication(error))
+            | Self::MiningPublication(error) => match error {
                 lingrep_corpus::PublicationError::DurabilityUncertain { .. } => vec![
                     "Keep the created destination and inspect it before retrying. Use a new output path if you need to rebuild.".into()
                 ],
@@ -493,7 +496,8 @@ fn path_message(path: &std::path::Path, source: &CliError) -> String {
             | CountTableError::PruneLeftover(path),
         ) => Some(path.as_path()),
         CliError::CountTable(CountTableError::Publication(error))
-        | CliError::ReadingSidecar(ReadingSidecarError::Publication(error)) => match error {
+        | CliError::ReadingSidecar(ReadingSidecarError::Publication(error))
+        | CliError::MiningPublication(error) => match error {
             PublicationError::DestinationExists { path }
             | PublicationError::Unsupported { path, .. }
             | PublicationError::DurabilityUncertain { path, .. } => Some(path.as_path()),

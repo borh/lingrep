@@ -908,7 +908,8 @@ frequencies. A document with no admitted sentence, such as an empty one, has
 no record and is not counted in `counters.documents_admitted`, which equals
 the number of `document` records.
 `--source-metadata @document.KEY` adds the selected fields to each `document`
-record as `source_metadata.document`, as on a `match` record.
+record as `source_metadata.document`, as on a `match` record. On large runs,
+document records use the same `--max-temp-bytes` budget as group counts.
 
 ```bash
 ling --json summarize --by-document --source-metadata @document.id \
@@ -940,8 +941,20 @@ policy and include all published occurrences. Counts and ordinals are relative
 to the admitted text. Check for the final `complete` record before using the
 stream as a full scan.
 
-Use `--json` and either `--corpus` or `--cache`. Window assignment uses the full
-prepared document, so a window run rejects scope filters and sampling. If a sentence exceeds execution limits, increase the limit and rerun.
+Use `--json` and either `--corpus` or `--cache`. Apply an explicit
+`--exclude-sentences` list before window assignment. Window counting
+rejects `--where` and sampling. If an admitted sentence exceeds execution
+limits, increase the limit and rerun.
+
+### Counting by match width
+
+Add `--by-token-width` to split each summary group by the number of
+tokens in its published match. JSON summary rows add `token_width`.
+TSV keeps four columns and places the typed `group` and `token_width`
+inside the group cell. `--top` ranks groups separately at each width.
+
+With `--by-window`, the option also emits `token_width_counts`. It maps
+each pattern to its counts by width, alongside the ordinary pattern totals.
 
 ### Counting per section
 
@@ -1039,6 +1052,60 @@ ling --json summarize --by-metadata @document.author \
 `--where` applies first. Like `--by-section`, `--by-metadata` reads every
 admitted sentence.
 
+### Discovering contiguous token sequences
+
+```bash
+ling mine --corpus corpus.lingcorpus --attribute upos --max-width 5 \
+  --min-support 10 --bitmaps --output pos.lingmine
+ling contracts lingrep.mine/v1
+```
+
+`mine` counts sequences from one to five tokens over one scalar attribute
+stored in a prepared corpus. It uses the exact stored values. A missing value
+or a sentence boundary breaks the sequence. Each starting position counts,
+including overlaps. Support is the number of distinct units with an occurrence,
+and `--min-support` filters on that count.
+
+By default, each zero-based document ordinal is a support unit.
+`--exclude-sentences FILE` uses the same artifact-bound list as
+`summarize`. Every unit in the artifact remains in the denominator, even when
+all its sentences are excluded or no sequence occurs there.
+
+To group documents, pass `--unit-map FILE`. Its first JSONL line is an object
+with `analysis_identity` and `unit_count`. Each following line is one
+unsigned unit ordinal in document order, including documents with zero hits.
+Unit ordinals start at zero, and every declared unit must be assigned to at
+least one document. For example, the following file groups documents 0 and 2.
+
+```jsonl
+{"analysis_identity":"<artifact analysis identity>","unit_count":2}
+0
+1
+0
+```
+
+The output directory is published after the scan and sort complete.
+`--max-temp-bytes` limits temporary sort and merge runs. The bundle contains
+the following files.
+
+- `manifest.json` records the artifact and selection identities, scope,
+  unit count, limits, and each component's byte length and BLAKE3 digest.
+  With `--json`, stdout carries the same `lingrep.mine/v1` record.
+- `patterns.jsonl` contains one object per retained sequence, ordered
+  lexicographically by its `values` array of UTF-8 strings. Each object
+  includes `occurrences` and `support`.
+- With `--bitmaps`, `support.roaring` contains concatenated portable 32-bit
+  Roaring bitmaps. Each pattern's `bitmap` field gives its byte `offset` and
+  length in `bytes`. The bitmap contains exactly `support` unit ordinals,
+  each below `unit_count`.
+- With `--unit-map`, `units.u32le` stores one little-endian unit ordinal per
+  document ordinal. Without this component, bitmap ordinals are document
+  ordinals.
+
+Verify component sizes and digests before reading rows. Lexical keys can
+contain source text, and bitmaps reveal which units contain a sequence.
+Check the corpus's sharing terms before publishing a bundle.
+
 ### Saving per-document counts: count tables
 
 `summarize --write-table PATH` checks that the destination is absent and its
@@ -1058,6 +1125,10 @@ ling --json table soranoha.collexeme.lingtable --top 100 \
   --where '@document.source_edition_year >= 1950' \
   --corpus soranoha.lingcorpus --patterns patterns/collexeme.lx
 ```
+
+Large count tables can use temporary files beside the destination to arrange
+counts by document. A smaller `--max-temp-bytes` budget can require more passes
+over the counts.
 
 `ling table --table TABLE` is equivalent to `ling table TABLE`; use exactly one form.
 The `--table` option is shared with `ling contrast`.
@@ -1579,6 +1650,22 @@ processing: JSONL input, or an artifact whose section coverage is empty. An
 empty label set there cannot distinguish "in no labeled section" from "this
 format records none". If the corpus records sections but none with the requested
 label, the run reports a warning, because one catalog can run over several corpora.
+
+### Skip specific prepared sentences
+
+Pass `--exclude-sentences FILE` to `matches` or `summarize`, including
+`summarize --by-window`. The JSON file lists zero-based
+`corpus_sentence_ordinal` values from the artifact. Copy the analysis
+identity from `ling corpus inspect --json` to bind the list to that
+artifact.
+
+```json
+{"analysis_identity":"<artifact analysis identity>","sentence_ordinals":[12,45]}
+```
+
+In matches and grouped summaries, `--where` and the file both apply.
+Window sizes and offsets count only admitted tokens. A JSON run reports the list's digest and the number
+of distinct ordinals under `sentence_exclusions`.
 
 ### What each operator accepts
 
@@ -2667,6 +2754,36 @@ first 256 keys and three sorted examples per key, with UTF-8 previews capped at
 256 bytes. `fields_truncated`, `examples_complete` and each example's
 `truncated` flag identify omitted content. Human and JSONL output are
 supported.
+
+### Add standoff token labels
+
+Pass `--token-labels ATTRIBUTE=FILE` to `ling corpus build` to store
+labels as a namespaced string-set attribute. For example, use
+`--token-labels sense.number=labels.tsv` and match
+`[sense.number has 1\u002e1000]`.
+
+The headerless UTF-8 TSV has four columns in this order.
+
+| Column | Meaning |
+|---|---|
+| Document ordinal | Zero-based corpus document position |
+| Start | Inclusive Unicode code-point offset |
+| End | Exclusive Unicode code-point offset |
+| Label | A nonempty literal value |
+
+Use document order and start offset to sort the rows. Offsets address
+each document's normalized, admitted sentences concatenated without an
+inserted separator, so convert external byte, XML, or edition-specific
+offsets before importing. Use input segmentation. One row labels a token
+only if its extent equals the span of exactly one token. Several rows
+can assign different values to that token. The build reports matched,
+partial, and unmatched rows on stderr. Partial rows overlap a token
+without matching a single token exactly. Unmatched rows have no
+observed overlap in the sentence where their span starts.
+
+The label file contributes to the new artifact's analysis identity.
+Use that artifact with `ling matches`, `ling summarize`, or the Python
+Arrow reader.
 
 Prepared artifacts are compressed. Prepared queries reject `--dict-path`.
 Publication requires an absent destination and never replaces an artifact. To

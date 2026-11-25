@@ -118,6 +118,11 @@ pub enum SummaryScope {
         document_ordinal: u64,
         sentence_ordinal: u64,
     },
+    CorpusTokenWidth(u64),
+    DocumentTokenWidth {
+        document_ordinal: u64,
+        token_width: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -138,11 +143,13 @@ impl Ord for SummaryPartition {
             self.pattern_ordinal,
             self.document_ordinal(),
             self.sentence_ordinal(),
+            self.token_width(),
         )
             .cmp(&(
                 other.pattern_ordinal,
                 other.document_ordinal(),
                 other.sentence_ordinal(),
+                other.token_width(),
             ))
     }
 }
@@ -185,8 +192,11 @@ impl SummaryPartition {
     #[must_use]
     pub const fn document_ordinal(&self) -> Option<u64> {
         match self.scope {
-            SummaryScope::Corpus => None,
+            SummaryScope::Corpus | SummaryScope::CorpusTokenWidth(_) => None,
             SummaryScope::Document(document_ordinal)
+            | SummaryScope::DocumentTokenWidth {
+                document_ordinal, ..
+            }
             | SummaryScope::Sentence {
                 document_ordinal, ..
             } => Some(document_ordinal),
@@ -196,10 +206,45 @@ impl SummaryPartition {
     #[must_use]
     pub const fn sentence_ordinal(&self) -> Option<u64> {
         match self.scope {
-            SummaryScope::Corpus | SummaryScope::Document(_) => None,
+            SummaryScope::Corpus
+            | SummaryScope::Document(_)
+            | SummaryScope::CorpusTokenWidth(_)
+            | SummaryScope::DocumentTokenWidth { .. } => None,
             SummaryScope::Sentence {
                 sentence_ordinal, ..
             } => Some(sentence_ordinal),
+        }
+    }
+
+    pub(crate) const fn token_width(self) -> Option<u64> {
+        match self.scope {
+            SummaryScope::CorpusTokenWidth(width)
+            | SummaryScope::DocumentTokenWidth {
+                token_width: width, ..
+            } => Some(width),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_token_width(self, token_width: u64) -> Option<Self> {
+        let scope = match self.scope {
+            SummaryScope::Corpus => SummaryScope::CorpusTokenWidth(token_width),
+            SummaryScope::Document(document_ordinal) => SummaryScope::DocumentTokenWidth {
+                document_ordinal,
+                token_width,
+            },
+            _ => return None,
+        };
+        Some(Self { scope, ..self })
+    }
+
+    pub(crate) const fn without_token_width(self) -> Self {
+        match self.scope {
+            SummaryScope::CorpusTokenWidth(_) => Self::pattern(self.pattern_ordinal),
+            SummaryScope::DocumentTokenWidth {
+                document_ordinal, ..
+            } => Self::document(self.pattern_ordinal, document_ordinal),
+            _ => self,
         }
     }
 }

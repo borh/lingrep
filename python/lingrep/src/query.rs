@@ -147,12 +147,7 @@ impl Sentence {
         self.words
             .token(index)
             .and_then(|word| word.value(ordinal))
-            .map(|cell| match cell {
-                AttributeValueRef::Scalar(value) => ColumnValue::Scalar(value),
-                AttributeValueRef::StringSet(values) => {
-                    ColumnValue::Set(values.iter().map(AsRef::as_ref).collect())
-                }
-            })
+            .map(ColumnValue::from)
     }
 }
 
@@ -165,9 +160,20 @@ enum Cell {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum ColumnValue<'a> {
+pub(crate) enum ColumnValue<'a> {
     Scalar(&'a str),
     Set(Vec<&'a str>),
+}
+
+impl<'a> From<AttributeValueRef<'a>> for ColumnValue<'a> {
+    fn from(value: AttributeValueRef<'a>) -> Self {
+        match value {
+            AttributeValueRef::Scalar(value) => Self::Scalar(value),
+            AttributeValueRef::StringSet(values) => {
+                Self::Set(values.iter().map(AsRef::as_ref).collect())
+            }
+        }
+    }
 }
 
 #[pymethods]

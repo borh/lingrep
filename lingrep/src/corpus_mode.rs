@@ -168,6 +168,7 @@ fn decide(
         dict_path: input.dict_path.clone(),
         markdown: markdown.resolve().map_err(CliError::InvalidArgs)?,
         input_format: input.input_format,
+        token_labels: None,
     };
     let found = ensure_artifact(
         &request,

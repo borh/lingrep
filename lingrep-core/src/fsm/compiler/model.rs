@@ -295,10 +295,6 @@ impl SourceSpan {
     pub(crate) const fn start(self) -> u32 {
         self.start
     }
-
-    pub(crate) const fn with_source(self, source: SourceId) -> Self {
-        Self { source, ..self }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,10 +374,13 @@ impl SourceRegistry {
         )
     }
 
+    pub(crate) fn next_id(&self) -> SourceId {
+        SourceId::new(u32::try_from(self.sources.len()).unwrap_or(u32::MAX))
+    }
+
     fn push(&mut self, source: ParsedSource) -> Result<SourceId, SourceSpanError> {
-        let source_id = SourceId::new(
-            u32::try_from(self.sources.len()).map_err(|_| SourceSpanError::OffsetOverflow)?,
-        );
+        u32::try_from(self.sources.len()).map_err(|_| SourceSpanError::OffsetOverflow)?;
+        let source_id = self.next_id();
         self.sources.push(source);
         Ok(source_id)
     }

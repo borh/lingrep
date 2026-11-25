@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 lingrep-core.workspace = true
+lingrep-corpus = { path = "../../lingrep-corpus" }
 lingrep-cli-common = { path = "../../lingrep-cli-common" }
 blake3.workspace = true
 rayon.workspace = true

@@ -21,6 +21,7 @@ pub mod explore;
 mod link;
 pub mod manpages;
 pub mod matches;
+mod mine;
 pub mod neighbors;
 pub mod prune;
 pub(crate) mod query_completion;
@@ -88,6 +89,7 @@ pub fn dispatch(
         Command::Summarize(args) => summarize::run(args, config, terminal, output),
         Command::Table(args) => table::run(args, terminal, output),
         Command::Contrast(args) => contrast::run(args, terminal, output),
+        Command::Mine(args) => mine::run(args, terminal, output),
         Command::Corpus(args) => match &args.command {
             CorpusCommand::Sources(args) => corpus::run_sources(args, config, terminal, output),
             CorpusCommand::Build(args) => corpus::run_build(args, config, terminal, output),

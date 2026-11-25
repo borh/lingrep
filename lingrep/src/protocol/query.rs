@@ -334,6 +334,8 @@ pub struct QueryRun {
     pub requested_top: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_span: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence_exclusions: Option<SentenceExclusionsReport>,
     pub execution_limits: ExecutionLimits,
     pub temporary_storage_limits: TemporaryStorageLimits,
     pub traversal_limits: TraversalLimits,
@@ -357,6 +359,12 @@ pub struct QueryRun {
     /// requires a word-vector file with this digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_vectors: Option<WordVectorsReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SentenceExclusionsReport {
+    pub file_digest: String,
+    pub listed_sentences: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -928,6 +936,8 @@ pub struct SummaryData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<u64>,
     pub group: SummaryGroupData,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_width: Option<u64>,
     pub count: u64,
     pub rank: u64,
 }

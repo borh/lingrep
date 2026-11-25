@@ -6217,3 +6217,43 @@ fn an_unused_fragment_warning_renders_as_a_warning() {
     );
     assert!(rendered.contains("--> frag.lx:1:1"), "{rendered}");
 }
+
+#[test]
+fn where_clause_diagnostics_in_a_later_document_name_that_document() {
+    let cases = [
+        ("basic relation", "$zz -[obj]-> $o", "$zz"),
+        ("enhanced relation", "$zz -[enhanced obj]-> $o", "$zz"),
+        ("node constraint", "$v -[obj]-> $o, $v < $zz", "$zz"),
+        ("set label", "$v -[@MISSING]-> $o", "@MISSING"),
+    ];
+    for (form, clause, operand) in cases {
+        let source = format!("# one\n# two\n# three\np := (?<v> []) (?<o> []) where {clause}.\n");
+        let mut builder = lingrep_core::fsm::FsmBuilder::new();
+        builder
+            .add_document(PatternSource::named("first.lx", "f := []."))
+            .unwrap();
+        let added = builder.add_document(PatternSource::named("second.lx", &source));
+        let error = match added.and_then(|()| builder.build().map(|_| ())) {
+            Ok(()) => panic!("{form}: {operand} is undefined"),
+            Err(error) => error,
+        };
+        let start = source.find(operand).unwrap();
+        let diagnostic = error
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.location().byte_range().start == start)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{form}: no diagnostic at {operand}: {:?}",
+                    error.diagnostics
+                )
+            });
+        assert_eq!(diagnostic.location().source_name(), "second.lx", "{form}");
+        assert_eq!(diagnostic.location().line(), 4, "{form}");
+        assert_eq!(
+            diagnostic.location().column(),
+            start - source.rfind("\np").unwrap(),
+            "{form}"
+        );
+    }
+}

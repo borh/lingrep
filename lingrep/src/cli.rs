@@ -247,6 +247,8 @@ pub enum Command {
     /// The score is G², UCREL's two-cell log-likelihood, reported with each
     /// scope's rate per million tokens and document reach.
     Contrast(ContrastArgs),
+    /// Discover contiguous token sequences in a prepared corpus.
+    Mine(MineArgs),
     /// Split text into tokens; --json includes linguistic attributes.
     Tokenize(TokenizeArgs),
     /// Count the tokens that carry each attribute.
@@ -685,6 +687,10 @@ pub struct MatchesArgs {
     pub input: QueryInputArgs,
     #[command(flatten)]
     pub selection: ScopeArgs,
+    /// Skip zero-based corpus sentence ordinals listed in a prepared-corpus JSON file.
+    /// The file must name the artifact's analysis identity.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["plan", "serve", "link"], help_heading = "Selection")]
+    pub exclude_sentences: Option<PathBuf>,
 
     #[command(flatten)]
     pub sample: SampleArgs,
@@ -883,6 +889,10 @@ pub struct SummarizeArgs {
     pub input: QueryInputArgs,
     #[command(flatten)]
     pub selection: ScopeArgs,
+    /// Skip zero-based corpus sentence ordinals listed in a prepared-corpus JSON file.
+    /// The file must name the artifact's analysis identity.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["plan", "serve", "link", "write_table"], help_heading = "Selection")]
+    pub exclude_sentences: Option<PathBuf>,
 
     #[command(flatten)]
     pub sample: SampleArgs,
@@ -907,6 +917,11 @@ pub struct SummarizeArgs {
         help_heading = "Output"
     )]
     pub by_span: Option<String>,
+
+    /// Report exact match token widths in groups or window counts.
+    /// With --top, rank groups separately for each width.
+    #[arg(long, conflicts_with_all = ["write_table", "by_section", "by_metadata", "plan", "serve", "link"], help_heading = "Output")]
+    pub by_token_width: bool,
 
     /// Count each group per admitted document, and publish each document's
     /// admitted sentences and tokens as a `document` record (requires --json).
@@ -1159,6 +1174,49 @@ pub struct TableArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct MineArgs {
+    /// Prepared corpus directory.
+    #[arg(long, value_name = "ARTIFACT")]
+    pub corpus: PathBuf,
+
+    /// One scalar token attribute stored in the corpus.
+    #[arg(long, value_name = "KEY")]
+    pub attribute: String,
+
+    /// New directory for the counts and manifest.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub output: PathBuf,
+
+    /// Longest contiguous sequence, measured in tokens.
+    #[arg(long, default_value_t = lingrep_corpus::mining::MAX_WIDTH, value_parser = clap::value_parser!(u8).range(1..=i64::from(lingrep_corpus::mining::MAX_WIDTH)))]
+    pub max_width: u8,
+
+    /// Minimum number of distinct support units containing a sequence.
+    #[arg(long, default_value_t = 1, value_parser = positive_u64)]
+    pub min_support: u64,
+
+    /// Artifact-bound JSONL assigning a support unit to each document ordinal.
+    #[arg(long, value_name = "FILE")]
+    pub unit_map: Option<PathBuf>,
+
+    /// Include portable Roaring bitmaps of the units containing each sequence.
+    #[arg(long)]
+    pub bitmaps: bool,
+
+    /// Artifact-bound JSON list of corpus sentence ordinals to skip.
+    #[arg(long, value_name = "FILE")]
+    pub exclude_sentences: Option<PathBuf>,
+
+    /// Worker threads for prepared token decoding.
+    #[arg(long, default_value_t = default_workers(), value_parser = positive_usize)]
+    pub workers: usize,
+
+    /// Maximum bytes of temporary storage for sort and merge runs.
+    #[arg(long, default_value_t = DEFAULT_MAX_TEMP_BYTES, value_parser = positive_u64)]
+    pub max_temp_bytes: u64,
+}
+
+#[derive(Debug, Args)]
 pub struct ContrastArgs {
     /// Count table written by `ling summarize --write-table`.
     #[arg(long, value_name = "TABLE", help_heading = "Input")]
@@ -1266,6 +1324,15 @@ pub struct CorpusBuildArgs {
     /// The selected format becomes part of the artifact identity.
     #[arg(long = "input-format", value_enum, help_heading = "Input")]
     pub input_format: Option<CorpusFormat>,
+
+    /// Import sorted document-relative token labels from a headerless TSV file.
+    #[arg(
+        long,
+        value_name = "ATTRIBUTE=FILE",
+        conflicts_with = "plan",
+        help_heading = "Input"
+    )]
+    pub token_labels: Option<String>,
 
     /// External CPU adapter processes to run concurrently (default: one).
     #[arg(
@@ -2422,6 +2489,7 @@ impl Cli {
             | Command::Check(_)
             | Command::Table(_)
             | Command::Contrast(_)
+            | Command::Mine(_)
             | Command::Corpus(_)
             | Command::Explore(_)
             | Command::Describe(_)
@@ -2456,6 +2524,7 @@ impl Cli {
             | Command::Summarize(_)
             | Command::Table(_)
             | Command::Contrast(_)
+            | Command::Mine(_)
             | Command::Corpus(_)
             | Command::Tokenize(_)
             | Command::Attributes(_)
@@ -2524,6 +2593,7 @@ impl Cli {
             | Command::Analyzer(_)
             | Command::Table(_)
             | Command::Contrast(_)
+            | Command::Mine(_)
             | Command::Corpus(CorpusArgs {
                 command:
                     CorpusCommand::Inspect(_) | CorpusCommand::Variants(_) | CorpusCommand::Render(_),

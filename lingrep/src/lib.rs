@@ -24,6 +24,7 @@ pub mod protocol;
 use lingrep_cli_common::release_download;
 mod section_diagnostics;
 mod soranoha_seam;
+mod standoff;
 pub mod summary;
 pub mod terminal;
 pub mod tui;

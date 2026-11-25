@@ -655,6 +655,7 @@ mod tests {
                 .resolve()
                 .expect("default Markdown reader settings"),
             input_format: Some(CorpusFormat::Conllu),
+            token_labels: None,
         };
         let artifact = crate::commands::corpus::ensure_artifact(
             &request,

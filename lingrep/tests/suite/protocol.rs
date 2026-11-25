@@ -23,6 +23,7 @@ fn broken_pipe_is_typed_for_authoritative_jsonl() {
         lingrep::protocol::query::SummaryData {
             pattern: "p".into(),
             document: None,
+            token_width: None,
             group: lingrep::protocol::query::SummaryGroupData::Surface {
                 value: "猫".into()
             },

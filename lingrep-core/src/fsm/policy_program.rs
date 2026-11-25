@@ -38,9 +38,8 @@ pub type PartitionMap = BTreeMap<CompactString, CompactString>;
 /// Where an operation was declared.
 ///
 /// Opaque on purpose. It wraps the compiler's `SourceSpan`, which carries a
-/// source identity as well as a byte range — a span holding only offsets could
-/// not survive `FsmBuilder`'s source remapping, and a test asserting a bare
-/// offset could not tell two documents of similar length apart. Consumers
+/// source identity as well as a byte range, so a test asserting a bare offset
+/// could not tell two documents of similar length apart. Consumers
 /// compare and print spans; they do not read offsets out of them, and a
 /// diagnostic naming a file is what a test should assert on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1112,9 +1111,8 @@ mod tests {
 
     /// A span carries source identity, not just an offset range.
     ///
-    /// Two spans with equal byte ranges in different sources must differ, or
-    /// `FsmBuilder`'s source remapping is unobservable and a test asserting a
-    /// bare offset cannot tell two documents apart.
+    /// Two spans with equal byte ranges in different sources must differ, or a
+    /// test asserting a bare offset cannot tell two documents apart.
     #[test]
     fn a_span_distinguishes_two_sources_at_the_same_offset() {
         let first = PolicySpan(SourceSpan::new(SourceId::new(0), 0..4).expect("valid"));

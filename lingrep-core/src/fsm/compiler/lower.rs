@@ -48,9 +48,7 @@ pub(super) struct LoweredProgram {
     /// Carried out beside the program rather than raised through `Result`,
     /// because a warning by definition does not stop the lowering that found
     /// it. Each one is already a resolved [`Diagnostic`] holding this
-    /// document's own label, line and column, so an accumulating builder
-    /// appends without remapping — unlike a `SourceSpan`, which is relative to
-    /// a `SourceId` the accumulator reassigns.
+    /// document's own label, line and column.
     pub(super) warnings: Vec<Diagnostic>,
 }
 
@@ -78,7 +76,7 @@ pub(super) fn lower_authored_document(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
 ) -> Result<ParsedProgram, CompileError> {
-    lower_document_in(source, limits, false).map(|output| output.program)
+    lower_document_in(source, limits, false, SourceId::new(0)).map(|output| output.program)
 }
 
 /// Lowers one complete lingrep patterns document and returns measurements made while
@@ -87,13 +85,24 @@ pub(super) fn lower_document_with_stats(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
 ) -> Result<LoweredProgram, CompileError> {
-    lower_document_in(source, limits, true)
+    lower_document_at(source, limits, SourceId::new(0))
+}
+
+/// Every span in the result carries `source_id`; pass the id the caller's
+/// registry assigns when it appends this document's source.
+pub(super) fn lower_document_at(
+    source: &PatternSource<'_>,
+    limits: &CompileLimits,
+    source_id: SourceId,
+) -> Result<LoweredProgram, CompileError> {
+    lower_document_in(source, limits, true, source_id)
 }
 
 fn lower_document_in(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
     rewrite_skip: bool,
+    source_id: SourceId,
 ) -> Result<LoweredProgram, CompileError> {
     let source_bytes = source
         .text
@@ -127,7 +136,14 @@ fn lower_document_in(
         )
     })?;
     let root = tree.root_node();
-    let mut lowerer = Lowerer::new(source, limits, sources, source_label, source_bytes);
+    let mut lowerer = Lowerer::new(
+        source,
+        limits,
+        sources,
+        source_label,
+        source_bytes,
+        source_id,
+    );
     lowerer.rewrite_skip = rewrite_skip;
 
     if root.kind() != "source_file" {
@@ -147,14 +163,15 @@ pub(super) fn lower_definition(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
 ) -> Result<ParsedDefinition, CompileError> {
-    lower_definition_with_stats(source, limits).map(|output| output.definition)
+    lower_definition_with_stats(source, limits, SourceId::new(0)).map(|output| output.definition)
 }
 
 pub(super) fn lower_definition_with_stats(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
+    source_id: SourceId,
 ) -> Result<LoweredDefinition, CompileError> {
-    let lowered = lower_document_with_stats(source, limits)?;
+    let lowered = lower_document_at(source, limits, source_id)?;
     let ParsedProgram {
         mut definitions,
         sources,
@@ -516,6 +533,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         sources: SourceRegistry,
         source_label: Arc<str>,
         source_bytes: usize,
+        source_id: SourceId,
     ) -> Self {
         Self {
             source,
@@ -523,7 +541,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             sources,
             source_label,
             source_bytes,
-            source_id: SourceId::new(0),
+            source_id,
             definitions: 0,
             expression_nodes: 0,
             metadata_bytes: 0,

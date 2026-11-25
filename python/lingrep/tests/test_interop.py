@@ -1,5 +1,8 @@
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +15,52 @@ def available(*packages):
 
 
 class InteropTest(unittest.TestCase):
+    @unittest.skipUnless(available("pyarrow") and (os.environ.get("LINGREP_BIN") or shutil.which("ling")),
+                         "requires PyArrow and the ling executable")
+    def test_prepared_arrow_batches_match_tokenize_and_keep_sentence_flags(self):
+        from lingrep import prepared_token_batches
+
+        ling = os.environ.get("LINGREP_BIN") or "ling"
+
+        def run(*args):
+            return subprocess.run([ling, *args], text=True, capture_output=True, check=True).stdout
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sentences.jsonl"
+            documents = [
+                {"sentences": [{"text": "猫", "metadata": {"review": True}}, "犬"]},
+                {"sentences": [{"text": "鳥", "metadata": {"review": False}}] * 260},
+            ]
+            source.write_text("".join(json.dumps(doc, ensure_ascii=False) + "\n" for doc in documents),
+                              encoding="utf-8")
+            artifact = str(root / "sentences.lingcorpus")
+            run("corpus", "build", "--input-format", "jsonl", "--output", artifact, str(source))
+            events = map(json.loads, run("tokenize", "--corpus", artifact, "--json").splitlines())
+            expected = [
+                (sentence["document_ordinal"], sentence["document_sentence_ordinal"],
+                 sentence["corpus_sentence_ordinal"], token["index"], token["attributes"]["lemma"])
+                for event in events if event["type"] == "sentence"
+                for sentence in [event["data"]] for token in sentence["tokens"]
+            ]
+            batches = list(prepared_token_batches(artifact, attributes=["lemma"], sentence_flags=["review"]))
+            self.assertGreater(len(batches), 1)
+            rows = [row for batch in batches for row in batch.to_pylist()]
+            columns = ("document_ordinal", "document_sentence_ordinal", "corpus_sentence_ordinal",
+                       "token_index", "lemma")
+            self.assertEqual([tuple(row[key] for key in columns) for row in rows], expected)
+            self.assertEqual([row["@sentence.review"] for row in rows], [True, None] + [False] * 260)
+            positions = list(prepared_token_batches(artifact, attributes=[]))
+            self.assertEqual(positions[0].schema.names, [
+                "document_ordinal", "corpus_sentence_ordinal", "document_sentence_ordinal",
+                "token_index", "char_start", "char_end",
+            ])
+            self.assertEqual(sum(batch.num_rows for batch in positions), len(rows))
+            with self.assertRaisesRegex(ValueError, "unknown token attribute"):
+                list(prepared_token_batches(artifact, attributes=["example.unknown"]))
+            with self.assertRaises(OSError):
+                list(prepared_token_batches(root / "missing.lingcorpus"))
+
     @unittest.skipUnless(available("polars"), "requires Polars")
     def test_lazy_expressions_preserve_native_results_and_row_alignment(self):
         import polars as pl

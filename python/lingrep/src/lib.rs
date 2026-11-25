@@ -1,3 +1,4 @@
+mod prepared;
 mod query;
 
 use std::path::PathBuf;
@@ -180,6 +181,7 @@ impl Engine {
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Engine>()?;
+    module.add_class::<prepared::PreparedTokenStream>()?;
     module.add_class::<query::Schema>()?;
     module.add_class::<query::Sentence>()?;
     module.add_class::<query::Token>()?;

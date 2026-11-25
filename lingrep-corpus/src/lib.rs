@@ -35,6 +35,7 @@
 mod artifact;
 mod count_table;
 mod mapped_index;
+pub mod mining;
 pub use count_table::{
     Admission, COUNT_TABLE_FORMAT, COUNT_TABLE_VERSION, Contrast, ContrastRow, ContrastRows,
     CountTable, CountTableError, CountTableKey, CountTableStats, CountTableWriter, Direction,

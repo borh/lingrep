@@ -1,4 +1,4 @@
-use crate::token_match::BoundTokenSentence;
+use crate::token_match::{BoundTokenSentence, TokenSequence};
 
 use super::{AnalysisError, SegmentationMode, SourceRange, TextUnit, TextUnitKind};
 
@@ -192,6 +192,25 @@ impl AnalyzedInput {
     #[must_use]
     pub fn sentences(&self) -> &[AnalyzedSentence] {
         &self.sentences
+    }
+
+    /// Replaces one analyzed sentence's token projection while preserving its coordinates.
+    pub fn with_word_projection(
+        mut self,
+        words: BoundTokenSentence,
+    ) -> Result<Self, AnalysisError> {
+        let [sentence] = self.sentences.as_mut() else {
+            return Err(AnalysisError::InvalidAlignment);
+        };
+        if words.len() != sentence.words.len()
+            || words.spans() != sentence.words.spans()
+            || (0..words.len())
+                .any(|index| words.char_span(index) != sentence.words.char_span(index))
+        {
+            return Err(AnalysisError::InvalidAlignment);
+        }
+        sentence.words = words;
+        Ok(self)
     }
 
     pub fn into_parts(self) -> (TextUnit, Box<[AnalyzedSentence]>) {

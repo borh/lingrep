@@ -1078,6 +1078,83 @@ fn by_document_publishes_every_document_with_an_admitted_sentence() {
 }
 
 #[test]
+fn by_document_tallies_spill_with_metadata_and_respect_the_temporary_budget() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("documents.jsonl");
+    let label = format!("{}\n引用\"", "x".repeat(1024));
+    let documents = (0..384)
+        .map(|ordinal| {
+            serde_json::json!({
+                "sentences": ["猫", "犬"],
+                "metadata": {"ordinal": ordinal, "label": label},
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&input, documents).unwrap();
+    let run = |budget| {
+        lingrep()
+            .args([
+                "--json",
+                "summarize",
+                "--by-document",
+                "--input-format",
+                "jsonl",
+                "--source-metadata",
+                "@document.ordinal",
+                "--source-metadata",
+                "@document.label",
+                "--pattern",
+                "absent := [text=never].",
+                "--max-temp-bytes",
+                budget,
+                "--dict-path",
+            ])
+            .arg(dictionary.path())
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+
+    let output = run("4194304");
+    assert_success(&output);
+    validate_query_jsonl(&output.stdout).unwrap();
+    let events = parse_jsonl(&output.stdout);
+    let peak = event(&events, "complete")["data"]["resources"]["temporary_storage_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!((262_144..=4_194_304).contains(&peak));
+    let documents = events
+        .iter()
+        .filter(|event| event["type"] == "document")
+        .collect::<Vec<_>>();
+    assert_eq!(documents.len(), 384);
+    for (ordinal, event) in documents.into_iter().enumerate() {
+        let data = &event["data"];
+        assert_eq!(data["document"], ordinal);
+        assert_eq!(data["sentences_admitted"], 2);
+        assert_eq!(data["tokens_admitted"], 2);
+        assert_eq!(data["source_metadata"]["document"]["ordinal"], ordinal);
+        assert_eq!(data["source_metadata"]["document"]["label"], label);
+    }
+
+    let exhausted = run("1");
+    assert_eq!(exhausted.status.code(), Some(1));
+    let events = parse_jsonl(&exhausted.stdout);
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["run", "definition"]
+    );
+    let diagnostics = parse_jsonl(&exhausted.stderr);
+    assert_eq!(diagnostics[0]["data"]["code"], "temp_budget_exceeded");
+}
+
+#[test]
 fn documents_admitted_counts_the_documents_by_document_publishes() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
@@ -4441,4 +4518,182 @@ fn by_window_counts_whole_sentences_and_emits_only_counts() {
         let error = String::from_utf8_lossy(&rejected.stderr);
         assert!(error.contains(message), "{error}");
     }
+}
+
+#[test]
+fn prepared_sentence_exclusions_apply_to_matches_summaries_and_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("review.conllu");
+    let corpus = temp.path().join("review.lingcorpus");
+    let exclusions = temp.path().join("exclude.json");
+    fs::write(
+        &input,
+        "1\tkeep\tkeep\tNOUN\t_\t_\t0\troot\t_\t_\n\n\
+         1\tdrop\tdrop\tNOUN\t_\t_\t0\troot\t_\t_\n\n\
+         1\tkeep\tkeep\tNOUN\t_\t_\t0\troot\t_\t_\n",
+    )
+    .unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&corpus)
+        .arg(input)
+        .assert()
+        .success();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(corpus.join("manifest.json")).unwrap()).unwrap();
+    fs::write(
+        &exclusions,
+        serde_json::json!({
+            "analysis_identity": manifest["analysis_identity"],
+            "sentence_ordinals": [1]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let query = |command: &str, pattern: &str, options: &[&str], excluded| {
+        let mut run = lingrep();
+        run.args(["--json", command, "--pattern", pattern, "--corpus"])
+            .arg(&corpus)
+            .args(options);
+        if excluded {
+            run.arg("--exclude-sentences").arg(&exclusions);
+        }
+        let output = run.output().unwrap();
+        assert_success(&output);
+        parse_jsonl(&output.stdout)
+    };
+    let all = "pattern noun := [upos=NOUN].";
+    let guarded = "pattern noun := [upos=NOUN & text!=drop].";
+    let summaries = |rows: Vec<serde_json::Value>| {
+        rows.into_iter()
+            .filter(|row| row["type"] == "summary")
+            .map(|row| row["data"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        summaries(query("summarize", all, &[], true)),
+        summaries(query("summarize", guarded, &[], false)),
+    );
+    let matches = query("matches", all, &[], true);
+    assert_eq!(
+        matches
+            .iter()
+            .filter(|row| row["type"] == "match")
+            .map(|row| row["data"]["corpus_sentence_ordinal"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [0, 2],
+    );
+    let windows = query("summarize", all, &["--by-window", "2"], true);
+    assert_eq!(windows.len(), 3);
+    assert_eq!(
+        windows[0]["data"]["sentence_exclusions"]["listed_sentences"],
+        1
+    );
+    assert_eq!(windows[1]["data"]["sentences"], 2);
+    assert_eq!(windows[1]["data"]["tokens"], 2);
+    assert_eq!(windows[1]["data"]["counts"]["noun"], 2);
+
+    fs::write(
+        &exclusions,
+        r#"{"analysis_identity":"wrong","sentence_ordinals":[1]}"#,
+    )
+    .unwrap();
+    let wrong = lingrep()
+        .args(["summarize", "--pattern", all, "--exclude-sentences"])
+        .arg(&exclusions)
+        .arg("--corpus")
+        .arg(&corpus)
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("analysis identity"));
+}
+
+#[test]
+fn summarize_reports_published_token_widths_for_span_keys_and_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("widths.conllu");
+    let corpus = temp.path().join("widths.lingcorpus");
+    fs::write(
+        &input,
+        "1\tx\tx\tNOUN\t_\t_\t0\troot\t_\t_\n\
+         2\ty\ty\tADJ\t_\t_\t1\tamod\t_\t_\n\
+         3\tx\tx\tNOUN\t_\t_\t1\tdep\t_\t_\n\
+         4\tx\tx\tNOUN\t_\t_\t1\tdep\t_\t_\n\
+         5\ty\ty\tADJ\t_\t_\t4\tamod\t_\t_\n\n\
+         1\tx\tx\tNOUN\t_\t_\t0\troot\t_\t_\n",
+    )
+    .unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&corpus)
+        .arg(input)
+        .assert()
+        .success();
+
+    let run =
+        |options: &[&str]| {
+            let output = lingrep()
+            .args([
+                "summarize", "--by-token-width", "--pattern",
+                "key: [$anchor.span.surface]\npattern noun := (?<anchor> [upos=NOUN]) [upos=ADJ]?.",
+                "--corpus",
+            ])
+            .arg(&corpus)
+            .args(options)
+            .output()
+            .unwrap();
+            assert_success(&output);
+            output.stdout
+        };
+    for workers in ["1", "4"] {
+        let events = parse_jsonl(&run(&[
+            "--json",
+            "--grouping-coverage",
+            "--workers",
+            workers,
+        ]));
+        let rows = events
+            .iter()
+            .filter(|row| row["type"] == "summary")
+            .map(|row| &row["data"])
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["token_width"], 1);
+        assert_eq!(rows[1]["token_width"], 2);
+        assert_eq!(rows[0]["count"], 2);
+        assert_eq!(rows[1]["count"], 2);
+        assert_eq!(rows[0]["group"], rows[1]["group"]);
+        assert_eq!(
+            event(&events, "complete")["data"]["grouping_coverage"][0]["records_presented"],
+            4
+        );
+    }
+
+    let output = run(&["--tsv"]);
+    let widths = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let columns = line.split('\t').collect::<Vec<_>>();
+            assert_eq!(columns.len(), 4);
+            let group = columns[2]
+                .strip_prefix('"')
+                .unwrap()
+                .strip_suffix('"')
+                .unwrap();
+            let group: serde_json::Value =
+                serde_json::from_str(&group.replace("\"\"", "\"")).unwrap();
+            group["token_width"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(widths, [1, 2]);
+
+    let window = parse_jsonl(&run(&["--json", "--by-window", "16"]));
+    assert_eq!(window[1]["data"]["counts"]["noun"], 4);
+    assert_eq!(
+        window[1]["data"]["token_width_counts"]["noun"],
+        serde_json::json!({"1":2,"2":2})
+    );
 }

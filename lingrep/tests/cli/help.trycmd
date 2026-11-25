@@ -9,6 +9,7 @@ Commands:
   summarize    Count matches per pattern, grouped by matched surface or declared key
   table        Read per-pattern counts under --where, or one entry's counts per document-metadata value, from a saved count table
   contrast     Rank each pattern's entries by how differently two document scopes use them, from a saved count table
+  mine         Discover contiguous token sequences in a prepared corpus
   tokenize     Split text into tokens; --json includes linguistic attributes
   coverage     Count the tokens that carry each attribute
   explore      Browse pattern counts and matches in an interactive terminal view

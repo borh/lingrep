@@ -290,6 +290,13 @@ static SEMANTICS: &[CommandSemantics] = &[
         },
     },
     CommandSemantics {
+        command: "mine",
+        input_modes: &["prepared"],
+        examples: ExamplePublication::Omitted {
+            reason: "reads a prepared corpus and writes a mining bundle",
+        },
+    },
+    CommandSemantics {
         command: "tokenize",
         input_modes: &["direct", "stdin", "prepared"],
         examples: ExamplePublication::Published(TOKENIZE_EXAMPLES),

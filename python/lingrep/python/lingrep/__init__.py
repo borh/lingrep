@@ -7,11 +7,11 @@ from ._native import Engine as _Engine
 from .documents import from_spacy, from_stanza
 from .ling import Ling, SearchError, SearchResults
 from .query import Query, as_query
-from .tabular import token_batches
+from .tabular import prepared_token_batches, token_batches
 from .records import RawMatch
 
 __all__ = ["CompiledQuery", "Ling", "Query", "Schema", "SearchError", "SearchResults", "Sentence",
-           "Token", "Tokenizer", "from_spacy", "from_stanza", "token_batches"]
+           "Token", "Tokenizer", "from_spacy", "from_stanza", "prepared_token_batches", "token_batches"]
 
 
 class Tokenizer:

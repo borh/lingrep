@@ -225,6 +225,7 @@ fn token_schema_digest_mismatch(recorded: &[u8; 32], current: &[u8; 32]) -> Opti
 pub(crate) fn write_token_schema_notice(
     analyzer: &lingrep_corpus::AnalyzerRecord,
     inputs: &lingrep_corpus::AnalysisInputs,
+    stored: &lingrep_core::token_match::TokenSchema,
     config: &ExecutionCliConfig,
 ) -> Result<(), CliError> {
     let mut expected = analyzer.declared_token_schema();
@@ -248,6 +249,13 @@ pub(crate) fn write_token_schema_notice(
         }
     }
     let Some(message) = expected.and_then(|schema| {
+        if schema
+            .attributes()
+            .iter()
+            .all(|attribute| stored.attributes().contains(attribute))
+        {
+            return None;
+        }
         token_schema_digest_mismatch(inputs.token_schema().as_bytes(), schema.digest().as_bytes())
     }) else {
         return Ok(());

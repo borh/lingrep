@@ -1073,6 +1073,7 @@ pub struct PreparedSentenceSource {
     listed: Option<(Vec<u64>, usize)>,
     terminal_failure: Option<String>,
     admission: SentenceAdmission,
+    excluded_sentences: Option<Arc<roaring::RoaringTreemap>>,
     cancel: Option<CancellationFlag>,
     tokenized_admission: TokenizedAdmission,
     oversized_omissions: OversizedSentenceOmissions,
@@ -1178,6 +1179,7 @@ impl PreparedSentenceSource {
             listed: None,
             terminal_failure: None,
             admission: SentenceAdmission::All,
+            excluded_sentences: None,
             cancel: None,
             tokenized_admission: TokenizedAdmission::Fail,
             oversized_omissions: OversizedSentenceOmissions::default(),
@@ -1297,6 +1299,13 @@ impl PreparedSentenceSource {
         self.admission = admission;
         self
     }
+
+    /// Excludes corpus sentence ordinals before decoding their tokens.
+    #[must_use]
+    pub fn with_excluded_sentences(mut self, exclusions: Arc<roaring::RoaringTreemap>) -> Self {
+        self.excluded_sentences = Some(exclusions);
+        self
+    }
     /// Reads only the sentences whose corpus ordinals are in `range`.
     #[must_use]
     pub fn with_ordinal_range(mut self, range: std::ops::Range<u64>) -> Self {
@@ -1344,6 +1353,13 @@ impl PreparedSentenceSource {
     }
 
     fn admitted(&self, ordinal: u64) -> Result<bool, CorpusError> {
+        if self
+            .excluded_sentences
+            .as_ref()
+            .is_some_and(|set| set.contains(ordinal))
+        {
+            return Ok(false);
+        }
         if self.admission.is_unrestricted() {
             return Ok(true);
         }

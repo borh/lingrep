@@ -457,6 +457,7 @@ fn select_current(
         dict_path: inputs.dict_path.clone(),
         markdown: inputs.markdown.resolve().map_err(CliError::InvalidArgs)?,
         input_format: inputs.input_format,
+        token_labels: None,
     };
     let resolved = resolve_build_inputs(&request, config, terminal)?;
     let progress = PresentationProgress::stderr(

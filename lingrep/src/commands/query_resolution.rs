@@ -40,8 +40,8 @@ use crate::direct_source::{
 };
 use crate::error::CliError;
 use crate::protocol::query::{
-    AnalyzerRun, QueryMode, ResourceHighWater, RunCounters, SampleReport, TemporaryStorageLimits,
-    TraversalLimits,
+    AnalyzerRun, QueryMode, ResourceHighWater, RunCounters, SampleReport, SentenceExclusionsReport,
+    TemporaryStorageLimits, TraversalLimits,
 };
 use crate::section_diagnostics::refuse_unanswerable;
 use crate::terminal::TerminalArbiter;
@@ -71,6 +71,7 @@ pub(crate) struct QueryRunFacts {
     pub(crate) token_schema_identity: String,
     pub(crate) traversal_limits: TraversalLimits,
     pub(crate) block_sample_report: Option<SampleReport>,
+    pub(crate) sentence_exclusions: Option<SentenceExclusionsReport>,
 }
 
 #[derive(Default)]
@@ -242,6 +243,7 @@ pub(crate) enum OpenedCorpus<'a> {
 pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) projection: BoundProjection,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
+    pub(crate) exclude_sentences: Option<&'a Path>,
     pub(crate) metadata_projection: Option<SourceMetadataProjection>,
     pub(crate) lookaround_divisions: Vec<compact_str::CompactString>,
     pub(crate) char_offsets: bool,
@@ -260,6 +262,7 @@ impl CorpusSourceSpec<'_> {
         Self {
             projection,
             scope_clause: None,
+            exclude_sentences: None,
             metadata_projection: None,
             lookaround_divisions: Vec::new(),
             char_offsets: true,
@@ -470,6 +473,10 @@ impl<'a> OpenedCorpus<'a> {
                         resolved.admission.clone()
                     });
 
+                let exclusions = spec
+                    .exclude_sentences
+                    .map(|path| super::query_scope::read_sentence_exclusions(path, &artifact))
+                    .transpose()?;
                 let open_source = || {
                     let source = match &spec.metadata_projection {
                         Some(metadata) => artifact.bound_sentence_source_with_metadata(
@@ -513,6 +520,11 @@ impl<'a> OpenedCorpus<'a> {
                     let source = source
                         .with_block_sample(spec.block_sample)
                         .with_admission(admission.clone());
+                    let source = if let Some((ordinals, _)) = &exclusions {
+                        source.with_excluded_sentences(Arc::clone(ordinals))
+                    } else {
+                        source
+                    };
                     let source = if spec.attach_cancellation {
                         source.with_cancellation(terminal.cancellation().clone())
                     } else {
@@ -526,7 +538,7 @@ impl<'a> OpenedCorpus<'a> {
                     None
                 };
                 let analysis = artifact.analysis_inputs()?;
-                write_token_schema_notice(artifact.analyzer(), &analysis, config)?;
+                write_token_schema_notice(artifact.analyzer(), &analysis, &schema, config)?;
                 let source_identity = encode_digest(artifact.source_identity().as_bytes());
                 let analysis_identity = encode_digest(artifact.analysis_identity().as_bytes());
                 let inventory = protocol_inventory(*artifact.inventory_stats());
@@ -577,6 +589,7 @@ impl<'a> OpenedCorpus<'a> {
                                     .clone(),
                             )
                         }),
+                        sentence_exclusions: exclusions.map(|(_, report)| report),
                     },
                     is_prepared: true,
                     pretokenized_conllu,
@@ -690,6 +703,7 @@ impl<'a> OpenedCorpus<'a> {
                         reader_identity: reader_identity_text,
                         token_schema_identity,
                         traversal_limits: protocol_traversal_limits(config),
+                        sentence_exclusions: None,
                     },
                     is_prepared: false,
                     pretokenized_conllu: format == CorpusFormat::Conllu,
@@ -707,6 +721,7 @@ pub(crate) struct MatchingQuerySpec<'a> {
     pub(crate) compiled: &'a CompileOutput,
     pub(crate) projection: QueryProjection<'a>,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
+    pub(crate) exclude_sentences: Option<&'a Path>,
     pub(crate) mode: QueryMode,
     pub(crate) char_offsets: bool,
     pub(crate) metadata_projection: Option<SourceMetadataProjection>,
@@ -754,6 +769,11 @@ impl MatchingQuerySession {
         config: &ExecutionCliConfig,
         terminal: &TerminalArbiter,
     ) -> Result<Self, CliError> {
+        if spec.exclude_sentences.is_some() && spec.selected_corpus.is_none() {
+            return Err(CliError::InvalidArgs(
+                "--exclude-sentences requires --corpus or --cache".into(),
+            ));
+        }
         if spec.block_sample.is_some() && spec.selected_corpus.is_none() {
             return Err(CliError::InvalidArgs(
                 "--sample-blocks requires --corpus".into(),
@@ -775,6 +795,7 @@ impl MatchingQuerySession {
             CorpusSourceSpec {
                 projection: bound.projection().clone(),
                 scope_clause: spec.scope_clause,
+                exclude_sentences: spec.exclude_sentences,
                 metadata_projection: spec.metadata_projection,
                 lookaround_divisions: division_kinds,
                 char_offsets: spec.char_offsets,

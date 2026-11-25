@@ -15,7 +15,7 @@ use lingrep_core::corpus::{
 };
 use lingrep_core::execution::{CancellationFlag, ExecutionError};
 use lingrep_core::spill::TempBudget;
-use lingrep_core::token_match::BoundProjection;
+use lingrep_core::token_match::{BoundProjection, TokenSchema};
 use lingrep_corpus::{
     AnalysisInputs, BuildConfig, BuildOutcome, CorpusArtifact, CorpusBuilder,
     DictionaryFingerprint, ObservedSources, ReaderIdentity, ReadingSidecarWriter, Realization,
@@ -42,6 +42,7 @@ use crate::protocol::sources::{
     SourcesEnvelope, SourcesEvent, SourcesKind, SourcesRun, TraversalHighWater,
 };
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
+use crate::standoff::StandoffLabels;
 use crate::terminal::{PresentationProgress, TerminalArbiter};
 
 /// Stream the bounded ordered inventory admitted from a live filesystem root.
@@ -77,6 +78,7 @@ pub fn run_build(
         dict_path: args.dict_path.clone(),
         markdown,
         input_format: args.input_format,
+        token_labels: args.token_labels.clone(),
     };
     let Some(artifact) = ensure_artifact(
         &request,
@@ -204,6 +206,7 @@ pub(crate) struct BuildRequest {
     pub dict_path: Option<PathBuf>,
     pub markdown: MarkdownReaderConfig,
     pub input_format: Option<CorpusFormat>,
+    pub token_labels: Option<String>,
 }
 
 /// Resolves the prepared artifact for one request, building it when asked.
@@ -234,12 +237,21 @@ pub(crate) fn ensure_artifact(
         resolved_analyzer,
         analysis,
         analyzer_record,
+        schema,
+        mut labels,
     } = resolve_build_inputs(request, config, terminal)?;
-    let schema = resolved_analyzer.schema().clone();
     let dictionary_digest = resolved_analyzer.resource_identity();
     let projection = schema
         .bind_projection(schema.keys().iter().cloned())
         .map_err(CliError::corpus)?;
+    let base_schema = resolved_analyzer.schema();
+    let analyzer_projection = if labels.is_some() {
+        base_schema
+            .bind_projection(base_schema.keys().iter().cloned())
+            .map_err(CliError::corpus)?
+    } else {
+        projection.clone()
+    };
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(config.adapter_workers.map_or(config.workers, |workers| {
             workers.min(config.limits.max_stage_sentences)
@@ -374,7 +386,7 @@ pub(crate) fn ensure_artifact(
                 &window,
                 active_physical.as_ref(),
                 session,
-                &projection,
+                &analyzer_projection,
                 config,
                 sentence_limit,
             )?,
@@ -414,10 +426,33 @@ pub(crate) fn ensure_artifact(
             if sentence.is_some() {
                 stored_sentences += 1;
             }
-            if let (Some(location), Some(analyzed)) = (location.as_ref(), analyzed_sentence) {
+            if let (Some(location), Some(mut analyzed)) = (location.as_ref(), analyzed_sentence) {
+                if let Some(labels) = &mut labels {
+                    let words = labels.project(
+                        location.document_ordinal,
+                        analyzed.input().text(),
+                        analyzed.sentences()[0].words(),
+                        &projection,
+                        config.limits.max_tokenized_bytes,
+                    )?;
+                    analyzed = analyzed
+                        .with_word_projection(words)
+                        .map_err(CliError::corpus)?;
+                }
                 builder.push_analyzed_sentence(location, analyzed, &projection)?;
             }
-            if let (Some(location), Some(words)) = (location.as_ref(), bound_words) {
+            if let (Some(location), Some(sentence), Some(mut words)) =
+                (location.as_ref(), sentence, bound_words)
+            {
+                if let Some(labels) = &mut labels {
+                    words = labels.project(
+                        location.document_ordinal,
+                        &sentence.text,
+                        &words,
+                        &projection,
+                        config.limits.max_tokenized_bytes,
+                    )?;
+                }
                 builder.push_bound_sentence(location, words, &projection)?;
             }
         }
@@ -437,6 +472,7 @@ pub(crate) fn ensure_artifact(
     if let Some(session) = session.as_mut() {
         session.finish().map_err(CliError::from)?;
     }
+    let alignment = labels.map(StandoffLabels::finish).transpose()?;
     let artifact = builder.finish_guarded(
         discovery,
         || !terminal.cancellation().is_cancelled(),
@@ -450,6 +486,15 @@ pub(crate) fn ensure_artifact(
     if artifact.is_none() {
         return Ok(None);
     }
+    if let Some(alignment) = alignment {
+        let _ = config.stderr.diagnostic(|stderr| {
+            writeln!(
+                stderr,
+                "token labels: {} matched, {} partial, {} unmatched",
+                alignment.matched, alignment.partial, alignment.unmatched,
+            )
+        });
+    }
     Ok(Some(EnsuredArtifact::Prepared(destination)))
 }
 
@@ -461,6 +506,8 @@ pub(crate) struct BuildInputs {
     pub resolved_analyzer: crate::analyzer_selection::ResolvedInputAnalyzer,
     pub analysis: AnalysisInputs,
     pub analyzer_record: lingrep_corpus::AnalyzerRecord,
+    pub schema: TokenSchema,
+    pub labels: Option<StandoffLabels>,
 }
 
 /// Validates the root and resolves its reader and analyzer as `corpus build`
@@ -493,8 +540,27 @@ pub(crate) fn resolve_build_inputs(
         vibrato_dictionary.as_deref(),
         terminal.cancellation(),
     )?;
-    let schema = resolved_analyzer.schema();
-    let descriptor = resolved_analyzer.descriptor();
+    let labels = request
+        .token_labels
+        .as_deref()
+        .map(StandoffLabels::open)
+        .transpose()?;
+    if labels.is_some() && config.segmentation != SegmentationMode::Input {
+        return Err(CliError::InvalidArgs(
+            "--token-labels requires input segmentation".into(),
+        ));
+    }
+    let base = resolved_analyzer.schema();
+    let schema = if let Some(labels) = &labels {
+        labels.schema(base)?
+    } else {
+        base.clone()
+    };
+    let base_descriptor = resolved_analyzer.descriptor();
+    let annotated = labels
+        .as_ref()
+        .map(|labels| labels.descriptor(base_descriptor, &schema));
+    let descriptor = annotated.as_ref().unwrap_or(base_descriptor);
     // The dictionary fingerprint is a recorded inspection fact, not an
     // identity input: the descriptor below already covers every resource that
     // reaches output, and keying on the fingerprint alone is what let two
@@ -513,6 +579,8 @@ pub(crate) fn resolve_build_inputs(
         resolved_analyzer,
         analysis,
         analyzer_record,
+        schema,
+        labels,
     })
 }
 

@@ -3019,3 +3019,91 @@ fn web_reports_retained_source_revisions_and_the_preview_that_keeps_its_artifact
         assert_eq!(lingrep_corpus::artifact_bytes(&retained).unwrap(), bytes);
     }
 }
+
+#[test]
+fn prepared_standoff_labels_match_exact_bccwj_token_extents() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let root = crate::support::bccwj_distribution(&directory.path().join("dist"));
+    let labels = directory.path().join("labels.tsv");
+    let output = directory.path().join("labeled.lingcorpus");
+    let changed = directory.path().join("changed.lingcorpus");
+    let write_labels = |first: &str| {
+        fs::write(
+            &labels,
+            format!("0\t0\t1\t{first}\n0\t0\t2\tphrase\n0\t2\t3\tpet\n0\t9\t10\tabsent\n"),
+        )
+        .unwrap();
+    };
+    let build = |destination: &std::path::Path| {
+        lingrep()
+            .args(["corpus", "build", "--input-format", "bccwj", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--token-labels")
+            .arg(format!("example.sense={}", labels.display()))
+            .arg("--output")
+            .arg(destination)
+            .arg(&root)
+            .output()
+            .unwrap()
+    };
+    write_labels("pet");
+    let built = build(&output);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert!(
+        stderr.contains("2 matched, 1 partial, 1 unmatched"),
+        "{stderr}"
+    );
+    lingrep()
+        .args(["corpus", "inspect", "--verify"])
+        .arg(&output)
+        .assert()
+        .success();
+    let queried = lingrep()
+        .args([
+            "--json",
+            "matches",
+            "--pattern",
+            "sense := [example.sense has pet].",
+            "--corpus",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        queried.status.success(),
+        "{}",
+        String::from_utf8_lossy(&queried.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&queried.stderr).contains("featurization_policy_mismatch"));
+    let matches = parse_jsonl(&queried.stdout)
+        .into_iter()
+        .filter(|row| row["type"] == "match")
+        .map(|row| {
+            (
+                row["data"]["document_ordinal"].clone(),
+                row["data"]["surface"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(matches, [(0.into(), "猫".into()), (0.into(), "犬".into())]);
+
+    write_labels("other");
+    let mutated = build(&changed);
+    assert!(
+        mutated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mutated.stderr)
+    );
+    let identity = |path: &std::path::Path| {
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        manifest["analysis_identity"].clone()
+    };
+    assert_ne!(identity(&output), identity(&changed));
+}

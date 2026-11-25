@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, BufWriter, Write};
 use std::num::NonZeroU64;
 
@@ -62,6 +63,7 @@ pub(super) fn run(
                 all: false,
             },
             scope_clause: None,
+            exclude_sentences: args.exclude_sentences.as_deref(),
             mode: QueryMode::Summarize,
             char_offsets: false,
             metadata_projection: None,
@@ -86,6 +88,7 @@ pub(super) fn run(
         writer: BufWriter::with_capacity(256 * 1024, io::stdout().lock()),
         scratch: Vec::new(),
         size,
+        by_token_width: args.by_token_width,
         current: None,
         document_tokens: 0,
         windows_emitted: 0,
@@ -97,6 +100,7 @@ pub(super) fn run(
         catalog_fingerprint,
         window_size: size.get(),
         patterns,
+        sentence_exclusions: session.run.sentence_exclusions.clone(),
     }))?;
     let presentation = PresentationProgress::stderr(
         &config.stderr,
@@ -149,6 +153,7 @@ struct WindowSink<W> {
     writer: W,
     scratch: Vec<u8>,
     size: NonZeroU64,
+    by_token_width: bool,
     current: Option<WindowCountsData>,
     document_tokens: u64,
     windows_emitted: u64,
@@ -177,7 +182,7 @@ impl<W: Write> WindowSink<W> {
         &mut self,
         document_ordinal: u64,
         words: usize,
-        names: impl ExactSizeIterator<Item = &'a str>,
+        records: impl ExactSizeIterator<Item = (&'a str, usize)>,
     ) -> Result<SinkControl, ExecutionError> {
         if self
             .current
@@ -198,18 +203,24 @@ impl<W: Write> WindowSink<W> {
         let window = self.current.get_or_insert_with(|| WindowCountsData {
             document_ordinal,
             window_ordinal,
+            token_width_counts: self.by_token_width.then(BTreeMap::new),
             ..WindowCountsData::default()
         });
         let words = u64::try_from(words).map_err(|_| ExecutionError::ResourceAccounting)?;
         window.tokens = add(window.tokens, words)?;
         window.sentences = add(window.sentences, 1)?;
         self.document_tokens = add(self.document_tokens, words)?;
-        let records_emitted = names.len();
-        for name in names {
-            if let Some(count) = window.counts.get_mut(name) {
-                *count = add(*count, 1)?;
-            } else {
-                window.counts.insert(name.to_owned(), 1);
+        let records_emitted = records.len();
+        for (name, width) in records {
+            increment(&mut window.counts, name)?;
+            if let Some(widths) = &mut window.token_width_counts {
+                let counts = if let Some(counts) = widths.get_mut(name) {
+                    counts
+                } else {
+                    widths.entry(name.to_owned()).or_default()
+                };
+                let entry = counts.entry(width as u64).or_default();
+                *entry = add(*entry, 1)?;
             }
         }
         Ok(SinkControl::Continue { records_emitted })
@@ -228,7 +239,9 @@ impl<W: Write> MatchSink for WindowSink<W> {
         self.count(
             location.document_ordinal,
             sentence.len(),
-            matches.iter().map(|m| m.pattern.as_str()),
+            matches
+                .iter()
+                .map(|m| (m.pattern.as_str(), m.end - m.start)),
         )
     }
 
@@ -241,13 +254,24 @@ impl<W: Write> MatchSink for WindowSink<W> {
         self.count(
             location.document_ordinal,
             sentence.len(),
-            records.iter().map(|record| record.name.as_str()),
+            records
+                .iter()
+                .map(|record| (record.name.as_str(), record.end - record.start)),
         )
     }
 
     fn finish_batch(&mut self) -> Result<(), ExecutionError> {
         self.writer.flush().map_err(execution_output_io)
     }
+}
+
+fn increment(counts: &mut BTreeMap<String, u64>, name: &str) -> Result<(), ExecutionError> {
+    if let Some(count) = counts.get_mut(name) {
+        *count = add(*count, 1)?;
+    } else {
+        counts.insert(name.to_owned(), 1);
+    }
+    Ok(())
 }
 
 fn add(left: u64, right: u64) -> Result<u64, ExecutionError> {

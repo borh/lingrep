@@ -1,7 +1,8 @@
 from collections.abc import Iterable, Iterator, Sequence
+from os import PathLike
 from typing import TYPE_CHECKING
 
-from ._native import Sentence
+from ._native import PreparedTokenStream, Sentence
 
 if TYPE_CHECKING:
     from pyarrow import RecordBatch
@@ -41,3 +42,34 @@ def token_batches(sentences: Iterable[Sentence], *, attributes: Sequence[str] = 
             columns = [[] for _ in names]
     if schema is not None and (columns[0] or not emitted):
         yield pa.RecordBatch.from_pydict(dict(zip(names, columns)), schema=schema)
+
+
+def prepared_token_batches(
+    path: str | PathLike[str],
+    *,
+    attributes: Sequence[str] = ("surface", "lemma"),
+    sentence_flags: Sequence[str] = (),
+) -> Iterator["RecordBatch"]:
+    """Stream selected token columns from a prepared corpus.
+
+    Token attributes can carry corpus text. The caller controls where batches are kept or sent.
+    """
+    import pyarrow as pa
+
+    if isinstance(attributes, str) or isinstance(sentence_flags, str):
+        raise TypeError("attributes and sentence_flags must be sequences of names")
+    keys = tuple(attributes)
+    flags = tuple(sentence_flags)
+    positions = ("document_ordinal", "corpus_sentence_ordinal", "document_sentence_ordinal",
+                 "token_index", "char_start", "char_end")
+    names = positions + keys + tuple(f"@sentence.{key}" for key in flags)
+    if len(names) != len(set(names)):
+        raise ValueError("column names must be unique")
+    stream = PreparedTokenStream(path, keys, flags)
+    kinds = [pa.uint64()] * 4 + [pa.uint32()] * 2 + [
+        pa.list_(pa.string()) if is_set else pa.string() for is_set in stream.attribute_is_set
+    ] + [pa.bool_()] * len(flags)
+    schema = pa.schema(zip(names, kinds))
+    for columns in stream:
+        if columns["token_index"]:
+            yield pa.RecordBatch.from_pydict(columns, schema=schema)

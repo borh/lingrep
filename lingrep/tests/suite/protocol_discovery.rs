@@ -16,14 +16,14 @@ fn contract_ids_are_complete_unique_and_back_existing_schema_constants() {
         doctor, invocation, neighbors, prune, query, sources, status, table, tokenize, variants,
     };
 
-    assert_eq!(ContractId::ALL.len(), 29);
+    assert_eq!(ContractId::ALL.len(), 30);
     let mut ids = ContractId::ALL
         .iter()
         .map(|id| id.as_str())
         .collect::<Vec<_>>();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 29);
+    assert_eq!(ids.len(), 30);
     assert_eq!(query::SCHEMA, ContractId::Query.as_str());
     assert_eq!(check::SCHEMA, ContractId::Check.as_str());
     assert_eq!(tokenize::SCHEMA, ContractId::Tokenize.as_str());
@@ -51,7 +51,7 @@ fn contract_ids_are_complete_unique_and_back_existing_schema_constants() {
 #[test]
 fn registry_is_complete_unique_and_summary_sorted() {
     let summaries = lingrep::protocol::registry::summaries();
-    assert_eq!(summaries.len(), 29);
+    assert_eq!(summaries.len(), 30);
     assert!(
         summaries
             .windows(2)
@@ -498,7 +498,7 @@ fn summarize_tsv_describes_its_canonical_typed_group_order() {
     };
     assert_eq!(
         spec.ordering,
-        "Authored definition; count descending; group kind surface, rendered unit, lexical term, projected key; \
+        "Authored definition; optional token width ascending; count descending; group kind surface, rendered unit, lexical term, projected key; \
          keyed field-name vector in authored order; keyed value vector."
     );
 }
@@ -532,7 +532,7 @@ fn schema_json_distinguishes_compact_index_from_one_detail() {
     assert_eq!(records[0]["schema"], "lingrep.protocol-contract/v1");
     assert_eq!(records[0]["type"], "contract_index");
     let summaries = records[0]["data"]["contracts"].as_array().unwrap();
-    assert_eq!(summaries.len(), 29);
+    assert_eq!(summaries.len(), 30);
     assert!(
         summaries
             .iter()

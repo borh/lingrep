@@ -53,6 +53,31 @@ with source offsets and every attribute in `tokenizer.schema`. Pass
 attributes such as `token.lemma` and `token["unidic.cform"]`, or read a whole
 column with `sentence.column("lemma")`.
 
+## Read tokens from a prepared corpus
+
+Install `lingrep[arrow]`, then pass a directory created by `ling corpus build`
+to `prepared_token_batches`. The iterator uses the stored analysis and
+yields one Arrow row per token in corpus order.
+
+```python
+from lingrep import prepared_token_batches
+
+for batch in prepared_token_batches("corpus.lingcorpus", attributes=["lemma", "upos"]):
+    # Process each batch before requesting the next.
+    ...
+```
+
+Each row has zero-based document and sentence ordinals, a sentence-local
+token index, and half-open character offsets when available. The column
+names for the two sentence coordinates are `corpus_sentence_ordinal` and
+`document_sentence_ordinal`. Pass `sentence_flags=["review"]` to repeat a
+stored boolean sentence field as `@sentence.review`. Missing values become
+null. The iterator can only read sentences present in the artifact.
+
+The default attributes, `surface` and `lemma`, carry corpus text. Pass
+`attributes=[]` for positions and any requested sentence flags only. The caller
+applies the corpus's text-use policy before writing or sharing results.
+
 ## Match patterns in Python
 
 ```python

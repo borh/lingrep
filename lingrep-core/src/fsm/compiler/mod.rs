@@ -76,7 +76,7 @@ use std::sync::Arc;
 use analyze::analyze_program;
 use assertion::compile_assertions;
 use bind::bind;
-use lower::{lower_definition_with_stats, lower_document_with_stats};
+use lower::{lower_definition_with_stats, lower_document_at, lower_document_with_stats};
 use materialize::materialize_program;
 use model::{
     BoundDefinition, BoundDefinitionBody, BoundExpr, BoundProgram, DefinitionId,
@@ -314,8 +314,9 @@ impl DefinitionAccumulator {
         let lowered = lower_definition_with_stats(
             &source,
             &limits.after_bundle_copies(self.bundle_copy_bytes),
+            self.sources.next_id(),
         )?;
-        let mut definition = lowered.definition;
+        let definition = lowered.definition;
         let source_label = lowered.sources.source_label(SourceId::new(0));
         let single = ParsedProgram {
             definitions: vec![definition.clone()],
@@ -335,13 +336,12 @@ impl DefinitionAccumulator {
         let next_stats = checked_stats_add(self.stats, increment, &source_label)?;
         enforce_accumulated_limits(next_stats, limits, &source_label)?;
 
-        let source_id = self.sources.append_single(lowered.sources).map_err(|_| {
+        self.sources.append_single(lowered.sources).map_err(|_| {
             limit_error(
                 Arc::clone(&source_label),
                 "lingrep patterns source identity exceeds the supported range",
             )
         })?;
-        remap_definition_source(&mut definition, source_id);
 
         self.definitions.push(definition);
         self.near.extend(lowered.near);
@@ -356,9 +356,10 @@ impl DefinitionAccumulator {
         source: PatternSource<'_>,
         limits: &CompileLimits,
     ) -> Result<(), CompileError> {
-        let lowered = lower_document_with_stats(
+        let lowered = lower_document_at(
             &source,
             &limits.after_bundle_copies(self.bundle_copy_bytes),
+            self.sources.next_id(),
         )?;
         let mut program = lowered.program;
         let source_label = program.sources.source_label(SourceId::new(0));
@@ -372,23 +373,7 @@ impl DefinitionAccumulator {
                 "lingrep patterns source identity exceeds the supported range",
             )
         })?;
-        for definition in &mut program.definitions {
-            remap_definition_source(definition, source_id);
-        }
-        for set in &mut program.sets {
-            remap_set_source(set, source_id);
-        }
-        for test in &mut program.tests {
-            remap_test_source(test, source_id);
-        }
-        for group in &mut program.groups {
-            remap_group_source(group, source_id);
-        }
-        if let Some(mut declared) = program.policy.take() {
-            // Spans were built against this document's own `SourceId`. Remap
-            // them exactly as definitions are, or a diagnostic names whichever
-            // file happens to sit at that id in the accumulated registry.
-            remap_program_source(&mut declared, source_id);
+        if let Some(declared) = program.policy.take() {
             self.policies.push((declared, source_id));
         }
         self.definitions.extend(program.definitions);
@@ -398,11 +383,7 @@ impl DefinitionAccumulator {
         self.analyzers.extend(program.analyzers);
         self.vectors.extend(program.vectors);
         self.near.extend(program.near);
-        self.labels
-            .extend(program.labels.into_iter().map(|mut declaration| {
-                declaration.span = declaration.span.with_source(source_id);
-                declaration
-            }));
+        self.labels.extend(program.labels);
         self.lowering_warnings.extend(lowered.warnings);
         self.stats = next_stats;
         self.bundle_copy_bytes += lowered.bundle_copy_bytes;
@@ -1015,19 +996,6 @@ fn collect_references(expr: &BoundExpr, out: &mut BTreeSet<DefinitionId>) {
     }
 }
 
-/// Rewrites every operation's span onto the accumulated registry's `SourceId`.
-///
-/// Here rather than in `fsm::policy_program` because `PolicySpan`'s field is
-/// crate-private to the compiler, which is the point: a span is opaque to
-/// consumers precisely so that remapping stays the compiler's business.
-fn remap_program_source(program: &mut crate::fsm::policy_program::Program, source: SourceId) {
-    use crate::fsm::policy_program::Op;
-    for op in &mut program.ops {
-        let (Op::Resolve { span, .. } | Op::Associate { span, .. } | Op::Admit { span, .. }) = op;
-        span.0 = span.0.with_source(source);
-    }
-}
-
 /// A catalog declaring two `policy` blocks.
 ///
 /// Reported at `build` rather than at registration because the conflict is a
@@ -1053,145 +1021,6 @@ fn second_policy_block(
         1,
         1,
     )])
-}
-
-fn remap_definition_source(definition: &mut ParsedDefinition, source: SourceId) {
-    definition.span = definition.span.with_source(source);
-    for m in &mut definition.measures {
-        m.span = m.span.with_source(source);
-        if let model::MeasureSource::Words(test) | model::MeasureSource::Links { test, .. } =
-            &mut m.source
-        {
-            remap_test_body_source(test, source);
-        }
-        if let model::MeasureSource::Links {
-            labels: model::RelationLabels::Listed(labels),
-            ..
-        } = &mut m.source
-        {
-            for term in labels {
-                if let model::ParsedLabelTerm::SetReference { span, .. } = term {
-                    *span = span.with_source(source);
-                }
-            }
-        }
-    }
-    if let Some(recipe) = &mut definition.interpretation {
-        for role in recipe.captures.values_mut() {
-            role.span = role.span.with_source(source);
-        }
-        if let Some((_, span)) = &mut recipe.classify_by {
-            *span = span.with_source(source);
-        }
-    }
-    if let Some(key) = &mut definition.key {
-        key.source_span = key.source_span.with_source(source);
-        for span in key.attribute_spans.iter_mut().flatten() {
-            *span = span.with_source(source);
-        }
-    }
-    if let model::ParsedDefinitionBody::Pattern {
-        expr, span_paths, ..
-    } = &mut definition.body
-    {
-        for operand in span_paths.iter_mut().flat_map(|path| &mut path.operands) {
-            operand.source = operand.source.with_source(source);
-        }
-        remap_expr_source(expr, source);
-    }
-}
-
-/// Rewrites a `set` declaration's span into the accumulated registry.
-///
-/// The counterpart of [`remap_definition_source`]; a declaration carries one
-/// span and no expression, so this is the whole of it.
-fn remap_set_source(set: &mut ParsedSet, source: SourceId) {
-    set.span = set.span.with_source(source);
-}
-
-/// Rewrites a `group` declaration's span into the accumulated registry.
-///
-/// Flat like [`remap_set_source`]: the declaration carries exactly one span,
-/// and its predicate holds decoded values with no spans of their own.
-fn remap_group_source(group: &mut ParsedGroupDecl, source: SourceId) {
-    group.span = group.span.with_source(source);
-}
-
-/// Rewrites a `test` declaration's span, and every span inside its body, into
-/// the accumulated registry.
-///
-/// Unlike [`remap_set_source`] this has to descend: a test body is a tree that
-/// can hold both a deferred set operand and a reference to another test, and
-/// each of those spans is what a diagnostic points at.
-fn remap_test_source(test: &mut ParsedTestDecl, source: SourceId) {
-    test.span = test.span.with_source(source);
-    remap_test_body_source(&mut test.body, source);
-}
-
-/// The span-carrying leaves of one token test.
-///
-/// Both are references — a deferred `in @SET` operand and a `[@TEST]` — and
-/// leaving either unmapped would not fail loudly: the span would resolve
-/// against whichever document sits at `SourceId(0)` in the accumulated
-/// registry, naming the wrong file confidently.
-fn remap_test_body_source(test: &mut ParsedTest, source: SourceId) {
-    match test {
-        ParsedTest::Attr(parsed) => {
-            if let ParsedAttrValue::Set { span, .. }
-            | ParsedAttrValue::SetAny { span, .. }
-            | ParsedAttrValue::Near { span, .. } = &mut parsed.value
-            {
-                *span = span.with_source(source);
-            }
-        }
-        ParsedTest::Reference { span, .. } => *span = span.with_source(source),
-        ParsedTest::And(operands) | ParsedTest::Or(operands) => {
-            for operand in operands {
-                remap_test_body_source(operand, source);
-            }
-        }
-        ParsedTest::Not(inner) => remap_test_body_source(inner, source),
-    }
-}
-
-fn remap_expr_source(expr: &mut ParsedExpr, source: SourceId) {
-    match expr {
-        ParsedExpr::Token(test, span) => {
-            *span = span.with_source(source);
-            remap_test_body_source(test, source);
-        }
-        ParsedExpr::Assertion(_) => {}
-        ParsedExpr::Sequence(expressions) | ParsedExpr::Alternation(expressions) => {
-            for expression in expressions {
-                remap_expr_source(expression, source);
-            }
-        }
-        ParsedExpr::Intersection { operands, span } => {
-            *span = span.with_source(source);
-            for operand in operands {
-                remap_expr_source(operand, source);
-            }
-        }
-        ParsedExpr::AnyOrder { operands, span } => {
-            *span = span.with_source(source);
-            for operand in operands {
-                remap_expr_source(operand, source);
-            }
-        }
-        ParsedExpr::Repeat { expr, .. } | ParsedExpr::Group(expr) => {
-            remap_expr_source(expr, source)
-        }
-        ParsedExpr::Lookaround(lookaround) => {
-            lookaround.span = lookaround.span.with_source(source);
-            remap_expr_source(&mut lookaround.body, source);
-        }
-        ParsedExpr::NamedGroup { expr, span, .. } => {
-            *span = span.with_source(source);
-            remap_expr_source(expr, source);
-        }
-        ParsedExpr::SameAs { span, .. } => *span = span.with_source(source),
-        ParsedExpr::Reference { span, .. } => *span = span.with_source(source),
-    }
 }
 
 fn measure_program(

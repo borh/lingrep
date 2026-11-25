@@ -723,6 +723,7 @@ pub fn run(
                 all: args.publish_all_attributes,
             },
             scope_clause: scope_clause.as_ref(),
+            exclude_sentences: args.exclude_sentences.as_deref(),
             mode: QueryMode::Matches,
             char_offsets: true,
             metadata_projection: metadata_projection.clone(),
@@ -794,6 +795,7 @@ pub fn run(
         requested_limit: limit,
         requested_top: None,
         by_span: None,
+        sentence_exclusions: session.run.sentence_exclusions.clone(),
         execution_limits: protocol_execution_limits(config),
         temporary_storage_limits: TemporaryStorageLimits {
             max_temp_bytes: config.max_temp_bytes,

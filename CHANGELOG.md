@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Discover contiguous token sequences with `ling mine` and count how many
+  documents or source units contain them.
+  [Sequence mining](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
+- Stream stored corpus tokens from Python as Arrow batches, with token
+  coordinates and selected sentence flags.
+  [Python guide](docs/python-guide.md#read-tokens-from-a-prepared-corpus)
+- Skip selected prepared sentences in matches, summaries, and window counts
+  with `--exclude-sentences`.
+  [Sentence selection](docs/cli-usage-guide.md#skip-specific-prepared-sentences)
+- Count published matches by token width with `summarize --by-token-width`.
+  [Width counts](docs/cli-usage-guide.md#counting-by-match-width)
+- Import token-aligned labels with `corpus build --token-labels` and use them
+  in patterns and token exports.
+  [Standoff labels](docs/cli-usage-guide.md#add-standoff-token-labels)
 - Use `unidic.lemmaid` in patterns and summaries with Vibrato and UniDic CWJ
   202512. Rebuild prepared corpora to include the attribute.
 - Pack a word-vector bundle to speed up `near` and Similar Words queries
@@ -26,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Find older prepared corpora for the same source in the web server logs.
   The logs include their sizes when available and a cleanup preview that
   keeps the corpus in use by the server.
+
+### Changed
+
+- Speed up short dependency patterns with unrestricted gaps by following
+  the dependency edges between their captures.
 
 ### Fixed
 

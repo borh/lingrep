@@ -122,6 +122,7 @@ fn raw_jsonl_query_validation_enforces_schema_and_full_event_grammar() {
     let summary = jsonl(QueryEnvelope::new(QueryEvent::Summary(SummaryData {
         pattern: "p".into(),
         document: None,
+        token_width: None,
         group: SummaryGroupData::Surface {
             value: "猫".into()
         },
@@ -770,6 +771,7 @@ fn query_validator_rejects_summaries_when_run_mode_is_matches() {
     let summary = QueryEnvelope::new(QueryEvent::Summary(SummaryData {
         pattern: "p".into(),
         document: None,
+        token_width: None,
         group: SummaryGroupData::Surface {
             value: "猫".into()
         },
@@ -1060,6 +1062,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
             jsonl(QueryEnvelope::new(QueryEvent::Summary(SummaryData {
                 pattern: "p".into(),
                 document: None,
+                token_width: None,
                 group: SummaryGroupData::Surface {
                     value: "猫".into()
                 },
@@ -1421,6 +1424,7 @@ fn query_run() -> QueryEnvelope {
         requested_limit: Some(10),
         requested_top: None,
         by_span: None,
+        sentence_exclusions: None,
         execution_limits: execution_limits(),
         temporary_storage_limits: temp_limits(),
         traversal_limits: traversal_limits(),

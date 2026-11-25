@@ -56,6 +56,7 @@ contract_ids! {
     Invocation => "lingrep.invocation/v1",
     Manpages => "lingrep.manpages/v1",
     MatchesTsv => "lingrep.matches-tsv/v1",
+    Mine => "lingrep.mine/v1",
     Neighbors => "lingrep.neighbors/v1",
     ProtocolContract => "lingrep.protocol-contract/v1",
     Prune => "lingrep.prune/v1",

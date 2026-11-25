@@ -138,3 +138,62 @@ pub(crate) fn document_values(
         }
     }
 }
+
+pub(crate) fn read_sentence_exclusions(
+    path: &std::path::Path,
+    artifact: &lingrep_corpus::CorpusArtifact,
+) -> Result<
+    (
+        std::sync::Arc<roaring::RoaringTreemap>,
+        crate::protocol::query::SentenceExclusionsReport,
+    ),
+    CliError,
+> {
+    use crate::protocol::query::SentenceExclusionsReport;
+    use std::io::Read;
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ExclusionFile {
+        analysis_identity: String,
+        sentence_ordinals: Vec<u64>,
+    }
+
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let invalid = |message: &str| {
+        CliError::InvalidArgs(format!("--exclude-sentences {}: {message}", path.display()))
+    };
+    let file = std::fs::File::open(path).map_err(|error| invalid(&error.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| invalid(&error.to_string()))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(invalid("file exceeds 16 MiB"));
+    }
+    let input: ExclusionFile =
+        serde_json::from_slice(&bytes).map_err(|error| invalid(&error.to_string()))?;
+    let identity = crate::direct_source::encode_digest(artifact.analysis_identity().as_bytes());
+    if input.analysis_identity != identity {
+        return Err(invalid(
+            "analysis identity does not match the prepared corpus",
+        ));
+    }
+    let mut ordinals = roaring::RoaringTreemap::new();
+    for ordinal in input.sentence_ordinals {
+        if ordinal >= artifact.sentence_count() {
+            return Err(invalid(&format!(
+                "sentence ordinal {ordinal} is out of range"
+            )));
+        }
+        ordinals.insert(ordinal);
+    }
+    let listed_sentences = ordinals.len();
+    Ok((
+        std::sync::Arc::new(ordinals),
+        SentenceExclusionsReport {
+            file_digest: blake3::hash(&bytes).to_hex().to_string(),
+            listed_sentences,
+        },
+    ))
+}

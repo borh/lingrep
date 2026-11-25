@@ -8,7 +8,7 @@
 //! caller's.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +37,9 @@ pub const COUNT_TABLE_VERSION: u32 = 4;
 
 const DOCUMENT_MAJOR_PAIRS: u64 = 2_000_000;
 const DOCUMENT_MAJOR_WINDOW_BYTES: usize = 256 * 1024 * 1024;
+// The CLI reserves 16 writer descriptors, including the two output files.
+const TRANSPOSE_WINDOWS_PER_PASS: usize = 14;
+const TRANSPOSE_BUCKET_BUFFER_ROWS: usize = 4096;
 
 const HEADER: &str = "header.json";
 const VALUE_OFFSETS: &str = "value_offsets.u64";
@@ -428,6 +431,7 @@ pub struct CountTableWriter {
     open: Option<OpenEntry>,
     last_key: Option<(u32, Vec<u32>)>,
     pool: Option<Arc<rayon::ThreadPool>>,
+    temp_budget: Arc<TempBudget>,
 }
 
 impl CountTableWriter {
@@ -555,6 +559,7 @@ impl CountTableWriter {
             open: None,
             last_key: None,
             pool: None,
+            temp_budget: Arc::new(TempBudget::new(u64::MAX)),
         })
     }
 
@@ -562,6 +567,14 @@ impl CountTableWriter {
     #[must_use]
     pub fn with_pool(mut self, pool: Arc<rayon::ThreadPool>) -> Self {
         self.pool = Some(pool);
+        self
+    }
+
+    /// Limits transpose scratch. When the budget cannot hold the buckets, the
+    /// writer rescans the entry-major pairs for each output window.
+    #[must_use]
+    pub fn with_temp_budget(mut self, budget: Arc<TempBudget>) -> Self {
+        self.temp_budget = budget;
         self
     }
 
@@ -868,59 +881,13 @@ impl CountTableWriter {
         let entries_file = sized_file(&self.staging.path.join(DOCUMENT_ENTRIES), self.pairs * 4)?;
         let counts_file = sized_file(&self.staging.path.join(DOCUMENT_COUNTS), self.pairs * 4)?;
         if self.pairs > 0 {
-            let entry_offsets_file = File::open(self.staging.path.join(ENTRY_PAIR_OFFSETS))?;
-            let documents_file = File::open(self.staging.path.join(PAIR_DOCUMENTS))?;
-            let counts_in_file = File::open(self.staging.path.join(PAIR_COUNTS))?;
-            let (entry_offsets_map, documents_map, counts_in_map) = (
-                map_file(&entry_offsets_file)?,
-                map_file(&documents_file)?,
-                map_file(&counts_in_file)?,
-            );
-            let entry_offsets: &[u64] = cast(entry_offsets_map.as_ref(), ENTRY_PAIR_OFFSETS)?;
-            let documents: &[u32] = cast(documents_map.as_ref(), PAIR_DOCUMENTS)?;
-            let counts_in: &[u32] = cast(counts_in_map.as_ref(), PAIR_COUNTS)?;
-            let mut cursor = offsets[..self.document_pairs.len()].to_vec();
-            for first_pair in (0..self.pairs).step_by(window_pairs) {
-                check_cancellation(cancellation)?;
-                let pairs = (self.pairs - first_pair).min(window_pairs as u64) as usize;
-                let last_pair = first_pair + pairs as u64;
-                // SAFETY: both files were created by this writer in its private
-                // staging directory and nothing else maps or truncates them.
-                let (mut entries_map, mut counts_map) = unsafe {
-                    (
-                        MmapOptions::new()
-                            .offset(first_pair * 4)
-                            .len(pairs * 4)
-                            .map_mut(&entries_file)?,
-                        MmapOptions::new()
-                            .offset(first_pair * 4)
-                            .len(pairs * 4)
-                            .map_mut(&counts_file)?,
-                    )
-                };
-                let out_entries: &mut [u32] = bytemuck::try_cast_slice_mut(&mut entries_map[..])
-                    .map_err(|error| writer_error(format!("document entries: {error}")))?;
-                let out_counts: &mut [u32] = bytemuck::try_cast_slice_mut(&mut counts_map[..])
-                    .map_err(|error| writer_error(format!("document counts: {error}")))?;
-                cursor.copy_from_slice(&offsets[..self.document_pairs.len()]);
-                for (entry, range) in entry_offsets.windows(2).enumerate() {
-                    if entry % CANCELLATION_INTERVAL == 0 {
-                        check_cancellation(cancellation)?;
-                    }
-                    for pair in range[0] as usize..range[1] as usize {
-                        let document = documents[pair] as usize;
-                        let at = cursor[document];
-                        cursor[document] += 1;
-                        if (first_pair..last_pair).contains(&at) {
-                            let at = (at - first_pair) as usize;
-                            out_entries[at] = entry as u32;
-                            out_counts[at] = counts_in[pair];
-                        }
-                    }
-                }
-                entries_map.flush()?;
-                counts_map.flush()?;
-            }
+            self.transpose_document_pairs(
+                &offsets[..self.document_pairs.len()],
+                &entries_file,
+                &counts_file,
+                cancellation,
+                window_pairs,
+            )?;
             let (entries_map, counts_map) = (map_file(&entries_file)?, map_file(&counts_file)?);
             let out_entries: &[u32] = cast(entries_map.as_ref(), DOCUMENT_ENTRIES)?;
             let out_counts: &[u32] = cast(counts_map.as_ref(), DOCUMENT_COUNTS)?;
@@ -930,6 +897,117 @@ impl CountTableWriter {
         }
         entries_file.sync_all()?;
         counts_file.sync_all()?;
+        Ok(())
+    }
+
+    fn transpose_document_pairs(
+        &self,
+        document_starts: &[u64],
+        entries_file: &File,
+        counts_file: &File,
+        cancellation: &CancellationFlag,
+        window_pairs: usize,
+    ) -> Result<(), CountTableError> {
+        let (entry_offsets_map, documents_map, counts_map) = (
+            map_file(&File::open(self.staging.path.join(ENTRY_PAIR_OFFSETS))?)?,
+            map_file(&File::open(self.staging.path.join(PAIR_DOCUMENTS))?)?,
+            map_file(&File::open(self.staging.path.join(PAIR_COUNTS))?)?,
+        );
+        let input = EntryMajorPairs {
+            offsets: cast(entry_offsets_map.as_ref(), ENTRY_PAIR_OFFSETS)?,
+            documents: cast(documents_map.as_ref(), PAIR_DOCUMENTS)?,
+            counts: cast(counts_map.as_ref(), PAIR_COUNTS)?,
+        };
+        let output = DocumentMajorWindows {
+            entries_file,
+            counts_file,
+            pairs: self.pairs,
+            window_pairs,
+        };
+        let mut cursor = document_starts.to_vec();
+        let windows_per_pass = TRANSPOSE_WINDOWS_PER_PASS as u64;
+        let pairs_per_pass = window_pairs as u64 * windows_per_pass;
+        let windows = self.pairs.div_ceil(window_pairs as u64);
+        let passes = windows.div_ceil(windows_per_pass);
+        let avoided_scan_bytes =
+            (windows - passes).saturating_mul(self.entries * 8 + self.pairs * 4);
+        let bucket_row_bytes = std::mem::size_of::<[u32; 3]>() as u64;
+        let bucket_io_bytes = self.pairs.saturating_mul(bucket_row_bytes * 2);
+        // Each pair assigned to this pass occupies one (slot, entry, count) row.
+        let scratch_bytes = self.pairs.min(pairs_per_pass) * bucket_row_bytes;
+        let reservation = (avoided_scan_bytes > bucket_io_bytes)
+            .then(|| self.temp_budget.try_reserve(scratch_bytes).ok())
+            .flatten();
+        let Some(_scratch) = reservation else {
+            for first_pair in (0..self.pairs).step_by(window_pairs) {
+                check_cancellation(cancellation)?;
+                cursor.copy_from_slice(document_starts);
+                output.write(first_pair, |entries, counts| {
+                    input.visit(&mut cursor, cancellation, |at, entry, pair| {
+                        if let Some(index) = at.checked_sub(first_pair)
+                            && index < entries.len() as u64
+                        {
+                            entries[index as usize] = entry;
+                            counts[index as usize] = input.counts[pair];
+                        }
+                        Ok(())
+                    })
+                })?;
+            }
+            return Ok(());
+        };
+
+        let mut read_buffer = vec![[0u32; 3]; TRANSPOSE_BUCKET_BUFFER_ROWS];
+        for first_pair in (0..self.pairs).step_by(pairs_per_pass as usize) {
+            check_cancellation(cancellation)?;
+            let end_pair = self.pairs.min(first_pair + pairs_per_pass);
+            let bucket_count = (end_pair - first_pair).div_ceil(window_pairs as u64);
+            let mut buckets = (0..bucket_count)
+                .map(|_| {
+                    Ok(BufWriter::with_capacity(
+                        std::mem::size_of_val(read_buffer.as_slice()),
+                        tempfile::tempfile_in(&self.staging.path)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, std::io::Error>>()?;
+            cursor.copy_from_slice(document_starts);
+            input.visit(&mut cursor, cancellation, |at, entry, pair| {
+                if (first_pair..end_pair).contains(&at) {
+                    let offset = at - first_pair;
+                    let bucket = (offset / window_pairs as u64) as usize;
+                    let slot = (offset % window_pairs as u64) as u32;
+                    buckets[bucket].write_all(bytemuck::bytes_of(&[
+                        slot,
+                        entry,
+                        input.counts[pair],
+                    ]))?;
+                }
+                Ok(())
+            })?;
+            for (index, bucket) in buckets.into_iter().enumerate() {
+                check_cancellation(cancellation)?;
+                let mut bucket = bucket
+                    .into_inner()
+                    .map_err(std::io::IntoInnerError::into_error)?;
+                bucket.rewind()?;
+                output.write(
+                    first_pair + index as u64 * window_pairs as u64,
+                    |entries, counts| {
+                        for base in (0..entries.len()).step_by(read_buffer.len()) {
+                            check_cancellation(cancellation)?;
+                            let chunk = (entries.len() - base).min(read_buffer.len());
+                            let records = &mut read_buffer[..chunk];
+                            bucket.read_exact(bytemuck::cast_slice_mut(records))?;
+                            for &[slot, entry, count] in records.iter() {
+                                entries[slot as usize] = entry;
+                                counts[slot as usize] = count;
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -970,6 +1048,69 @@ impl CountTableWriter {
         totals.finish()?;
         offsets.finish()?;
         self.document_patterns = rows;
+        Ok(())
+    }
+}
+
+struct EntryMajorPairs<'a> {
+    offsets: &'a [u64],
+    documents: &'a [u32],
+    counts: &'a [u32],
+}
+
+impl EntryMajorPairs<'_> {
+    fn visit(
+        &self,
+        cursor: &mut [u64],
+        cancellation: &CancellationFlag,
+        mut write: impl FnMut(u64, u32, usize) -> Result<(), CountTableError>,
+    ) -> Result<(), CountTableError> {
+        for (entry, range) in self.offsets.windows(2).enumerate() {
+            if entry.is_multiple_of(CANCELLATION_INTERVAL) {
+                check_cancellation(cancellation)?;
+            }
+            for pair in range[0] as usize..range[1] as usize {
+                let document = self.documents[pair] as usize;
+                let at = cursor[document];
+                cursor[document] += 1;
+                write(at, entry as u32, pair)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct DocumentMajorWindows<'a> {
+    entries_file: &'a File,
+    counts_file: &'a File,
+    pairs: u64,
+    window_pairs: usize,
+}
+
+impl DocumentMajorWindows<'_> {
+    fn write(
+        &self,
+        first_pair: u64,
+        fill: impl FnOnce(&mut [u32], &mut [u32]) -> Result<(), CountTableError>,
+    ) -> Result<(), CountTableError> {
+        let pairs = (self.pairs - first_pair).min(self.window_pairs as u64) as usize;
+        let mut options = MmapOptions::new();
+        options.offset(first_pair * 4).len(pairs * 4);
+        // SAFETY: both files belong to this writer's private staging
+        // directory. Only this window is mapped for writing.
+        let (mut entries_map, mut counts_map) = unsafe {
+            (
+                options.map_mut(self.entries_file)?,
+                options.map_mut(self.counts_file)?,
+            )
+        };
+        let entries = bytemuck::try_cast_slice_mut(&mut entries_map[..])
+            .map_err(|error| writer_error(format!("document entries: {error}")))?;
+        let counts = bytemuck::try_cast_slice_mut(&mut counts_map[..])
+            .map_err(|error| writer_error(format!("document counts: {error}")))?;
+        fill(entries, counts)?;
+        entries_map.flush()?;
+        counts_map.flush()?;
         Ok(())
     }
 }
@@ -2575,6 +2716,12 @@ mod transpose_tests {
 
     #[test]
     fn document_major_counts_preserve_a_document_larger_than_one_window() {
+        check_transpose(1, u64::MAX, 168);
+        check_transpose(1, 0, 0);
+        check_transpose(8, u64::MAX, 0);
+    }
+
+    fn check_transpose(window_pairs: usize, limit: u64, expected_peak: u64) {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("table");
         let key = CountTableKey {
@@ -2588,6 +2735,7 @@ mod transpose_tests {
             tokens: 100,
         });
         let values = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let budget = Arc::new(TempBudget::new(limit));
         let mut writer = CountTableWriter::create(
             &path,
             key.clone(),
@@ -2599,7 +2747,8 @@ mod transpose_tests {
             &values,
             &documents,
         )
-        .expect("writer");
+        .expect("writer")
+        .with_temp_budget(Arc::clone(&budget));
         for entry in 0..10u32 {
             writer
                 .begin_entry(usize::from(entry >= 6), 0, &[entry])
@@ -2619,10 +2768,12 @@ mod transpose_tests {
             }
         }
         writer
-            .finish_with_window_pairs(&CancellationFlag::new(), 8)
+            .finish_with_window_pairs(&CancellationFlag::new(), window_pairs)
             .expect("finish")
             .publish()
             .expect("publish");
+        assert_eq!(budget.used_bytes(), 0);
+        assert_eq!(budget.peak_used_bytes(), expected_peak);
         let table = CountTable::open(&path, &key).expect("open");
         assert_eq!(table.document_ids(), &[101, 202, 303, 404]);
         for (component, values) in [
