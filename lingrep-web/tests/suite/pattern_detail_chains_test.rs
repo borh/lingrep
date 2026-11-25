@@ -19,7 +19,8 @@ use lingrep_web::pattern_detail::{PatternDetailProjection, RetainedHitText};
 use lingrep_web::revision::RevisionId;
 use lingrep_web::section_tally::{SectionAvailability, SectionRefusal};
 use lingrep_web::snapshot::{
-    CompletedSnapshot, CompoundCategory, PatternDescriptor, PatternKey, PatternOrigin,
+    CompletedSnapshot, CompoundCategory, Compounds, PatternDescriptor, PatternKey, PatternOrigin,
+    RunOptions,
 };
 use lingrep_web::templates::PatternDetailFragment;
 
@@ -55,7 +56,14 @@ fn compound(index: usize, name: &str, components: &[usize], total: u64) -> Patte
 /// A B C adjacent derives A+B, B+C and A+B+C.
 fn snapshot(derive_compounds: bool) -> CompletedSnapshot {
     CompletedSnapshot {
-        overlaps: Default::default(),
+        run_options: RunOptions {
+            compounds: if derive_compounds {
+                Compounds::Derive(CompoundCategory::Compound)
+            } else {
+                Compounds::Off
+            },
+            ..Default::default()
+        },
         search_scope: Default::default(),
         excluded_sentences: 0,
         admission: Default::default(),
@@ -63,8 +71,6 @@ fn snapshot(derive_compounds: bool) -> CompletedSnapshot {
         revision: RevisionId(1),
         corpus_identity: CorpusIdentity::new(""),
         source: "".into(),
-        derive_compounds,
-        compound_category: CompoundCategory::Compound,
         patterns: vec![
             authored(0, "A", 10, 4),
             authored(1, "B", 20, 5),

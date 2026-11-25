@@ -289,7 +289,7 @@ After a policy changes the published span, preserve raw occurrence coordinates
 with a declared raw-coordinate contract, or provide a separate retained view.
 Do not silently clamp spans or discard evidence while reporting it as complete.
 The existing raw-versus-published capture contract in
-[MatchData](../lingrep/src/protocol/query.rs) provides the compatibility question
+[MatchData](../lingrep-cli-common/src/protocol/query.rs) provides the compatibility question
 that must be resolved, not permission to assume identical behavior.
 
 ## Counting, identity and compatibility

@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod corpus;
 pub mod dictionary;
+pub mod digest;
 pub mod error;
 pub mod execution;
 pub mod fsm;

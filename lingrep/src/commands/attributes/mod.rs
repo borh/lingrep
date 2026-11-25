@@ -14,10 +14,10 @@ use lingrep_core::execution::{ExecutionBatch, ExecutionError};
 
 use self::report::{AttributeCoverage, exclusion_record};
 use super::CommandOutcome;
-use super::query_resolution::{CorpusSourceSpec, OpenedCorpus};
+use super::query_resolution::{CorpusSourceSpec, OpenedCorpus, SourceProfile};
 use super::query_scope::parse_scope;
 use super::query_support::{
-    build_worker_pool, execution_output_error, execution_output_io, random_id,
+    build_worker_pool, execution_output_error, execution_output_io, random_id, with_run_id,
 };
 use crate::catalog_input::load_and_compile;
 use crate::cli::{AttributesArgs, ExecutionCliConfig};
@@ -82,11 +82,10 @@ pub fn run(
             CorpusSourceSpec {
                 scope_clause: scope_clause.as_ref(),
                 decode_pool,
-                attach_cancellation: true,
-                ..CorpusSourceSpec::token_stream(projection.clone())
+                cancellation: Some(terminal.cancellation().clone()),
+                ..CorpusSourceSpec::new(SourceProfile::TokenStream, projection.clone())
             },
             config,
-            terminal,
         )?
         .into_bound_stream(projection);
 
@@ -106,7 +105,7 @@ pub fn run(
         output,
         ResultDelivery::Deferred,
     );
-    let post_run = (|| -> Result<CommandOutcome, CliError> {
+    with_run_id(run_id.clone(), || {
         let mut coverage = AttributeCoverage::new(&stream.schema);
         let mut admitted_sentences = 0_u64;
         loop {
@@ -178,8 +177,7 @@ pub fn run(
         )?;
         writer.flush().map_err(execution_output_io)?;
         Ok(CommandOutcome::Success)
-    })();
-    post_run.map_err(|error| error.with_run_id(run_id, None))
+    })
 }
 
 fn publish<W: Write>(

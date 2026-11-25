@@ -1,8 +1,10 @@
+use super::diagnostic::DiagnosticSeverity;
 use compact_str::CompactString;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
+use super::model::ExprTree as _;
 use super::model::{
     BoundExpr, BoundProgram, CaptureDeclId, CaptureId, DefinitionId, ExecutionCapability,
     ExecutionDefinition, ExecutionExpr, RelationLabels, RelationTarget, SourceSpan, SpanConstraint,
@@ -779,10 +781,22 @@ impl Materializer<'_> {
                     let Some((name, span)) = (match endpoint {
                         BoundEnhancedEndpoint::Reference { name, span } => Some((name, span)),
                         BoundEnhancedEndpoint::Binding { span, .. } => {
+                            let relation_kind = match (relation.layer, &relation.extent) {
+                                (
+                                    super::model::DependencyLayer::Basic,
+                                    super::model::RelationExtent::Edge,
+                                ) => "basic dependency edge",
+                                (super::model::DependencyLayer::Basic, _) => {
+                                    "basic dependency path"
+                                }
+                                (super::model::DependencyLayer::Enhanced, _) => "enhanced edge",
+                            };
                             return Err(self.at(
                                 *span,
                                 DiagnosticCode::EnhancedGraphBindingUndefined,
-                                "a negative enhanced edge cannot introduce a graph binding",
+                                &format!(
+                                    "a negative {relation_kind} cannot introduce a graph binding"
+                                ),
                             ));
                         }
                         BoundEnhancedEndpoint::BasicHead { .. } => None,
@@ -1046,16 +1060,11 @@ impl Materializer<'_> {
     }
 
     fn at(&self, span: SourceSpan, code: DiagnosticCode, message: &str) -> CompileError {
-        let range = span.byte_range();
-        let (line, column) = self.bound.sources.line_column(span);
-        CompileError::from_diagnostics(vec![Diagnostic::error_with_source_label(
+        CompileError::from_diagnostics(vec![self.bound.sources.diagnostic(
+            span,
             code,
-            self.bound.sources.source_label(span.source()),
-            usize::try_from(range.start).expect("source offset fits usize")
-                ..usize::try_from(range.end).expect("source offset fits usize"),
             message,
-            line,
-            column,
+            DiagnosticSeverity::Error,
         )])
     }
 }
@@ -1072,22 +1081,9 @@ fn collect_capture_names<'expr>(
     expr: &'expr ExecutionExpr,
     by_name: &mut BTreeMap<&'expr str, Vec<CaptureId>>,
 ) {
-    match expr {
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
-        ExecutionExpr::Sequence(children) | ExecutionExpr::Alternation(children) => {
-            for child in children {
-                collect_capture_names(child, by_name);
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } | ExecutionExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_capture_names(operand, by_name);
-            }
-        }
-        ExecutionExpr::Repeat { expr, .. } => collect_capture_names(expr, by_name),
-        ExecutionExpr::Capture { id, name, expr, .. } => {
+    for node in expr.descendants() {
+        if let ExecutionExpr::Capture { id, name, .. } = node {
             by_name.entry(name.as_str()).or_default().push(*id);
-            collect_capture_names(expr, by_name);
         }
     }
 }

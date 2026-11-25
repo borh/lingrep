@@ -68,12 +68,6 @@ pub fn read_config(
 const BUILD_NORMALIZATION: NormalizationPolicy = NormalizationPolicy::None;
 
 /// The identity of reading `config`, as `ling` derives it.
-///
-/// A thin call, and the point of it: this used to be
-/// `reader_identity_digest(config)` unframed, because the framed derivation was
-/// a private helper inside `ling`'s command module and unreachable from
-/// here. `lingrep-web` and `ling corpus build` then named two different
-/// artifacts for the same JSONL root, with byte-identical decoded content.
 fn build_reader_identity(config: &CorpusReadConfig) -> ReaderIdentity {
     ReaderIdentity::derive(config, BUILD_NORMALIZATION)
 }
@@ -134,6 +128,7 @@ enum CacheLifecycle {
     Idle,
     Building {
         rebuild: bool,
+        lines_processed: u64,
     },
     Ready {
         identity: CorpusIdentity,
@@ -141,7 +136,28 @@ enum CacheLifecycle {
         on_corruption: OnCorruption,
         tokens: Arc<PreparedTokenReader>,
     },
-    Failed,
+    Failed {
+        category: CacheFailureCategory,
+    },
+}
+
+impl CacheLifecycle {
+    fn readiness(&self) -> CacheReadiness {
+        match self {
+            Self::Idle => CacheReadiness::Checking,
+            Self::Building {
+                lines_processed, ..
+            } => CacheReadiness::Building {
+                lines_processed: *lines_processed,
+            },
+            Self::Ready { identity, .. } => CacheReadiness::Ready {
+                identity: identity.clone(),
+            },
+            Self::Failed { category } => CacheReadiness::Failed {
+                category: *category,
+            },
+        }
+    }
 }
 
 enum OnCorruption {
@@ -356,6 +372,35 @@ struct RuntimeInner {
     metadata_summary: MetadataSummaryMemo,
 }
 
+impl RuntimeInner {
+    fn new(
+        corpus_path: PathBuf,
+        context: Arc<ServerContext>,
+        input_format: Option<lingrep_core::corpus::CorpusFormat>,
+        markdown: MarkdownReaderConfig,
+        max_record_bytes: usize,
+        lifecycle: CacheLifecycle,
+    ) -> Self {
+        let (readiness_tx, _) = watch::channel(lifecycle.readiness());
+        Self {
+            corpus_path,
+            context,
+            input_format,
+            markdown,
+            max_record_bytes,
+            lifecycle: Mutex::new(lifecycle),
+            readiness_tx,
+            provenance: Arc::new(ProvenanceCache::default()),
+            metadata_summary: MetadataSummaryMemo::default(),
+        }
+    }
+
+    fn transition(&self, lifecycle: &mut CacheLifecycle, next: CacheLifecycle) {
+        *lifecycle = next;
+        self.readiness_tx.send_replace(lifecycle.readiness());
+    }
+}
+
 #[derive(Clone)]
 pub struct CorpusRuntime {
     inner: Arc<RuntimeInner>,
@@ -385,26 +430,20 @@ impl CorpusRuntime {
         let tokens = Arc::new(artifact.token_reader()?);
         let identity =
             CorpusIdentity::new(format_identity(artifact.analysis_identity().as_bytes()));
-        let (readiness_tx, _) = watch::channel(CacheReadiness::Ready {
-            identity: identity.clone(),
-        });
         Ok(Self {
-            inner: Arc::new(RuntimeInner {
-                corpus_path: PathBuf::new(),
+            inner: Arc::new(RuntimeInner::new(
+                PathBuf::new(),
                 context,
-                input_format: None,
-                markdown: default_markdown(),
-                max_record_bytes: DEFAULT_MAX_INPUT_RECORD_BYTES,
-                lifecycle: Mutex::new(CacheLifecycle::Ready {
+                None,
+                default_markdown(),
+                DEFAULT_MAX_INPUT_RECORD_BYTES,
+                CacheLifecycle::Ready {
                     identity,
                     artifact,
                     on_corruption: OnCorruption::Keep,
                     tokens,
-                }),
-                readiness_tx,
-                provenance: Arc::new(ProvenanceCache::default()),
-                metadata_summary: MetadataSummaryMemo::default(),
-            }),
+                },
+            )),
         })
     }
 
@@ -418,26 +457,20 @@ impl CorpusRuntime {
                 .token_reader()
                 .expect("from_ready requires a valid V1 token reader"),
         );
-        let (readiness_tx, _) = watch::channel(CacheReadiness::Ready {
-            identity: identity.clone(),
-        });
         Self {
-            inner: Arc::new(RuntimeInner {
-                corpus_path: PathBuf::new(),
+            inner: Arc::new(RuntimeInner::new(
+                PathBuf::new(),
                 context,
-                input_format: None,
-                markdown: default_markdown(),
-                max_record_bytes: DEFAULT_MAX_INPUT_RECORD_BYTES,
-                lifecycle: Mutex::new(CacheLifecycle::Ready {
+                None,
+                default_markdown(),
+                DEFAULT_MAX_INPUT_RECORD_BYTES,
+                CacheLifecycle::Ready {
                     identity,
                     artifact: Arc::new(artifact),
                     on_corruption: OnCorruption::Keep,
                     tokens,
-                }),
-                readiness_tx,
-                provenance: Arc::new(ProvenanceCache::default()),
-                metadata_summary: MetadataSummaryMemo::default(),
-            }),
+                },
+            )),
         }
     }
 
@@ -474,19 +507,15 @@ impl CorpusRuntime {
         markdown: MarkdownReaderConfig,
         max_record_bytes: usize,
     ) -> io::Result<Self> {
-        let (readiness_tx, _) = watch::channel(CacheReadiness::Checking);
         Ok(Self {
-            inner: Arc::new(RuntimeInner {
-                corpus_path: corpus_path.into(),
+            inner: Arc::new(RuntimeInner::new(
+                corpus_path.into(),
                 context,
                 input_format,
                 markdown,
                 max_record_bytes,
-                lifecycle: Mutex::new(CacheLifecycle::Idle),
-                readiness_tx,
-                provenance: Arc::new(ProvenanceCache::default()),
-                metadata_summary: MetadataSummaryMemo::default(),
-            }),
+                CacheLifecycle::Idle,
+            )),
         })
     }
 
@@ -531,10 +560,13 @@ impl CorpusRuntime {
         if !matches!(*lifecycle, CacheLifecycle::Idle) {
             return;
         }
-        *lifecycle = CacheLifecycle::Building { rebuild: false };
-        self.inner
-            .readiness_tx
-            .send_replace(CacheReadiness::Building { lines_processed: 0 });
+        self.inner.transition(
+            &mut lifecycle,
+            CacheLifecycle::Building {
+                rebuild: false,
+                lines_processed: 0,
+            },
+        );
         drop(lifecycle);
         self.spawn_builder();
     }
@@ -552,10 +584,12 @@ impl CorpusRuntime {
                     let tokens = if let Ok(reader) = artifact.token_reader() {
                         Arc::new(reader)
                     } else {
-                        *lifecycle = CacheLifecycle::Failed;
-                        inner.readiness_tx.send_replace(CacheReadiness::Failed {
-                            category: CacheFailureCategory::Corruption,
-                        });
+                        inner.transition(
+                            &mut lifecycle,
+                            CacheLifecycle::Failed {
+                                category: CacheFailureCategory::Corruption,
+                            },
+                        );
                         return;
                     };
                     let artifact = Arc::new(artifact);
@@ -563,26 +597,24 @@ impl CorpusRuntime {
                         .provenance
                         .seed(Arc::clone(&artifact), Arc::new(provenance))
                         .await;
-                    let rebuild = matches!(*lifecycle, CacheLifecycle::Building { rebuild: true });
-                    *lifecycle = CacheLifecycle::Ready {
-                        identity: identity.clone(),
-                        artifact,
-                        on_corruption: match artifact_path {
-                            None => OnCorruption::Keep,
-                            Some(path) if rebuild => OnCorruption::Discard(path),
-                            Some(path) => OnCorruption::Rebuild(path),
+                    let rebuild =
+                        matches!(*lifecycle, CacheLifecycle::Building { rebuild: true, .. });
+                    inner.transition(
+                        &mut lifecycle,
+                        CacheLifecycle::Ready {
+                            identity,
+                            artifact,
+                            on_corruption: match artifact_path {
+                                None => OnCorruption::Keep,
+                                Some(path) if rebuild => OnCorruption::Discard(path),
+                                Some(path) => OnCorruption::Rebuild(path),
+                            },
+                            tokens,
                         },
-                        tokens,
-                    };
-                    inner
-                        .readiness_tx
-                        .send_replace(CacheReadiness::Ready { identity });
+                    );
                 }
                 Err(category) => {
-                    *lifecycle = CacheLifecycle::Failed;
-                    inner
-                        .readiness_tx
-                        .send_replace(CacheReadiness::Failed { category });
+                    inner.transition(&mut lifecycle, CacheLifecycle::Failed { category });
                 }
             }
         });
@@ -616,19 +648,17 @@ impl CorpusRuntimeInvalidator {
                 OnCorruption::Discard(path) => (Some(path.clone()), false),
             };
             tracing::error!(rebuild, "corpus artifact reported corrupt");
-            if rebuild {
-                *lifecycle = CacheLifecycle::Building { rebuild: true };
-                self.inner
-                    .readiness_tx
-                    .send_replace(CacheReadiness::Building { lines_processed: 0 });
+            let next = if rebuild {
+                CacheLifecycle::Building {
+                    rebuild: true,
+                    lines_processed: 0,
+                }
             } else {
-                *lifecycle = CacheLifecycle::Failed;
-                self.inner
-                    .readiness_tx
-                    .send_replace(CacheReadiness::Failed {
-                        category: CacheFailureCategory::Corruption,
-                    });
-            }
+                CacheLifecycle::Failed {
+                    category: CacheFailureCategory::Corruption,
+                }
+            };
+            self.inner.transition(&mut lifecycle, next);
             (discard, rebuild)
         };
         if discard.is_some() || rebuild {
@@ -945,7 +975,7 @@ fn prepare_artifact(
     );
     let analysis = AnalysisInputs::new(
         build_reader_identity(&read_config),
-        AdmissionIdentity::from_bytes(lingrep_core::corpus::admission_identity_digest()),
+        AdmissionIdentity::current(),
         &descriptor,
     );
     let analysis_identity = derive_analysis_identity(&observed, &analysis);
@@ -1311,22 +1341,29 @@ fn build_artifact(
             } else {
                 None
             };
-            let location = builder.push_corpus_event(&event).map_err(classify(
+            let pending = builder.push_corpus_event(&event).map_err(classify(
                 CacheFailureCategory::Cache,
                 "push V1 corpus event",
             ))?;
-            if let (Some(location), Some(analyzed)) = (location, sentence) {
-                builder
-                    .push_analyzed_sentence(&location, analyzed, &projection)
+            if let (Some(pending), Some(analyzed)) = (pending, sentence) {
+                pending
+                    .push_analyzed_sentence(analyzed, &projection)
                     .map_err(classify(
                         CacheFailureCategory::Cache,
                         "push V1 tokenized sentence",
                     ))?;
             }
             if unit_index.is_multiple_of(1_024) {
-                inner.readiness_tx.send_replace(CacheReadiness::Building {
-                    lines_processed: unit_index + 1,
-                });
+                let mut lifecycle = inner.lifecycle.blocking_lock();
+                if let CacheLifecycle::Building { rebuild, .. } = *lifecycle {
+                    inner.transition(
+                        &mut lifecycle,
+                        CacheLifecycle::Building {
+                            rebuild,
+                            lines_processed: unit_index + 1,
+                        },
+                    );
+                }
             }
             unit_index += 1;
         }
@@ -1432,7 +1469,7 @@ pub(crate) fn test_ready_corpus(
         )))
         .unwrap();
     for (ordinal, tokens) in sentences.iter().enumerate() {
-        let location = builder
+        let pending = builder
             .push_corpus_event(&AdmittedCorpusEvent::Sentence(AdmittedSentence {
                 annotations: Box::new([]),
                 structure: Default::default(),
@@ -1447,7 +1484,7 @@ pub(crate) fn test_ready_corpus(
             }))
             .unwrap()
             .unwrap();
-        builder.push_tokenized_sentence(&location, tokens).unwrap();
+        pending.push_tokenized_sentence(tokens).unwrap();
     }
     builder
         .push_corpus_event(&AdmittedCorpusEvent::DivisionEnd {

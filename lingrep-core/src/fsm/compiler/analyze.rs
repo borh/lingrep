@@ -1,3 +1,5 @@
+use super::diagnostic::DiagnosticSeverity;
+use super::model::ExprTree as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
@@ -6,31 +8,27 @@ use super::model::{
     ExecutionRelation, RelationLabel, RelationLabels, RelationPolarity, RelationStem,
     RelationTarget, SourceRegistry, SourceSpan,
 };
+use super::width::{Width, execution_width};
 
 const MAX_BACKREFERENCED_WIDTH: usize = 8;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ExprWidth {
-    pub(crate) min: usize,
-    pub(crate) max: Option<usize>,
-}
 
 pub(crate) fn analyze_program(
     definitions: &mut [ExecutionDefinition],
     sources: &SourceRegistry,
 ) -> Result<(), CompileError> {
     for definition in definitions {
-        // Over the root, not only over capture bodies. `collect_capture_widths`
-        // reaches `width` only beneath a `Capture`, so an intersection written
-        // outside one would never have its operand widths compared, so the
-        // provably-empty intersection check would silently never run.
-        width(&definition.expr, sources)?;
+        checked_width(&definition.expr, sources)?;
         let mut capture_widths = BTreeMap::new();
-        collect_capture_widths(&definition.expr, sources, &mut capture_widths)?;
+        collect_capture_widths(&definition.expr, &definition.expr, &mut capture_widths)?;
         let mut referenced = BTreeSet::new();
         let mut diagnostics = Vec::new();
         inspect_intersection_operands(&definition.expr, false, sources, &mut diagnostics);
-        inspect_any_order_operands(&definition.expr, sources, &mut diagnostics)?;
+        inspect_any_order_operands(
+            &definition.expr,
+            &definition.expr,
+            sources,
+            &mut diagnostics,
+        )?;
         inspect_same_as(
             &definition.expr,
             false,
@@ -505,38 +503,23 @@ fn branch_guards(expr: &ExecutionExpr) -> BTreeMap<CaptureId, Vec<BranchGuard>> 
                     walk(branch, reentrant, guards, next_alternation, out);
                     guards.pop();
                 }
+                return;
             }
-            ExecutionExpr::Repeat { expr, max, .. } => walk(
-                expr,
-                // `{n,1}` and `?` enter their body once, so a branch chosen
-                // inside one is still chosen exactly once.
-                reentrant || *max != Some(1),
-                guards,
-                next_alternation,
-                out,
-            ),
-            ExecutionExpr::Capture { id, expr, .. } => {
-                // Recorded before descending, so a nested capture inherits its
-                // parent's guards and the two are never exclusive with each
-                // other — which is what keeps `(?<a> (?<b> []))` legal as two
-                // operands naming one token.
+            // Recorded before descending, so a nested capture inherits its
+            // parent's guards and the two are never exclusive with each
+            // other — which is what keeps `(?<a> (?<b> []))` legal as two
+            // operands naming one token.
+            ExecutionExpr::Capture { id, .. } => {
                 out.insert(*id, guards.clone());
-                walk(expr, reentrant, guards, next_alternation, out);
             }
-            ExecutionExpr::Sequence(children) => {
-                for child in children {
-                    walk(child, reentrant, guards, next_alternation, out);
-                }
-            }
-            ExecutionExpr::Intersection { operands, .. }
-            | ExecutionExpr::AnyOrder { operands, .. } => {
-                for operand in operands {
-                    walk(operand, reentrant, guards, next_alternation, out);
-                }
-            }
-            ExecutionExpr::Token(_)
-            | ExecutionExpr::Assertion(_)
-            | ExecutionExpr::SameAs { .. } => {}
+            _ => {}
+        }
+        // `{n,1}` and `?` enter their body once, so a branch chosen inside
+        // one is still chosen exactly once.
+        let reentrant =
+            reentrant || matches!(expr, ExecutionExpr::Repeat { max, .. } if *max != Some(1));
+        for child in expr.children() {
+            walk(child, reentrant, guards, next_alternation, out);
         }
     }
 
@@ -556,314 +539,170 @@ fn provably_exclusive(left: Option<&Vec<BranchGuard>>, right: Option<&Vec<Branch
     })
 }
 
-pub(crate) fn width(
-    expr: &ExecutionExpr,
+/// The width of definition body `root`, rejecting an overflowing width and
+/// an intersection whose operands admit no common width.
+pub(super) fn checked_width(
+    root: &ExecutionExpr,
     sources: &SourceRegistry,
-) -> Result<ExprWidth, CompileError> {
-    Ok(match expr {
-        ExecutionExpr::Token(_) | ExecutionExpr::SameAs { .. } => ExprWidth {
-            min: 1,
-            max: Some(1),
-        },
-        ExecutionExpr::Assertion(_) => ExprWidth {
-            min: 0,
-            max: Some(0),
-        },
-        ExecutionExpr::Capture { expr, .. } => width(expr, sources)?,
-        ExecutionExpr::AnyOrder { operands, .. } => {
-            let mut min = 0usize;
-            for operand in operands {
-                min = min
-                    .checked_add(width(operand, sources)?.min)
-                    .ok_or_else(width_overflow)?;
-            }
-            ExprWidth { min, max: None }
-        }
-        // The tightest interval every operand admits. An unbounded operand
-        // bounds nothing above, so it contributes no maximum rather than
-        // erasing another operand's.
-        //
-        // The emptiness test is sound but incomplete: disjoint intervals prove
-        // there is no span both operands could match, while
-        // overlapping intervals prove nothing at all — two operands can agree
-        // on every width and still share no string. Rejecting more than this
-        // would require a language-emptiness check, which is not a width question.
-        ExecutionExpr::Intersection { operands, span } => {
-            let mut result = ExprWidth { min: 0, max: None };
-            for operand in operands {
-                let child = width(operand, sources)?;
-                result.min = result.min.max(child.min);
-                result.max = match (result.max, child.max) {
-                    (Some(held), Some(next)) => Some(held.min(next)),
-                    (Some(only), None) | (None, Some(only)) => Some(only),
-                    (None, None) => None,
-                };
-            }
-            if let Some(max) = result.max
-                && max < result.min
-            {
-                return Err(CompileError::from_diagnostics(vec![diagnostic(
-                    sources,
-                    *span,
-                    DiagnosticCode::EmptyIntersection,
-                    &format!(
-                        "this intersection can never match: its operands need spans of at least \
-                         {} and at most {} tokens, and no span is both",
-                        result.min, max
-                    ),
-                )]));
-            }
-            result
-        }
-        ExecutionExpr::Sequence(expressions) => {
-            let mut result = ExprWidth {
-                min: 0,
-                max: Some(0),
-            };
-            for expression in expressions {
-                let child = width(expression, sources)?;
-                result.min = result
-                    .min
-                    .checked_add(child.min)
-                    .ok_or_else(width_overflow)?;
-                result.max = match (result.max, child.max) {
-                    (Some(left), Some(right)) => {
-                        Some(left.checked_add(right).ok_or_else(width_overflow)?)
-                    }
-                    _ => None,
-                };
-            }
-            result
-        }
-        ExecutionExpr::Alternation(expressions) => {
-            let mut iter = expressions.iter();
-            let Some(first) = iter.next() else {
-                return Ok(ExprWidth {
-                    min: 0,
-                    max: Some(0),
-                });
-            };
-            let mut result = width(first, sources)?;
-            for expression in iter {
-                let child = width(expression, sources)?;
-                result.min = result.min.min(child.min);
-                result.max = match (result.max, child.max) {
-                    (Some(left), Some(right)) => Some(left.max(right)),
-                    _ => None,
-                };
-            }
-            result
-        }
-        ExecutionExpr::Repeat { expr, min, max } => {
-            let child = width(expr, sources)?;
-            ExprWidth {
-                min: child.min.checked_mul(*min).ok_or_else(width_overflow)?,
-                max: match (child.max, max) {
-                    (Some(width), Some(count)) => {
-                        Some(width.checked_mul(*count).ok_or_else(width_overflow)?)
-                    }
-                    (Some(0), None) => Some(0),
-                    _ => None,
-                },
-            }
-        }
+) -> Result<Width, CompileError> {
+    let width = measured(root, root)?;
+    match first_empty_intersection(root, root) {
+        Some((span, empty)) => Err(CompileError::from_diagnostics(vec![diagnostic(
+            sources,
+            span,
+            DiagnosticCode::EmptyIntersection,
+            &format!(
+                "this intersection can never match: its operands need spans of at least \
+                 {} and at most {} tokens, and no span is both",
+                empty.min,
+                empty.max.unwrap_or_default()
+            ),
+        )])),
+        None => Ok(width),
+    }
+}
+
+fn measured(expr: &ExecutionExpr, root: &ExecutionExpr) -> Result<Width, CompileError> {
+    execution_width(expr, root).map_err(|_| width_overflow())
+}
+
+/// The innermost, leftmost intersection in `expr` whose operands admit no
+/// common width.
+///
+/// The emptiness test is sound but incomplete: disjoint intervals prove there
+/// is no span both operands could match, while overlapping intervals prove
+/// nothing at all, because two operands can agree on every width and still
+/// share no string.
+fn first_empty_intersection(
+    expr: &ExecutionExpr,
+    root: &ExecutionExpr,
+) -> Option<(SourceSpan, Width)> {
+    let nested = expr
+        .children()
+        .iter()
+        .find_map(|child| first_empty_intersection(child, root));
+    nested.or_else(|| match expr {
+        ExecutionExpr::Intersection { span, .. } => execution_width(expr, root)
+            .ok()
+            .filter(|width| width.is_empty())
+            .map(|width| (*span, width)),
+        _ => None,
     })
 }
 
 fn collect_capture_widths(
     expr: &ExecutionExpr,
-    sources: &SourceRegistry,
-    widths: &mut BTreeMap<CaptureId, ExprWidth>,
+    root: &ExecutionExpr,
+    widths: &mut BTreeMap<CaptureId, Width>,
 ) -> Result<(), CompileError> {
-    match expr {
-        ExecutionExpr::Capture { id, expr, .. } => {
-            widths.insert(*id, width(expr, sources)?);
-            collect_capture_widths(expr, sources, widths)?;
+    for node in expr.descendants() {
+        if let ExecutionExpr::Capture { id, expr, .. } = node {
+            widths.insert(*id, measured(expr, root)?);
         }
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::AnyOrder {
-            operands: children, ..
-        } => {
-            for child in children {
-                collect_capture_widths(child, sources, widths)?;
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect_capture_widths(operand, sources, widths)?;
-            }
-        }
-        ExecutionExpr::Repeat { expr, .. } => collect_capture_widths(expr, sources, widths)?,
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
     }
     Ok(())
 }
 
 fn inspect_any_order_operands(
     expr: &ExecutionExpr,
+    root: &ExecutionExpr,
     sources: &SourceRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), CompileError> {
-    match expr {
-        ExecutionExpr::AnyOrder { operands, span } => {
-            for operand in operands {
-                if let ExecutionExpr::Capture {
-                    expr: body,
-                    span: capture_span,
-                    ..
-                } = operand
-                {
-                    let operand_width = width(body, sources)?;
-                    if operand_width.min != 1 || operand_width.max != Some(1) {
-                        diagnostics.push(diagnostic(
-                            sources,
-                            *capture_span,
-                            DiagnosticCode::AnyOrderOperandNotSingleToken,
-                            "an `any_order` operand must capture statically exactly one token",
-                        ));
-                    }
-                    if let Some(nested_span) = first_capture_span(body) {
-                        diagnostics.push(diagnostic(
-                            sources,
-                            nested_span,
-                            DiagnosticCode::AnyOrderNestedCapture,
-                            "an `any_order` node capture may not contain another capture",
-                        ));
-                    }
-                } else {
-                    // Source-shape validation reports the authored operand.
-                    // Keep this defensive branch for a future materialization
-                    // rewrite that might otherwise erase that invariant.
-                    diagnostics.push(diagnostic(
-                        sources,
-                        *span,
-                        DiagnosticCode::AnyOrderOperandMustBeCapture,
-                        "every `any_order` operand must materialize as a named capture",
-                    ));
-                }
-                inspect_any_order_operands(operand, sources, diagnostics)?;
+    let nodes = expr.descendants_with(None, |parent, _| match parent {
+        ExecutionExpr::AnyOrder { span, .. } => Some(*span),
+        _ => None,
+    });
+    for (operand, any_order) in nodes {
+        let Some(span) = any_order else { continue };
+        if let ExecutionExpr::Capture {
+            expr: body,
+            span: capture_span,
+            ..
+        } = operand
+        {
+            let operand_width = measured(body, root)?;
+            if operand_width.min != 1 || operand_width.max != Some(1) {
+                diagnostics.push(diagnostic(
+                    sources,
+                    *capture_span,
+                    DiagnosticCode::AnyOrderOperandNotSingleToken,
+                    "an `any_order` operand must capture statically exactly one token",
+                ));
             }
-        }
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::Intersection {
-            operands: children, ..
-        } => {
-            for child in children {
-                inspect_any_order_operands(child, sources, diagnostics)?;
+            if let Some(nested_span) = first_capture_span(body) {
+                diagnostics.push(diagnostic(
+                    sources,
+                    nested_span,
+                    DiagnosticCode::AnyOrderNestedCapture,
+                    "an `any_order` node capture may not contain another capture",
+                ));
             }
+        } else {
+            // Source-shape validation reports the authored operand.
+            // Keep this defensive branch for a future materialization
+            // rewrite that might otherwise erase that invariant.
+            diagnostics.push(diagnostic(
+                sources,
+                span,
+                DiagnosticCode::AnyOrderOperandMustBeCapture,
+                "every `any_order` operand must materialize as a named capture",
+            ));
         }
-        ExecutionExpr::Repeat { expr, .. } | ExecutionExpr::Capture { expr, .. } => {
-            inspect_any_order_operands(expr, sources, diagnostics)?;
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
     }
     Ok(())
 }
 
 fn first_capture_span(expr: &ExecutionExpr) -> Option<SourceSpan> {
-    match expr {
+    expr.descendants().find_map(|node| match node {
         ExecutionExpr::Capture { span, .. } => Some(*span),
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::Intersection {
-            operands: children, ..
-        }
-        | ExecutionExpr::AnyOrder {
-            operands: children, ..
-        } => children.iter().find_map(first_capture_span),
-        ExecutionExpr::Repeat { expr, .. } => first_capture_span(expr),
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {
-            None
-        }
-    }
+        _ => None,
+    })
 }
 
 fn inspect_same_as(
     expr: &ExecutionExpr,
     beneath_unbounded: bool,
-    widths: &BTreeMap<CaptureId, ExprWidth>,
+    widths: &BTreeMap<CaptureId, Width>,
     referenced: &mut BTreeSet<CaptureId>,
     sources: &SourceRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    match expr {
-        ExecutionExpr::SameAs { capture, span, .. } => {
-            referenced.insert(*capture);
-            let width = widths[capture];
-            let failure = if width.min == 0 {
-                Some((
-                    DiagnosticCode::BackreferencedCaptureNullable,
-                    "span-equality capture may be empty",
-                ))
-            } else if width.max.is_none() {
-                Some((
-                    DiagnosticCode::BackreferencedCaptureUnbounded,
-                    "span-equality capture is unbounded",
-                ))
-            } else if width.max.is_some_and(|max| max > MAX_BACKREFERENCED_WIDTH) {
-                Some((
-                    DiagnosticCode::BackreferencedCaptureTooWide,
-                    "span-equality capture exceeds eight tokens",
-                ))
-            } else if beneath_unbounded {
-                Some((
-                    DiagnosticCode::UnboundedSpanEqualityRepeat,
-                    "span equality may not occur beneath unbounded repetition",
-                ))
-            } else {
-                None
-            };
-            if let Some((code, message)) = failure {
-                diagnostics.push(diagnostic(sources, *span, code, message));
-            }
+    let nodes = expr.descendants_with(beneath_unbounded, |node, beneath_unbounded| {
+        *beneath_unbounded || matches!(node, ExecutionExpr::Repeat { max: None, .. })
+    });
+    for (node, beneath_unbounded) in nodes {
+        let ExecutionExpr::SameAs { capture, span, .. } = node else {
+            continue;
+        };
+        referenced.insert(*capture);
+        let width = widths[capture];
+        let failure = if width.min == 0 {
+            Some((
+                DiagnosticCode::BackreferencedCaptureNullable,
+                "span-equality capture may be empty",
+            ))
+        } else if width.max.is_none() {
+            Some((
+                DiagnosticCode::BackreferencedCaptureUnbounded,
+                "span-equality capture is unbounded",
+            ))
+        } else if width.max.is_some_and(|max| max > MAX_BACKREFERENCED_WIDTH) {
+            Some((
+                DiagnosticCode::BackreferencedCaptureTooWide,
+                "span-equality capture exceeds eight tokens",
+            ))
+        } else if beneath_unbounded {
+            Some((
+                DiagnosticCode::UnboundedSpanEqualityRepeat,
+                "span equality may not occur beneath unbounded repetition",
+            ))
+        } else {
+            None
+        };
+        if let Some((code, message)) = failure {
+            diagnostics.push(diagnostic(sources, *span, code, message));
         }
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::AnyOrder {
-            operands: children, ..
-        } => {
-            for child in children {
-                inspect_same_as(
-                    child,
-                    beneath_unbounded,
-                    widths,
-                    referenced,
-                    sources,
-                    diagnostics,
-                );
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                inspect_same_as(
-                    operand,
-                    beneath_unbounded,
-                    widths,
-                    referenced,
-                    sources,
-                    diagnostics,
-                );
-            }
-        }
-        ExecutionExpr::Repeat { expr, max, .. } => inspect_same_as(
-            expr,
-            beneath_unbounded || max.is_none(),
-            widths,
-            referenced,
-            sources,
-            diagnostics,
-        ),
-        ExecutionExpr::Capture { expr, .. } => inspect_same_as(
-            expr,
-            beneath_unbounded,
-            widths,
-            referenced,
-            sources,
-            diagnostics,
-        ),
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) => {}
     }
 }
 
@@ -873,101 +712,46 @@ fn inspect_intersection_operands(
     sources: &SourceRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    match expr {
-        ExecutionExpr::Capture { expr, span, .. } => {
-            if inside {
-                diagnostics.push(diagnostic(
-                    sources,
-                    *span,
-                    DiagnosticCode::CaptureInsideIntersection,
-                    "a capture may not appear inside `&`: the operands are intersected as \
-                     languages, not as bindings, so there is no defined answer for which \
-                     operand's match the name would refer to — bind the name outside the \
-                     intersection instead",
-                ));
-            }
-            inspect_intersection_operands(expr, inside, sources, diagnostics);
+    let nodes = expr.descendants_with(inside, |node, inside| {
+        *inside || matches!(node, ExecutionExpr::Intersection { .. })
+    });
+    for (node, _) in nodes.filter(|(_, inside)| *inside) {
+        match node {
+            ExecutionExpr::Capture { span, .. } => diagnostics.push(diagnostic(
+                sources,
+                *span,
+                DiagnosticCode::CaptureInsideIntersection,
+                "a capture may not appear inside `&`: the operands are intersected as \
+                 languages, not as bindings, so there is no defined answer for which \
+                 operand's match the name would refer to — bind the name outside the \
+                 intersection instead",
+            )),
+            ExecutionExpr::SameAs { span, .. } => diagnostics.push(diagnostic(
+                sources,
+                *span,
+                DiagnosticCode::SpanEqualityInsideIntersection,
+                "`same_as` may not appear inside `&`",
+            )),
+            _ => {}
         }
-        ExecutionExpr::SameAs { span, .. } => {
-            if inside {
-                diagnostics.push(diagnostic(
-                    sources,
-                    *span,
-                    DiagnosticCode::SpanEqualityInsideIntersection,
-                    "`same_as` may not appear inside `&`",
-                ));
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                inspect_intersection_operands(operand, true, sources, diagnostics);
-            }
-        }
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::AnyOrder {
-            operands: children, ..
-        } => {
-            for child in children {
-                inspect_intersection_operands(child, inside, sources, diagnostics);
-            }
-        }
-        ExecutionExpr::Repeat { expr, .. } => {
-            inspect_intersection_operands(expr, inside, sources, diagnostics);
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) => {}
     }
 }
 
 fn contains_intersection(expr: &ExecutionExpr) -> bool {
-    match expr {
-        ExecutionExpr::Intersection { .. } => true,
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::AnyOrder {
-            operands: children, ..
-        } => children.iter().any(contains_intersection),
-        ExecutionExpr::Repeat { expr, .. } | ExecutionExpr::Capture { expr, .. } => {
-            contains_intersection(expr)
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {
-            false
-        }
-    }
+    expr.descendants()
+        .any(|node| matches!(node, ExecutionExpr::Intersection { .. }))
 }
 
 fn contains_capture(expr: &ExecutionExpr) -> bool {
-    match expr {
-        ExecutionExpr::Capture { .. } => true,
-        ExecutionExpr::Sequence(children) | ExecutionExpr::Alternation(children) => {
-            children.iter().any(contains_capture)
-        }
-        ExecutionExpr::Intersection { operands, .. } | ExecutionExpr::AnyOrder { operands, .. } => {
-            operands.iter().any(contains_capture)
-        }
-        ExecutionExpr::Repeat { expr, .. } => contains_capture(expr),
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {
-            false
-        }
-    }
+    expr.descendants()
+        .any(|node| matches!(node, ExecutionExpr::Capture { .. }))
 }
 
 fn first_same_as_span(expr: &ExecutionExpr) -> Option<SourceSpan> {
-    match expr {
+    expr.descendants().find_map(|node| match node {
         ExecutionExpr::SameAs { span, .. } => Some(*span),
-        ExecutionExpr::Sequence(children)
-        | ExecutionExpr::Alternation(children)
-        | ExecutionExpr::AnyOrder {
-            operands: children, ..
-        } => children.iter().find_map(first_same_as_span),
-        ExecutionExpr::Intersection { operands, .. } => {
-            operands.iter().find_map(first_same_as_span)
-        }
-        ExecutionExpr::Repeat { expr, .. } | ExecutionExpr::Capture { expr, .. } => {
-            first_same_as_span(expr)
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) => None,
-    }
+        _ => None,
+    })
 }
 
 fn diagnostic(
@@ -976,17 +760,7 @@ fn diagnostic(
     code: DiagnosticCode,
     message: &str,
 ) -> Diagnostic {
-    let range = span.byte_range();
-    let (line, column) = sources.line_column(span);
-    Diagnostic::error_with_source_label(
-        code,
-        sources.source_label(span.source()),
-        usize::try_from(range.start).expect("source offset fits usize")
-            ..usize::try_from(range.end).expect("source offset fits usize"),
-        message,
-        line,
-        column,
-    )
+    sources.diagnostic(span, code, message, DiagnosticSeverity::Error)
 }
 
 fn width_overflow() -> CompileError {

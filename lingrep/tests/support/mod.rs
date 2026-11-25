@@ -27,8 +27,8 @@ use lingrep_core::execution::ExecutionError;
 use lingrep_core::spill::TempBudget;
 use lingrep_core::token_match::TokenInfo;
 use lingrep_corpus::{
-    AdmissionIdentity, AnalysisInputs, BuildConfig, CorpusBuilder, DictionaryFingerprint,
-    ReaderIdentity,
+    AdmissionIdentity, AnalysisInputs, BuildConfig, CorpusArtifact, CorpusBuilder,
+    DictionaryFingerprint, PreparedSentenceSource, ReaderIdentity,
 };
 
 /// Construct the package binary through Cargo's integration-test contract.
@@ -338,7 +338,7 @@ pub async fn build_single_sentence_artifact(destination: &Path, text: &str, toke
             },
         )))
         .expect("start prepared test paragraph");
-    let location = builder
+    let pending = builder
         .push_corpus_event(&AdmittedCorpusEvent::Sentence(AdmittedSentence {
             annotations: Box::new([]),
             structure: Default::default(),
@@ -353,8 +353,8 @@ pub async fn build_single_sentence_artifact(destination: &Path, text: &str, toke
         }))
         .expect("append prepared test sentence")
         .expect("sentence has a location");
-    builder
-        .push_tokenized_sentence(&location, tokens)
+    pending
+        .push_tokenized_sentence(tokens)
         .expect("append prepared test tokens");
     builder
         .push_corpus_event(&AdmittedCorpusEvent::DivisionEnd {
@@ -640,4 +640,13 @@ pub fn get(server: &Server, path: &str) -> (u16, String) {
     );
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
     (status, body.to_owned())
+}
+
+#[allow(dead_code)]
+pub fn full_sentence_source(artifact: &CorpusArtifact) -> PreparedSentenceSource {
+    let schema = artifact.token_schema().unwrap();
+    let projection = schema
+        .bind_projection(schema.keys().iter().cloned())
+        .unwrap();
+    artifact.bound_sentence_source(&projection).unwrap()
 }

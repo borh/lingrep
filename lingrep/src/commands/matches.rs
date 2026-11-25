@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use lingrep_core::execution::{
-    ExecutionError, MatchSink, PolicySelection, Publication, SinkControl, cached_run_attributes,
+    ExecutionError, MatchSink, PolicySelection, SinkControl, cached_run_attributes,
 };
 use lingrep_core::fsm::{Match, PublishedRecord, RecordView};
 use lingrep_core::token_match::{AttributeValueRef, SentenceSpan, TokenSequence};
@@ -19,13 +19,12 @@ use super::query_resolution::{
 };
 use super::query_scope::parse_scope;
 use super::query_support::{
-    execution_output_error, execution_output_io, oversized_omissions_error,
-    protocol_execution_limits, publish_query_jsonl, publish_run_and_definitions,
-    write_vectors_notice,
+    Finished, QueryRunFields, attribute_key, execution_output_error, execution_output_io,
+    finish_run, match_progress, projection_keys, publication, publish_query_jsonl,
+    publish_run_and_definitions, query_run, with_run_id, write_vectors_notice,
 };
 use crate::catalog_input::load_and_compile_with_vectors;
 use crate::cli::{ExecutionCliConfig, MatchesArgs, ProgressMode};
-use crate::direct_source::OversizedSentenceOmissionSummary;
 use crate::direct_source::{matched_orth_tokens, matched_surface, matched_surface_into};
 use crate::error::CliError;
 use crate::output::{
@@ -38,33 +37,10 @@ use crate::presentation::{
 };
 use crate::protocol::query::{
     CharSpan as ProtocolCharSpan, CommittedPrefix, Coverage, EvidenceWord,
-    GraphNodeId as ProtocolGraphNodeId, MatchEvidence, MatchOrder, PublishedProjection,
-    QueryComplete, QueryEnvelope, QueryEvent, QueryMode, QueryRun, SourceSpan, SpanConvention,
-    TemporaryStorageLimits, Termination,
+    GraphNodeId as ProtocolGraphNodeId, MatchEvidence, PublishedProjection, QueryComplete,
+    QueryEnvelope, QueryEvent, QueryMode, SourceSpan, Termination,
 };
 use crate::terminal::{PresentationProgress, TerminalArbiter};
-
-#[derive(Debug, PartialEq, Eq)]
-enum ValidatedCompletion<T> {
-    Cancelled,
-    Publish(T),
-}
-
-fn protocol_graph_node(node: lingrep_core::corpus::conllu::EnhancedNodeId) -> ProtocolGraphNodeId {
-    match node {
-        lingrep_core::corpus::conllu::EnhancedNodeId::Word { token_index } => {
-            ProtocolGraphNodeId::Word {
-                token_index: token_index as u64,
-            }
-        }
-        lingrep_core::corpus::conllu::EnhancedNodeId::Empty { boundary, subindex } => {
-            ProtocolGraphNodeId::Empty {
-                boundary: boundary as u64,
-                subindex: subindex as u64,
-            }
-        }
-    }
-}
 
 /// `published` narrows a word node's scalars to the run's attributes before
 /// `--evidence` widened the projection, so that `--evidence` adds a field and
@@ -276,7 +252,7 @@ impl Serialize for BorrowedGraphBindings<'_> {
                     attributes,
                 } => BorrowedGraphBinding::Node {
                     name: name.as_str(),
-                    node: protocol_graph_node(*node),
+                    node: ProtocolGraphNodeId::from(*node),
                     attributes: BorrowedGraphNodeAttributes {
                         node: *node,
                         attributes,
@@ -290,8 +266,8 @@ impl Serialize for BorrowedGraphBindings<'_> {
                     relation,
                 } => BorrowedGraphBinding::Edge {
                     name: name.as_str(),
-                    head: protocol_graph_node(*head),
-                    dependent: protocol_graph_node(*dependent),
+                    head: ProtocolGraphNodeId::from(*head),
+                    dependent: ProtocolGraphNodeId::from(*dependent),
                     relation: relation.as_str(),
                 },
             };
@@ -549,19 +525,124 @@ fn borrowed_match_envelope<'a>(
     }
 }
 
-fn resolve_matches_completion<T>(
-    terminal: &TerminalArbiter,
-    validate: impl FnOnce() -> Result<T, CliError>,
-    observe_omissions: impl FnOnce() -> Option<OversizedSentenceOmissionSummary>,
-) -> Result<ValidatedCompletion<T>, CliError> {
-    let validated = validate()?;
-    if !terminal.try_claim_completion() {
-        return Ok(ValidatedCompletion::Cancelled);
+/// The terminal facts a human renderer reads from the process environment.
+pub(crate) struct TerminalEnv {
+    pub(crate) no_color: bool,
+    pub(crate) stdout_is_terminal: bool,
+    pub(crate) colorfgbg: Option<String>,
+    pub(crate) colorterm: Option<String>,
+    pub(crate) term: Option<String>,
+    pub(crate) width: Option<usize>,
+}
+
+impl TerminalEnv {
+    pub(crate) fn read() -> Self {
+        Self {
+            no_color: std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()),
+            stdout_is_terminal: io::stdout().is_terminal(),
+            colorfgbg: std::env::var("COLORFGBG").ok(),
+            colorterm: std::env::var("COLORTERM").ok(),
+            term: std::env::var("TERM").ok(),
+            width: terminal_size::terminal_size().map(|(width, _)| usize::from(width.0)),
+        }
     }
-    if let Some(summary) = observe_omissions() {
-        return Err(oversized_omissions_error(summary));
+}
+
+fn human_renderer(args: &MatchesArgs, color_mode: ColorMode, env: &TerminalEnv) -> HumanRenderer {
+    let color = ColorPolicy::resolve(color_mode, env.no_color, env.stdout_is_terminal);
+    let theme = args.context_color_theme.resolve(env.colorfgbg.as_deref());
+    let capability =
+        TerminalColorCapability::resolve(env.colorterm.as_deref(), env.term.as_deref());
+    let layout = if args.align_hits {
+        HumanMatchLayout::AlignHits
+    } else {
+        HumanMatchLayout::Flowing
+    };
+    let width = env.width.unwrap_or(120).max(MIN_HUMAN_MATCH_WIDTH);
+    let palette = ContextColorPalette::new(args.context_color_depth, theme, capability);
+    HumanRenderer::new(
+        palette,
+        color,
+        width,
+        layout,
+        args.morpheme_separator.clone(),
+    )
+}
+
+/// The argument-derived decisions of one `matches` run, made before any input is read.
+struct MatchesPlan {
+    context: usize,
+    limit: Option<u64>,
+    sink_output: MatchSinkOutput,
+    metadata_projection: Option<lingrep_core::corpus::SourceMetadataProjection>,
+}
+
+impl MatchesPlan {
+    fn parse(
+        args: &MatchesArgs,
+        output: OutputMode,
+        color_mode: ColorMode,
+        env: &TerminalEnv,
+    ) -> Result<Self, CliError> {
+        if let Some(path) = &args.ending_report
+            && path.try_exists()?
+        {
+            return Err(CliError::InvalidArgs(format!(
+                "ending report already exists: {}",
+                path.display()
+            )));
+        }
+        let metadata_projection = (!args.source_metadata.is_empty())
+            .then(|| {
+                lingrep_core::corpus::SourceMetadataProjection::new(args.source_metadata.clone())
+                    .map_err(|error| CliError::InvalidArgs(error.to_string()))
+            })
+            .transpose()?;
+        Ok(Self {
+            context: resolve_match_context(output, args.context),
+            limit: if args.ending_report.is_some() {
+                None
+            } else {
+                resolve_match_limit(output, args.limit)
+            },
+            sink_output: match output {
+                OutputMode::Jsonl => MatchSinkOutput::Jsonl,
+                OutputMode::Tsv => MatchSinkOutput::Tsv,
+                OutputMode::Human => MatchSinkOutput::Human(human_renderer(args, color_mode, env)),
+            },
+            metadata_projection,
+        })
     }
-    Ok(ValidatedCompletion::Publish(validated))
+}
+
+/// The attributes `matches` publishes before `--publish-attribute`, and the
+/// wider set it projects: `surface` for the rendered surface and context, and
+/// the evidence keys under `--evidence`.
+fn matches_attributes(
+    args: &MatchesArgs,
+    output: OutputMode,
+    matcher: &lingrep_core::fsm::CompiledCatalog,
+) -> (
+    Vec<lingrep_core::token_match::AttributeKey>,
+    Vec<lingrep_core::token_match::AttributeKey>,
+) {
+    let base = projection_keys(
+        cached_run_attributes(matcher),
+        (output == OutputMode::Human)
+            .then(|| attribute_key("conllu.misc"))
+            .into_iter()
+            .chain(args.ending_report.as_ref().map(|_| attribute_key("upos"))),
+    );
+    let projected = projection_keys(
+        base.iter().cloned(),
+        std::iter::once(attribute_key("surface")).chain(
+            args.evidence
+                .then_some(EVIDENCE_ATTRIBUTES.map(attribute_key))
+                .into_iter()
+                .flatten(),
+        ),
+    );
+    (base, projected)
 }
 
 pub fn run(
@@ -571,78 +652,7 @@ pub fn run(
     output: OutputMode,
     color_mode: ColorMode,
 ) -> Result<CommandOutcome, CliError> {
-    if args.retain.is_some() && output != OutputMode::Jsonl {
-        return Err(CliError::InvalidArgs("--retain requires --json".into()));
-    }
-    if (args.publish_all_attributes || !args.publish_attribute.is_empty())
-        && output != OutputMode::Jsonl
-    {
-        return Err(CliError::InvalidArgs(
-            "--publish-attribute and --publish-all-attributes require --json".into(),
-        ));
-    }
-    let context = resolve_match_context(output, args.context);
-    let limit = if args.ending_report.is_some() {
-        None
-    } else {
-        resolve_match_limit(output, args.limit)
-    };
-    if let Some(path) = &args.ending_report
-        && path.try_exists()?
-    {
-        return Err(CliError::InvalidArgs(format!(
-            "ending report already exists: {}",
-            path.display()
-        )));
-    }
-    let sink_output = match output {
-        OutputMode::Jsonl => MatchSinkOutput::Jsonl,
-        OutputMode::Tsv => MatchSinkOutput::Tsv,
-        OutputMode::Human => {
-            let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
-            let color = ColorPolicy::resolve(color_mode, no_color, io::stdout().is_terminal());
-            let colorfgbg = std::env::var("COLORFGBG").ok();
-            let colorterm = std::env::var("COLORTERM").ok();
-            let term = std::env::var("TERM").ok();
-            let theme = args.context_color_theme.resolve(colorfgbg.as_deref());
-            let capability =
-                TerminalColorCapability::resolve(colorterm.as_deref(), term.as_deref());
-            let layout = if args.align_hits {
-                HumanMatchLayout::AlignHits
-            } else {
-                HumanMatchLayout::Flowing
-            };
-            let width = terminal_size::terminal_size()
-                .map_or(120, |(width, _)| usize::from(width.0))
-                .max(MIN_HUMAN_MATCH_WIDTH);
-            let palette = ContextColorPalette::new(args.context_color_depth, theme, capability);
-            MatchSinkOutput::Human(HumanRenderer::new(
-                palette,
-                color,
-                width,
-                layout,
-                args.morpheme_separator.clone(),
-            ))
-        }
-    };
-    if args.evidence && output == OutputMode::Human {
-        return Err(CliError::InvalidArgs(
-            "--evidence requires --json or --tsv matches output".to_owned(),
-        ));
-    }
-    if !args.source_metadata.is_empty() && output != OutputMode::Jsonl {
-        return Err(CliError::InvalidArgs(
-            "--source-metadata requires --json matches output".to_owned(),
-        ));
-    }
-    let metadata_projection = if args.source_metadata.is_empty() {
-        None
-    } else {
-        Some(
-            lingrep_core::corpus::SourceMetadataProjection::new(args.source_metadata.clone())
-                .map_err(|error| CliError::InvalidArgs(error.to_string()))?,
-        )
-    };
+    let plan = MatchesPlan::parse(args, output, color_mode, &TerminalEnv::read())?;
     let started = Instant::now();
     let catalog =
         load_and_compile_with_vectors(&args.catalog.catalog_input()?, args.vectors.as_deref())?;
@@ -665,7 +675,6 @@ pub fn run(
     let sample = super::query_support::resolve_query_sample(
         &args.sample,
         args.cache.cache,
-        args.tsv,
         output,
         QueryMode::Matches,
     )?;
@@ -680,42 +689,13 @@ pub fn run(
         terminal,
         output,
     )?;
-    let selected_corpus = resolved_corpus.corpus.as_deref();
     let char_offsets_available = output != OutputMode::Tsv;
-    let mut projected_attributes = cached_run_attributes(&compiled.matcher);
-    if output == OutputMode::Human {
-        projected_attributes.push(
-            lingrep_core::token_match::AttributeKey::new("conllu.misc")
-                .expect("conllu.misc is a canonical attribute"),
-        );
-        projected_attributes.sort_unstable();
-        projected_attributes.dedup();
-    }
-    if args.ending_report.is_some() {
-        projected_attributes
-            .push(lingrep_core::token_match::AttributeKey::new("upos").expect("canonical key"));
-        projected_attributes.sort_unstable();
-        projected_attributes.dedup();
-    }
-    let mut published_attributes = projected_attributes.clone();
-    // Read by the rendered surface and context; a schema without it drops it.
-    projected_attributes.push(
-        lingrep_core::token_match::AttributeKey::new("surface")
-            .expect("surface is a canonical attribute"),
-    );
-    projected_attributes.sort_unstable();
-    projected_attributes.dedup();
-    if args.evidence {
-        projected_attributes.extend(EVIDENCE_ATTRIBUTES.iter().map(|key| {
-            lingrep_core::token_match::AttributeKey::new(key).expect("canonical evidence key")
-        }));
-        projected_attributes.sort_unstable();
-        projected_attributes.dedup();
-    }
+    let (base_attributes, projected_attributes) =
+        matches_attributes(args, output, &compiled.matcher);
     let session = MatchingQuerySession::open(
         MatchingQuerySpec {
             input: &args.input,
-            selected_corpus,
+            selected_corpus: resolved_corpus.corpus.as_deref(),
             compiled: &compiled,
             projection: QueryProjection {
                 selected: &projected_attributes,
@@ -726,10 +706,10 @@ pub fn run(
             exclude_sentences: args.exclude_sentences.as_deref(),
             mode: QueryMode::Matches,
             char_offsets: true,
-            metadata_projection: metadata_projection.clone(),
+            metadata_projection: plan.metadata_projection.clone(),
             block_sample: sample.filter(|_| args.sample.blocks),
             allow_selective: args.ending_report.is_none()
-                && limit.is_none()
+                && plan.limit.is_none()
                 && sample.is_none()
                 && scope_clause.is_none(),
             needs_provenance: false,
@@ -737,22 +717,16 @@ pub fn run(
         config,
         terminal,
     )?;
-    if args.publish_all_attributes {
-        published_attributes.extend_from_slice(session.bound.projection().keys());
-    } else {
-        published_attributes.extend(
-            args.publish_attribute
-                .iter()
-                .filter(|key| session.bound.projection().keys().contains(key))
-                .cloned(),
-        );
-    }
-    let published_projection = PublishedProjection::new(&published_attributes);
-    let graph_scalars = args
-        .evidence
-        .then(|| published_projection.attributes().to_vec());
-    let run_corpus = session.lifecycle.run_corpus();
-    let run_inventory = session.lifecycle.run_inventory();
+    let published_projection = PublishedProjection::new(&projection_keys(
+        base_attributes,
+        session
+            .bound
+            .projection()
+            .keys()
+            .iter()
+            .filter(|key| args.publish_all_attributes || args.publish_attribute.contains(key))
+            .cloned(),
+    ));
     let run_id = session.run_id.clone();
     let conllu_spacing = session
         .bound
@@ -765,123 +739,76 @@ pub fn run(
         config,
         &run_id,
     )?;
-    let run = QueryEnvelope::new(QueryEvent::Run(Box::new(QueryRun {
-        pattern_metadata: None,
-        matcher_semantics_identity: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
-        run_id: run_id.clone(),
-        mode: QueryMode::Matches,
-        catalog_fingerprint,
-        definition_count: descriptors.len() as u64,
-        analyzer: session.run.analyzer.clone(),
-        corpus: run_corpus,
-        dictionary_identity: session.run.dictionary_identity.clone(),
-        reader_identity: session.run.reader_identity.clone(),
-        token_schema_identity: session.run.token_schema_identity.clone(),
-        published_attributes: published_projection.names().to_vec(),
-        published_source_metadata: metadata_projection
-            .as_ref()
-            .map_or_else(Vec::new, |projection| projection.keys().to_vec()),
-        sample: session
-            .run
-            .block_sample_report
-            .clone()
-            .or_else(|| sample.map(crate::protocol::query::SampleReport::of)),
-        overlaps: crate::protocol::query::OverlapsReport::of(args.overlaps),
-        word_vectors,
-        ordering: MatchOrder::CorpusSentenceStartEndPatternCapturesGraphBindingsTerm,
-        span_convention: SpanConvention::HalfOpenToken,
-        char_offsets: char_offsets_available,
-        requested_context: context as u64,
-        requested_limit: limit,
-        requested_top: None,
-        by_span: None,
-        sentence_exclusions: session.run.sentence_exclusions.clone(),
-        execution_limits: protocol_execution_limits(config),
-        temporary_storage_limits: TemporaryStorageLimits {
-            max_temp_bytes: config.max_temp_bytes,
+    let run = QueryEnvelope::new(QueryEvent::Run(Box::new(query_run(
+        &session,
+        config,
+        QueryRunFields {
+            mode: QueryMode::Matches,
+            catalog_fingerprint,
+            definition_count: descriptors.len(),
+            word_vectors,
+            overlaps: args.overlaps,
+            sample,
+            pattern_metadata: None,
+            published_attributes: published_projection.names().to_vec(),
+            published_source_metadata: plan
+                .metadata_projection
+                .as_ref()
+                .map_or_else(Vec::new, |projection| projection.keys().to_vec()),
+            char_offsets: char_offsets_available,
+            requested_context: plan.context as u64,
+            requested_limit: plan.limit,
+            requested_top: None,
+            by_span: None,
         },
-        traversal_limits: session.run.traversal_limits.clone(),
-        inventory: run_inventory,
-        worker_count: config.workers as u64,
-    })));
+    ))));
 
-    let post_run = (|| -> Result<CommandOutcome, CliError> {
+    with_run_id(run_id.clone(), || {
         let stdout = io::stdout();
         let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
         if output == OutputMode::Jsonl {
             publish_run_and_definitions(&mut writer, &run, &descriptors)?;
         }
 
-        let mut sink = DirectMatchSink {
-            last_human_flush: None,
-            writer: &mut writer,
-            output: sink_output,
-            requested_context: context,
-            limit,
-            projection: published_projection.clone(),
-            char_offsets: char_offsets_available,
+        let mut sink = DirectMatchSink::new(
+            &mut writer,
+            plan,
+            published_projection.clone(),
+            char_offsets_available,
             conllu_spacing,
-            offsets_omitted: 0,
-            sequence: 0,
-            emitted: 0,
-            last_committed: None,
-            scratch: Vec::new(),
-            surface_scratch: String::new(),
-            evidence: graph_scalars,
-            endings: args
-                .ending_report
-                .as_ref()
-                .map(|_| super::ending_report::EndingReport::default()),
-            retention: args
-                .retain
-                .map(|capacity| MatchRetention::new(capacity, args.retain_seed)),
-        };
+            args,
+        );
         // The seam itself is `execute`'s; this surface only chooses.
         let selection = if args.raw_matches {
             PolicySelection::Raw
         } else {
             PolicySelection::Apply
         };
-        // `--trace-policy 0` prints only the run totals, which every run counts.
-        let publication = match args.trace_policy {
-            Some(capacity) if capacity > 0 => Publication::from(selection).with_trace(capacity),
-            _ => Publication::from(selection),
-        };
-        let progress_mode = config.progress;
         let presentation_progress = PresentationProgress::stderr(
             &config.stderr,
-            progress_mode,
+            config.progress,
             output,
             ResultDelivery::Streaming,
         );
-        if progress_mode == ProgressMode::Always {
+        if config.progress == ProgressMode::Always {
             presentation_progress.write_line(&format!(
                 "publishing token attributes: {}",
                 published_projection.names().join(", ")
             ));
         }
-        let progress_writer = presentation_progress.clone();
-        let mut progress =
-            move |progress: lingrep_core::execution::ExecutionProgress,
-                  _sink: &DirectMatchSink<'_, io::BufWriter<io::StdoutLock<'_>>>| {
-                let (sentences, matches) = (progress.sentences_matched, progress.matches_found);
-                progress_writer.snapshot(move || {
-                    format!("matched {sentences} sentences, found {matches} matches")
-                });
-            };
         let completed = match session.execute(
             sample.filter(|_| !args.sample.blocks),
-            publication,
+            publication(selection, args.trace_policy),
             config,
             terminal,
             &mut sink,
-            &mut progress,
+            &mut match_progress(presentation_progress.clone()),
         )? {
             MatchingRunOutcome::Completed(completed) => *completed,
             MatchingRunOutcome::Cancelled => return Ok(CommandOutcome::Cancelled),
         };
         presentation_progress.finish();
-        let limited = limit.is_some_and(|limit| sink.emitted == limit);
+        let limited = sink.limit.is_some_and(|limit| sink.emitted == limit);
         completed.metrics.write_post_run_notices(
             &compiled,
             config,
@@ -896,17 +823,12 @@ pub fn run(
             config,
             &run_id,
         )?;
-        let coverage = if limited {
-            Coverage::Prefix
+        let (coverage, termination) = if limited {
+            (Coverage::Prefix, Termination::ResultLimit)
         } else {
-            Coverage::Full
+            (Coverage::Full, Termination::Eof)
         };
-        let termination = if limited {
-            Termination::ResultLimit
-        } else {
-            Termination::Eof
-        };
-        let completion = resolve_matches_completion(
+        let ((complete_corpus, inventory), ()) = match finish_run(
             terminal,
             || {
                 completed.lifecycle.complete(
@@ -918,16 +840,16 @@ pub fn run(
                     completed.metrics.source_stats.filesystem_observation(),
                 )
             },
+            |_| Ok(Some(())),
             || {
                 completed
                     .metrics
                     .source_stats
                     .oversized_sentence_omissions()
             },
-        )?;
-        let (complete_corpus, inventory) = match completion {
-            ValidatedCompletion::Cancelled => return Ok(CommandOutcome::Cancelled),
-            ValidatedCompletion::Publish(completed) => completed,
+        )? {
+            Finished::Cancelled => return Ok(CommandOutcome::Cancelled),
+            Finished::Publish(completed) => completed,
         };
         let ending_corpus = complete_corpus.clone();
         if output == OutputMode::Jsonl {
@@ -971,8 +893,7 @@ pub fn run(
             endings.write(path, &run, &ending_corpus, scope_report.as_ref())?;
         }
         Ok(CommandOutcome::Success)
-    })();
-    post_run.map_err(|error| error.with_run_id(run_id, None))
+    })
 }
 
 #[expect(
@@ -1230,7 +1151,41 @@ impl MatchRetention {
     }
 }
 
-impl<W: Write> DirectMatchSink<'_, W> {
+impl<'a, W: Write> DirectMatchSink<'a, W> {
+    fn new(
+        writer: &'a mut W,
+        plan: MatchesPlan,
+        projection: PublishedProjection,
+        char_offsets: bool,
+        conllu_spacing: bool,
+        args: &MatchesArgs,
+    ) -> Self {
+        Self {
+            last_human_flush: None,
+            writer,
+            output: plan.sink_output,
+            requested_context: plan.context,
+            limit: plan.limit,
+            evidence: args.evidence.then(|| projection.attributes().to_vec()),
+            projection,
+            char_offsets,
+            conllu_spacing,
+            offsets_omitted: 0,
+            sequence: 0,
+            emitted: 0,
+            last_committed: None,
+            scratch: Vec::new(),
+            surface_scratch: String::new(),
+            endings: args
+                .ending_report
+                .as_ref()
+                .map(|_| super::ending_report::EndingReport::default()),
+            retention: args
+                .retain
+                .map(|capacity| MatchRetention::new(capacity, args.retain_seed)),
+        }
+    }
+
     fn flush_human_row(&mut self, now: Instant) -> Result<(), ExecutionError> {
         if self
             .last_human_flush
@@ -1529,7 +1484,6 @@ mod tests {
     use crate::commands::query_support::token_schema_mismatch;
     use lingrep_core::corpus::CorpusReadConfig;
     use lingrep_corpus::ReaderIdentity;
-    use std::cell::Cell;
     use std::sync::Arc;
 
     use super::*;
@@ -1879,75 +1833,6 @@ mod tests {
         assert!(sink.retention.as_ref().unwrap().bytes <= MatchRetention::MAX_BYTES);
     }
 
-    #[test]
-    fn integrity_failure_prevents_cancellation_and_omission_resolution() {
-        let terminal = TerminalArbiter::new();
-        let omission_read = Cell::new(false);
-
-        let error = resolve_matches_completion(
-            &terminal,
-            || Err::<(), CliError>(CliError::Execution(ExecutionError::InventoryMismatch)),
-            || {
-                omission_read.set(true);
-                None
-            },
-        )
-        .unwrap_err();
-
-        assert!(matches!(
-            error,
-            CliError::Execution(ExecutionError::InventoryMismatch)
-        ));
-        assert!(!omission_read.get());
-    }
-
-    #[test]
-    fn cancellation_prevents_the_omission_read() {
-        let terminal = TerminalArbiter::new();
-        assert!(terminal.try_cancel(1));
-
-        let outcome = resolve_matches_completion(
-            &terminal,
-            || Ok("validated"),
-            || panic!("cancelled completion must not read omission stats"),
-        )
-        .unwrap();
-
-        assert_eq!(outcome, ValidatedCompletion::Cancelled);
-    }
-
-    #[test]
-    fn omission_prevents_publication_after_validation_and_completion_claim() {
-        let terminal = TerminalArbiter::new();
-        let error = resolve_matches_completion(
-            &terminal,
-            || Ok("validated"),
-            || {
-                Some(OversizedSentenceOmissionSummary {
-                    count: 2,
-                    first_source_name: "00027.md".into(),
-                    first_ordinal: 7,
-                    first_actual: 187_965,
-                    limit: 65_536,
-                })
-            },
-        )
-        .unwrap_err();
-
-        assert!(matches!(
-            error,
-            CliError::OversizedSentencesSkipped { count: 2, .. }
-        ));
-    }
-
-    #[test]
-    fn completion_publishes_validated_facts_when_no_sentences_were_omitted() {
-        let terminal = TerminalArbiter::new();
-        let outcome = resolve_matches_completion(&terminal, || Ok("validated"), || None).unwrap();
-
-        assert_eq!(outcome, ValidatedCompletion::Publish("validated"));
-    }
-
     fn analyzer_record(family: &str, profile: &str) -> lingrep_corpus::AnalyzerRecord {
         let mut record = lingrep_corpus::AnalyzerRecord::vibrato_fixture();
         record.family = family.to_owned();
@@ -2041,8 +1926,7 @@ mod tests {
     fn borrowed_match_envelope_is_byte_identical_to_owned_match_data() {
         use crate::commands::query_support::token_evidence;
         use crate::protocol::query::{
-            Capture, GraphBinding as ProtocolGraphBinding,
-            GraphNodeAttribute as ProtocolGraphNodeAttribute, LexicalMatchData, MatchData,
+            Capture, GraphBinding as ProtocolGraphBinding, LexicalMatchData, MatchData,
             ProtocolKeyField, TagField,
         };
         use lingrep_core::corpus::conllu::EnhancedNodeId;
@@ -2232,45 +2116,10 @@ mod tests {
                 graph_bindings: record
                     .graph_bindings
                     .iter()
-                    .map(|binding| match binding {
-                        GraphBinding::Measure { name, value } => ProtocolGraphBinding::Measure {
-                            name: name.to_string(),
-                            value: value.number().and_then(serde_json::Number::from_f64),
-                            status: value.status().into(),
-                        },
-                        GraphBinding::Count { name, value } => ProtocolGraphBinding::Count {
-                            name: name.to_string(),
-                            value: *value,
-                        },
-                        GraphBinding::Node {
-                            name,
-                            node,
-                            attributes,
-                        } => ProtocolGraphBinding::Node {
-                            name: name.to_string(),
-                            node: protocol_graph_node(*node),
-                            attributes: attributes
-                                .iter()
-                                .filter(|attribute| {
-                                    graph_node_attribute_published(*node, attribute, published_keys)
-                                })
-                                .map(|attribute| ProtocolGraphNodeAttribute {
-                                    name: attribute.name.pattern_key().to_owned(),
-                                    value: attribute.value.to_string(),
-                                })
-                                .collect(),
-                        },
-                        GraphBinding::Edge {
-                            name,
-                            head,
-                            dependent,
-                            relation,
-                        } => ProtocolGraphBinding::Edge {
-                            name: name.to_string(),
-                            head: protocol_graph_node(*head),
-                            dependent: protocol_graph_node(*dependent),
-                            relation: relation.to_string(),
-                        },
+                    .map(|binding| {
+                        ProtocolGraphBinding::new(binding, |node, attribute| {
+                            graph_node_attribute_published(node, attribute, published_keys)
+                        })
                     })
                     .collect(),
                 interpretations: record.interpretations.to_vec(),

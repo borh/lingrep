@@ -12,10 +12,8 @@ use lingrep_core::{
         AdmittedCorpusEvent, AdmittedSentence, DiscoveryReport, InventoryStats, Metadata,
         SourceDocument, conllu::EnhancedGraphObservation,
     },
-    token_match::{
-        AttributeProvider, BoundProjection, BoundTokenSentence, TokenAttributeIndex, TokenInfo,
-        TokenSchema,
-    },
+    digest::decode_digest,
+    token_match::{AttributeProvider, BoundProjection, BoundTokenSentence, TokenInfo, TokenSchema},
 };
 
 use crate::{
@@ -128,7 +126,7 @@ pub fn parse_artifact_name(name: &str) -> Option<ParsedArtifactName> {
     let (rest, trust) = stem.rsplit_once('.')?;
     let trust = TrustClass::parse(trust).ok()?;
     let (rest, identity) = rest.rsplit_once('.')?;
-    let analysis_identity = AnalysisIdentity::from_bytes(decode_hex_identity(identity)?);
+    let analysis_identity = AnalysisIdentity::from_bytes(decode_digest(identity)?);
     let (rest, scheme) = rest.rsplit_once('.')?;
     let scheme = IdentityScheme::parse(scheme).ok()?;
     let (source_name, generation) = rest.rsplit_once(".g")?;
@@ -140,17 +138,6 @@ pub fn parse_artifact_name(name: &str) -> Option<ParsedArtifactName> {
         analysis_identity,
         trust,
     })
-}
-
-fn decode_hex_identity(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
-        return None;
-    }
-    let mut bytes = [0_u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(value.get(index * 2..index * 2 + 2)?, 16).ok()?;
-    }
-    Some(bytes)
 }
 
 /// Trust boundary under which analyzer output was admitted.
@@ -502,13 +489,13 @@ pub struct CorpusBuilder {
     config: BuildConfig,
     destination: PathBuf,
     observation: SourceObservation,
-    discovered_inventory: SourceObservation,
-    registered_inventory: SourceObservation,
-    admitted_inventory: SourceObservation,
-    token_writer: Option<TokenWriter>,
+    discovered: DiscoveredInventory,
+    registered: RegisteredInventory,
+    admitted: AdmittedInventory,
+    token_writer: TokenWriter,
     enhanced_writer: Option<EnhancedWriter>,
-    location_writer: Option<LocationWriter>,
-    provenance_writer: Option<ProvenanceHandle>,
+    location_writer: LocationWriter,
+    provenance_writer: ProvenanceHandle,
     pending_source: Option<RegisteredDocument>,
     current_document: Option<CurrentDocument>,
     active_divisions: std::collections::BTreeMap<
@@ -517,31 +504,70 @@ pub struct CorpusBuilder {
     >,
     division_observations:
         std::collections::BTreeMap<String, lingrep_core::corpus::DivisionObservation>,
-    pending_tokens: Option<SentenceLocation>,
-    pending_enhanced_graph: Option<EnhancedGraphObservation>,
     logical_token_schema: TokenSchema,
     physical_projection: BoundProjection,
     physical_token_schema: TokenSchemaIdentity,
-    discovered_documents: u64,
-    discovered_distinct_target_groups: u64,
-    discovered_target_counts: BudgetedScratch,
-    discovered_to_admitted_groups: BudgetedScratch,
-    discovered_max_target_multiplicity: u64,
-    discovered_external_targets: u64,
-    registered_documents: u64,
-    admitted_documents: u64,
-    admitted_max_target_multiplicity: u64,
-    admitted_external_targets: u64,
-    admitted_inventory_digest: AdmittedInventoryHasher,
     sentence_count: u64,
+    stored_sentence_count: u64,
     token_count: u64,
     /// Sentences the caller truncated to fit its sentence limit, accumulated
     /// here so the manifest records what the build actually admitted rather
     /// than what it was asked to admit.
     sentence_truncation: Option<crate::SentenceTruncation>,
-    distinct_target_groups: u64,
-    discovery_digest: blake3::Hasher,
     staging: StagingDirectory,
+}
+
+struct DiscoveredInventory {
+    observation: SourceObservation,
+    documents: u64,
+    distinct_target_groups: u64,
+    target_counts: BudgetedScratch,
+    to_admitted_groups: BudgetedScratch,
+    max_target_multiplicity: u64,
+    external_targets: u64,
+    digest: blake3::Hasher,
+}
+
+/// Logical documents registered for admission, in dense target-group order.
+struct RegisteredInventory {
+    observation: SourceObservation,
+    documents: u64,
+    distinct_target_groups: u64,
+    external_targets: u64,
+    digest: AdmittedInventoryHasher,
+}
+
+/// Registered documents whose `DocumentStart` event the builder has recorded.
+struct AdmittedInventory {
+    observation: SourceObservation,
+    documents: u64,
+    max_target_multiplicity: u64,
+}
+
+/// One admitted sentence whose tokens are not yet stored.
+///
+/// The handle holds the builder's mutable borrow, so no further corpus event
+/// can be pushed until one of the completion methods consumes it. Dropping
+/// it instead makes the next event fail.
+///
+/// ```compile_fail,E0499
+/// use lingrep_core::corpus::AdmittedCorpusEvent;
+///
+/// fn interleave(
+///     builder: &mut lingrep_corpus::CorpusBuilder,
+///     sentence: &AdmittedCorpusEvent,
+///     next: &AdmittedCorpusEvent,
+/// ) {
+///     let pending = builder.push_corpus_event(sentence).unwrap().unwrap();
+///     let _ = builder.push_corpus_event(next);
+///     pending.push_tokenized_sentence(&[]).unwrap();
+/// }
+/// ```
+#[must_use = "a sentence's tokens must be stored before the next corpus event"]
+pub struct PendingSentence<'b> {
+    builder: &'b mut CorpusBuilder,
+    location: SentenceLocation,
+    enhanced_graph: Option<EnhancedGraphObservation>,
 }
 
 /// Immutable, normally size-independent open view of one prepared artifact.
@@ -663,38 +689,43 @@ impl CorpusBuilder {
             config,
             destination: destination.to_path_buf(),
             observation: SourceObservation::new(),
-            discovered_inventory: SourceObservation::new(),
-            registered_inventory: SourceObservation::new(),
-            admitted_inventory: SourceObservation::new(),
-            token_writer: Some(token_writer),
+            discovered: DiscoveredInventory {
+                observation: SourceObservation::new(),
+                documents: 0,
+                distinct_target_groups: 0,
+                target_counts: discovered_target_counts,
+                to_admitted_groups: discovered_to_admitted_groups,
+                max_target_multiplicity: 0,
+                external_targets: 0,
+                digest: blake3::Hasher::new(),
+            },
+            registered: RegisteredInventory {
+                observation: SourceObservation::new(),
+                documents: 0,
+                distinct_target_groups: 0,
+                external_targets: 0,
+                digest: AdmittedInventoryHasher::new(),
+            },
+            admitted: AdmittedInventory {
+                observation: SourceObservation::new(),
+                documents: 0,
+                max_target_multiplicity: 0,
+            },
+            token_writer,
             enhanced_writer,
-            location_writer: Some(location_writer),
-            provenance_writer: Some(provenance_writer),
+            location_writer,
+            provenance_writer,
             pending_source: None,
             current_document: None,
             active_divisions: Default::default(),
             division_observations: Default::default(),
-            pending_tokens: None,
-            pending_enhanced_graph: None,
             logical_token_schema,
             physical_projection,
             physical_token_schema,
-            discovered_documents: 0,
-            discovered_distinct_target_groups: 0,
-            discovered_target_counts,
-            discovered_to_admitted_groups,
-            discovered_max_target_multiplicity: 0,
-            discovered_external_targets: 0,
-            registered_documents: 0,
-            admitted_documents: 0,
-            admitted_max_target_multiplicity: 0,
-            admitted_external_targets: 0,
-            admitted_inventory_digest: AdmittedInventoryHasher::new(),
             sentence_count: 0,
+            stored_sentence_count: 0,
             token_count: 0,
             sentence_truncation: None,
-            distinct_target_groups: 0,
-            discovery_digest: blake3::Hasher::new(),
             staging,
         })
     }
@@ -801,44 +832,52 @@ impl CorpusBuilder {
         &mut self,
         source: &SourceDocument,
     ) -> Result<(), CorpusError> {
-        if source.ordinal != self.discovered_documents
-            || source.target_group_ordinal > self.discovered_distinct_target_groups
+        if source.ordinal != self.discovered.documents
+            || source.target_group_ordinal > self.discovered.distinct_target_groups
         {
             return Err(CorpusError::SourceInventoryMismatch);
         }
-        if source.target_group_ordinal == self.discovered_distinct_target_groups {
-            self.discovered_target_counts.seek(SeekFrom::End(0))?;
-            self.discovered_target_counts.append(&1_u64.to_le_bytes())?;
-            self.discovered_to_admitted_groups.seek(SeekFrom::End(0))?;
-            self.discovered_to_admitted_groups
+        if source.target_group_ordinal == self.discovered.distinct_target_groups {
+            self.discovered.target_counts.seek(SeekFrom::End(0))?;
+            self.discovered.target_counts.append(&1_u64.to_le_bytes())?;
+            self.discovered.to_admitted_groups.seek(SeekFrom::End(0))?;
+            self.discovered
+                .to_admitted_groups
                 .append(&UNMAPPED_TARGET_GROUP.to_le_bytes())?;
-            self.discovered_distinct_target_groups = self
-                .discovered_distinct_target_groups
+            self.discovered.distinct_target_groups = self
+                .discovered
+                .distinct_target_groups
                 .checked_add(1)
                 .ok_or_else(|| invalid_builder("discovered target group count overflow"))?;
-            self.discovered_max_target_multiplicity =
-                self.discovered_max_target_multiplicity.max(1);
+            self.discovered.max_target_multiplicity =
+                self.discovered.max_target_multiplicity.max(1);
         } else {
             let count = increment_scratch_count(
-                &mut self.discovered_target_counts,
+                &mut self.discovered.target_counts,
                 source.target_group_ordinal,
                 "discovered target multiplicity overflow",
             )?;
-            self.discovered_max_target_multiplicity =
-                self.discovered_max_target_multiplicity.max(count);
+            self.discovered.max_target_multiplicity =
+                self.discovered.max_target_multiplicity.max(count);
         }
-        self.discovered_external_targets = self
-            .discovered_external_targets
+        self.discovered.external_targets = self
+            .discovered
+            .external_targets
             .checked_add(u64::from(source.external_target))
             .ok_or_else(|| invalid_builder("discovered external target count overflow"))?;
-        self.discovered_inventory
+        self.discovered
+            .observation
             .begin_source(&source.logical_name)?;
-        self.discovered_inventory.end_source()?;
-        self.discovery_digest
+        self.discovered.observation.end_source()?;
+        self.discovered
+            .digest
             .update(&(source.logical_name.len() as u64).to_le_bytes());
-        self.discovery_digest.update(source.logical_name.as_bytes());
-        self.discovered_documents = self
-            .discovered_documents
+        self.discovered
+            .digest
+            .update(source.logical_name.as_bytes());
+        self.discovered.documents = self
+            .discovered
+            .documents
             .checked_add(1)
             .ok_or_else(|| invalid_builder("discovered document count overflow"))?;
         Ok(())
@@ -854,31 +893,34 @@ impl CorpusBuilder {
                 "source documents must be registered immediately before DocumentStart",
             ));
         }
-        if source.ordinal != self.registered_documents {
+        if source.ordinal != self.registered.documents {
             return Err(CorpusError::SourceInventoryMismatch);
         }
-        if source.target_group_ordinal > self.distinct_target_groups {
+        if source.target_group_ordinal > self.registered.distinct_target_groups {
             return Err(CorpusError::SourceInventoryMismatch);
         }
-        if source.target_group_ordinal == self.distinct_target_groups {
-            self.distinct_target_groups = self
+        if source.target_group_ordinal == self.registered.distinct_target_groups {
+            self.registered.distinct_target_groups = self
+                .registered
                 .distinct_target_groups
                 .checked_add(1)
                 .ok_or_else(|| invalid_builder("target group count overflow"))?;
         }
-        self.admitted_external_targets = self
-            .admitted_external_targets
+        self.registered.external_targets = self
+            .registered
+            .external_targets
             .checked_add(u64::from(source.external_target))
             .ok_or_else(|| invalid_builder("external target count overflow"))?;
-        self.admitted_inventory_digest.push(
+        self.registered.digest.push(
             &source.logical_name,
             source.target_group_ordinal,
             source.external_target,
         )?;
-        self.registered_inventory
+        self.registered
+            .observation
             .begin_source(&source.logical_name)?;
-        self.registered_inventory.end_source()?;
-        self.registered_documents += 1;
+        self.registered.observation.end_source()?;
+        self.registered.documents += 1;
         self.pending_source = Some(RegisteredDocument {
             ordinal: source.ordinal,
             logical_name: source.logical_name.clone(),
@@ -899,20 +941,21 @@ impl CorpusBuilder {
         logical_name: &str,
         physical: &SourceDocument,
     ) -> Result<(), CorpusError> {
-        if physical.target_group_ordinal >= self.discovered_distinct_target_groups {
+        if physical.target_group_ordinal >= self.discovered.distinct_target_groups {
             return Err(CorpusError::SourceInventoryMismatch);
         }
         let offset = physical
             .target_group_ordinal
             .checked_mul(8)
             .ok_or_else(|| invalid_builder("target group scratch offset overflow"))?;
-        self.discovered_to_admitted_groups
+        self.discovered
+            .to_admitted_groups
             .seek(SeekFrom::Start(offset))?;
         let mut bytes = [0_u8; 8];
-        self.discovered_to_admitted_groups.read_exact(&mut bytes)?;
+        self.discovered.to_admitted_groups.read_exact(&mut bytes)?;
         let stored = u64::from_le_bytes(bytes);
         let target_group_ordinal = if stored == UNMAPPED_TARGET_GROUP {
-            self.distinct_target_groups
+            self.registered.distinct_target_groups
         } else {
             stored
         };
@@ -924,20 +967,23 @@ impl CorpusBuilder {
             external_target: physical.external_target,
         })?;
         if stored == UNMAPPED_TARGET_GROUP {
-            self.discovered_to_admitted_groups
+            self.discovered
+                .to_admitted_groups
                 .seek(SeekFrom::Start(offset))?;
-            self.discovered_to_admitted_groups
+            self.discovered
+                .to_admitted_groups
                 .write_existing(&target_group_ordinal.to_le_bytes())?;
         }
         Ok(())
     }
 
-    /// Records one admitted structural event and returns its sentence location.
+    /// Records one admitted structural event; a sentence event returns the
+    /// handle that stores its tokens.
     pub fn push_corpus_event(
         &mut self,
         event: &AdmittedCorpusEvent,
-    ) -> Result<Option<SentenceLocation>, CorpusError> {
-        if self.pending_tokens.is_some() {
+    ) -> Result<Option<PendingSentence<'_>>, CorpusError> {
+        if self.stored_sentence_count != self.sentence_count {
             return Err(invalid_builder(
                 "tokenized sentence must follow its admitted sentence",
             ));
@@ -956,25 +1002,22 @@ impl CorpusBuilder {
                     .take()
                     .ok_or(CorpusError::SourceInventoryMismatch)?;
                 if registered.logical_name != *source_name
-                    || registered.ordinal != self.admitted_documents
+                    || registered.ordinal != self.admitted.documents
                 {
                     return Err(CorpusError::SourceInventoryMismatch);
                 }
-                self.admitted_inventory.begin_source(source_name)?;
-                self.admitted_inventory.end_source()?;
-                let target_multiplicity = self
-                    .location_writer
-                    .as_mut()
-                    .expect("location writer is open")
-                    .register_document_unresolved(
-                        *id,
-                        registered.ordinal,
-                        Arc::from(registered.logical_name.as_str()),
-                        registered.target_group_ordinal,
-                        registered.external_target,
-                    )?;
-                self.admitted_max_target_multiplicity = self
-                    .admitted_max_target_multiplicity
+                self.admitted.observation.begin_source(source_name)?;
+                self.admitted.observation.end_source()?;
+                let target_multiplicity = self.location_writer.register_document_unresolved(
+                    *id,
+                    registered.ordinal,
+                    Arc::from(registered.logical_name.as_str()),
+                    registered.target_group_ordinal,
+                    registered.external_target,
+                )?;
+                self.admitted.max_target_multiplicity = self
+                    .admitted
+                    .max_target_multiplicity
                     .max(target_multiplicity);
                 self.current_document = Some(CurrentDocument {
                     id: *id,
@@ -983,7 +1026,7 @@ impl CorpusBuilder {
                     metadata_json: metadata_json(metadata)?,
                     next_sentence: 0,
                 });
-                self.admitted_documents += 1;
+                self.admitted.documents += 1;
                 Ok(None)
             }
             AdmittedCorpusEvent::DivisionStart(division) => {
@@ -1007,19 +1050,15 @@ impl CorpusBuilder {
                     let observation = lingrep_core::corpus::DivisionObservation::Observed;
                     self.division_observations
                         .insert(division.kind.clone(), observation.clone());
-                    self.provenance_writer
-                        .as_mut()
-                        .expect("provenance writer is open")
-                        .structure_event(AdmittedCorpusEvent::DivisionObservation {
+                    self.provenance_writer.structure_event(
+                        AdmittedCorpusEvent::DivisionObservation {
                             document_id: division.document_id,
                             kind: division.kind.clone(),
                             observation,
-                        })?;
+                        },
+                    )?;
                 }
-                self.provenance_writer
-                    .as_mut()
-                    .expect("provenance writer is open")
-                    .structure_event(event.clone())?;
+                self.provenance_writer.structure_event(event.clone())?;
                 Ok(None)
             }
             AdmittedCorpusEvent::DivisionEnd { id } => {
@@ -1031,10 +1070,7 @@ impl CorpusBuilder {
                 {
                     return Err(invalid_builder("invalid division close"));
                 }
-                self.provenance_writer
-                    .as_mut()
-                    .expect("provenance writer is open")
-                    .structure_event(event.clone())?;
+                self.provenance_writer.structure_event(event.clone())?;
                 Ok(None)
             }
             AdmittedCorpusEvent::DivisionObservation {
@@ -1053,10 +1089,7 @@ impl CorpusBuilder {
                 }
                 self.division_observations
                     .insert(kind.clone(), observation.clone());
-                self.provenance_writer
-                    .as_mut()
-                    .expect("provenance writer is open")
-                    .structure_event(event.clone())?;
+                self.provenance_writer.structure_event(event.clone())?;
                 Ok(None)
             }
             AdmittedCorpusEvent::Sentence(sentence) => {
@@ -1084,48 +1117,18 @@ impl CorpusBuilder {
         }
     }
 
-    /// Writes the tokens paired with the immediately preceding sentence event.
-    pub fn push_tokenized_sentence(
-        &mut self,
-        location: &SentenceLocation,
-        tokens: &[TokenInfo],
-    ) -> Result<(), CorpusError> {
-        let expected = self
-            .pending_tokens
-            .take()
-            .ok_or_else(|| invalid_builder("token sentence has no admitted sentence"))?;
-        if &expected != location {
-            return Err(invalid_builder(
-                "token sentence location differs from admitted location",
-            ));
-        }
-        self.token_writer
-            .as_mut()
-            .expect("token writer is open")
-            .push_sentence(tokens)?;
-        self.token_count = self
-            .token_count
-            .checked_add(
-                u64::try_from(tokens.len())
-                    .map_err(|_| invalid_builder("token count does not fit u64"))?,
-            )
-            .ok_or_else(|| invalid_builder("token count overflow"))?;
-        Ok(())
-    }
-
     fn push_sentence(
         &mut self,
         sentence: &AdmittedSentence,
         text: &str,
         document_sentence_ordinal: u64,
-    ) -> Result<SentenceLocation, CorpusError> {
+    ) -> Result<PendingSentence<'_>, CorpusError> {
         let document = self
             .current_document
             .as_mut()
             .ok_or_else(|| invalid_builder("sentence outside document"))?;
         if document.id != sentence.document_id
             || document.next_sentence != document_sentence_ordinal
-            || self.pending_tokens.is_some()
         {
             return Err(invalid_builder("invalid admitted sentence order"));
         }
@@ -1147,16 +1150,15 @@ impl CorpusBuilder {
             metadata_json: document.metadata_json.clone(),
             sentence_metadata_json: metadata_json(&sentence.metadata)?,
         };
-        self.location_writer
-            .as_mut()
-            .expect("location writer is open")
-            .append(&location)?;
-        self.provenance_writer
-            .as_mut()
-            .expect("provenance writer is open")
-            .push_sentence_with_text(&location, &rich, text, sentence.words.as_ref())?;
-        match (&self.enhanced_writer, &sentence.enhanced_graph) {
-            (Some(_), Some(observation)) => self.pending_enhanced_graph = Some(observation.clone()),
+        self.location_writer.append(&location)?;
+        self.provenance_writer.push_sentence_with_text(
+            &location,
+            &rich,
+            text,
+            sentence.words.as_ref(),
+        )?;
+        let enhanced_graph = match (&self.enhanced_writer, &sentence.enhanced_graph) {
+            (Some(_), Some(observation)) => Some(observation.clone()),
             (Some(_), None) => {
                 return Err(invalid_builder(
                     "graph-capable schema received a sentence without graph observation",
@@ -1167,12 +1169,15 @@ impl CorpusBuilder {
                     "sentence graph observation has no graph-capable schema",
                 ));
             }
-            (None, None) => {}
-        }
+            (None, None) => None,
+        };
         document.next_sentence += 1;
         self.sentence_count += 1;
-        self.pending_tokens = Some(location.clone());
-        Ok(location)
+        Ok(PendingSentence {
+            builder: self,
+            location,
+            enhanced_graph,
+        })
     }
 
     /// Stores each output sentence in order with the segment's structural metadata
@@ -1189,7 +1194,7 @@ impl CorpusBuilder {
                 "analysis does not belong to the admitted segment",
             ));
         }
-        if self.pending_tokens.is_some()
+        if self.stored_sentence_count != self.sentence_count
             || self.current_document.as_ref().map(|document| document.id)
                 != Some(admitted.document_id)
         {
@@ -1207,124 +1212,20 @@ impl CorpusBuilder {
                 .ok_or_else(|| invalid_builder("segment outside document"))?
                 .next_sentence;
             let record = AnalysisRecord::extract_sentence(self.sentence_count, &input, &sentence)?;
-            let location = self.push_sentence(admitted, record.text(), ordinal)?;
-            self.attach_analyzed_sentence(&location, record, sentence.into_words())?;
+            self.push_sentence(admitted, record.text(), ordinal)?
+                .attach_analyzed_sentence(record, sentence.into_words())?;
         }
         Ok(())
     }
 
-    /// Writes one validated native-analysis sentence in its complete typed schema.
-    /// Takes the analysis by value: the token writer buffers the sentence
-    /// until its block flushes, and every caller already owns the value.
-    pub fn push_analyzed_sentence(
-        &mut self,
-        location: &SentenceLocation,
-        analyzed: AnalyzedInput,
-        projection: &BoundProjection,
-    ) -> Result<(), CorpusError> {
-        let [sentence] = analyzed.sentences() else {
-            return Err(invalid_builder(
-                "prepared analyzed input must contain exactly one sentence",
-            ));
-        };
-        if analyzed.input().id().get() != location.corpus_sentence_ordinal
-            || sentence.words().schema_digest() != projection.schema_digest()
-        {
-            return Err(invalid_builder(
-                "analyzed sentence does not carry the complete stored schema or location identity",
-            ));
-        }
-        let record = AnalysisRecord::extract(location.corpus_sentence_ordinal, &analyzed)?;
-        let words = analyzed
-            .into_parts()
-            .1
-            .into_vec()
-            .pop()
-            .expect("the single-sentence shape was checked above")
-            .into_words();
-        self.attach_analyzed_sentence(location, record, words)
-    }
-
-    fn attach_analyzed_sentence(
-        &mut self,
-        location: &SentenceLocation,
-        record: AnalysisRecord,
-        words: BoundTokenSentence,
-    ) -> Result<(), CorpusError> {
-        let expected = self
-            .pending_tokens
-            .take()
-            .ok_or_else(|| invalid_builder("analyzed sentence has no admitted sentence"))?;
-        if &expected != location {
-            return Err(invalid_builder(
-                "analyzed sentence location differs from admitted location",
-            ));
-        }
-        self.provenance_writer
-            .as_mut()
-            .expect("provenance writer is open")
-            .attach(record)?;
-        let token_count = u64::try_from(words.len())
+    fn add_stored_sentence(&mut self, token_count: usize) -> Result<(), CorpusError> {
+        let token_count = u64::try_from(token_count)
             .map_err(|_| invalid_builder("token count does not fit u64"))?;
-        self.token_writer
-            .as_mut()
-            .expect("token writer is open")
-            .push_bound_sentence(words)?;
         self.token_count = self
             .token_count
             .checked_add(token_count)
             .ok_or_else(|| invalid_builder("token count overflow"))?;
-        Ok(())
-    }
-
-    /// Writes one pretokenized sentence in the artifact's complete schema.
-    ///
-    /// Pretokenized formats have no analyzer invocation to record. Their
-    /// admitted text remains in provenance and their bound words are stored
-    /// verbatim.
-    pub fn push_bound_sentence(
-        &mut self,
-        location: &SentenceLocation,
-        words: BoundTokenSentence,
-        projection: &BoundProjection,
-    ) -> Result<(), CorpusError> {
-        if words.schema_digest() != projection.schema_digest()
-            || projection.schema_digest() != self.logical_token_schema.digest()
-        {
-            return Err(invalid_builder(
-                "pretokenized sentence does not carry the complete stored schema",
-            ));
-        }
-        let expected = self
-            .pending_tokens
-            .take()
-            .ok_or_else(|| invalid_builder("pretokenized sentence has no admitted sentence"))?;
-        if &expected != location {
-            return Err(invalid_builder(
-                "pretokenized sentence location differs from admitted location",
-            ));
-        }
-        let token_count = u64::try_from(words.len())
-            .map_err(|_| invalid_builder("token count does not fit u64"))?;
-        if let Some(writer) = self.enhanced_writer.as_mut() {
-            let observation = self.pending_enhanced_graph.take().ok_or_else(|| {
-                invalid_builder("graph-capable token sentence has no pending observation")
-            })?;
-            writer.push(observation, words.len())?;
-        }
-        let physical_words = words
-            .project_onto_schema(&self.logical_token_schema, &self.physical_projection)
-            .map_err(|_| {
-                invalid_builder("pretokenized sentence cannot project to physical storage")
-            })?;
-        self.token_writer
-            .as_mut()
-            .expect("token writer is open")
-            .push_bound_sentence(physical_words)?;
-        self.token_count = self
-            .token_count
-            .checked_add(token_count)
-            .ok_or_else(|| invalid_builder("token count overflow"))?;
+        self.stored_sentence_count += 1;
         Ok(())
     }
 
@@ -1348,48 +1249,49 @@ impl CorpusBuilder {
             return Ok(None);
         }
         let observed = self.observation.finish()?;
-        let discovered = self.discovered_inventory.finish()?;
-        let registered = self.registered_inventory.finish()?;
-        let admitted = self.admitted_inventory.finish()?;
-        if observed.document_count() != self.discovered_documents
+        let discovered = self.discovered.observation.finish()?;
+        let registered = self.registered.observation.finish()?;
+        let admitted = self.admitted.observation.finish()?;
+        if observed.document_count() != self.discovered.documents
             || observed.ordered_inventory_digest() != discovered.ordered_inventory_digest()
-            || registered.document_count() != self.registered_documents
-            || registered.document_count() != self.admitted_documents
+            || registered.document_count() != self.registered.documents
+            || registered.document_count() != self.admitted.documents
             || registered.ordered_inventory_digest() != admitted.ordered_inventory_digest()
         {
             return Err(CorpusError::SourceInventoryMismatch);
         }
         let discovered_inventory = InventoryStats {
-            documents: self.discovered_documents,
-            distinct_targets: self.discovered_distinct_target_groups,
+            documents: self.discovered.documents,
+            distinct_targets: self.discovered.distinct_target_groups,
             alias_documents: self
-                .discovered_documents
-                .checked_sub(self.discovered_distinct_target_groups)
+                .discovered
+                .documents
+                .checked_sub(self.discovered.distinct_target_groups)
                 .ok_or(CorpusError::SourceInventoryMismatch)?,
-            max_target_multiplicity: self.discovered_max_target_multiplicity,
-            external_targets: self.discovered_external_targets,
+            max_target_multiplicity: self.discovered.max_target_multiplicity,
+            external_targets: self.discovered.external_targets,
         };
-        let discovery_digest = *self.discovery_digest.finalize().as_bytes();
+        let discovery_digest = *self.discovered.digest.finalize().as_bytes();
         if discovery.inventory != discovered_inventory
             || discovery.ordered_inventory_digest != discovery_digest
         {
             return Err(CorpusError::DiscoveryReportMismatch);
         }
         let admitted_inventory = InventoryStats {
-            documents: self.admitted_documents,
-            distinct_targets: self.distinct_target_groups,
+            documents: self.admitted.documents,
+            distinct_targets: self.registered.distinct_target_groups,
             alias_documents: self
-                .admitted_documents
-                .checked_sub(self.distinct_target_groups)
+                .admitted
+                .documents
+                .checked_sub(self.registered.distinct_target_groups)
                 .ok_or(CorpusError::SourceInventoryMismatch)?,
-            max_target_multiplicity: self.admitted_max_target_multiplicity,
-            external_targets: self.admitted_external_targets,
+            max_target_multiplicity: self.admitted.max_target_multiplicity,
+            external_targets: self.registered.external_targets,
         };
-        let admitted_inventory_digest = self.admitted_inventory_digest.finish();
+        let admitted_inventory_digest = self.registered.digest.finish();
         if self.pending_source.is_some()
             || self.current_document.is_some()
-            || self.pending_tokens.is_some()
-            || self.pending_enhanced_graph.is_some()
+            || self.stored_sentence_count != self.sentence_count
         {
             return Err(invalid_builder(
                 "builder ended with incomplete structural state",
@@ -1403,25 +1305,15 @@ impl CorpusBuilder {
         let locations_path = self.staging.join(LOCATIONS_NAME);
         let provenance_path = self.staging.join(PROVENANCE_NAME);
         let enhanced_path = self.staging.join(ENHANCED_NAME);
-        let (postings, encoder_pool) = self
-            .token_writer
-            .take()
-            .expect("token writer is open")
-            .finish(analysis_identity)?;
+        let (postings, encoder_pool) = self.token_writer.finish(analysis_identity)?;
         if !should_continue() {
             return Ok(None);
         }
-        self.location_writer
-            .take()
-            .expect("location writer is open")
-            .finish(analysis_identity)?;
+        self.location_writer.finish(analysis_identity)?;
         if !should_continue() {
             return Ok(None);
         }
-        self.provenance_writer
-            .take()
-            .expect("provenance writer is open")
-            .finish(analysis_identity)?;
+        self.provenance_writer.finish(analysis_identity)?;
         if !should_continue() {
             return Ok(None);
         }
@@ -1509,7 +1401,7 @@ impl CorpusBuilder {
             dictionary: self.config.dictionary,
             trust: self.config.trust,
             analyzer: &self.config.analyzer,
-            document_count: self.admitted_documents,
+            document_count: self.admitted.documents,
             sentence_count: self.sentence_count,
             token_count: self.token_count,
             discovery: &discovery,
@@ -1527,6 +1419,93 @@ impl CorpusBuilder {
             has_enhanced,
             has_postings,
         }))
+    }
+}
+
+impl PendingSentence<'_> {
+    pub fn location(&self) -> &SentenceLocation {
+        &self.location
+    }
+
+    /// Writes the sentence's tokens in the physical token schema.
+    pub fn push_tokenized_sentence(self, tokens: &[TokenInfo]) -> Result<(), CorpusError> {
+        self.builder.token_writer.push_sentence(tokens)?;
+        self.builder.add_stored_sentence(tokens.len())
+    }
+
+    /// Writes one validated native-analysis sentence in its complete typed schema.
+    /// Takes the analysis by value: the token writer buffers the sentence
+    /// until its block flushes, and every caller already owns the value.
+    pub fn push_analyzed_sentence(
+        self,
+        analyzed: AnalyzedInput,
+        projection: &BoundProjection,
+    ) -> Result<(), CorpusError> {
+        let [sentence] = analyzed.sentences() else {
+            return Err(invalid_builder(
+                "prepared analyzed input must contain exactly one sentence",
+            ));
+        };
+        if analyzed.input().id().get() != self.location.corpus_sentence_ordinal
+            || sentence.words().schema_digest() != projection.schema_digest()
+        {
+            return Err(invalid_builder(
+                "analyzed sentence does not carry the complete stored schema or location identity",
+            ));
+        }
+        let record = AnalysisRecord::extract(self.location.corpus_sentence_ordinal, &analyzed)?;
+        let words = analyzed
+            .into_parts()
+            .1
+            .into_vec()
+            .pop()
+            .expect("the single-sentence shape was checked above")
+            .into_words();
+        self.attach_analyzed_sentence(record, words)
+    }
+
+    fn attach_analyzed_sentence(
+        self,
+        record: AnalysisRecord,
+        words: BoundTokenSentence,
+    ) -> Result<(), CorpusError> {
+        self.builder.provenance_writer.attach(record)?;
+        let token_count = words.len();
+        self.builder.token_writer.push_bound_sentence(words)?;
+        self.builder.add_stored_sentence(token_count)
+    }
+
+    /// Writes one pretokenized sentence in the artifact's complete schema.
+    ///
+    /// Pretokenized formats have no analyzer invocation to record. Their
+    /// admitted text remains in provenance and their bound words are stored
+    /// verbatim.
+    pub fn push_bound_sentence(
+        self,
+        words: BoundTokenSentence,
+        projection: &BoundProjection,
+    ) -> Result<(), CorpusError> {
+        let builder = self.builder;
+        if words.schema_digest() != projection.schema_digest()
+            || projection.schema_digest() != builder.logical_token_schema.digest()
+        {
+            return Err(invalid_builder(
+                "pretokenized sentence does not carry the complete stored schema",
+            ));
+        }
+        let token_count = words.len();
+        if let (Some(writer), Some(observation)) =
+            (builder.enhanced_writer.as_mut(), self.enhanced_graph)
+        {
+            writer.push(observation, token_count)?;
+        }
+        let physical_words = words
+            .project_onto_schema(&builder.logical_token_schema, &builder.physical_projection)
+            .map_err(|_| {
+                invalid_builder("pretokenized sentence cannot project to physical storage")
+            })?;
+        builder.token_writer.push_bound_sentence(physical_words)?;
+        builder.add_stored_sentence(token_count)
     }
 }
 
@@ -1718,14 +1697,25 @@ impl CorpusArtifact {
         Ok(())
     }
 
-    /// Opens an immutable random-access reader over this artifact's compressed token blocks.
-    pub fn token_reader(&self) -> Result<PreparedTokenReader, CorpusError> {
+    fn open_tokens(&self) -> Result<TokenReader, CorpusError> {
         self.require_complete_sentences()?;
-        let reader = TokenReader::open(
+        TokenReader::open(
             &self.root.join(TOKENS_NAME),
             &self.analysis_identity,
             &self.physical_token_schema,
-        )?;
+        )
+    }
+
+    fn open_tokens_and_locations(&self) -> Result<(TokenReader, MappedLocations), CorpusError> {
+        let reader = self.open_tokens()?;
+        let locations =
+            MappedLocations::open(&self.root.join(LOCATIONS_NAME), &self.analysis_identity)?;
+        Ok((reader, locations))
+    }
+
+    /// Opens an immutable random-access reader over this artifact's compressed token blocks.
+    pub fn token_reader(&self) -> Result<PreparedTokenReader, CorpusError> {
+        let reader = self.open_tokens()?;
         if reader.sentence_count() != self.locations.sentence_count() {
             return Err(CorpusError::SentenceCountMismatch {
                 component: TOKENS_NAME,
@@ -1734,75 +1724,12 @@ impl CorpusArtifact {
         Ok(PreparedTokenReader::new(reader))
     }
 
-    pub fn sentence_source(&self) -> Result<PreparedSentenceSource, CorpusError> {
-        let schema = self.token_schema()?;
-        let attributes = TokenAttributeIndex::ALL
-            .into_iter()
-            .filter(|attribute| schema.keys().contains(&(*attribute).into()))
-            .collect::<Vec<_>>();
-        self.sentence_source_with_attributes(&attributes)
-    }
-
-    /// Opens a prepared sentence source that reconstructs only requested token attributes.
-    pub fn sentence_source_with_attributes(
-        &self,
-        attributes: &[TokenAttributeIndex],
-    ) -> Result<PreparedSentenceSource, CorpusError> {
-        self.require_complete_sentences()?;
-        let reader = TokenReader::open(
-            &self.root.join(TOKENS_NAME),
-            &self.analysis_identity,
-            &self.physical_token_schema,
-        )?;
-        let locations =
-            MappedLocations::open(&self.root.join(LOCATIONS_NAME), &self.analysis_identity)?;
-        PreparedSentenceSource::new(reader, locations, attributes.to_vec())
-    }
-
-    /// Opens a prepared source that decodes only the matcher's attributes.
-    ///
-    /// The projection is final: nothing refills the attributes it skips, so a
-    /// caller must project everything it intends to publish.
-    pub fn deferred_sentence_source(
-        &self,
-        matcher_attributes: &[lingrep_core::token_match::AttributeKey],
-    ) -> Result<PreparedSentenceSource, CorpusError> {
-        self.require_complete_sentences()?;
-        let reader = TokenReader::open(
-            &self.root.join(TOKENS_NAME),
-            &self.analysis_identity,
-            &self.physical_token_schema,
-        )?;
-        let locations =
-            MappedLocations::open(&self.root.join(LOCATIONS_NAME), &self.analysis_identity)?;
-        let projection = self
-            .logical_token_schema
-            .bind_projection(matcher_attributes.iter().cloned())
-            .map_err(|error| {
-                invalid_artifact(format!("catalog projection is unavailable: {error}"))
-            })?;
-        PreparedSentenceSource::new_bound_deferred(
-            reader,
-            self.enhanced.clone(),
-            locations,
-            &self.logical_token_schema,
-            projection,
-        )
-    }
-
     /// Opens a prepared source bound to one run-scoped execution projection.
     pub fn bound_sentence_source(
         &self,
         projection: &BoundProjection,
     ) -> Result<PreparedSentenceSource, CorpusError> {
-        self.require_complete_sentences()?;
-        let reader = TokenReader::open(
-            &self.root.join(TOKENS_NAME),
-            &self.analysis_identity,
-            &self.physical_token_schema,
-        )?;
-        let locations =
-            MappedLocations::open(&self.root.join(LOCATIONS_NAME), &self.analysis_identity)?;
+        let (reader, locations) = self.open_tokens_and_locations()?;
         PreparedSentenceSource::new_bound_deferred(
             reader,
             self.enhanced.clone(),

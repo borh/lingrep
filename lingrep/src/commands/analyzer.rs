@@ -73,10 +73,7 @@ fn wheel_name(package: &str) -> String {
 
 fn verify_wheel(path: &Path, expected: &str) -> Result<(), CliError> {
     let bytes = fs::read(path)?;
-    let actual = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let actual = crate::direct_source::encode_digest(&Sha256::digest(&bytes).into());
     if actual != expected {
         return Err(failed(format!("checksum mismatch for {}", path.display())));
     }

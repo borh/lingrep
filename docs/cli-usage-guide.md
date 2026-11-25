@@ -928,23 +928,29 @@ ling contracts lingrep.window-counts/v1
 ```
 
 Set the window size with `--by-window N`. To get a sentence’s window
-ordinal, divide the document-local, zero-based index of its first token by
-`N` and round down. The entire sentence
-contributes to that window, even when the sentence crosses one or more window
-boundaries. Window ordinals restart at zero in each document and may have gaps.
+ordinal, divide its document-local, zero-based starting token position by
+`N` and round down. The entire sentence contributes to that window.
+Window ordinals restart at zero in each document and may have gaps.
+
+By default, `--exclude-sentences` removes listed sentences before calculating
+token positions. Pass `--window-position-basis all-tokens` to keep the same
+window ordinals as a run over the full artifact. In both modes, only admitted
+sentences contribute to the sentence totals, token totals, and match counts.
+The stream emits a record for each window containing an admitted sentence.
 
 The JSONL stream begins with the window size, corpus identities, catalog
-fingerprint, and published pattern names. Each `window` record contains document
-and window ordinals, sentence and token totals, and a sparse count for each
-published pattern. A missing pattern count is zero. Counts apply publication
-policy and include all published occurrences. Counts and ordinals are relative
-to the admitted text. Check for the final `complete` record before using the
-stream as a full scan.
+fingerprint, and published pattern names. When you pass
+`--window-position-basis`, the `run` record also includes `position_basis`
+with the value `admitted_tokens` or `all_tokens`. An absent field means
+`admitted_tokens`. Each `window` record contains document and window ordinals,
+sentence and token totals, and a sparse count for each published pattern.
+A missing pattern count is zero. Match counts apply catalog publication policy.
+Check for the final `complete` record before using the stream as a full scan.
 
-Use `--json` and either `--corpus` or `--cache`. Apply an explicit
-`--exclude-sentences` list before window assignment. Window counting
-rejects `--where` and sampling. If an admitted sentence exceeds execution
-limits, increase the limit and rerun.
+Use `--json` and either `--corpus` or `--cache`. Window counting rejects
+`--where` and sampling. If an admitted sentence exceeds execution limits,
+the run exits 1 with `oversized_sentences_skipped` and no `complete` record.
+Increase the limit and rerun.
 
 ### Counting by match width
 
@@ -1126,9 +1132,9 @@ ling --json table soranoha.collexeme.lingtable --top 100 \
   --corpus soranoha.lingcorpus --patterns patterns/collexeme.lx
 ```
 
-Large count tables can use temporary files beside the destination to arrange
-counts by document. A smaller `--max-temp-bytes` budget can require more passes
-over the counts.
+Use a disk-backed destination with room for the table and its temporary
+files. Aggregation and sorting both use the destination's parent directory.
+A smaller `--max-temp-bytes` budget can require more passes over the counts.
 
 `ling table --table TABLE` is equivalent to `ling table TABLE`; use exactly one form.
 The `--table` option is shared with `ling contrast`.
@@ -1664,8 +1670,9 @@ artifact.
 ```
 
 In matches and grouped summaries, `--where` and the file both apply.
-Window sizes and offsets count only admitted tokens. A JSON run reports the list's digest and the number
-of distinct ordinals under `sentence_exclusions`.
+For windowed summaries, see [window positions](#counting-per-sentence-aligned-token-window).
+A JSON run reports the list's digest and the number of distinct ordinals
+under `sentence_exclusions`.
 
 ### What each operator accepts
 
@@ -1869,8 +1876,8 @@ have different failure behavior for three cases:
   with `sentence_too_large`, and publish no `complete` record. `summarize`
   publishes no total that omits a sentence without reporting an error.
 
-- **Prepared input.** Both `matches` and `summarize` omit and count a sentence
-  over `--max-tokenized-bytes`. The run exits 1 with
+- **Prepared input.** `matches`, `summarize` and `summarize --by-window` omit
+  and count a sentence over `--max-tokenized-bytes`. The run exits 1 with
   `oversized_sentences_skipped` and no `complete` record. Stopping at the first
   oversized sentence would make an already-built artifact unqueryable at that
   limit.

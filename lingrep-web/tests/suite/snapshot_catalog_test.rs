@@ -111,9 +111,7 @@ fn reference_ordinal_is_scoped_to_its_pattern() {
         revision: RevisionId(1),
         corpus_identity: CorpusIdentity::new("fixture"),
         source: std::sync::Arc::from(""),
-        derive_compounds: false,
-        overlaps: Default::default(),
-        compound_category: lingrep_web::snapshot::CompoundCategory::Compound,
+        run_options: Default::default(),
         patterns: vec![
             PatternDescriptor {
                 key: first,

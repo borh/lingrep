@@ -1,7 +1,11 @@
 //! Advances the NFA frontier and evaluates epsilon closures.
 
+use super::FastBuild;
+use super::assertion::AssertionLookup;
+#[cfg(test)]
+use super::assertion::NoAssertions;
 use super::dense::DenseMachine;
-use super::pool::{FastBuild, HASHSET_POOL, StateSet};
+use super::emit::{DenseSpan, MatchSink};
 use super::predicate::{CompiledPositionAssertion, PREDICATE_SITE_DENSE_MAIN, PredicateSession};
 use super::resource::{MatchResourceError, OutputBudget};
 use super::spawn;
@@ -9,8 +13,9 @@ use crate::fsm::types::*;
 use crate::token_match::{AttributeKey, SequenceToken, TokenInfoTrait, TokenSequence};
 use compact_str::CompactString;
 use log::{debug, trace};
+use std::collections::HashSet;
 
-pub(crate) struct Matcher;
+pub(crate) type StateSet = HashSet<StateInfo, FastBuild>;
 
 fn form_key() -> &'static AttributeKey {
     static FORM: std::sync::LazyLock<AttributeKey> =
@@ -30,14 +35,15 @@ pub(crate) struct ExecScratch {
     /// how many distinct start tokens a seed set carries.
     token_marks: Vec<u32>,
     token_generation: u32,
-    /// The two frontier buffers the position loop swaps between. Pooled for
-    /// the same reason the state sets were: otherwise every sentence pays a
-    /// fresh allocation for each.
+    /// The two frontier buffers the position loop swaps between, held here so
+    /// that each sentence reuses their allocations.
     frontier: Vec<StateInfo>,
     frontier_next: Vec<StateInfo>,
     /// Per-position spawn candidate bitset, reused across positions so the
     /// dispatched injection path allocates nothing per token.
     spawn_candidates: Vec<u64>,
+    /// Consuming-transition successors of one position, cleared per position.
+    next_states: StateSet,
 }
 
 impl ExecScratch {
@@ -68,6 +74,7 @@ pub(crate) struct ExecScratchCapacities {
     pub frontier: usize,
     pub frontier_next: usize,
     pub spawn_candidates: usize,
+    pub next_states: usize,
 }
 
 #[cfg(test)]
@@ -81,6 +88,7 @@ pub(crate) fn exec_scratch_capacities() -> ExecScratchCapacities {
             frontier: scratch.frontier.capacity(),
             frontier_next: scratch.frontier_next.capacity(),
             spawn_candidates: scratch.spawn_candidates.capacity(),
+            next_states: scratch.next_states.capacity(),
         }
     })
 }
@@ -102,6 +110,8 @@ pub(crate) fn clear_exec_scratch() {
         scratch.frontier_next.shrink_to_fit();
         scratch.spawn_candidates.clear();
         scratch.spawn_candidates.shrink_to_fit();
+        scratch.next_states.clear();
+        scratch.next_states.shrink_to_fit();
         scratch.visit_generation = 0;
     });
 }
@@ -113,6 +123,9 @@ impl ExecScratch {
 
         if scratch.visited.len() < dense.state_count() {
             scratch.visited.resize(dense.state_count(), 0);
+        }
+        if scratch.next_states.capacity() == 0 {
+            scratch.next_states.reserve(8);
         }
         scratch
     }
@@ -169,664 +182,440 @@ impl ExecScratch {
     }
 }
 
-impl Matcher {
-    fn get_state_set() -> StateSet {
-        HASHSET_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            if let Some(mut set) = pool.pop() {
-                set.clear();
-                set
-            } else {
-                StateSet::with_capacity_and_hasher(8, FastBuild::default())
-            }
-        })
+#[cfg(test)]
+pub(crate) fn find_matches_dense<S: TokenSequence + ?Sized>(
+    dense: &DenseMachine,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
+) -> Vec<DenseSpan> {
+    try_find_matches_dense(
+        &OutputBudget::default(),
+        dense,
+        predicates,
+        tokens,
+        &mut NoAssertions,
+    )
+    .expect("matching exceeded its resource budget")
+}
+
+pub(crate) fn try_find_matches_dense<S: TokenSequence + ?Sized, A: AssertionLookup>(
+    output: &OutputBudget,
+    dense: &DenseMachine,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
+    assertions: &mut A,
+) -> Result<Vec<DenseSpan>, MatchResourceError> {
+    find_matches_internal(
+        output,
+        dense,
+        predicates,
+        tokens,
+        &mut |_, _, _| {},
+        assertions,
+    )
+}
+
+/// Matches like [`try_find_matches_dense`] and also returns every
+/// accepted consuming transition as `(state, token_index, next_state)`.
+#[cfg(test)]
+pub(crate) fn find_matches_with_transitions_dense<S: TokenSequence + ?Sized>(
+    dense: &DenseMachine,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
+) -> (Vec<DenseSpan>, Vec<(usize, usize, usize)>) {
+    let mut transitions = Vec::new();
+    let matches = find_matches_internal(
+        &OutputBudget::default(),
+        dense,
+        predicates,
+        tokens,
+        &mut |state, index, next_state| transitions.push((state, index, next_state)),
+        &mut NoAssertions,
+    )
+    .expect("matching exceeded its resource budget");
+    (matches, transitions)
+}
+
+fn find_matches_internal<S: TokenSequence + ?Sized, A: AssertionLookup, T>(
+    output: &OutputBudget,
+    dense: &DenseMachine,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
+    on_transition: &mut T,
+    assertions: &mut A,
+) -> Result<Vec<DenseSpan>, MatchResourceError>
+where
+    T: FnMut(usize, usize, usize),
+{
+    let assertion_holds = &mut |assertion: &CompiledPositionAssertion, position| {
+        assertion_holds_at(assertion, predicates, tokens, assertions, position)
+    };
+    let start_time = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
+
+    // Skip empty token sets
+    if tokens.is_empty() {
+        return Ok(Vec::new());
     }
 
-    pub(crate) fn recycle_state_set(set: StateSet) {
-        HASHSET_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            if pool.len() < 1000 {
-                // Bound thread-local retention.
-                pool.push(set);
-            }
-        });
-    }
+    output.check()?;
+    let mut sink = MatchSink::with_output(output);
 
-    #[cfg(test)]
-    pub(crate) fn find_matches_dense<S: TokenSequence + ?Sized>(
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Vec<Match> {
-        Self::try_find_matches_dense(&OutputBudget::default(), dense, predicates, tokens)
-            .expect("matching exceeded its resource budget")
-    }
+    let mut scratch = ExecScratch::take_for_call(dense);
 
-    pub(crate) fn try_find_matches_dense<S: TokenSequence + ?Sized>(
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        trace!(
-            "=== NFA Matcher::find_matches called with {} tokens ===",
-            tokens.len()
-        );
-        let mut assertion_holds = |assertion: &CompiledPositionAssertion, position| {
-            Self::assertion_holds_at(assertion, predicates, tokens, position)
-        };
-        Self::find_matches_internal(
-            output,
+    trace!(
+        "Matching {} tokens: {}",
+        tokens.len(),
+        (0..tokens.len())
+            .map(|index| tokens
+                .scalar_key(index, form_key())
+                .map(CompactString::new)
+                .unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+
+    // One pass over the input: every position injects a fresh match
+    // attempt (via the compile-time spawn table) into the same frontier
+    // that carries attempts started at earlier positions. Each frontier
+    // element keeps its own start_token, so the merged pass emits exactly
+    // the per-start-position match set.
+    // Taken from scratch so the position loop can hold them across calls
+    // that also borrow `scratch`; returned before it is recycled.
+    let mut current_states = std::mem::take(&mut scratch.frontier);
+    let mut closed_buf = std::mem::take(&mut scratch.frontier_next);
+    let mut next_states = std::mem::take(&mut scratch.next_states);
+    current_states.clear();
+    closed_buf.clear();
+    for index in 0..tokens.len() {
+        spawn::inject_spawns(
             dense,
             predicates,
             tokens,
-            None,
-            &mut assertion_holds,
-        )
-    }
-
-    pub(crate) fn try_find_matches_dense_with_assertions<S: TokenSequence + ?Sized>(
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        session: &mut super::assertion::AssertionSession<'_, '_, S>,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        let mut assertion_holds = |assertion: &CompiledPositionAssertion, position| match assertion
-        {
-            CompiledPositionAssertion::Lookaround(occurrence) => {
-                session.holds(*occurrence, position)
-            }
-            _ => Self::assertion_holds_at(assertion, predicates, tokens, position),
-        };
-        Self::find_matches_internal(
-            output,
-            dense,
-            predicates,
-            tokens,
-            None,
-            &mut assertion_holds,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn find_matches_with_trace_dense<S: TokenSequence + ?Sized>(
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Trace {
-        Self::try_find_matches_with_trace_dense(&OutputBudget::default(), dense, predicates, tokens)
-            .expect("matching exceeded its resource budget")
-    }
-
-    pub(crate) fn try_find_matches_with_trace_dense<S: TokenSequence + ?Sized>(
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Trace, MatchResourceError> {
-        let mut assertion_holds = |assertion: &CompiledPositionAssertion, position| {
-            Self::assertion_holds_at(assertion, predicates, tokens, position)
-        };
-        Self::try_find_matches_with_trace_dense_by(
-            output,
-            dense,
-            predicates,
-            tokens,
-            &mut assertion_holds,
-        )
-    }
-
-    pub(crate) fn try_find_matches_with_trace_dense_with_assertions<S: TokenSequence + ?Sized>(
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        session: &mut super::assertion::AssertionSession<'_, '_, S>,
-    ) -> Result<Trace, MatchResourceError> {
-        let mut assertion_holds = |assertion: &CompiledPositionAssertion, position| match assertion
-        {
-            CompiledPositionAssertion::Lookaround(occurrence) => {
-                session.holds(*occurrence, position)
-            }
-            _ => Self::assertion_holds_at(assertion, predicates, tokens, position),
-        };
-        Self::try_find_matches_with_trace_dense_by(
-            output,
-            dense,
-            predicates,
-            tokens,
-            &mut assertion_holds,
-        )
-    }
-
-    fn try_find_matches_with_trace_dense_by<S: TokenSequence + ?Sized, F>(
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        assertion_holds: &mut F,
-    ) -> Result<Trace, MatchResourceError>
-    where
-        F: FnMut(&CompiledPositionAssertion, usize) -> bool,
-    {
-        let mut trace = Trace {
-            input: (0..tokens.len())
-                .map(|index| {
-                    tokens
-                        .scalar_key(index, form_key())
-                        .map(CompactString::new)
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>()
-                .join("")
-                .into(),
-            entries: Vec::new(),
-            events: Vec::new(),
-            matches: Vec::new(),
-        };
-
-        let mut trace_collector = |state: usize,
-                                   token_index: usize,
-                                   matched: bool,
-                                   next_state: usize,
-                                   patterns: &[CompactString]| {
-            trace.entries.push(TraceEntry {
-                state,
-                token: tokens
-                    .scalar_key(token_index, form_key())
-                    .map(CompactString::new)
-                    .unwrap_or_default(),
-                matched,
-                next_state,
-                possible_patterns: patterns.to_vec(),
-            });
-        };
-
-        trace.matches = Self::find_matches_internal(
-            output,
-            dense,
-            predicates,
-            tokens,
-            Some(&mut trace_collector),
+            index,
+            &mut current_states,
+            &mut scratch,
             assertion_holds,
-        )?;
-        Ok(trace)
-    }
-
-    fn find_matches_internal<S: TokenSequence + ?Sized, F>(
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        mut trace_collector: Option<&mut dyn FnMut(usize, usize, bool, usize, &[CompactString])>,
-        assertion_holds: &mut F,
-    ) -> Result<Vec<Match>, MatchResourceError>
-    where
-        F: FnMut(&CompiledPositionAssertion, usize) -> bool,
-    {
-        let start_time = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
-
-        // Skip empty token sets
-        if tokens.is_empty() {
-            return Ok(Vec::new());
+        );
+        if current_states.is_empty() {
+            continue;
         }
 
-        output.check()?;
-        let mut sink = super::emit::MatchSink::with_output(output);
-
-        let mut scratch = ExecScratch::take_for_call(dense);
+        let token =
+            SequenceToken::new(tokens, index).expect("matching index is inside the token sequence");
+        next_states.clear();
 
         trace!(
-            "Matching {} tokens: {}",
-            tokens.len(),
-            (0..tokens.len())
-                .map(|index| tokens
-                    .scalar_key(index, form_key())
-                    .map(CompactString::new)
-                    .unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join(" | ")
+            "Processing token[{}]: {:?} with {} active states",
+            index,
+            token.scalar_key(form_key()).unwrap_or("<no-text>"),
+            current_states.len()
         );
 
-        #[cfg(test)]
-        trace!("Starting matching process with {} tokens", tokens.len());
-
-        #[cfg(test)]
-        for index in 0..tokens.len() {
+        for current_state in &current_states {
             trace!(
-                "Token[{}]: {:?}",
-                index,
-                tokens.scalar_key(index, form_key())
+                "  Current state: state={}, position={}, start={}",
+                current_state.state, current_state.position, current_state.start_token
             );
-        }
 
-        // One pass over the input: every position injects a fresh match
-        // attempt (via the compile-time spawn table) into the same frontier
-        // that carries attempts started at earlier positions. Each frontier
-        // element keeps its own start_token, so the merged pass emits exactly
-        // the per-start-position match set.
-        // Taken from scratch so the position loop can hold them across calls
-        // that also borrow `scratch`; returned before it is recycled.
-        let mut current_states = std::mem::take(&mut scratch.frontier);
-        let mut closed_buf = std::mem::take(&mut scratch.frontier_next);
-        current_states.clear();
-        closed_buf.clear();
-        for index in 0..tokens.len() {
-            spawn::inject_spawns(
-                dense,
-                predicates,
-                tokens,
-                index,
-                &mut current_states,
-                &mut scratch,
-                assertion_holds,
-            );
-            if current_states.is_empty() {
+            // Epsilon-created states from an earlier token cannot consume this one.
+            if current_state.position < index {
+                #[cfg(test)]
+                trace!(
+                    "    SKIP: stale state (position {} < index {})",
+                    current_state.position, index
+                );
                 continue;
             }
 
-            let token = SequenceToken::new(tokens, index)
-                .expect("matching index is inside the token sequence");
-            let mut next_states = Self::get_state_set();
+            if let Some(fs_name) = dense.final_pattern(current_state.state)
+                && index > current_state.start_token
+            {
+                sink.emit(fs_name, current_state.start_token, index)?;
+            }
 
-            trace!(
-                "Processing token[{}]: {:?} with {} active states",
-                index,
-                token.scalar_key(form_key()).unwrap_or("<no-text>"),
-                current_states.len()
-            );
-
-            #[cfg(test)]
-            trace!(
-                "Processing token[{}]: {:?} with {} active states",
-                index,
-                token.scalar_key(form_key()),
-                current_states.len()
-            );
-
-            for current_state in &current_states {
-                trace!(
-                    "  Current state: state={}, position={}, start={}",
-                    current_state.state, current_state.position, current_state.start_token
-                );
-
-                // Epsilon-created states from an earlier token cannot consume this one.
-                if current_state.position < index {
-                    #[cfg(test)]
-                    trace!(
-                        "    SKIP: stale state (position {} < index {})",
-                        current_state.position, index
+            {
+                let transitions = dense.transitions(current_state.state);
+                for (transition_index, (label, next_state_id)) in transitions.iter().enumerate() {
+                    let TransitionLabel::Consume(attrs) = label else {
+                        continue;
+                    };
+                    let matched = spec_matches_at::<PREDICATE_SITE_DENSE_MAIN, _>(
+                        dense,
+                        predicates,
+                        current_state.state,
+                        transition_index,
+                        attrs,
+                        tokens,
+                        index,
                     );
+
+                    trace!(
+                        "    Transition: {}→{} matched={} attrs={:?}",
+                        current_state.state, next_state_id, matched, attrs
+                    );
+
+                    if !matched {
+                        trace!("      SKIP: token doesn't match transition");
+                        continue;
+                    }
+
+                    debug!("Transition: {}→{} ✓", current_state.state, next_state_id);
+
+                    on_transition(current_state.state, index, *next_state_id);
+
+                    let start_token = if current_state.state == 0 {
+                        index
+                    } else {
+                        current_state.start_token
+                    };
+                    next_states.insert(StateInfo {
+                        state: *next_state_id,
+                        start_token,
+                        position: index + 1,
+                    });
+                }
+            }
+        }
+
+        if next_states.is_empty() {
+            #[cfg(test)]
+            trace!("  No surviving states after position {index}");
+            // Later positions still inject fresh attempts through the spawn table.
+            current_states.clear();
+            continue;
+        }
+
+        #[cfg(test)]
+        trace!("  Next states before epsilon closure: {next_states:?}");
+
+        // Get epsilon closure for next states, validating against the next
+        // token.
+        closed_buf.clear();
+        epsilon_closure_into(
+            dense,
+            next_states.iter().copied(),
+            Some((tokens, index + 1)),
+            &mut scratch,
+            assertion_holds,
+            &mut closed_buf,
+        );
+        let closed = &closed_buf;
+
+        #[cfg(test)]
+        trace!("  Next states after epsilon closure: {closed:?}");
+
+        for current_state in closed {
+            if let Some(fs_name) = dense.final_pattern(current_state.state) {
+                let end_pos = index + 1;
+                sink.emit(fs_name, current_state.start_token, end_pos)?;
+            }
+        }
+
+        // The processed frontier is replaced by its successors. Swapping
+        // rather than moving keeps both buffers' capacity for the next
+        // position.
+        std::mem::swap(&mut current_states, &mut closed_buf);
+    }
+    scratch.frontier = current_states;
+    scratch.frontier_next = closed_buf;
+    scratch.next_states = next_states;
+
+    scratch.recycle();
+
+    let filtered = sink.finish()?;
+
+    if let Some(start_time) = start_time {
+        let elapsed = start_time.elapsed();
+        if elapsed > std::time::Duration::from_millis(100) {
+            debug!(
+                "Slow match: {:?} for {} tokens, {} matches",
+                elapsed,
+                tokens.len(),
+                filtered.len()
+            );
+        }
+    }
+
+    debug!("Filtered spans: {filtered:?}");
+    Ok(filtered)
+}
+
+/// Zero-width position assertion, evaluated identically by the spawn
+/// table's condition mask and by `epsilon_closure` — the two paths the
+/// differential characterization holds equivalent.
+#[inline(always)]
+fn assertion_holds_at<S: TokenSequence + ?Sized, A: AssertionLookup>(
+    assertion: &CompiledPositionAssertion,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
+    assertions: &mut A,
+    position: usize,
+) -> bool {
+    match assertion {
+        CompiledPositionAssertion::SentenceStart => position == 0,
+        CompiledPositionAssertion::SentenceEnd => position == tokens.len(),
+        CompiledPositionAssertion::PreviousToken(predicate) => {
+            position.checked_sub(1).is_some_and(|previous| {
+                predicates.matches_at_nfa_previous_token(*predicate, tokens, previous)
+            })
+        }
+        CompiledPositionAssertion::Lookaround(occurrence) => {
+            assertions.holds(*occurrence, position)
+        }
+    }
+}
+
+/// Memoized predicate evaluation for a transition identified by
+/// (state, local index) against the token at `position`.
+#[inline(always)]
+fn spec_matches_at<const SITE: usize, S: TokenSequence + ?Sized>(
+    dense: &DenseMachine,
+    predicates: &PredicateSession<'_>,
+    state: usize,
+    transition_index: usize,
+    attrs: &[SymbolicAttrValue],
+    tokens: &S,
+    position: usize,
+) -> bool {
+    if attrs.is_empty() {
+        return true;
+    }
+    let predicate_id = dense.predicate_id[dense.transition_base[state] + transition_index];
+    predicates.matches_at_site::<SITE, S>(predicate_id, tokens, position)
+}
+
+/// Appends the epsilon closure of `states` to `closure`.
+///
+/// Epsilon transitions preserve each seed's start token and position.
+/// Assertions use the token position supplied for the call. Within each
+/// group of seeds sharing a start token and position, the traversal visits
+/// each state ID once.
+pub(crate) fn epsilon_closure_into<
+    S: TokenSequence + ?Sized,
+    I: IntoIterator<Item = StateInfo>,
+    F: FnMut(&CompiledPositionAssertion, usize) -> bool,
+>(
+    dense: &DenseMachine,
+    states: I,
+    tokens: Option<(&S, usize)>,
+    scratch: &mut ExecScratch,
+    assertion_holds: &mut F,
+    closure: &mut Vec<StateInfo>,
+) {
+    // Owned for the call so grouping can borrow the seeds while stamping
+    // `visited`; returned to scratch at the end so capacity survives.
+    let mut seeds = std::mem::take(&mut scratch.closure_seeds);
+    seeds.clear();
+
+    // Collecting the seeds and deciding whether to order them is one pass,
+    // not two: `distinct` counts how many carry a start token no earlier
+    // seed carried.
+    //
+    // Ordering only pays when two seeds share a provenance, and provenance
+    // includes `start_token`, so an all-distinct seed set cannot be
+    // coalesced at all and must not be charged for trying. That is not a
+    // corner case --- `[text=a]+ [text=z]` keeps every attempt alive, so the
+    // frontier at position *k* carries *k* distinct start tokens, and
+    // ordering it turns an O(n^2) match into O(n^2 log n).
+    let token_count = tokens.map_or(0, |(sequence, _)| sequence.len());
+    let mut distinct = 0;
+    if token_count > 0 {
+        scratch.begin_token_generation(token_count);
+        for seed in states {
+            if scratch.mark_start_token(seed.start_token) {
+                distinct += 1;
+            }
+            seeds.push(seed);
+        }
+    } else {
+        seeds.extend(states);
+    }
+    if seeds.is_empty() {
+        scratch.closure_seeds = seeds;
+        return;
+    }
+
+    // Grouping is by adjacent run, so unordered seeds stay correct --- a
+    // fragmented group deduplicates less, which costs traversal but never
+    // changes what is emitted.
+    let provenance = |seed: &StateInfo| (seed.start_token, seed.position);
+    if token_count == 0 || distinct < seeds.len() {
+        seeds.sort_unstable_by_key(provenance);
+    }
+
+    let mut group_start = 0;
+    while group_start < seeds.len() {
+        let group = provenance(&seeds[group_start]);
+        let mut group_end = group_start + 1;
+        while group_end < seeds.len() && provenance(&seeds[group_end]) == group {
+            group_end += 1;
+        }
+
+        scratch.begin_generation();
+        // `closure` is its own work queue: every state the traversal would
+        // enqueue is appended here anyway, in the same order, so a cursor
+        // over the tail replaces the second copy a `VecDeque` held.
+        let mut cursor = closure.len();
+        for seed in &seeds[group_start..group_end] {
+            closure.push(*seed);
+            scratch.mark_visited(seed.state);
+        }
+
+        while cursor < closure.len() {
+            let state_info = closure[cursor];
+            cursor += 1;
+            for (transition_index, (label, next_state)) in
+                dense.transitions(state_info.state).iter().enumerate()
+            {
+                let assertion_matches = match label {
+                    TransitionLabel::Epsilon => true,
+                    TransitionLabel::Consume(_) => false,
+                    TransitionLabel::Assert(_) => tokens.is_some_and(|(_, position)| {
+                        assertion_holds(
+                            dense.assertion(state_info.state, transition_index),
+                            position,
+                        )
+                    }),
+                };
+                if !assertion_matches {
+                    continue;
+                }
+                if !scratch.mark_visited(*next_state) {
                     continue;
                 }
 
-                if let Some(fs_name) = dense.final_pattern(current_state.state)
-                    && index > current_state.start_token
-                {
-                    sink.emit(fs_name, current_state.start_token, index)?;
-                }
-
-                {
-                    let transitions = dense.transitions(current_state.state);
-                    for (transition_index, (label, next_state_id)) in transitions.iter().enumerate()
-                    {
-                        let TransitionLabel::Consume(attrs) = label else {
-                            continue;
-                        };
-                        let matched = Self::spec_matches_at::<PREDICATE_SITE_DENSE_MAIN, _>(
-                            dense,
-                            predicates,
-                            current_state.state,
-                            transition_index,
-                            attrs,
-                            tokens,
-                            index,
-                        );
-
-                        trace!(
-                            "    Transition: {}→{} matched={} attrs={:?}",
-                            current_state.state, next_state_id, matched, attrs
-                        );
-
-                        if !matched {
-                            trace!("      SKIP: token doesn't match transition");
-                            continue;
-                        }
-
-                        debug!("Transition: {}→{} ✓", current_state.state, next_state_id);
-
-                        if let Some(collector) = trace_collector.as_mut() {
-                            collector(
-                                current_state.state,
-                                index,
-                                matched,
-                                *next_state_id,
-                                dense.patterns(current_state.state),
-                            );
-                        }
-
-                        let start_token = if current_state.state == 0 {
-                            index
-                        } else {
-                            current_state.start_token
-                        };
-                        next_states.insert(StateInfo {
-                            state: *next_state_id,
-                            start_token,
-                            position: index + 1,
-                        });
-                    }
-                }
-            }
-
-            if next_states.is_empty() {
-                #[cfg(test)]
-                trace!("  No surviving states after position {index}");
-                // Later positions still inject fresh attempts through the spawn table.
-                current_states.clear();
-                Self::recycle_state_set(next_states);
-                continue;
-            }
-
-            #[cfg(test)]
-            trace!("  Next states before epsilon closure: {next_states:?}");
-
-            // Get epsilon closure for next states, validating against the next
-            // token. The closure appends into a caller-owned buffer, so the
-            // pooled seed set is retained and recycled rather than consumed.
-            closed_buf.clear();
-            Self::epsilon_closure_into(
-                dense,
-                next_states.iter().copied(),
-                Some((tokens, index + 1)),
-                &mut scratch,
-                assertion_holds,
-                &mut closed_buf,
-            );
-            Self::recycle_state_set(next_states);
-            let closed = &closed_buf;
-
-            #[cfg(test)]
-            trace!("  Next states after epsilon closure: {closed:?}");
-
-            for current_state in closed {
-                if let Some(fs_name) = dense.final_pattern(current_state.state) {
-                    let end_pos = index + 1;
-                    sink.emit(fs_name, current_state.start_token, end_pos)?;
-                }
-            }
-
-            // The processed frontier is replaced by its successors. Swapping
-            // rather than moving keeps both buffers' capacity for the next
-            // position.
-            std::mem::swap(&mut current_states, &mut closed_buf);
-        }
-        scratch.frontier = current_states;
-        scratch.frontier_next = closed_buf;
-
-        scratch.recycle();
-
-        let filtered = sink.finish()?;
-
-        #[cfg(test)]
-        trace!("Filtered matches: {filtered:?}");
-
-        if let Some(start_time) = start_time {
-            let elapsed = start_time.elapsed();
-            if elapsed > std::time::Duration::from_millis(100) {
-                debug!(
-                    "Slow match: {:?} for {} tokens, {} matches",
-                    elapsed,
-                    tokens.len(),
-                    filtered.len()
-                );
+                closure.push(create_epsilon_state(&state_info, *next_state));
             }
         }
 
-        debug!("Filtered matches: {filtered:?}");
-        Ok(filtered)
+        group_start = group_end;
     }
 
-    /// Zero-width position assertion, evaluated identically by the spawn
-    /// table's condition mask and by `epsilon_closure` — the two paths the
-    /// differential characterization holds equivalent.
-    #[inline(always)]
-    fn assertion_holds_at<S: TokenSequence + ?Sized>(
-        assertion: &CompiledPositionAssertion,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        position: usize,
-    ) -> bool {
-        match assertion {
-            CompiledPositionAssertion::SentenceStart => position == 0,
-            CompiledPositionAssertion::SentenceEnd => position == tokens.len(),
-            CompiledPositionAssertion::PreviousToken(predicate) => {
-                position.checked_sub(1).is_some_and(|previous| {
-                    predicates.matches_at_nfa_previous_token(*predicate, tokens, previous)
-                })
-            }
-            CompiledPositionAssertion::Lookaround(_) => false,
-        }
-    }
+    scratch.closure_seeds = seeds;
+}
 
-    /// Memoized predicate evaluation for a transition identified by
-    /// (state, local index) against the token at `position`.
-    #[inline(always)]
-    fn spec_matches_at<const SITE: usize, S: TokenSequence + ?Sized>(
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        state: usize,
-        transition_index: usize,
-        attrs: &[SymbolicAttrValue],
-        tokens: &S,
-        position: usize,
-    ) -> bool {
-        if attrs.is_empty() {
-            return true;
-        }
-        let predicate_id = dense.predicate_id[dense.transition_base[state] + transition_index];
-        predicates.matches_at_site::<SITE, S>(predicate_id, tokens, position)
-    }
-
-    /// Appends the epsilon closure of `states` to `closure`.
-    ///
-    /// Epsilon transitions preserve each seed's start token and position.
-    /// Assertions use the token position supplied for the call. Within each
-    /// group of seeds sharing a start token and position, the traversal visits
-    /// each state ID once.
-    pub(crate) fn epsilon_closure_into<
-        S: TokenSequence + ?Sized,
-        I: IntoIterator<Item = StateInfo>,
-        F: FnMut(&CompiledPositionAssertion, usize) -> bool,
-    >(
-        dense: &DenseMachine,
-        states: I,
-        tokens: Option<(&S, usize)>,
-        scratch: &mut ExecScratch,
-        assertion_holds: &mut F,
-        closure: &mut Vec<StateInfo>,
-    ) {
-        // Owned for the call so grouping can borrow the seeds while stamping
-        // `visited`; returned to scratch at the end so capacity survives.
-        let mut seeds = std::mem::take(&mut scratch.closure_seeds);
-        seeds.clear();
-
-        // Collecting the seeds and deciding whether to order them is one pass,
-        // not two: `distinct` counts how many carry a start token no earlier
-        // seed carried.
-        //
-        // Ordering only pays when two seeds share a provenance, and provenance
-        // includes `start_token`, so an all-distinct seed set cannot be
-        // coalesced at all and must not be charged for trying. That is not a
-        // corner case --- `[text=a]+ [text=z]` keeps every attempt alive, so the
-        // frontier at position *k* carries *k* distinct start tokens, and
-        // ordering it turns an O(n^2) match into O(n^2 log n).
-        let token_count = tokens.map_or(0, |(sequence, _)| sequence.len());
-        let mut distinct = 0;
-        if token_count > 0 {
-            scratch.begin_token_generation(token_count);
-            for seed in states {
-                if scratch.mark_start_token(seed.start_token) {
-                    distinct += 1;
-                }
-                seeds.push(seed);
-            }
-        } else {
-            seeds.extend(states);
-        }
-        if seeds.is_empty() {
-            scratch.closure_seeds = seeds;
-            return;
-        }
-
-        // Grouping is by adjacent run, so unordered seeds stay correct --- a
-        // fragmented group deduplicates less, which costs traversal but never
-        // changes what is emitted.
-        let provenance = |seed: &StateInfo| (seed.start_token, seed.position);
-        if token_count == 0 || distinct < seeds.len() {
-            seeds.sort_unstable_by_key(provenance);
-        }
-
-        let mut group_start = 0;
-        while group_start < seeds.len() {
-            let group = provenance(&seeds[group_start]);
-            let mut group_end = group_start + 1;
-            while group_end < seeds.len() && provenance(&seeds[group_end]) == group {
-                group_end += 1;
-            }
-
-            scratch.begin_generation();
-            // `closure` is its own work queue: every state the traversal would
-            // enqueue is appended here anyway, in the same order, so a cursor
-            // over the tail replaces the second copy a `VecDeque` held.
-            let mut cursor = closure.len();
-            for seed in &seeds[group_start..group_end] {
-                closure.push(*seed);
-                scratch.mark_visited(seed.state);
-            }
-
-            while cursor < closure.len() {
-                let state_info = closure[cursor];
-                cursor += 1;
-                for (transition_index, (label, next_state)) in
-                    dense.transitions(state_info.state).iter().enumerate()
-                {
-                    let assertion_matches = match label {
-                        TransitionLabel::Epsilon => true,
-                        TransitionLabel::Consume(_) => false,
-                        TransitionLabel::Assert(_) => tokens.is_some_and(|(_, position)| {
-                            assertion_holds(
-                                dense.assertion(state_info.state, transition_index),
-                                position,
-                            )
-                        }),
-                    };
-                    if !assertion_matches {
-                        continue;
-                    }
-                    if !scratch.mark_visited(*next_state) {
-                        continue;
-                    }
-
-                    #[cfg(test)]
-                    trace!(
-                        "  Epsilon transition: {}→{} for pattern(s) {:?}",
-                        state_info.state,
-                        next_state,
-                        dense.patterns(*next_state)
-                    );
-
-                    closure.push(Self::create_epsilon_state(&state_info, *next_state));
-                }
-            }
-
-            group_start = group_end;
-        }
-
-        scratch.closure_seeds = seeds;
-    }
-
-    fn create_epsilon_state(current: &StateInfo, next_state: usize) -> StateInfo {
-        StateInfo {
-            state: next_state,
-            start_token: current.start_token,
-            position: current.position,
-        }
+fn create_epsilon_state(current: &StateInfo, next_state: usize) -> StateInfo {
+    StateInfo {
+        state: next_state,
+        start_token: current.start_token,
+        position: current.position,
     }
 }
 
 #[cfg(test)]
 mod filter_tests {
-    use super::Matcher;
-    use crate::fsm::types::Match;
+    use super::DenseSpan;
+    use crate::fsm::matcher::dense::PatternIndex;
 
-    #[test]
-    fn duplicate_final_state_ids_resolve_to_the_lexicographically_first_pattern() {
-        use crate::fsm::types::{AttrValue, AttrValueType, FinalState, TokenSpec, TransitionLabel};
-        use crate::token_match::{TokenAttributeIndex, TokenInfo};
-        use std::collections::{HashMap, HashSet};
-
-        let spec = TokenSpec {
-            attrs: vec![AttrValue {
-                attr: TokenAttributeIndex::Orth.into(),
-                value: AttrValueType::Single("a".into()),
-                complement: false,
-            }],
-        };
-        let state_machine =
-            HashMap::from([(0usize, vec![(TransitionLabel::consume(spec), 1usize)])]);
-        let final_states = HashSet::from([
-            FinalState {
-                state_id: 1,
-                pattern_name: "zeta".into(),
-            },
-            FinalState {
-                state_id: 1,
-                pattern_name: "alpha".into(),
-            },
-        ]);
-        let state_patterns = HashMap::from([(1usize, vec!["alpha".into(), "zeta".into()])]);
-        let mut token = TokenInfo::default();
-        token.set(TokenAttributeIndex::Orth, "a".into());
-
-        let mut predicates = super::super::predicate::PredicateCatalog::default();
-        let dense = super::DenseMachine::build(
-            &state_machine,
-            &final_states,
-            &state_patterns,
-            &mut predicates,
-        );
-        let session = super::PredicateSession::new(&predicates);
-        let matches = Matcher::find_matches_dense(&dense, &session, &[token]);
-
-        assert_eq!(
-            matches,
-            vec![Match {
-                pattern: "alpha".into(),
-                start: 0,
-                end: 1,
-                captures: Box::default(),
-                graph_bindings: Box::default(),
-                interpretations: Box::default(),
-                lexical: None,
-            }]
-        );
-    }
-
-    fn matched(start: usize, end: usize) -> Match {
-        Match {
-            pattern: "p".into(),
+    fn matched(start: usize, end: usize) -> DenseSpan {
+        DenseSpan {
+            pattern: PatternIndex::new(0),
             start,
             end,
-            captures: Box::default(),
-            graph_bindings: Box::default(),
-            interpretations: Box::default(),
-            lexical: None,
         }
     }
 
-    fn quadratic_reference(mut matches: Vec<Match>) -> Vec<Match> {
+    fn quadratic_reference(mut matches: Vec<DenseSpan>) -> Vec<DenseSpan> {
         matches.sort_by(|left, right| {
             let left_len = left.end - left.start;
             let right_len = right.end - right.start;
@@ -837,7 +626,7 @@ mod filter_tests {
 
         let mut filtered = Vec::new();
         for candidate in matches {
-            let contained = filtered.iter().any(|previous: &Match| {
+            let contained = filtered.iter().any(|previous: &DenseSpan| {
                 (previous.start == candidate.start && previous.end >= candidate.end)
                     || (previous.start < candidate.start && previous.end > candidate.end)
             });
@@ -860,14 +649,11 @@ mod filter_tests {
                 .iter()
                 .enumerate()
                 .filter(|(index, _)| subset & (1 << index) != 0)
-                .map(|(_, candidate)| candidate.clone())
+                .map(|(_, candidate)| *candidate)
                 .collect::<Vec<_>>();
             assert_eq!(
-                super::super::emit::filter_and_collect_matches(
-                    &input,
-                    &super::OutputBudget::default()
-                )
-                .unwrap(),
+                super::super::emit::filter_spans(input.clone(), &super::OutputBudget::default())
+                    .unwrap(),
                 quadratic_reference(input),
                 "subset {subset:#x}"
             );

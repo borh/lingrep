@@ -712,6 +712,31 @@ pub(crate) fn clear_assertion_scratch() {
     });
 }
 
+pub(super) trait AssertionLookup {
+    fn holds(&mut self, occurrence: AssertionOccurrenceId, boundary: usize) -> bool;
+}
+
+impl<S: TokenSequence + ?Sized> AssertionLookup for AssertionSession<'_, '_, S> {
+    #[inline]
+    fn holds(&mut self, occurrence: AssertionOccurrenceId, boundary: usize) -> bool {
+        AssertionSession::holds(self, occurrence, boundary)
+    }
+}
+
+/// The lookup for a catalog whose definitions contain no lookaround.
+pub(super) struct NoAssertions;
+
+impl AssertionLookup for NoAssertions {
+    #[cold]
+    #[expect(
+        clippy::unreachable,
+        reason = "an assertion-free execution plan cannot contain general lookaround"
+    )]
+    fn holds(&mut self, _: AssertionOccurrenceId, _: usize) -> bool {
+        unreachable!("an assertion-free execution plan cannot contain general lookaround")
+    }
+}
+
 pub(crate) struct AssertionSession<'catalog, 'tokens, S: TokenSequence + ?Sized> {
     catalog: &'catalog CompiledAssertionCatalog,
     predicates: PredicateSession<'catalog>,

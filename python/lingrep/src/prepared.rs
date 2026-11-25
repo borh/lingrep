@@ -5,7 +5,7 @@ use lingrep_core::execution::{
     BoundSentenceInput, ExecutionBatch, ExecutionLimits, ExecutionSentence, SentenceBatchSource,
 };
 use lingrep_core::token_match::{AttributeKey, AttributeKind, AttributeOrdinal, TokenSequence};
-use lingrep_corpus::{CorpusArtifact, PreparedSentenceSource};
+use lingrep_corpus::{CorpusArtifact, PreparedSentenceSource, SentenceExclusions};
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -17,20 +17,31 @@ pub(crate) struct PreparedTokenStream {
     source: Option<PreparedSentenceSource>,
     attributes: Vec<(AttributeKey, AttributeOrdinal, AttributeKind)>,
     flags: Vec<String>,
+    flagged_exclusions: Option<SentenceExclusions>,
 }
 
 #[pymethods]
 impl PreparedTokenStream {
     #[new]
+    #[pyo3(signature = (path, attributes, flags, exclude_sentences=None, flag_exclusions=false))]
     fn new(
         py: Python<'_>,
         path: PathBuf,
         attributes: Vec<String>,
         flags: Vec<String>,
+        exclude_sentences: Option<PathBuf>,
+        flag_exclusions: bool,
     ) -> PyResult<Self> {
         py.detach(move || {
             let artifact =
                 CorpusArtifact::open(&path).map_err(|e| PyOSError::new_err(e.to_string()))?;
+            let exclusions = exclude_sentences
+                .map(|path| {
+                    SentenceExclusions::read(&path, &artifact).map_err(|error| {
+                        invalid(format!("exclude_sentences {}: {error}", path.display()))
+                    })
+                })
+                .transpose()?;
             let schema = artifact.token_schema().map_err(invalid)?;
             let keys = attributes
                 .iter()
@@ -64,10 +75,17 @@ impl PreparedTokenStream {
                 artifact.bound_sentence_source_with_metadata(&projection, metadata, reader)
             }
             .map_err(invalid)?;
+            let (source, flagged_exclusions) = match exclusions {
+                Some(exclusions) if !flag_exclusions => {
+                    (source.with_excluded_sentences(exclusions.ordinals), None)
+                }
+                exclusions => (source, exclusions),
+            };
             Ok(Self {
                 source: Some(source),
                 attributes: columns,
                 flags,
+                flagged_exclusions,
             })
         })
     }
@@ -184,6 +202,16 @@ impl PreparedTokenStream {
                 values.extend(std::iter::repeat_n(value, sentence.value.words().len()));
             }
             output.set_item(format!("@sentence.{key}"), values)?;
+        }
+        if let Some(exclusions) = &self.flagged_exclusions {
+            let mut values = Vec::with_capacity(rows);
+            for sentence in sentences {
+                let excluded = exclusions
+                    .ordinals
+                    .contains(sentence.location.corpus_sentence_ordinal);
+                values.extend(std::iter::repeat_n(excluded, sentence.value.words().len()));
+            }
+            output.set_item("sentence_excluded", values)?;
         }
         Ok(output.unbind())
     }

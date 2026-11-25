@@ -1,6 +1,4 @@
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::Duration;
 
 use axum::{
@@ -10,16 +8,18 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use lingrep_cli_common::protocol::parse_query_jsonl;
+use lingrep_cli_common::protocol::query::{
+    Coverage, OverlapsReport, QueryEvent, QueryMode, RunCorpus, Termination,
+};
 use lingrep_core::fsm::policy_program::Overlaps;
 use serde::Deserialize;
-use serde_json::Value;
-use tokio::io::AsyncReadExt;
 
+use crate::ling_invocation::{LingInvocation, LingOutput, LingRunError, program, run_ling};
 use crate::search_scope::SearchScope;
 use crate::state::RequestStore;
 
 const OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
-const ERROR_BYTES: u64 = 1024 * 1024;
 
 pub fn routes() -> Router<RequestStore> {
     Router::new().route("/summary", post(summary))
@@ -99,7 +99,7 @@ async fn summary(State(store): State<RequestStore>, Json(request): Json<Request>
         request.source,
         artifact,
         clause,
-        crate::templates::overlaps_of_form(request.overlaps.as_deref()),
+        crate::snapshot::overlaps_of_form(request.overlaps.as_deref()),
         identity,
         source_identity,
         fingerprint,
@@ -114,7 +114,10 @@ async fn summary(State(store): State<RequestStore>, Json(request): Json<Request>
             output,
         )
             .into_response(),
-        _ => failure(StatusCode::BAD_GATEWAY, "summary_failed"),
+        Err(error) => {
+            tracing::warn!(%error, "live summary failed");
+            failure(StatusCode::BAD_GATEWAY, "summary_failed")
+        }
     }
 }
 
@@ -128,7 +131,7 @@ async fn summarize_admitted(
     identity: String,
     source_identity: String,
     fingerprint: String,
-) -> Result<Vec<u8>, ()> {
+) -> Result<Vec<u8>, LingRunError> {
     let _permit = permit;
     run(
         program,
@@ -167,30 +170,6 @@ pub(super) async fn scope_clause(
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_scope"))
 }
 
-pub(super) fn program(executable: &std::path::Path) -> std::io::Result<PathBuf> {
-    let sibling = executable.with_file_name(if cfg!(windows) { "ling.exe" } else { "ling" });
-    if sibling.is_file() {
-        Ok(sibling)
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "companion ling CLI is missing",
-        ))
-    }
-}
-
-pub(super) async fn bounded_read(
-    reader: impl tokio::io::AsyncRead + Unpin,
-    limit: u64,
-) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader.take(limit + 1).read_to_end(&mut bytes).await?;
-    if bytes.len() as u64 > limit {
-        return Err(std::io::Error::other("summary output limit"));
-    }
-    Ok(bytes)
-}
-
 async fn run(
     program: PathBuf,
     source: String,
@@ -200,67 +179,27 @@ async fn run(
     identity: &str,
     source_identity: &str,
     fingerprint: &str,
-) -> Result<Vec<u8>, ()> {
-    let directory = tempfile::tempdir().map_err(|_| ())?;
-    let mut file = std::fs::File::create(directory.path().join("query.lx")).map_err(|_| ())?;
-    file.write_all(source.as_bytes()).map_err(|_| ())?;
-    drop(file);
-    let mut command = tokio::process::Command::new(program);
-    command
-        .current_dir(directory.path())
-        .env("TMPDIR", directory.path())
-        .args([
-            "summarize",
-            "--json",
-            "--patterns",
-            "query.lx",
-            "--top",
-            "50",
-            "--workers",
-            "8",
-            "--max-temp-bytes",
-            "1073741824",
-            "--corpus",
-        ])
-        .arg(artifact);
-    if let Some(table) = crate::patterns::word_vectors() {
-        command.arg("--vectors").arg(table.path());
-    }
-    if let Some(clause) = clause {
-        command.args(["--where", &clause]);
-    }
-    let overlaps = crate::templates::overlaps_value(overlaps);
-    if let Some(value) = overlaps {
-        command.args(["--overlaps", value]);
-    }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|_| ())?;
-    let stdout = child.stdout.take().ok_or(())?;
-    let stderr = child.stderr.take().ok_or(())?;
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
-        let (stdout, _) = tokio::try_join!(
-            bounded_read(stdout, OUTPUT_BYTES),
-            bounded_read(stderr, ERROR_BYTES)
-        )
-        .map_err(|_| ())?;
-        if !child.wait().await.map_err(|_| ())?.success() {
-            return Err(());
-        }
-        validate(&stdout, identity, source_identity, fingerprint, overlaps)?;
-        Ok(stdout)
-    })
-    .await;
-    if let Ok(Ok(bytes)) = result {
-        Ok(bytes)
-    } else {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        Err(())
-    }
+) -> Result<Vec<u8>, LingRunError> {
+    let directory = tempfile::tempdir().map_err(LingRunError::Io)?;
+    std::fs::write(directory.path().join("query.lx"), source).map_err(LingRunError::Io)?;
+    let invocation = LingInvocation::new(["summarize", "--json"])
+        .setting("--patterns", "query.lx")
+        .setting("--top", "50")
+        .server_limits()
+        .option("--corpus", artifact)
+        .vectors()
+        .scope(clause.as_deref())
+        .overlaps(overlaps);
+    let stdout = run_ling(
+        &program,
+        directory.path(),
+        &invocation,
+        LingOutput::Capture(OUTPUT_BYTES),
+        tokio::time::Instant::now() + Duration::from_secs(120),
+    )
+    .await?;
+    validate(&stdout, identity, source_identity, fingerprint, overlaps)?;
+    Ok(stdout)
 }
 
 fn validate(
@@ -268,74 +207,63 @@ fn validate(
     identity: &str,
     source_identity: &str,
     fingerprint: &str,
-    overlaps: Option<&str>,
-) -> Result<(), ()> {
-    if !bytes.ends_with(b"\n") {
-        return Err(());
+    overlaps: Overlaps,
+) -> Result<(), LingRunError> {
+    let events = parse_query_jsonl(bytes).map_err(|_| LingRunError::Protocol)?;
+    let accepted = events.iter().all(|envelope| match &envelope.event {
+        QueryEvent::Run(run) => {
+            run.mode == QueryMode::Summarize
+                && run.catalog_fingerprint == fingerprint
+                && run.overlaps == OverlapsReport::of(overlaps)
+                && run.matcher_semantics_identity == lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY
+                && matches!(
+                    &run.corpus,
+                    RunCorpus::Prepared { source_identity: source, analysis_identity: analysis }
+                        if source == source_identity && analysis == identity
+                )
+        }
+        QueryEvent::Definition(_) | QueryEvent::Summary(_) => true,
+        QueryEvent::Complete(complete) => {
+            complete.coverage == Coverage::Full && complete.termination == Termination::Eof
+        }
+        QueryEvent::Match(_)
+        | QueryEvent::Document(_)
+        | QueryEvent::Section(_)
+        | QueryEvent::MetadataValue(_) => false,
+    });
+    if accepted {
+        Ok(())
+    } else {
+        Err(LingRunError::Protocol)
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| ())?;
-    let mut run = false;
-    let mut complete = false;
-    let mut results = false;
-    for line in text.lines() {
-        if complete {
-            return Err(());
-        }
-        let record: Value = serde_json::from_str(line).map_err(|_| ())?;
-        if record["schema"] != "lingrep.query/v2" {
-            return Err(());
-        }
-        match record["type"].as_str() {
-            Some("run")
-                if !run
-                    && record["data"]["mode"] == "summarize"
-                    && record["data"]["analysis_identity"] == identity
-                    && record["data"]["source_identity"] == source_identity
-                    && record["data"]["catalog_fingerprint"] == fingerprint
-                    && record["data"]["overlaps"].as_str() == overlaps
-                    && record["data"]["matcher_semantics_identity"]
-                        == lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY =>
-            {
-                run = true
-            }
-            Some("definition") if run && !results => {}
-            Some("summary")
-                if run
-                    && record["data"]["pattern"].is_string()
-                    && record["data"]["count"].as_u64().is_some()
-                    && record["data"]["rank"].as_u64().is_some()
-                    && record["data"]["group"].is_object() =>
-            {
-                results = true;
-            }
-            Some("complete")
-                if run
-                    && record["data"]["coverage"] == "full"
-                    && record["data"]["termination"] == "eof"
-                    && record["data"]["analysis_identity"] == identity
-                    && record["data"]["source_identity"] == source_identity
-                    && record["data"]["counters"].is_object() =>
-            {
-                complete = true
-            }
-            _ => return Err(()),
-        }
-    }
-    if complete { Ok(()) } else { Err(()) }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
+    /// `ling summarize --json` output over a three-sentence prepared corpus,
+    /// with its identities replaced by `identity` and `fingerprint`.
     fn records(identity: &str, fingerprint: &str) -> Vec<Value> {
-        vec![
-            json!({"schema":"lingrep.query/v2", "type":"run", "data":{"mode":"summarize", "source_identity":"source", "analysis_identity":identity, "catalog_fingerprint":fingerprint, "matcher_semantics_identity":lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY}}),
-            json!({"schema":"lingrep.query/v2", "type":"summary", "data":{"pattern":"p", "group":{"kind":"key","fields":[]}, "count":3, "rank":1}}),
-            json!({"schema":"lingrep.query/v2", "type":"complete", "data":{"coverage":"full", "termination":"eof", "source_identity":"source", "analysis_identity":identity, "counters":{}}}),
-        ]
+        let mut records: Vec<Value> = include_str!("../../tests/fixtures/ling/summarize.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for record in &mut records {
+            let data = &mut record["data"];
+            if data.get("analysis_identity").is_some() {
+                data["analysis_identity"] = json!(identity);
+                data["source_identity"] = json!("source");
+            }
+            if data.get("catalog_fingerprint").is_some() {
+                data["catalog_fingerprint"] = json!(fingerprint);
+                data["matcher_semantics_identity"] =
+                    json!(lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY);
+            }
+        }
+        records
     }
 
     fn wire(records: &[Value]) -> Vec<u8> {
@@ -352,23 +280,27 @@ mod tests {
         let identity = format!("{:064x}", tc.draw(g::integers::<u64>()));
         let fingerprint = format!("{:064x}", tc.draw(g::integers::<u64>()));
         let valid = records(&identity, &fingerprint);
-        assert_eq!(
-            validate(&wire(&valid), &identity, "source", &fingerprint, None),
-            Ok(())
-        );
+        let accepted = |records: &[Value], overlaps| match validate(
+            &wire(records),
+            &identity,
+            "source",
+            &fingerprint,
+            overlaps,
+        ) {
+            Ok(()) => true,
+            Err(LingRunError::Protocol) => false,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(accepted(&valid, Overlaps::Catalog));
         let mut kept = valid.clone();
         kept[0]["data"]["overlaps"] = json!("keep");
         for (records, overlaps, expected) in [
-            (&kept, Some("keep"), Ok(())),
-            (&kept, None, Err(())),
-            (&kept, Some("longest"), Err(())),
-            (&valid, Some("keep"), Err(())),
+            (&kept, Overlaps::Keep, true),
+            (&kept, Overlaps::Catalog, false),
+            (&kept, Overlaps::Longest, false),
+            (&valid, Overlaps::Keep, false),
         ] {
-            assert_eq!(
-                validate(&wire(records), &identity, "source", &fingerprint, overlaps),
-                expected,
-                "{overlaps:?}"
-            );
+            assert_eq!(accepted(records, overlaps), expected, "{overlaps:?}");
         }
         for (index, field) in [
             (0, "mode"),
@@ -376,29 +308,28 @@ mod tests {
             (0, "source_identity"),
             (0, "catalog_fingerprint"),
             (0, "matcher_semantics_identity"),
-            (2, "analysis_identity"),
-            (2, "source_identity"),
-            (2, "coverage"),
-            (2, "termination"),
+            (4, "analysis_identity"),
+            (4, "source_identity"),
+            (4, "coverage"),
+            (4, "termination"),
         ] {
             let mut invalid = valid.clone();
             invalid[index]["data"][field] = json!("incompatible");
-            assert_eq!(
-                validate(&wire(&invalid), &identity, "source", &fingerprint, None),
-                Err(()),
-                "{field}"
-            );
+            assert!(!accepted(&invalid, Overlaps::Catalog), "{field}");
         }
         for invalid in [
             vec![],
-            valid[..2].to_vec(),
-            vec![valid[1].clone(), valid[0].clone(), valid[2].clone()],
-            vec![valid[0].clone(), valid[2].clone(), valid[2].clone()],
+            valid[..4].to_vec(),
+            vec![valid[2].clone(), valid[0].clone(), valid[4].clone()],
+            vec![valid[0].clone(), valid[4].clone(), valid[4].clone()],
+            vec![
+                valid[0].clone(),
+                valid[2].clone(),
+                valid[1].clone(),
+                valid[4].clone(),
+            ],
         ] {
-            assert_eq!(
-                validate(&wire(&invalid), &identity, "source", &fingerprint, None),
-                Err(())
-            );
+            assert!(!accepted(&invalid, Overlaps::Catalog));
         }
     }
 
@@ -455,12 +386,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn summary_reads_reject_overflow_instead_of_returning_a_prefix() {
-        assert_eq!(bounded_read(&b"1234"[..], 4).await.unwrap(), b"1234");
-        assert!(bounded_read(&b"12345"[..], 4).await.is_err());
-        assert!(bounded_read(&b"1"[..], 0).await.is_err());
-    }
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn overflowing_summary_children_are_killed_and_reaped() {
@@ -564,13 +489,73 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    #[test]
-    fn summary_program_requires_the_sibling_cli() {
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_summary_child_receives_the_catalog_corpus_scope_and_overlaps() {
         let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("lingrep-web");
-        assert!(program(&executable).is_err());
-        let sibling = executable.with_file_name(if cfg!(windows) { "ling.exe" } else { "ling" });
-        std::fs::write(&sibling, b"companion").unwrap();
-        assert_eq!(program(&executable).unwrap(), sibling);
+        let (program, log) = argv_recorder(directory.path());
+        let result = run(
+            program,
+            "p := [].".into(),
+            directory.path().join("unit.lingcorpus"),
+            Some("@document.year >= 1940".into()),
+            Overlaps::Keep,
+            "identity",
+            "source",
+            "fingerprint",
+        )
+        .await;
+        assert!(result.is_err(), "an empty stream is not a summary");
+        let corpus = directory.path().join("unit.lingcorpus");
+        assert_eq!(
+            recorded_argv(&log),
+            [json!([
+                true,
+                "summarize",
+                "--json",
+                "--patterns",
+                "query.lx",
+                "--top",
+                "50",
+                "--workers",
+                "8",
+                "--max-temp-bytes",
+                "1073741824",
+                "--corpus",
+                corpus.to_str().unwrap(),
+                "--where",
+                "@document.year >= 1940",
+                "--overlaps",
+                "keep",
+            ])]
+        );
+    }
+
+    /// A program that appends, per run, whether `TMPDIR` is its working
+    /// directory followed by its arguments, as one JSON array per line.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn argv_recorder(directory: &std::path::Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let program = directory.join("recorder.py");
+        let log = directory.join("argv.jsonl");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/usr/bin/env python3\nimport json,os,sys\nwith open({:?}, 'a') as log:\n log.write(json.dumps([os.environ.get('TMPDIR') == os.getcwd(), *sys.argv[1:]]) + '\\n')\n",
+                log.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (program, log)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn recorded_argv(log: &std::path::Path) -> Vec<Value> {
+        std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 }

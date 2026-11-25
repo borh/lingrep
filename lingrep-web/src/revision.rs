@@ -67,8 +67,6 @@ pub struct QueryAttempt {
     pub revision: RevisionId,
     pub source: Arc<str>,
     pub phase: AttemptPhase,
-    pub sentences: u64,
-    pub tokens: u64,
 }
 
 impl QueryAttempt {
@@ -108,49 +106,27 @@ pub struct AttemptFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoordinatorEvent {
-    Progress {
-        workbench: WorkbenchId,
-        revision: RevisionId,
-        sentences: u64,
-        tokens: u64,
-    },
     Completed {
-        workbench: WorkbenchId,
         revision: RevisionId,
         snapshot: Arc<CompletedSnapshot>,
     },
     Cancelled {
-        workbench: WorkbenchId,
         revision: RevisionId,
         reason: CancelReason,
     },
     Failed {
-        workbench: WorkbenchId,
         revision: RevisionId,
         failure: AttemptFailure,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RevisionCoordinatorState {
-    workbench: WorkbenchId,
     displayed_snapshot: Option<Arc<CompletedSnapshot>>,
     current_attempt: Option<QueryAttempt>,
 }
 
 impl RevisionCoordinatorState {
-    pub fn new(workbench: WorkbenchId) -> Self {
-        Self {
-            workbench,
-            displayed_snapshot: None,
-            current_attempt: None,
-        }
-    }
-
-    pub fn workbench(&self) -> &WorkbenchId {
-        &self.workbench
-    }
-
     pub fn displayed_snapshot(&self) -> Option<&CompletedSnapshot> {
         self.displayed_snapshot.as_deref()
     }
@@ -193,8 +169,6 @@ impl RevisionCoordinatorState {
                     AttemptPhase::WaitingForCorpus
                 }
             },
-            sentences: 0,
-            tokens: 0,
         });
         true
     }
@@ -227,81 +201,21 @@ impl RevisionCoordinatorState {
         }
     }
 
-    pub fn apply(&mut self, event: CoordinatorEvent) -> bool {
-        match event {
-            CoordinatorEvent::Progress {
-                workbench,
-                revision,
-                sentences,
-                tokens,
-            } => self.apply_progress(&workbench, revision, sentences, tokens),
-            terminal => self.apply_terminal(terminal),
-        }
-    }
-
-    fn apply_progress(
-        &mut self,
-        workbench: &WorkbenchId,
-        revision: RevisionId,
-        sentences: u64,
-        tokens: u64,
-    ) -> bool {
-        if workbench != &self.workbench {
-            return false;
-        }
-        let Some(attempt) = self.current_attempt.as_mut() else {
-            return false;
-        };
-        if attempt.revision != revision
-            || attempt.phase != AttemptPhase::Running
-            || sentences < attempt.sentences
-            || tokens < attempt.tokens
-        {
-            return false;
-        }
-        attempt.sentences = sentences;
-        attempt.tokens = tokens;
-        true
-    }
-
-    #[cfg(test)]
-    pub fn apply_progress_for_test(
-        &mut self,
-        workbench: &WorkbenchId,
-        revision: RevisionId,
-        sentences: u64,
-        tokens: u64,
-    ) -> bool {
-        self.apply_progress(workbench, revision, sentences, tokens)
-    }
-
     pub fn apply_terminal(&mut self, event: CoordinatorEvent) -> bool {
-        let (workbench, revision, phase, completed_snapshot) = match event {
-            CoordinatorEvent::Completed {
-                workbench,
-                revision,
-                snapshot,
-            } => {
+        let (revision, phase, completed_snapshot) = match event {
+            CoordinatorEvent::Completed { revision, snapshot } => {
                 if snapshot.revision != revision {
                     return false;
                 }
-                (workbench, revision, AttemptPhase::Completed, Some(snapshot))
+                (revision, AttemptPhase::Completed, Some(snapshot))
             }
-            CoordinatorEvent::Cancelled {
-                workbench,
-                revision,
-                reason,
-            } => (workbench, revision, AttemptPhase::Cancelled(reason), None),
-            CoordinatorEvent::Failed {
-                workbench,
-                revision,
-                failure,
-            } => (workbench, revision, AttemptPhase::Failed(failure), None),
-            CoordinatorEvent::Progress { .. } => return false,
+            CoordinatorEvent::Cancelled { revision, reason } => {
+                (revision, AttemptPhase::Cancelled(reason), None)
+            }
+            CoordinatorEvent::Failed { revision, failure } => {
+                (revision, AttemptPhase::Failed(failure), None)
+            }
         };
-        if workbench != self.workbench {
-            return false;
-        }
         let Some(attempt) = self.current_attempt.as_mut() else {
             return false;
         };
@@ -322,8 +236,7 @@ mod tests {
 
     #[test]
     fn failure_payload_is_carried_only_by_failed_phase() {
-        let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
+        let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [upos=NOUN].".into(),
@@ -338,7 +251,6 @@ mod tests {
             message: "bad syntax".into(),
         };
         assert!(state.apply_terminal(CoordinatorEvent::Failed {
-            workbench,
             revision: RevisionId(1),
             failure: failure.clone(),
         }));

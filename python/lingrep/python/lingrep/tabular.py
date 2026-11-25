@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Iterator, Sequence
 from os import PathLike
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from ._native import PreparedTokenStream, Sentence
 
@@ -49,8 +49,13 @@ def prepared_token_batches(
     *,
     attributes: Sequence[str] = ("surface", "lemma"),
     sentence_flags: Sequence[str] = (),
+    exclude_sentences: str | PathLike[str] | None = None,
+    exclusion_mode: Literal["drop", "flag"] = "drop",
 ) -> Iterator["RecordBatch"]:
     """Stream selected token columns from a prepared corpus.
+
+    Pass a CLI sentence exclusion file to skip listed sentences or mark their
+    rows with a boolean `sentence_excluded` column in flag mode.
 
     Token attributes can carry corpus text. The caller controls where batches are kept or sent.
     """
@@ -58,17 +63,28 @@ def prepared_token_batches(
 
     if isinstance(attributes, str) or isinstance(sentence_flags, str):
         raise TypeError("attributes and sentence_flags must be sequences of names")
+    if exclusion_mode not in ("drop", "flag"):
+        raise ValueError("exclusion_mode must be 'drop' or 'flag'")
+    flag_exclusions = exclusion_mode == "flag"
+    if flag_exclusions and exclude_sentences is None:
+        raise ValueError("exclusion_mode='flag' requires exclude_sentences")
     keys = tuple(attributes)
     flags = tuple(sentence_flags)
     positions = ("document_ordinal", "corpus_sentence_ordinal", "document_sentence_ordinal",
                  "token_index", "char_start", "char_end")
     names = positions + keys + tuple(f"@sentence.{key}" for key in flags)
+    if flag_exclusions:
+        names += ("sentence_excluded",)
     if len(names) != len(set(names)):
         raise ValueError("column names must be unique")
-    stream = PreparedTokenStream(path, keys, flags)
+    stream = PreparedTokenStream(
+        path, keys, flags, exclude_sentences=exclude_sentences, flag_exclusions=flag_exclusions,
+    )
     kinds = [pa.uint64()] * 4 + [pa.uint32()] * 2 + [
         pa.list_(pa.string()) if is_set else pa.string() for is_set in stream.attribute_is_set
     ] + [pa.bool_()] * len(flags)
+    if flag_exclusions:
+        kinds.append(pa.bool_())
     schema = pa.schema(zip(names, kinds))
     for columns in stream:
         if columns["token_index"]:

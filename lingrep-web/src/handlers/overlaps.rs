@@ -42,7 +42,9 @@ pub(super) async fn inspect(
         let _permit = permit;
         let mut compiled =
             crate::patterns::compile_web_pattern(&snapshot.source).map_err(super::server_error)?;
-        compiled.matcher = compiled.matcher.with_overlaps(snapshot.overlaps);
+        compiled.matcher = compiled
+            .matcher
+            .with_overlaps(snapshot.run_options.overlaps);
         let windows = ScanWindows::new(&compiled.matcher, &ready, &snapshot.admission)?;
         let mut explanations = HashMap::new();
         references

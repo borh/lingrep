@@ -9,12 +9,6 @@ use std::sync::Arc;
 
 use crate::corpus::conllu::EnhancedNodeId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
-pub(crate) struct FinalState {
-    pub state_id: usize,
-    pub pattern_name: CompactString,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct StateInfo {
     pub state: usize,       // Current state in the state machine
@@ -601,44 +595,6 @@ impl<'a> IntoIterator for &'a Patterns {
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
-}
-
-#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
-pub struct TraceEntry {
-    pub state: usize,
-    pub token: CompactString,
-    pub matched: bool,
-    pub next_state: usize,
-    pub possible_patterns: Vec<CompactString>,
-}
-
-#[derive(Debug, PartialEq, Clone)]
-pub enum TraceEvent {
-    Transition(TraceEntry),
-    CaptureOpen {
-        path: CompactString,
-        position: usize,
-    },
-    CaptureClose {
-        path: CompactString,
-        start: usize,
-        end: usize,
-    },
-    SpanComparison {
-        path: CompactString,
-        projection: AttributeKey,
-        start: usize,
-        end: usize,
-        matched: bool,
-    },
-}
-
-#[derive(Debug)]
-pub struct Trace {
-    pub input: CompactString,
-    pub entries: Vec<TraceEntry>,
-    pub events: Vec<TraceEvent>,
-    pub matches: Vec<Match>,
 }
 
 #[cfg(test)]

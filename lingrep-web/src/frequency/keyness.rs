@@ -7,6 +7,8 @@ use lingrep_core::execution::CancellationFlag;
 use lingrep_corpus::{Direction, ScopeRelation};
 use serde::Serialize;
 
+use crate::ling_invocation::LingInvocation;
+
 use super::{
     Condition, Dimension, FrequencyPair, MAX_PAGE_ROWS, MAX_QUERY_ITEMS, PAGE_ROWS,
     ProjectionBudget, QueryError, Unsupported, document_clause, group_text, group_value,
@@ -102,9 +104,9 @@ pub struct ScopeUnsupported {
 const SCOPE_NAMES: [&str; 2] = ["where", "versus"];
 
 impl FrequencyPair {
-    fn contrast_command(&self, clauses: &[String; 2]) -> String {
+    pub(super) fn contrast_command(&self, clauses: &[String; 2]) -> String {
         self.ling_command(
-            "contrast --table ",
+            LingInvocation::new(["contrast", "--table"]),
             &[("--where", &clauses[0]), ("--versus", &clauses[1])],
         )
     }

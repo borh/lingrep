@@ -652,32 +652,11 @@ pub(crate) fn component_fact_guarded(
     }))
 }
 
-pub(crate) fn encode_digest(bytes: &[u8; 32]) -> String {
-    let mut encoded = String::with_capacity(64);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    encoded
-}
+pub(crate) use lingrep_core::digest::encode_digest;
 
 pub(crate) fn decode_digest(value: &str, field: &str) -> Result<[u8; 32], CorpusError> {
-    if value.len() != 64 {
-        return Err(invalid(format!("{field} must contain 64 hex digits")));
-    }
-    let mut bytes = [0_u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        // `value` is verified above to be 64 ASCII hex digits, so every
-        // 2-char pair starts at a char boundary.
-        #[expect(
-            clippy::string_slice,
-            reason = "`value` is 64 ASCII hex digits, so pairs are ASCII-aligned"
-        )]
-        let pair = &value[index * 2..index * 2 + 2];
-        *byte = u8::from_str_radix(pair, 16)
-            .map_err(|_| invalid(format!("{field} is not hexadecimal")))?;
-    }
-    Ok(bytes)
+    lingrep_core::digest::decode_digest(value)
+        .ok_or_else(|| invalid(format!("{field} must contain 64 lowercase hex digits")))
 }
 
 /// The field named by serde's `unknown field` error, which

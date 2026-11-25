@@ -8,12 +8,15 @@ pub mod corpus_set;
 mod derived_patterns;
 #[cfg(any(test, feature = "testing"))]
 pub use derived_patterns::held_chains;
+mod document_label;
 pub mod document_reach;
 pub mod document_reader;
 mod export;
 pub mod frequency;
+pub mod graph_binding_view;
 pub mod handlers;
 pub mod inspection;
+mod ling_invocation;
 pub mod metadata_labels;
 mod occurrence;
 pub mod page_projection;

@@ -1,12 +1,13 @@
 //! Extracts result-policy declarations and validates their references against the compiled catalog.
 
+use super::model::ExprTree as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use super::bind::{definition_nullability, location};
+use super::bind::definition_nullability;
 use super::diagnostic::RelatedDiagnosticLocation;
 use super::guard::compile_guard;
 use super::model::{
@@ -16,7 +17,7 @@ use super::model::{
 };
 use super::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
 use crate::fsm::policy::{
-    ANCHOR_KEY, AnchorSetDigest, CatalogPolicy, CatalogPolicyBuilder, CompiledGuard, HIDDEN_PREFIX,
+    ANCHOR_KEY, AnchorSetDigest, CatalogPolicy, CatalogPolicyParts, CompiledGuard, HIDDEN_PREFIX,
     MAX_NESTING_KEY, NestingClaim, NestingEntry, POLICY_KEYS, PatternPolicy, RENDERER_REGISTRY,
     SubstituteTarget, TagSource, TransformOp, TransformStep, is_hidden, suggest_policy_key,
 };
@@ -68,21 +69,23 @@ const NON_POLICY_KEYS: &[&str] = &["examples", "counterexamples", ANCHOR_KEY, MA
 /// Holds per-definition policy entries and anchor declarations until every
 /// post-synthesis, post-bind, and post-materialization pass has completed, so
 /// [`CatalogPolicy`] is constructed once as a complete immutable value.
+#[derive(Default)]
 pub(crate) struct CatalogPolicyDraft {
-    builder: CatalogPolicyBuilder,
+    entries: IndexMap<CompactString, PatternPolicy>,
+    anchors: BTreeMap<CompactString, CompactString>,
 }
 
 impl CatalogPolicyDraft {
     pub(crate) fn anchors(&self) -> &BTreeMap<CompactString, CompactString> {
-        &self.builder.anchors
+        &self.anchors
     }
 
     pub(crate) fn entries(&self) -> &IndexMap<CompactString, PatternPolicy> {
-        self.builder.entries()
+        &self.entries
     }
 
     pub(crate) fn entries_mut(&mut self) -> &mut IndexMap<CompactString, PatternPolicy> {
-        self.builder.entries_mut()
+        &mut self.entries
     }
 
     pub(crate) fn finish(
@@ -94,14 +97,16 @@ impl CatalogPolicyDraft {
         anchor_digest: AnchorSetDigest,
         nesting_claims: BTreeMap<CompactString, NestingClaim>,
     ) -> CatalogPolicy {
-        self.builder.build_complete(
+        CatalogPolicy::from_parts(CatalogPolicyParts {
+            entries: self.entries,
+            anchors: self.anchors,
+            anchor_digest,
+            nesting_claims,
             hidden,
             group_index,
             definitions,
             program,
-            anchor_digest,
-            nesting_claims,
-        )
+        })
     }
 }
 
@@ -115,7 +120,7 @@ impl CatalogPolicyDraft {
 pub(crate) fn extract_policy(
     program: &ParsedProgram,
 ) -> (CatalogPolicyDraft, Vec<Vec<CompactString>>, Vec<Diagnostic>) {
-    let mut policy = CatalogPolicyBuilder::default();
+    let mut policy = CatalogPolicyDraft::default();
     let mut diagnostics = Vec::new();
     // One entry per authored definition, in definition order, so the slice
     // index is the `DefId`. It is returned rather than turned into a
@@ -154,17 +159,13 @@ pub(crate) fn extract_policy(
         // definition whether or not either field is present.
         authored_groups.push(groups);
         if let Some(declared) = read.policy {
-            policy.insert_entry(definition.name.clone(), declared);
+            policy.entries.insert(definition.name.clone(), declared);
         }
     }
 
     resolve_anchor_references(program, &policy, &declaration_spans, &mut diagnostics);
 
-    (
-        CatalogPolicyDraft { builder: policy },
-        authored_groups,
-        diagnostics,
-    )
+    (policy, authored_groups, diagnostics)
 }
 
 /// Two `group` declarations with one name, reported at the second and naming
@@ -196,7 +197,7 @@ fn check_duplicate_group_declarations(program: &ParsedProgram, diagnostics: &mut
                         DiagnosticSeverity::Error,
                     )
                     .with_related_location(RelatedDiagnosticLocation::new(
-                        location(&program.sources, *entry.get()),
+                        program.sources.location(*entry.get()),
                         "first declaration is here",
                     )),
                 );
@@ -247,7 +248,7 @@ fn derived_member(declaration: &ParsedGroupDecl, definition: &ParsedDefinition) 
 /// have to queue behind an unrelated body error to be seen.
 fn resolve_anchor_references(
     program: &ParsedProgram,
-    policy: &CatalogPolicyBuilder,
+    policy: &CatalogPolicyDraft,
     declaration_spans: &BTreeMap<CompactString, SourceSpan>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -307,7 +308,7 @@ fn resolve_anchor_references(
 
 fn read_anchor_declarations(
     program: &ParsedProgram,
-    policy: &mut CatalogPolicyBuilder,
+    policy: &mut CatalogPolicyDraft,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> BTreeMap<CompactString, SourceSpan> {
     let mut fragments: BTreeSet<&str> = BTreeSet::new();
@@ -381,7 +382,7 @@ struct AnchorDeclarationSite<'a> {
     /// The names this definition's own `anchor:` value has already declared.
     declared_here: &'a mut BTreeSet<CompactString>,
     declaration_spans: &'a mut BTreeMap<CompactString, SourceSpan>,
-    policy: &'a mut CatalogPolicyBuilder,
+    policy: &'a mut CatalogPolicyDraft,
     diagnostics: &'a mut Vec<Diagnostic>,
 }
 
@@ -585,19 +586,7 @@ pub(super) fn diagnostic_at(
     message: String,
     severity: DiagnosticSeverity,
 ) -> Diagnostic {
-    let (line, column) = sources.line_column(span);
-    let range = span.byte_range();
-    let label = sources.source_label(span.source());
-    let range = usize::try_from(range.start).expect("source offsets originated as usize")
-        ..usize::try_from(range.end).expect("source offsets originated as usize");
-    match severity {
-        DiagnosticSeverity::Error => {
-            Diagnostic::error_with_source_label(code, label, range, message, line, column)
-        }
-        DiagnosticSeverity::Warning => {
-            Diagnostic::warning_with_source_label(code, label, range, message, line, column)
-        }
-    }
+    sources.diagnostic(span, code, message, severity)
 }
 
 /// One definition's metadata, being read into a [`PatternPolicy`].
@@ -1555,7 +1544,7 @@ fn bind_diagnostic(
             DiagnosticSeverity::Error,
         )
         .with_related_location(RelatedDiagnosticLocation::new(
-            location(sources, *declared),
+            sources.location(*declared),
             "declared as a set here",
         ));
     }
@@ -1926,22 +1915,8 @@ fn find_capture_or_same_as(
     bound: &BoundProgram,
     visited: &mut BTreeSet<DefinitionId>,
 ) -> bool {
-    match expr {
+    expr.descendants().any(|node| match node {
         BoundExpr::Capture { .. } | BoundExpr::SameAs { .. } => true,
-        BoundExpr::Token(_) | BoundExpr::Assertion(_) => false,
-        BoundExpr::Lookaround(lookaround) => {
-            find_capture_or_same_as(&lookaround.body, bound, visited)
-        }
-        BoundExpr::Sequence(children) | BoundExpr::Alternation(children) => children
-            .iter()
-            .any(|child| find_capture_or_same_as(child, bound, visited)),
-        BoundExpr::AnyOrder { operands, .. } => operands
-            .iter()
-            .any(|operand| find_capture_or_same_as(operand, bound, visited)),
-        BoundExpr::Intersection { operands, .. } => operands
-            .iter()
-            .any(|operand| find_capture_or_same_as(operand, bound, visited)),
-        BoundExpr::Repeat { expr, .. } => find_capture_or_same_as(expr, bound, visited),
         BoundExpr::Definition { id, .. } => {
             visited.insert(*id)
                 && find_capture_or_same_as(
@@ -1952,7 +1927,8 @@ fn find_capture_or_same_as(
                     visited,
                 )
         }
-    }
+        _ => false,
+    })
 }
 
 fn find_scoped_lookaround(
@@ -1960,35 +1936,13 @@ fn find_scoped_lookaround(
     bound: &BoundProgram,
     visited: &mut BTreeSet<DefinitionId>,
 ) -> Option<super::model::SourceSpan> {
-    match expr {
-        BoundExpr::Lookaround(lookaround) => {
-            if lookaround.scope.is_some() {
-                Some(lookaround.span)
-            } else {
-                find_scoped_lookaround(&lookaround.body, bound, visited)
-            }
-        }
-        BoundExpr::Sequence(children)
-        | BoundExpr::Alternation(children)
-        | BoundExpr::AnyOrder {
-            operands: children, ..
-        }
-        | BoundExpr::Intersection {
-            operands: children, ..
-        } => children
-            .iter()
-            .find_map(|child| find_scoped_lookaround(child, bound, visited)),
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            find_scoped_lookaround(expr, bound, visited)
-        }
+    expr.descendants().find_map(|node| match node {
+        BoundExpr::Lookaround(lookaround) if lookaround.scope.is_some() => Some(lookaround.span),
         BoundExpr::Definition { id, .. } if visited.insert(*id) => bound.definitions[id.index()]
             .expr()
             .and_then(|expr| find_scoped_lookaround(expr, bound, visited)),
-        BoundExpr::Definition { .. }
-        | BoundExpr::Token(_)
-        | BoundExpr::Assertion(_)
-        | BoundExpr::SameAs { .. } => None,
-    }
+        _ => None,
+    })
 }
 
 pub(crate) fn anchor_set_digest(
@@ -2212,20 +2166,15 @@ pub(crate) fn reserved_name_errors(program: &ParsedProgram) -> Vec<Diagnostic> {
         .iter()
         .filter(|definition| is_hidden(&definition.name))
         .map(|definition| {
-            let (line, column) = program.sources.line_column(definition.span);
-            let range = definition.span.byte_range();
-            Diagnostic::error_with_source_label(
+            program.sources.diagnostic(
+                definition.span,
                 DiagnosticCode::ReservedName,
-                program.sources.source_label(definition.span.source()),
-                usize::try_from(range.start).expect("source offsets originated as usize")
-                    ..usize::try_from(range.end).expect("source offsets originated as usize"),
                 format!(
                     "`{}` uses the `__policy__` prefix, which the compiler reserves for \
                      emitters it synthesizes for a policy statement's fragment operands",
                     definition.name
                 ),
-                line,
-                column,
+                DiagnosticSeverity::Error,
             )
         })
         .collect()
@@ -2240,7 +2189,10 @@ pub(crate) fn check_detach_widths(
     if program.ops.is_empty() {
         return Ok(());
     }
-    let widths = super::policy_program::definition_widths(&bound.definitions);
+    let widths = super::width::definition_widths(&bound.definitions)
+        .into_iter()
+        .map(|width| width.unwrap_or(super::width::Width::UNKNOWN))
+        .collect::<Vec<_>>();
     let names = |definition: crate::fsm::policy_program::DefId| {
         bound
             .definitions
@@ -2280,7 +2232,12 @@ mod tests {
     /// over the complete post-synthesis definition list.
     fn extract(text: &str) -> (CatalogPolicy, Vec<Diagnostic>) {
         let (draft, _groups, diagnostics) = extract_policy(&parse(text));
-        (draft.builder.build(), diagnostics)
+        let policy = CatalogPolicy::from_parts(CatalogPolicyParts {
+            entries: draft.entries,
+            anchors: draft.anchors,
+            ..CatalogPolicyParts::default()
+        });
+        (policy, diagnostics)
     }
 
     fn messages(diagnostics: &[Diagnostic]) -> Vec<String> {

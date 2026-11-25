@@ -9,15 +9,18 @@
 //! that bound.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use askama::Template;
 use axum::{Form, Router, extract::State, response::Response, routing::post};
+use lingrep_cli_common::protocol::diff::{
+    Coverage, DiffEnvelope, DiffEvent, Level, Side, UnpairedDefinition,
+};
+use lingrep_core::fsm::policy_program::Overlaps;
 use serde::Deserialize;
-use serde_json::Value;
 
-use super::live_summary::{bounded_read, program, scope_clause};
+use super::live_summary::scope_clause;
+use crate::ling_invocation::{LingInvocation, LingOutput, LingRunError, program, run_ling};
 use crate::search_scope::SearchScope;
 use crate::state::RequestStore;
 
@@ -25,7 +28,6 @@ const RECORD_LIMIT: &str = "20000";
 /// Differing occurrences listed per definition and side.
 const EXAMPLES: &str = "20";
 const DIFF_BYTES: u64 = 4 * 1024 * 1024;
-const ERROR_BYTES: u64 = 1024 * 1024;
 
 pub fn routes() -> Router<RequestStore> {
     Router::new().route("/compare", post(compare))
@@ -98,9 +100,9 @@ fn failed(key: &'static str, text: &'static str) -> Response {
 
 async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>) -> Response {
     let level = match request.level.as_deref() {
-        None | Some("span") => "span",
-        Some("roles") => "roles",
-        Some("record") => "record",
+        None | Some("span") => Level::Span,
+        Some("roles") => Level::Roles,
+        Some("record") => Level::Record,
         Some(_) => return failed("diff.failed", "The comparison could not be run."),
     };
     let Some(permit) = store.coordinators.try_acquire_scan_permit() else {
@@ -161,27 +163,29 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
     ) else {
         return failed("diff.failed", "The comparison could not be run.");
     };
-    let overlaps = crate::templates::overlaps_value(crate::templates::overlaps_of_form(
-        request.overlaps.as_deref(),
-    ));
+    let overlaps = crate::snapshot::overlaps_of_form(request.overlaps.as_deref());
     let scoped = clause.is_some();
-    let run = async {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let compared = async {
         let _permit = permit;
-        run(
-            &program, &request.a, &request.b, &artifact, clause, overlaps, level,
+        let bytes = run(
+            &program, &request.a, &request.b, &artifact, clause, overlaps, level, deadline,
         )
-        .await
+        .await?;
+        comparison(&bytes, level, scoped).ok_or(LingRunError::Protocol)
     };
-    match tokio::time::timeout(Duration::from_secs(120), run).await {
-        Ok(Ok(bytes)) => match comparison(&bytes, level, scoped) {
-            Some(comparison) => render(Outcome::Compared(Box::new(comparison))),
-            None => failed("diff.failed", "The comparison could not be run."),
-        },
-        Ok(Err(())) => failed("diff.failed", "The comparison could not be run."),
-        Err(_) => failed(
-            "diff.timeout",
-            "The comparison took too long and was stopped.",
-        ),
+    match compared.await {
+        Ok(comparison) => render(Outcome::Compared(Box::new(comparison))),
+        Err(error) => {
+            tracing::warn!(%error, "pattern comparison failed");
+            match error {
+                LingRunError::Timeout => failed(
+                    "diff.timeout",
+                    "The comparison took too long and was stopped.",
+                ),
+                _ => failed("diff.failed", "The comparison could not be run."),
+            }
+        }
     }
 }
 
@@ -192,153 +196,244 @@ async fn run(
     b: &str,
     artifact: &Path,
     clause: Option<String>,
-    overlaps: Option<&str>,
-    level: &str,
-) -> Result<Vec<u8>, ()> {
-    let directory = tempfile::tempdir().map_err(|_| ())?;
+    overlaps: Overlaps,
+    level: Level,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, LingRunError> {
+    let directory = tempfile::tempdir().map_err(LingRunError::Io)?;
     for (name, source) in [("a", a), ("b", b)] {
-        std::fs::write(directory.path().join(format!("{name}.lx")), source).map_err(|_| ())?;
+        std::fs::write(directory.path().join(format!("{name}.lx")), source)
+            .map_err(LingRunError::Io)?;
         let output = std::fs::File::create(directory.path().join(format!("{name}.jsonl")))
-            .map_err(|_| ())?;
-        let mut command = tokio::process::Command::new(program);
-        command
-            .current_dir(directory.path())
-            .env("TMPDIR", directory.path())
-            .args(["--json", "matches", "--patterns"])
-            .arg(format!("{name}.lx"))
-            .args([
+            .map_err(LingRunError::Io)?;
+        let invocation = LingInvocation::new(["--json", "matches"])
+            .setting("--patterns", format!("{name}.lx"))
+            .setting("--limit", RECORD_LIMIT)
+            .server_limits()
+            .option("--corpus", artifact)
+            .vectors()
+            .scope(clause.as_deref())
+            .overlaps(overlaps);
+        run_ling(
+            program,
+            directory.path(),
+            &invocation,
+            LingOutput::File(output),
+            deadline,
+        )
+        .await?;
+    }
+    let diff = LingInvocation::new(["--json", "diff", "a.jsonl", "b.jsonl"])
+        .setting("--level", level_name(level))
+        .setting("--examples", EXAMPLES);
+    run_ling(
+        program,
+        directory.path(),
+        &diff,
+        LingOutput::Capture(DIFF_BYTES),
+        deadline,
+    )
+    .await
+}
+
+/// Reads a `lingrep.diff/v1` stream into the view.
+fn comparison(bytes: &[u8], level: Level, scoped: bool) -> Option<Comparison> {
+    let mut coverage = None;
+    let mut pairs: Vec<PairView> = Vec::new();
+    for line in std::str::from_utf8(bytes).ok()?.lines() {
+        let envelope: DiffEnvelope = serde_json::from_str(line).ok()?;
+        match envelope.event {
+            DiffEvent::Run(run) if run.level == level => coverage = Some(run.coverage),
+            DiffEvent::Run(_) => return None,
+            DiffEvent::Definition(definition) => pairs.push(PairView {
+                name: definition.b,
+                shared: definition.shared,
+                a_only: definition.a_only,
+                b_only: definition.b_only,
+                occurrences: Vec::new(),
+            }),
+            DiffEvent::Occurrence(occurrence) => {
+                pairs.last_mut()?.occurrences.push(OccurrenceView {
+                    a_only: occurrence.status == Side::AOnly,
+                    read: occurrence.corpus_sentence_ordinal.map(|sentence| {
+                        format!(
+                            "{sentence}.{}.{}",
+                            occurrence.span.start, occurrence.span.end
+                        )
+                    }),
+                    surface: occurrence.surface,
+                    source_name: occurrence.source_name,
+                    unit: occurrence.unit,
+                })
+            }
+            DiffEvent::Complete(complete) => {
+                let (sentences_scanned, before_corpus_sentence) = match coverage? {
+                    Coverage::Full { sentences_scanned } => (Some(sentences_scanned), None),
+                    Coverage::Prefix {
+                        before_corpus_sentence,
+                    } => (None, Some(before_corpus_sentence)),
+                };
+                let unpaired = |definitions: Vec<UnpairedDefinition>| {
+                    definitions
+                        .into_iter()
+                        .map(|definition| (definition.name, definition.records))
+                        .collect()
+                };
+                return Some(Comparison {
+                    level: level_name(level),
+                    scoped,
+                    sentences_scanned,
+                    before_corpus_sentence,
+                    pairs,
+                    a_only_definitions: unpaired(complete.a_only_definitions),
+                    b_only_definitions: unpaired(complete.b_only_definitions),
+                    differences_found: complete.differences_found,
+                    a_only: complete.a_only,
+                    b_only: complete.b_only,
+                });
+            }
+        }
+    }
+    None
+}
+
+const fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Span => "span",
+        Level::Roles => "roles",
+        Level::Record => "record",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::handlers::live_summary::tests::{argv_recorder, recorded_argv};
+    use serde_json::json;
+
+    /// `ling --json diff --level span --examples 4` output for `noun := [upos=NOUN].`
+    /// against `noun := [upos=NOUN] [upos=ADP].` and `verb := [upos=VERB].`
+    const DIFF: &str = include_str!("../../tests/fixtures/ling/diff.jsonl");
+
+    fn summary(comparison: &Comparison) -> Vec<String> {
+        let mut lines = vec![format!(
+            "{} scoped={} scanned={:?} before={:?} differences={} a_only={} b_only={} a_defs={:?} b_defs={:?}",
+            comparison.level,
+            comparison.scoped,
+            comparison.sentences_scanned,
+            comparison.before_corpus_sentence,
+            comparison.differences_found,
+            comparison.a_only,
+            comparison.b_only,
+            comparison.a_only_definitions,
+            comparison.b_only_definitions,
+        )];
+        for pair in &comparison.pairs {
+            lines.push(format!(
+                "{} shared={} a_only={} b_only={}",
+                pair.name, pair.shared, pair.a_only, pair.b_only
+            ));
+            lines.extend(pair.occurrences.iter().map(|occurrence| {
+                format!(
+                    "  a_only={} read={:?} {} {} {}",
+                    occurrence.a_only,
+                    occurrence.read,
+                    occurrence.surface,
+                    occurrence.source_name,
+                    occurrence.unit
+                )
+            }));
+        }
+        lines
+    }
+
+    #[test]
+    fn a_diff_stream_reads_into_the_comparison_view() {
+        let comparison = comparison(DIFF.as_bytes(), Level::Span, true).unwrap();
+        assert_eq!(
+            summary(&comparison),
+            [
+                r#"span scoped=true scanned=Some(3) before=None differences=true a_only=4 b_only=3 a_defs=[] b_defs=[("verb", 2)]"#,
+                "noun shared=0 a_only=4 b_only=3",
+                r#"  a_only=true read=Some("0.0.1") 猫 sample.txt 0..1"#,
+                r#"  a_only=true read=Some("1.0.1") 犬 sample.txt 0..1"#,
+                r#"  a_only=true read=Some("2.0.1") 猫 sample.txt 0..1"#,
+                r#"  a_only=true read=Some("2.2.3") 犬 sample.txt 2..3"#,
+                r#"  a_only=false read=Some("0.0.2") 猫が sample.txt 0..2"#,
+                r#"  a_only=false read=Some("1.0.2") 犬が sample.txt 0..2"#,
+                r#"  a_only=false read=Some("2.0.2") 猫と sample.txt 0..2"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_diff_stream_at_another_level_or_without_complete_is_not_read() {
+        assert!(comparison(DIFF.as_bytes(), Level::Roles, false).is_none());
+        let truncated = DIFF.lines().take(8).collect::<Vec<_>>().join("\n");
+        assert!(comparison(truncated.as_bytes(), Level::Span, false).is_none());
+        let foreign = DIFF.replace("lingrep.diff/v1", "lingrep.diff/v2");
+        assert!(comparison(foreign.as_bytes(), Level::Span, false).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn each_pattern_runs_with_its_limit_and_the_two_streams_are_diffed() {
+        let directory = tempfile::tempdir().unwrap();
+        let (program, log) = argv_recorder(directory.path());
+        let corpus = directory.path().join("unit.lingcorpus");
+        let bytes = run(
+            &program,
+            "a := [].",
+            "b := [].",
+            &corpus,
+            Some("@document.year >= 1940".into()),
+            Overlaps::Longest,
+            Level::Roles,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert!(bytes.is_empty());
+        let corpus = corpus.to_str().unwrap();
+        let matches = |name: &str| {
+            json!([
+                true,
+                "--json",
+                "matches",
+                "--patterns",
+                format!("{name}.lx"),
                 "--limit",
-                RECORD_LIMIT,
+                "20000",
                 "--workers",
                 "8",
                 "--max-temp-bytes",
                 "1073741824",
                 "--corpus",
+                corpus,
+                "--where",
+                "@document.year >= 1940",
+                "--overlaps",
+                "longest",
             ])
-            .arg(artifact);
-        if let Some(table) = crate::patterns::word_vectors() {
-            command.arg("--vectors").arg(table.path());
-        }
-        if let Some(clause) = &clause {
-            command.args(["--where", clause]);
-        }
-        if let Some(value) = overlaps {
-            command.args(["--overlaps", value]);
-        }
-        let status = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(output))
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .status()
-            .await
-            .map_err(|_| ())?;
-        if !status.success() {
-            return Err(());
-        }
+        };
+        assert_eq!(
+            recorded_argv(&log),
+            [
+                matches("a"),
+                matches("b"),
+                json!([
+                    true,
+                    "--json",
+                    "diff",
+                    "a.jsonl",
+                    "b.jsonl",
+                    "--level",
+                    "roles",
+                    "--examples",
+                    "20",
+                ]),
+            ]
+        );
     }
-    let mut child = tokio::process::Command::new(program)
-        .current_dir(directory.path())
-        .args([
-            "--json",
-            "diff",
-            "a.jsonl",
-            "b.jsonl",
-            "--level",
-            level,
-            "--examples",
-            EXAMPLES,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| ())?;
-    let (stdout, stderr) = (
-        child.stdout.take().ok_or(())?,
-        child.stderr.take().ok_or(())?,
-    );
-    let (bytes, _) = tokio::try_join!(
-        bounded_read(stdout, DIFF_BYTES),
-        bounded_read(stderr, ERROR_BYTES)
-    )
-    .map_err(|_| ())?;
-    if child.wait().await.map_err(|_| ())?.success() {
-        Ok(bytes)
-    } else {
-        Err(())
-    }
-}
-
-/// Reads a `lingrep.diff/v1` stream into the view.
-fn comparison(bytes: &[u8], level: &'static str, scoped: bool) -> Option<Comparison> {
-    let mut view = None;
-    let mut pairs: Vec<PairView> = Vec::new();
-    for line in std::str::from_utf8(bytes).ok()?.lines() {
-        let event: Value = serde_json::from_str(line).ok()?;
-        if event["schema"] != "lingrep.diff/v1" {
-            return None;
-        }
-        let data = &event["data"];
-        match event["type"].as_str()? {
-            "run" => {
-                if data["level"] != level {
-                    return None;
-                }
-                view = Some((
-                    data["coverage"]["sentences_scanned"].as_u64(),
-                    data["coverage"]["before_corpus_sentence"].as_u64(),
-                ));
-            }
-            "definition" => pairs.push(PairView {
-                name: data["b"].as_str()?.to_owned(),
-                shared: data["shared"].as_u64()?,
-                a_only: data["a_only"].as_u64()?,
-                b_only: data["b_only"].as_u64()?,
-                occurrences: Vec::new(),
-            }),
-            "occurrence" => pairs.last_mut()?.occurrences.push(OccurrenceView {
-                a_only: data["status"] == "a_only",
-                read: data["corpus_sentence_ordinal"].as_u64().map(|sentence| {
-                    format!(
-                        "{sentence}.{}.{}",
-                        data["span"]["start"], data["span"]["end"]
-                    )
-                }),
-                surface: data["surface"].as_str()?.to_owned(),
-                source_name: data["source_name"].as_str()?.to_owned(),
-                unit: data["unit"].as_str()?.to_owned(),
-            }),
-            "complete" => {
-                let (sentences_scanned, before_corpus_sentence) = view?;
-                let unpaired = |field: &str| {
-                    data[field]
-                        .as_array()?
-                        .iter()
-                        .map(|definition| {
-                            Some((
-                                definition["name"].as_str()?.to_owned(),
-                                definition["records"].as_u64()?,
-                            ))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                };
-                return Some(Comparison {
-                    level,
-                    scoped,
-                    sentences_scanned,
-                    before_corpus_sentence,
-                    pairs,
-                    a_only_definitions: unpaired("a_only_definitions")?,
-                    b_only_definitions: unpaired("b_only_definitions")?,
-                    differences_found: data["differences_found"].as_bool()?,
-                    a_only: data["a_only"].as_u64()?,
-                    b_only: data["b_only"].as_u64()?,
-                });
-            }
-            _ => return None,
-        }
-    }
-    None
 }

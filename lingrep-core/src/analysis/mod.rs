@@ -25,8 +25,9 @@ pub use descriptor::{
 pub(crate) use external::ExternalBatchUsage;
 pub(crate) use external::{ExternalBatchAssembler, ExternalBatchBounds};
 pub use external::{
-    ExternalComponent, ExternalProtocolError, ExternalProtocolLimits, ExternalRunConfig,
-    ExternalTranscript, ExternalValidatedBatch, ExternalWarning, external_component_closure_digest,
+    ExternalComponent, ExternalErrorCategory, ExternalProtocolError, ExternalProtocolLimits,
+    ExternalRunConfig, ExternalTranscript, ExternalValidatedBatch, ExternalWarning,
+    external_component_closure_digest,
 };
 pub use lanes::AnalyzerLanes;
 #[cfg(unix)]

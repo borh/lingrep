@@ -5,43 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{BlockOn, CorpusError, DocumentMetadataRow, ProvenanceView, RegionSpanRow};
 use lingrep_core::corpus::{DocumentId, Metadata, metadata_from_json};
 use lingrep_core::execution::SentenceAdmission;
-use lingrep_core::scope::{ActiveLabels, DocumentOutcome, ScopeClause, Verdict};
+use lingrep_core::scope::{ActiveLabels, DocumentOutcome, ScopeClause, ScopeUniverse, Verdict};
 use roaring::RoaringTreemap;
-
-use lingrep_core::scope::ExclusionReason;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScopeOverflow;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct ScopeUniverse {
-    pub admitted: u64,
-    pub excluded_by_predicate: u64,
-    pub excluded_missing_field: u64,
-    pub excluded_shape_mismatch: u64,
-}
-
-impl ScopeUniverse {
-    pub fn record(&mut self, verdict: Verdict, weight: u64) -> Result<(), ScopeOverflow> {
-        let bucket = match verdict {
-            Verdict::Admitted => &mut self.admitted,
-            Verdict::Excluded(ExclusionReason::Predicate) => &mut self.excluded_by_predicate,
-            Verdict::Excluded(ExclusionReason::MissingField) => &mut self.excluded_missing_field,
-            Verdict::Excluded(ExclusionReason::ShapeMismatch) => &mut self.excluded_shape_mismatch,
-        };
-        *bucket = bucket.checked_add(weight).ok_or(ScopeOverflow)?;
-        Ok(())
-    }
-
-    pub fn total(&self) -> Result<u64, ScopeOverflow> {
-        self.admitted
-            .checked_add(self.excluded_by_predicate)
-            .and_then(|sum| sum.checked_add(self.excluded_missing_field))
-            .and_then(|sum| sum.checked_add(self.excluded_shape_mismatch))
-            .ok_or(ScopeOverflow)
-    }
-}
 
 /// Admission and counts for the whole artifact, before any run limit applies.
 #[derive(Debug)]

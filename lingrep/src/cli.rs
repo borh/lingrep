@@ -136,6 +136,11 @@ pub struct Cli {
     )]
     pub color: ColorMode,
 
+    /// The output mode `--json`, `--tsv` and `--output-format` select, resolved by
+    /// [`Cli::try_parse_from`].
+    #[arg(skip = OutputMode::Human)]
+    pub output: OutputMode,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -740,7 +745,6 @@ pub struct MatchesArgs {
         long,
         value_name = "N",
         default_value_t = 5,
-        conflicts_with = "tsv",
         help_heading = "Output",
         hide_short_help = true
     )]
@@ -752,17 +756,13 @@ pub struct MatchesArgs {
         value_enum,
         value_name = "THEME",
         default_value_t,
-        conflicts_with = "tsv",
         help_heading = "Output",
         hide_short_help = true
     )]
     pub context_color_theme: ContextColorTheme,
 
     /// Align every hit at a fixed display column in human output.
-    #[arg(
-        long,
-        conflicts_with_all = ["json", "tsv"],
-        help_heading = "Output", hide_short_help = true)]
+    #[arg(long, help_heading = "Output", hide_short_help = true)]
     pub align_hits: bool,
 
     /// Insert this printable text between displayed morphemes.
@@ -770,15 +770,15 @@ pub struct MatchesArgs {
         long,
         value_name = "TEXT",
         default_value = "",
-        conflicts_with_all = ["json", "tsv"],
-        help_heading = "Output", hide_short_help = true)]
+        help_heading = "Output",
+        hide_short_help = true
+    )]
     pub morpheme_separator: TerminalSafeText,
 
     /// Publish @document.KEY, @sentence.KEY or @division(KIND).KEY in JSONL matches (repeatable).
     #[arg(
         long = "source-metadata",
         value_name = "KEY",
-        conflicts_with = "tsv",
         help_heading = "Output",
         hide_short_help = true
     )]
@@ -798,7 +798,7 @@ pub struct MatchesArgs {
     /// Scan the full scope and return a random sample of N matches (--json).
     ///
     /// Retained output is limited to 64 MiB.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100_000), conflicts_with_all = ["limit", "tsv"], help_heading = "Output")]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100_000), conflicts_with = "limit", help_heading = "Output")]
     pub retain: Option<u32>,
 
     /// Seed for reproducible retained-match selection.
@@ -934,12 +934,17 @@ pub struct SummarizeArgs {
         long,
         value_name = "N",
         conflicts_with_all = [
-            "tsv", "by_span", "by_document", "by_section", "by_metadata",
+            "by_span", "by_document", "by_section", "by_metadata",
             "grouping_coverage", "write_table", "top", "clause", "rate", "trace_policy",
         ],
         help_heading = "Output"
     )]
     pub by_window: Option<std::num::NonZeroU64>,
+
+    /// Choose which tokens advance window positions (default: admitted-tokens).
+    /// With all-tokens, excluded sentences advance positions but contribute no counts.
+    #[arg(long, value_enum, requires = "by_window", help_heading = "Output")]
+    pub window_position_basis: Option<crate::protocol::window_counts::WindowPositionBasis>,
 
     /// Report per-pattern grouped and unkeyed records after publication policy
     /// (requires --json). With --by-document, also report each document's coverage.
@@ -992,7 +997,7 @@ pub struct SummarizeArgs {
     #[arg(
         long,
         value_name = "PATH",
-        conflicts_with_all = ["by_document", "by_section", "by_metadata", "top", "tsv"],
+        conflicts_with_all = ["by_document", "by_section", "by_metadata", "top"],
         help_heading = "Output"
     )]
     pub write_table: Option<PathBuf>,
@@ -2413,6 +2418,86 @@ fn prepared_input_conflict(matches: &clap::ArgMatches) -> Option<&'static str> {
         .find(|id| args.value_source(id) == Some(clap::parser::ValueSource::CommandLine))
 }
 
+const JSONL_ONLY: &[OutputMode] = &[OutputMode::Jsonl];
+const MACHINE_ONLY: &[OutputMode] = &[OutputMode::Jsonl, OutputMode::Tsv];
+const HUMAN_ONLY: &[OutputMode] = &[OutputMode::Human];
+
+/// Arguments that apply only under some output modes: the subcommand path,
+/// the clap argument id, and the modes that accept the argument.
+const OUTPUT_MODE_REQUIREMENTS: &[(&str, &str, &[OutputMode])] = &[
+    ("matches", "retain", JSONL_ONLY),
+    ("matches", "publish_attribute", JSONL_ONLY),
+    ("matches", "publish_all_attributes", JSONL_ONLY),
+    ("matches", "evidence", MACHINE_ONLY),
+    ("matches", "source_metadata", JSONL_ONLY),
+    ("matches", "blocks", JSONL_ONLY),
+    ("matches", "align_hits", HUMAN_ONLY),
+    ("matches", "morpheme_separator", HUMAN_ONLY),
+    ("matches", "context_color_depth", HUMAN_ONLY),
+    ("matches", "context_color_theme", HUMAN_ONLY),
+    ("summarize", "grouping_coverage", JSONL_ONLY),
+    ("summarize", "by_document", JSONL_ONLY),
+    ("summarize", "by_section", JSONL_ONLY),
+    ("summarize", "by_metadata", JSONL_ONLY),
+    ("summarize", "by_window", JSONL_ONLY),
+    ("summarize", "blocks", JSONL_ONLY),
+    (
+        "summarize",
+        "write_table",
+        &[OutputMode::Jsonl, OutputMode::Human],
+    ),
+    ("table", "by_document", JSONL_ONLY),
+    ("table", "by_metadata", JSONL_ONLY),
+];
+
+/// The innermost subcommand's space-separated path and its matches.
+fn leaf_subcommand(matches: &clap::ArgMatches) -> (String, &clap::ArgMatches) {
+    let mut path = Vec::new();
+    let mut leaf = matches;
+    while let Some((name, sub)) = leaf.subcommand() {
+        path.push(name);
+        leaf = sub;
+    }
+    (path.join(" "), leaf)
+}
+
+/// The first argument in [`OUTPUT_MODE_REQUIREMENTS`] given on the command
+/// line that `output` does not accept: its long flag and an error message.
+fn output_mode_violation(
+    path: &str,
+    command: &clap::Command,
+    leaf: &clap::ArgMatches,
+    output: OutputMode,
+) -> Option<(String, String)> {
+    let (_, id, allowed) = OUTPUT_MODE_REQUIREMENTS
+        .iter()
+        .find(|(name, id, allowed)| {
+            *name == path
+                && !allowed.contains(&output)
+                && leaf
+                    .value_source(id)
+                    .is_some_and(|source| source != clap::parser::ValueSource::DefaultValue)
+        })?;
+    let flag = command
+        .get_arguments()
+        .find(|argument| argument.get_id() == *id)
+        .and_then(clap::Arg::get_long)
+        .map_or_else(|| (*id).to_owned(), |long| format!("--{long}"));
+    let message = if *allowed == JSONL_ONLY {
+        format!("{flag} requires --json")
+    } else if *allowed == MACHINE_ONLY {
+        format!("{flag} requires --json or --tsv")
+    } else {
+        let selector = match output {
+            OutputMode::Jsonl => "--json",
+            OutputMode::Tsv => "--tsv",
+            OutputMode::Human => "human output",
+        };
+        format!("{flag} cannot be used with {selector}")
+    };
+    Some((flag, message))
+}
+
 impl Cli {
     /// Parse and apply cross-command constraints involving global selectors.
     pub fn try_parse_from<I, T>(args: I) -> Result<Self, clap::Error>
@@ -2421,18 +2506,6 @@ impl Cli {
         T: Into<std::ffi::OsString> + Clone,
     {
         let matches = Self::command().try_get_matches_from(args)?;
-        let human_match_option_used =
-            matches
-                .subcommand_matches("matches")
-                .is_some_and(|matches| {
-                    matches.get_flag("align_hits")
-                        || matches.value_source("morpheme_separator")
-                            == Some(clap::parser::ValueSource::CommandLine)
-                        || matches.value_source("context_color_depth")
-                            == Some(clap::parser::ValueSource::CommandLine)
-                        || matches.value_source("context_color_theme")
-                            == Some(clap::parser::ValueSource::CommandLine)
-                });
         if let Some(option) = prepared_input_conflict(&matches) {
             return Err(Self::command().error(
                 clap::error::ErrorKind::ArgumentConflict,
@@ -2442,16 +2515,17 @@ impl Cli {
                 ),
             ));
         }
-        let cli = Self::from_arg_matches(&matches)?;
-        if cli.json && cli.has_tsv() {
+        let mut cli = Self::from_arg_matches(&matches)?;
+        let (path, leaf) = leaf_subcommand(&matches);
+        let tsv = leaf.try_get_one::<bool>("tsv").ok().flatten() == Some(&true);
+        let output_format = leaf.try_contains_id("output_format").unwrap_or(false);
+        if cli.json && tsv {
             return Err(Self::command().error(
                 clap::error::ErrorKind::ArgumentConflict,
                 "--json cannot be used with --tsv",
             ));
         }
-        if cli.json
-            && matches!(&cli.command, Command::Tokenize(args) if args.output_format.is_some())
-        {
+        if cli.json && output_format {
             return Err(Self::command().error(
                 clap::error::ErrorKind::ArgumentConflict,
                 "--json cannot be used with --output-format",
@@ -2463,79 +2537,30 @@ impl Cli {
                 "--color=always cannot be used with machine output",
             ));
         }
-        if cli.json && human_match_option_used {
-            return Err(Self::command().error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--align-hits, --morpheme-separator, --context-color-depth, and --context-color-theme cannot be used with --json",
-            ));
+        cli.output = if cli.json {
+            OutputMode::Jsonl
+        } else if tsv || output_format {
+            OutputMode::Tsv
+        } else {
+            OutputMode::Human
+        };
+        let mut command = Self::command();
+        command.build();
+        let leaf_command = path.split(' ').try_fold(&mut command, |command, name| {
+            command.find_subcommand_mut(name)
+        });
+        if let Some(leaf_command) = leaf_command
+            && let Some((flag, message)) =
+                output_mode_violation(&path, leaf_command, leaf, cli.output)
+        {
+            let mut error = leaf_command.error(clap::error::ErrorKind::ArgumentConflict, message);
+            error.insert(
+                clap::error::ContextKind::InvalidArg,
+                clap::error::ContextValue::String(flag),
+            );
+            return Err(error);
         }
         Ok(cli)
-    }
-
-    fn has_tsv(&self) -> bool {
-        match &self.command {
-            Command::Matches(args) => args.tsv,
-            Command::Summarize(args) => args.tsv,
-            Command::Corpus(CorpusArgs {
-                command: CorpusCommand::Sources(args),
-            }) => args.tsv,
-            Command::Tokenize(args) => args.tsv,
-            Command::Attributes(args) => args.tsv,
-            Command::Doctor(_)
-            | Command::Dictionary(_)
-            | Command::Neighbors(_)
-            | Command::Diff(_)
-            | Command::Analyzer(_)
-            | Command::Check(_)
-            | Command::Table(_)
-            | Command::Contrast(_)
-            | Command::Mine(_)
-            | Command::Corpus(_)
-            | Command::Explore(_)
-            | Command::Describe(_)
-            | Command::Completions(_)
-            | Command::Manpages(_)
-            | Command::Schema(_) => false,
-            #[cfg(feature = "web")]
-            Command::Serve(_) => false,
-        }
-    }
-
-    #[must_use]
-    pub fn output_mode(&self) -> OutputMode {
-        if self.json {
-            return OutputMode::Jsonl;
-        }
-        match &self.command {
-            Command::Matches(args) if args.tsv => OutputMode::Tsv,
-            Command::Summarize(args) if args.tsv => OutputMode::Tsv,
-            Command::Corpus(CorpusArgs {
-                command: CorpusCommand::Sources(args),
-            }) if args.tsv => OutputMode::Tsv,
-            Command::Tokenize(args) if args.tsv || args.output_format.is_some() => OutputMode::Tsv,
-            Command::Attributes(args) if args.tsv => OutputMode::Tsv,
-            Command::Doctor(_)
-            | Command::Dictionary(_)
-            | Command::Neighbors(_)
-            | Command::Diff(_)
-            | Command::Analyzer(_)
-            | Command::Check(_)
-            | Command::Matches(_)
-            | Command::Summarize(_)
-            | Command::Table(_)
-            | Command::Contrast(_)
-            | Command::Mine(_)
-            | Command::Corpus(_)
-            | Command::Tokenize(_)
-            | Command::Attributes(_)
-            | Command::Explore(_) => OutputMode::Human,
-            Command::Describe(_)
-            | Command::Completions(_)
-            | Command::Manpages(_)
-            | Command::Schema(_) => OutputMode::Human,
-            #[cfg(feature = "web")]
-            Command::Serve(_) => OutputMode::Human,
-        }
     }
 
     #[must_use]
@@ -2795,6 +2820,54 @@ impl Default for ResourceArgs {
 #[cfg(test)]
 mod analyzer_selection_tests {
     use super::*;
+
+    #[test]
+    fn every_output_mode_requirement_names_an_argument_of_its_subcommand() {
+        let command = Cli::command();
+        for (path, id, _) in OUTPUT_MODE_REQUIREMENTS {
+            let subcommand = command
+                .find_subcommand(path)
+                .unwrap_or_else(|| panic!("{path}"));
+            assert!(
+                subcommand
+                    .get_arguments()
+                    .any(|argument| argument.get_id() == *id),
+                "{path} {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_mode_is_resolved_from_the_selector_flags() {
+        for (args, expected) in [
+            (
+                &["ling", "--json", "matches", "--pattern", "[]", "-"][..],
+                OutputMode::Jsonl,
+            ),
+            (
+                &["ling", "matches", "--tsv", "--pattern", "[]", "-"][..],
+                OutputMode::Tsv,
+            ),
+            (
+                &["ling", "matches", "--pattern", "[]", "-"][..],
+                OutputMode::Human,
+            ),
+            (
+                &["ling", "tokenize", "--output-format", "conllu", "-"][..],
+                OutputMode::Tsv,
+            ),
+            (
+                &["ling", "corpus", "inventory", "--tsv", "."][..],
+                OutputMode::Tsv,
+            ),
+        ] {
+            assert_eq!(
+                Cli::try_parse_from(args).unwrap().output,
+                expected,
+                "{args:?}"
+            );
+        }
+    }
 
     #[test]
     fn catalog_usage_lists_separate_invocations_and_requires_one_source() {

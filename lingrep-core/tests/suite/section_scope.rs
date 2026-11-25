@@ -294,10 +294,10 @@ fn a_section_clause_selects_sentences_within_one_document() {
     let (texts, counts) = admitted_texts(events, "@section = methods");
     assert_eq!(texts, vec!["猫が鳥".to_owned(), "猫は犬".to_owned()]);
 
-    assert_eq!(counts.sentences_admitted, 2);
-    assert_eq!(counts.sentences_excluded_by_predicate, 2);
-    assert_eq!(counts.sentences_excluded_missing_field, 0);
-    assert_eq!(counts.sentences_excluded_shape_mismatch, 0);
+    assert_eq!(counts.sentences.admitted, 2);
+    assert_eq!(counts.sentences.excluded_by_predicate, 2);
+    assert_eq!(counts.sentences.excluded_missing_field, 0);
+    assert_eq!(counts.sentences.excluded_shape_mismatch, 0);
 }
 
 /// Direct-input ordinals compact, so a section-excluded sentence leaves no gap,
@@ -330,9 +330,9 @@ fn a_document_can_be_admitted_with_no_admitted_sentences() {
     let (texts, counts) = admitted_texts(events, "@document.year >= 2010 & @section = methods");
     assert!(texts.is_empty());
 
-    assert_eq!(counts.documents_admitted, 1);
-    assert_eq!(counts.sentences_admitted, 0);
-    assert_eq!(counts.sentences_excluded_by_predicate, 1);
+    assert_eq!(counts.documents.admitted, 1);
+    assert_eq!(counts.sentences.admitted, 0);
+    assert_eq!(counts.sentences.excluded_by_predicate, 1);
 }
 
 /// The metadata half still decides whole documents, so a section clause does
@@ -343,6 +343,6 @@ fn a_metadata_excluded_document_keeps_its_own_reason_under_a_section_clause() {
     let (texts, counts) = admitted_texts(events, "@document.year >= 2010 & @section = methods");
     assert!(texts.is_empty());
 
-    assert_eq!(counts.documents_excluded_by_predicate, 1);
-    assert_eq!(counts.sentences_excluded_by_predicate, 1);
+    assert_eq!(counts.documents.excluded_by_predicate, 1);
+    assert_eq!(counts.sentences.excluded_by_predicate, 1);
 }

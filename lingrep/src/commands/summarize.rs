@@ -1,6 +1,8 @@
 //! Exact bounded `summarize` orchestration and deferred publication.
 
-use lingrep_core::fsm::metadata_projection::{MetadataPattern, PatternMetadataSelection};
+use lingrep_core::fsm::metadata_projection::{
+    MetadataPattern, MetadataProjection, PatternMetadataSelection,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
@@ -8,10 +10,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lingrep_core::execution::{
-    CancellationFlag, ExecutionError, MatchSink, PolicySelection, Publication, SinkControl,
+    CancellationFlag, ExecutionError, MatchSink, PolicySelection, SinkControl,
     cached_run_attributes, surface_group,
 };
-use lingrep_core::fsm::{CatalogPolicy, GroupBy, Match, PublishedRecord, RecordView};
+use lingrep_core::fsm::{
+    CatalogPolicy, CompileOutput, GroupBy, Match, PublishedRecord, RecordView,
+};
 use lingrep_core::spill::{BudgetedWriter, TempBudget, TempReservation};
 use rayon::prelude::*;
 use roaring::RoaringTreemap;
@@ -25,19 +29,19 @@ use super::query_resolution::{
 };
 use super::query_scope::{document_values, parse_scope};
 use super::query_support::{
-    execution_output_error, execution_output_io, protocol_execution_limits,
-    publish_run_and_definitions, write_vectors_notice, write_warning,
+    Finished, QueryRunFields, attribute_key, execution_output_error, execution_output_io,
+    finish_run, match_progress, projection_keys, publication, publish_run_and_definitions,
+    query_run, with_run_id, write_vectors_notice, write_warning,
 };
-use crate::catalog_input::load_and_compile_with_vectors;
+use crate::catalog_input::{AuthoredDefinition, load_and_compile_with_vectors};
 use crate::cli::{ExecutionCliConfig, SummarizeArgs};
 use crate::error::{CliError, FailureCode};
 use crate::output::{SummaryTsvRow, sanitize_terminal, write_summary_tsv};
 use crate::presentation::{OutputMode, ResultDelivery, resolve_summary_top};
 use crate::protocol::diagnostic::DiagnosticStage;
 use crate::protocol::query::{
-    Coverage, DocumentData, InventoryStats, MatchOrder, ProtocolKeyField, QueryComplete,
-    QueryEnvelope, QueryEvent, QueryMode, QueryRun, SpanConvention, SummaryData, SummaryGroupData,
-    TemporaryStorageLimits, Termination,
+    Coverage, DocumentData, InventoryStats, ProtocolKeyField, QueryComplete, QueryEnvelope,
+    QueryEvent, QueryMode, SummaryData, SummaryGroupData, Termination,
 };
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
 use crate::summary::{
@@ -242,29 +246,8 @@ enum SummarizeMode<'a> {
 impl<'a> SummarizeMode<'a> {
     fn parse(
         args: &'a SummarizeArgs,
-        output: OutputMode,
         sample: Option<lingrep_core::execution::CorpusSample>,
     ) -> Result<Self, CliError> {
-        if args.grouping_coverage && output != OutputMode::Jsonl {
-            return Err(CliError::InvalidArgs(
-                "--grouping-coverage requires --json".to_owned(),
-            ));
-        }
-        if args.by_document && output != OutputMode::Jsonl {
-            return Err(CliError::InvalidArgs(
-                "--by-document requires --json".to_owned(),
-            ));
-        }
-        if args.by_section && output != OutputMode::Jsonl {
-            return Err(CliError::InvalidArgs(
-                "--by-section requires --json".to_owned(),
-            ));
-        }
-        if args.by_metadata.is_some() && output != OutputMode::Jsonl {
-            return Err(CliError::InvalidArgs(
-                "--by-metadata requires --json".to_owned(),
-            ));
-        }
         if let Some(key) = args
             .by_metadata
             .as_ref()
@@ -545,15 +528,472 @@ enum FinalizedSummarizeOutput<'a, 'b> {
     },
 }
 
+impl FinalizedSummarizeOutput<'_, '_> {
+    fn peak_temp_bytes(&self) -> u64 {
+        match self {
+            Self::Windows(windows) => windows.peak_temp_bytes(),
+            Self::Rows { finalized, .. } => finalized.peak_temp_bytes(),
+            Self::Table {
+                peak_temp_bytes, ..
+            } => *peak_temp_bytes,
+        }
+    }
+}
+
+fn published_pattern_ordinals(
+    policy: &CatalogPolicy,
+    descriptors: &[AuthoredDefinition],
+) -> BTreeMap<String, u64> {
+    policy
+        .published_entries(
+            descriptors
+                .iter()
+                .map(|descriptor| (descriptor.name.as_str(), descriptor.catalog_ordinal)),
+        )
+        .map(|(name, ordinal)| (name.to_owned(), ordinal))
+        .collect()
+}
+
+fn pattern_metadata_projection(
+    args: &SummarizeArgs,
+    policy: &CatalogPolicy,
+    descriptors: &[AuthoredDefinition],
+) -> Result<MetadataProjection, CliError> {
+    let selection = PatternMetadataSelection::parse(
+        args.pattern_filter.as_deref(),
+        args.group_patterns_by.as_deref(),
+    )
+    .map_err(CliError::InvalidArgs)?;
+    let patterns = lingrep_core::fsm::metadata_projection::coalesce_metadata(
+        descriptors.iter().map(|descriptor| MetadataPattern {
+            ordinal: descriptor.catalog_ordinal,
+            name: policy.published_name(descriptor.name.as_str()).to_owned(),
+            strings: descriptor
+                .metadata
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| {
+                    value.as_str().map(|value| (key.clone(), value.to_owned()))
+                })
+                .collect(),
+            ambiguous: BTreeSet::new(),
+        }),
+    );
+    selection
+        .project(&patterns)
+        .map_err(|error| CliError::InvalidArgs(error.to_string()))
+}
+
+/// Whether a group can key on surface text: `--by-span`, or a multi-token
+/// definition with no declared key.
+fn needs_surface_offsets(args: &SummarizeArgs, compiled: &CompileOutput) -> bool {
+    let policy = compiled.matcher.catalog_policy();
+    let single_tokens: BTreeSet<_> = compiled
+        .analysis
+        .single_token_definitions()
+        .iter()
+        .collect();
+    args.by_span.is_some()
+        || compiled.matcher.patterns().keys().any(|name| {
+            !single_tokens.contains(name)
+                && policy.get(name).is_none_or(|entry| entry.key.is_empty())
+        })
+}
+
+fn window_plan(
+    args: &SummarizeArgs,
+    prepared_mode: &PreparedSummarizeMode<'_>,
+    compiled: &CompileOutput,
+    pattern_ordinals: &BTreeMap<String, u64>,
+) -> Option<WindowPlan> {
+    if args.by_span.is_some()
+        || args.by_token_width
+        || args.grouping_coverage
+        || args.trace_policy.is_some()
+        || !matches!(prepared_mode, PreparedSummarizeMode::Corpus)
+    {
+        return None;
+    }
+    WindowPlan::new(&compiled.matcher.token_windows()?, pattern_ordinals)
+}
+
+fn summary_accumulator<'a>(
+    prepared_mode: PreparedSummarizeMode<'a>,
+    window_plan: Option<WindowPlan>,
+    layout: SpillLayout,
+    config: &ExecutionCliConfig,
+) -> Result<SummaryAccumulator<'a>, CliError> {
+    if let (PreparedSummarizeMode::Corpus, Some(plan)) = (&prepared_mode, window_plan) {
+        return Ok(SummaryAccumulator::Windows(plan.tally(
+            Arc::new(TempBudget::new(config.max_temp_bytes)),
+            layout.merge_fan_in,
+        )));
+    }
+    let aggregation = match &prepared_mode {
+        PreparedSummarizeMode::WriteTable { path } => {
+            SummaryAggregator::for_count_table(config.max_temp_bytes, layout, path)
+        }
+        _ => {
+            SummaryAggregator::new(config.max_temp_bytes, layout).map_err(CliError::Aggregation)?
+        }
+    };
+    Ok(match prepared_mode {
+        PreparedSummarizeMode::Corpus => SummaryAccumulator::Corpus(aggregation),
+        PreparedSummarizeMode::ByDocument => SummaryAccumulator::ByDocument {
+            documents: DocumentTallies::new(aggregation.temp_budget()),
+            aggregation,
+        },
+        PreparedSummarizeMode::BySection(labels) => SummaryAccumulator::BySection {
+            sections: SectionTally::new(labels, layout.merge_fan_in, aggregation.temp_budget())
+                .map_err(CliError::Aggregation)?,
+            aggregation,
+        },
+        PreparedSummarizeMode::ByMetadata { key, documents } => SummaryAccumulator::ByMetadata {
+            metadata_values: MetadataValueTally::new(
+                key.to_owned(),
+                documents
+                    .into_iter()
+                    .map(|(_, range, values)| (range, values)),
+                layout.merge_fan_in,
+                aggregation.temp_budget(),
+            )
+            .map_err(CliError::Aggregation)?,
+            aggregation,
+        },
+        PreparedSummarizeMode::WriteTable { path } => SummaryAccumulator::WriteTable {
+            path,
+            aggregation,
+            documents: BTreeMap::new(),
+        },
+    })
+}
+
+/// The inputs a `--write-table` finalization adds to the accumulated counts.
+struct TableContext<'a> {
+    catalog_fingerprint: String,
+    pattern_ordinals: &'a BTreeMap<String, u64>,
+    pool: Arc<rayon::ThreadPool>,
+    terminal: &'a TerminalArbiter,
+}
+
+/// `None` when cancellation interrupted a table write.
+fn finalize_summary<'a, 'b>(
+    accumulator: SummaryAccumulator<'a>,
+    complete_corpus: &crate::protocol::query::CompleteCorpus,
+    published: &[u64],
+    pattern_names: &'b [&'b str],
+    table: TableContext<'_>,
+) -> Result<Option<FinalizedSummarizeOutput<'a, 'b>>, CliError> {
+    let finalized = match accumulator {
+        SummaryAccumulator::Windows(windows) => FinalizedSummarizeOutput::Windows(
+            windows
+                .finalize(&table.pool)
+                .map_err(CliError::Aggregation)?,
+        ),
+        SummaryAccumulator::Corpus(aggregation) => FinalizedSummarizeOutput::Rows {
+            finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
+            extras: RowExtras::None,
+        },
+        SummaryAccumulator::ByDocument {
+            aggregation,
+            documents,
+        } => {
+            let finalized = aggregation.finalize().map_err(CliError::Aggregation)?;
+            FinalizedSummarizeOutput::Rows {
+                finalized,
+                extras: RowExtras::Documents(documents.finish().map_err(CliError::Aggregation)?),
+            }
+        }
+        SummaryAccumulator::BySection {
+            aggregation,
+            sections,
+        } => {
+            let finalized = aggregation.finalize().map_err(CliError::Aggregation)?;
+            FinalizedSummarizeOutput::Rows {
+                finalized,
+                extras: RowExtras::Sections(Box::new(
+                    sections
+                        .into_records(published, pattern_names)
+                        .map_err(CliError::Aggregation)?,
+                )),
+            }
+        }
+        SummaryAccumulator::ByMetadata {
+            aggregation,
+            metadata_values,
+        } => {
+            let finalized = aggregation.finalize().map_err(CliError::Aggregation)?;
+            FinalizedSummarizeOutput::Rows {
+                finalized,
+                extras: RowExtras::MetadataValues(Box::new(
+                    metadata_values
+                        .into_records(published, pattern_names)
+                        .map_err(CliError::Aggregation)?,
+                )),
+            }
+        }
+        SummaryAccumulator::WriteTable {
+            path,
+            aggregation,
+            documents,
+        } => {
+            let crate::protocol::query::CompleteCorpus::Prepared {
+                analysis_identity, ..
+            } = complete_corpus
+            else {
+                return Err(CliError::InvalidArgs(
+                    "--write-table requires a prepared corpus".to_owned(),
+                ));
+            };
+            let analysis_identity = lingrep_core::digest::decode_digest(analysis_identity)
+                .map(lingrep_corpus::AnalysisIdentity::from_bytes)
+                .ok_or_else(|| {
+                    CliError::Corpus(format!(
+                        "prepared corpus analysis identity {analysis_identity} is not 64 \
+                         lowercase hex digits"
+                    ))
+                })?;
+            let key = lingrep_corpus::CountTableKey {
+                analysis_identity,
+                catalog_fingerprint: table.catalog_fingerprint,
+                matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
+            };
+            match write_count_table(
+                path,
+                key,
+                aggregation,
+                documents,
+                table.pattern_ordinals,
+                pattern_names,
+                table.pool,
+                table.terminal.cancellation(),
+            ) {
+                Ok((staged, peak_temp_bytes)) => FinalizedSummarizeOutput::Table {
+                    path,
+                    staged,
+                    peak_temp_bytes,
+                },
+                Err(_) if table.terminal.cancellation().is_cancelled() => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    Ok(Some(finalized))
+}
+
+/// Replaces a section's per-pattern rows with the `--group-patterns-by` groups.
+fn section_pattern_metadata(
+    section: &mut crate::protocol::query::SectionData,
+    projection: &MetadataProjection,
+    pattern_names: &[&str],
+    selection: crate::protocol::query::PatternMetadataRequest,
+) {
+    let mut groups = Vec::new();
+    if selection.group_by.is_some() {
+        let by_name = section
+            .patterns
+            .iter()
+            .map(|pattern| (pattern.pattern.as_str(), pattern))
+            .collect::<BTreeMap<_, _>>();
+        groups = projection
+            .rows
+            .iter()
+            .map(|row| {
+                let names = row
+                    .members
+                    .iter()
+                    .map(|ordinal| pattern_names[*ordinal as usize])
+                    .collect::<BTreeSet<_>>();
+                let members = names
+                    .iter()
+                    .filter_map(|name| by_name.get(name))
+                    .collect::<Vec<_>>();
+                crate::protocol::query::SectionPatternGroup {
+                    value: row.name.clone(),
+                    patterns: names.into_iter().map(str::to_owned).collect(),
+                    matches: members.iter().map(|pattern| pattern.matches).sum(),
+                    pattern_sentences: members
+                        .iter()
+                        .map(|pattern| pattern.sentences_matched)
+                        .sum(),
+                }
+            })
+            .collect();
+        groups.sort_by(|left, right| {
+            right
+                .pattern_sentences
+                .cmp(&left.pattern_sentences)
+                .then_with(|| left.value.cmp(&right.value))
+        });
+        section.patterns.clear();
+    }
+    section.pattern_metadata =
+        Some(crate::protocol::query::SectionPatternMetadata { selection, groups });
+}
+
+/// The per-run values the `document`, `section` and `metadata_value` records read.
+struct ExtrasContext<'a> {
+    pattern_names: &'a [&'a str],
+    grouping_coverage: Option<crate::summary::GroupingCoverageRows>,
+    projection: &'a MetadataProjection,
+    pattern_request: Option<&'a crate::protocol::query::PatternMetadataRequest>,
+}
+
+fn publish_row_extras<W: Write>(
+    extras: RowExtras<'_>,
+    mut context: ExtrasContext<'_>,
+    writer: &mut W,
+    scratch: &mut Vec<u8>,
+) -> Result<(), CliError> {
+    let mut write = |event| {
+        write_jsonl_buffered(&mut *writer, scratch, &QueryEnvelope::new(event))
+            .map_err(execution_output_error)
+    };
+    match extras {
+        RowExtras::None => {}
+        RowExtras::Documents(mut documents) => {
+            while let Some((ordinal, tally)) = documents.next().map_err(CliError::Aggregation)? {
+                write(QueryEvent::Document(DocumentData {
+                    grouping_coverage: context
+                        .grouping_coverage
+                        .as_mut()
+                        .map(|coverage| {
+                            coverage.take_partition(Some(ordinal), context.pattern_names)
+                        })
+                        .transpose()
+                        .map_err(CliError::Aggregation)?,
+                    document: ordinal,
+                    source_name: tally.source_name.to_string(),
+                    sentences_admitted: tally.sentences,
+                    tokens_admitted: tally.tokens,
+                    source_metadata: tally.source_metadata,
+                }))?;
+            }
+        }
+        RowExtras::Sections(mut sections) => {
+            while let Some(mut section) = sections.next_record().map_err(CliError::Aggregation)? {
+                if let Some(request) = context.pattern_request {
+                    section_pattern_metadata(
+                        &mut section,
+                        context.projection,
+                        context.pattern_names,
+                        request.clone(),
+                    );
+                }
+                write(QueryEvent::Section(section))?;
+            }
+        }
+        RowExtras::MetadataValues(mut values) => {
+            while let Some(value) = values.next_record().map_err(CliError::Aggregation)? {
+                write(QueryEvent::MetadataValue(value))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn publish_finalized<W: Write>(
+    finalized_output: FinalizedSummarizeOutput<'_, '_>,
+    extras_context: ExtrasContext<'_>,
+    complete: QueryComplete,
+    top: Option<u64>,
+    event_writer: &mut MachineSummaryEventWriter<'_, W>,
+) -> Result<(), CliError> {
+    let pattern_names = extras_context.pattern_names;
+    match finalized_output {
+        FinalizedSummarizeOutput::Windows(mut windows) => {
+            publish_summary_rows_and_complete(
+                &mut windows,
+                top,
+                pattern_names,
+                complete,
+                event_writer,
+            )?;
+        }
+        FinalizedSummarizeOutput::Rows {
+            mut finalized,
+            extras,
+        } => {
+            publish_row_extras(
+                extras,
+                extras_context,
+                event_writer.writer,
+                event_writer.scratch,
+            )?;
+            publish_summary_rows_and_complete(
+                &mut finalized,
+                top,
+                pattern_names,
+                complete,
+                event_writer,
+            )?;
+        }
+        FinalizedSummarizeOutput::Table { path, staged, .. } => {
+            let stats = staged
+                .publish()
+                .map_err(|error| CliError::from(error).at_path(path))?;
+            if event_writer.output == OutputMode::Human {
+                writeln!(
+                    event_writer.writer,
+                    "wrote count table {}: {} entries, {} document pairs, {} bytes",
+                    sanitize_terminal(&path.display().to_string()),
+                    stats.entries,
+                    stats.pairs,
+                    stats.bytes
+                )
+                .map_err(execution_output_io)?;
+            }
+            event_writer.write_complete(&complete)?;
+        }
+    }
+    Ok(())
+}
+
+fn open_accumulation<'a>(
+    args: &SummarizeArgs,
+    mode: &SummarizeMode<'_>,
+    prepared_mode: PreparedSummarizeMode<'a>,
+    window_plan: Option<WindowPlan>,
+    selected_patterns: &BTreeSet<u64>,
+    config: &ExecutionCliConfig,
+    run_id: &str,
+) -> Result<(SummaryAccumulator<'a>, Option<GroupingTally>), CliError> {
+    let tallies = mode.extra_tally_count() + usize::from(args.grouping_coverage);
+    let layout = fit_spill_layout(
+        SpillLayout::new(config.workers.clamp(1, 8)),
+        tallies,
+        window_plan.is_some(),
+        mode.writes_table(),
+        mode.is_by_document(),
+        config,
+        run_id,
+    )?;
+    let accumulator = summary_accumulator(prepared_mode, window_plan, layout, config)?;
+    let grouping_coverage = args
+        .grouping_coverage
+        .then(|| {
+            let budget = accumulator
+                .temp_budget()
+                .expect("grouping coverage disables the window fast path");
+            GroupingTally::new(
+                selected_patterns.iter().copied(),
+                mode.is_by_document(),
+                layout.merge_fan_in,
+                budget,
+            )
+        })
+        .transpose()
+        .map_err(CliError::Aggregation)?;
+    Ok((accumulator, grouping_coverage))
+}
+
 pub fn run(
     args: &SummarizeArgs,
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    if args.by_window.is_some() && output != OutputMode::Jsonl {
-        return Err(CliError::InvalidArgs("--by-window requires --json".into()));
-    }
     let top = resolve_summary_top(output, args.top);
     let started = Instant::now();
     let catalog =
@@ -562,18 +1002,10 @@ pub fn run(
     let word_vectors = super::query_support::word_vectors_report(&catalog);
     let descriptors = catalog.authored_definitions()?;
     let catalog_fingerprint = catalog.fingerprint.clone();
-    let table_fingerprint = catalog.fingerprint.clone();
     let mut compiled = catalog.output;
     compiled.matcher = compiled.matcher.with_overlaps(args.overlaps.into());
     let catalog_policy = compiled.matcher.catalog_policy();
-    let pattern_ordinals = catalog_policy
-        .published_entries(
-            descriptors
-                .iter()
-                .map(|descriptor| (descriptor.name.as_str(), descriptor.catalog_ordinal)),
-        )
-        .map(|(name, ordinal)| (name.to_owned(), ordinal))
-        .collect::<BTreeMap<_, _>>();
+    let pattern_ordinals = published_pattern_ordinals(catalog_policy, &descriptors);
 
     if let Some(size) = args.by_window {
         return super::window_counts::run(
@@ -587,40 +1019,12 @@ pub fn run(
         );
     }
 
-    let mut projected_attributes = cached_run_attributes(&compiled.matcher);
-    // Read by `--by surface`; a schema without it drops it.
-    projected_attributes.push(
-        lingrep_core::token_match::AttributeKey::new("surface")
-            .expect("surface is a canonical attribute"),
+    // `surface` is read by `--by surface`; a schema without it drops it.
+    let projected_attributes = projection_keys(
+        cached_run_attributes(&compiled.matcher),
+        [attribute_key("surface")],
     );
-    projected_attributes.sort_unstable();
-    projected_attributes.dedup();
-    let pattern_metadata_selection = PatternMetadataSelection::parse(
-        args.pattern_filter.as_deref(),
-        args.group_patterns_by.as_deref(),
-    )
-    .map_err(CliError::InvalidArgs)?;
-    let metadata_patterns = lingrep_core::fsm::metadata_projection::coalesce_metadata(
-        descriptors.iter().map(|descriptor| MetadataPattern {
-            ordinal: descriptor.catalog_ordinal,
-            name: catalog_policy
-                .published_name(descriptor.name.as_str())
-                .to_owned(),
-            strings: descriptor
-                .metadata
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|value| (key.clone(), value.to_owned()))
-                })
-                .collect(),
-            ambiguous: BTreeSet::new(),
-        }),
-    );
-    let pattern_projection = pattern_metadata_selection
-        .project(&metadata_patterns)
-        .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
+    let pattern_projection = pattern_metadata_projection(args, catalog_policy, &descriptors)?;
 
     // Parsed before any input is opened: a clause is authored text, so a bad
     // one is a usage error rather than a run that reads a corpus and fails.
@@ -628,12 +1032,11 @@ pub fn run(
     let sample = super::query_support::resolve_query_sample(
         &args.sample,
         args.cache.cache,
-        args.tsv,
         output,
         QueryMode::Summarize,
     )?;
 
-    let mode = SummarizeMode::parse(args, output, sample)?;
+    let mode = SummarizeMode::parse(args, sample)?;
 
     // Before query execution: direct execution is the default; `--cache`
     // observes ROOT, then reuses or creates a compatible artifact beside it.
@@ -647,18 +1050,6 @@ pub fn run(
     )?;
     let selected_corpus = resolved_corpus.corpus.as_deref();
     mode.require_prepared_corpus(selected_corpus)?;
-    let single_tokens: BTreeSet<_> = compiled
-        .analysis
-        .single_token_definitions()
-        .iter()
-        .collect();
-    let needs_surface_offsets = args.by_span.is_some()
-        || compiled.matcher.patterns().keys().any(|name| {
-            !single_tokens.contains(name)
-                && catalog_policy
-                    .get(name)
-                    .is_none_or(|entry| entry.key.is_empty())
-        });
     let session = MatchingQuerySession::open(
         MatchingQuerySpec {
             input: &args.input,
@@ -672,7 +1063,7 @@ pub fn run(
             scope_clause: scope_clause.as_ref(),
             exclude_sentences: args.exclude_sentences.as_deref(),
             mode: QueryMode::Summarize,
-            char_offsets: needs_surface_offsets,
+            char_offsets: needs_surface_offsets(args, &compiled),
             metadata_projection: mode.metadata_projection().cloned(),
             block_sample: sample.filter(|_| args.sample.blocks),
             // A sentence the posting index skips still counts toward its
@@ -685,8 +1076,6 @@ pub fn run(
     )?;
     let pool = Arc::clone(&session.pool);
     let prepared_mode = PreparedSummarizeMode::prepare(&mode, session.provenance.as_deref())?;
-    let run_corpus = session.lifecycle.run_corpus();
-    let run_inventory = session.lifecycle.run_inventory();
     let run_id = session.run_id.clone();
     session.scope.warn_before_run(
         scope_clause.as_ref(),
@@ -702,51 +1091,32 @@ pub fn run(
                 omitted_patterns: pattern_projection.omitted as u64,
             }
         });
-    let run = QueryEnvelope::new(QueryEvent::Run(Box::new(QueryRun {
-        pattern_metadata: pattern_request.clone(),
-        matcher_semantics_identity: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
-        run_id: run_id.clone(),
-        mode: QueryMode::Summarize,
-        catalog_fingerprint,
-        definition_count: descriptors.len() as u64,
-        analyzer: session.run.analyzer.clone(),
-        corpus: run_corpus,
-        dictionary_identity: session.run.dictionary_identity.clone(),
-        reader_identity: session.run.reader_identity.clone(),
-        token_schema_identity: session.run.token_schema_identity.clone(),
-        // `summarize` publishes counts, never token evidence, so the honest
-        // declaration is that this run publishes no token attributes.
-        published_attributes: Vec::new(),
-        published_source_metadata: mode
-            .metadata_projection()
-            .map_or_else(Vec::new, |projection| projection.keys().to_vec()),
-        sample: session
-            .run
-            .block_sample_report
-            .clone()
-            .or_else(|| sample.map(crate::protocol::query::SampleReport::of)),
-        overlaps: crate::protocol::query::OverlapsReport::of(args.overlaps),
-        word_vectors,
-        ordering: MatchOrder::CorpusSentenceStartEndPatternCapturesGraphBindingsTerm,
-        span_convention: SpanConvention::HalfOpenToken,
-        // Grouped output carries no span, so there is nowhere to put an offset
-        // and nothing for a consumer to look for.
-        char_offsets: false,
-        requested_context: 0,
-        requested_limit: None,
-        requested_top: top,
-        by_span: args.by_span.clone(),
-        sentence_exclusions: session.run.sentence_exclusions.clone(),
-        execution_limits: protocol_execution_limits(config),
-        temporary_storage_limits: TemporaryStorageLimits {
-            max_temp_bytes: config.max_temp_bytes,
+    let run = QueryEnvelope::new(QueryEvent::Run(Box::new(query_run(
+        &session,
+        config,
+        QueryRunFields {
+            mode: QueryMode::Summarize,
+            catalog_fingerprint: catalog_fingerprint.clone(),
+            definition_count: descriptors.len(),
+            word_vectors,
+            overlaps: args.overlaps,
+            sample,
+            pattern_metadata: pattern_request.clone(),
+            // `summarize` publishes counts, never token evidence.
+            published_attributes: Vec::new(),
+            published_source_metadata: mode
+                .metadata_projection()
+                .map_or_else(Vec::new, |projection| projection.keys().to_vec()),
+            // Grouped output carries no span, so there is nowhere to put an offset.
+            char_offsets: false,
+            requested_context: 0,
+            requested_limit: None,
+            requested_top: top,
+            by_span: args.by_span.clone(),
         },
-        traversal_limits: session.run.traversal_limits.clone(),
-        inventory: run_inventory,
-        worker_count: config.workers as u64,
-    })));
+    ))));
 
-    let post_run = (|| -> Result<CommandOutcome, CliError> {
+    with_run_id(run_id.clone(), || {
         let stdout = io::stdout();
         let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
         let mut scratch = Vec::new();
@@ -754,99 +1124,24 @@ pub fn run(
             publish_run_and_definitions(&mut writer, &run, &descriptors)?;
         }
 
-        let tallies = mode.extra_tally_count() + usize::from(args.grouping_coverage);
-        let window_plan = if args.by_span.is_some()
-            || args.by_token_width
-            || args.grouping_coverage
-            || args.trace_policy.is_some()
-            || !matches!(prepared_mode, PreparedSummarizeMode::Corpus)
-        {
-            None
-        } else if let Some(windows) = compiled.matcher.token_windows() {
-            WindowPlan::new(&windows, &pattern_ordinals)
-        } else {
-            None
-        };
-        let layout = fit_spill_layout(
-            SpillLayout::new(config.workers.clamp(1, 8)),
-            tallies,
-            window_plan.is_some(),
-            mode.writes_table(),
-            mode.is_by_document(),
+        let window_plan = window_plan(args, &prepared_mode, &compiled, &pattern_ordinals);
+        let (accumulator, grouping_coverage) = open_accumulation(
+            args,
+            &mode,
+            prepared_mode,
+            window_plan,
+            &pattern_projection.selected,
             config,
             &run_id,
         )?;
-        let accumulator = match (prepared_mode, window_plan) {
-            (PreparedSummarizeMode::Corpus, Some(plan)) => SummaryAccumulator::Windows(plan.tally(
-                Arc::new(lingrep_core::spill::TempBudget::new(config.max_temp_bytes)),
-                layout.merge_fan_in,
-            )),
-            (prepared_mode, _) => {
-                let aggregation = SummaryAggregator::new(config.max_temp_bytes, layout)
-                    .map_err(CliError::Aggregation)?;
-                match prepared_mode {
-                    PreparedSummarizeMode::Corpus => SummaryAccumulator::Corpus(aggregation),
-                    PreparedSummarizeMode::ByDocument => SummaryAccumulator::ByDocument {
-                        documents: DocumentTallies::new(aggregation.temp_budget()),
-                        aggregation,
-                    },
-                    PreparedSummarizeMode::BySection(labels) => {
-                        let sections = SectionTally::new(
-                            labels,
-                            layout.merge_fan_in,
-                            aggregation.temp_budget(),
-                        )
-                        .map_err(CliError::Aggregation)?;
-                        SummaryAccumulator::BySection {
-                            aggregation,
-                            sections,
-                        }
-                    }
-                    PreparedSummarizeMode::ByMetadata { key, documents } => {
-                        let metadata_values = MetadataValueTally::new(
-                            key.to_owned(),
-                            documents
-                                .into_iter()
-                                .map(|(_, range, values)| (range, values)),
-                            layout.merge_fan_in,
-                            aggregation.temp_budget(),
-                        )
-                        .map_err(CliError::Aggregation)?;
-                        SummaryAccumulator::ByMetadata {
-                            aggregation,
-                            metadata_values,
-                        }
-                    }
-                    PreparedSummarizeMode::WriteTable { path } => SummaryAccumulator::WriteTable {
-                        path,
-                        aggregation,
-                        documents: BTreeMap::new(),
-                    },
-                }
-            }
-        };
-        let grouping_coverage = args
-            .grouping_coverage
-            .then(|| {
-                let budget = accumulator
-                    .temp_budget()
-                    .expect("grouping coverage disables the window fast path");
-                GroupingTally::new(
-                    pattern_projection.selected.iter().copied(),
-                    mode.is_by_document(),
-                    layout.merge_fan_in,
-                    budget,
-                )
-            })
-            .transpose()
-            .map_err(CliError::Aggregation)?;
         let mut sink = SummarySink {
             span_grouping: SpanGrouping::new(args.by_span.as_deref()),
             by_token_width: args.by_token_width,
             grouping_coverage,
             accumulator,
             pattern_ordinals: &pattern_ordinals,
-            selected_patterns: (args.pattern_filter.is_some() || args.group_patterns_by.is_some())
+            selected_patterns: pattern_request
+                .is_some()
                 .then_some(&pattern_projection.selected),
             policy: compiled.matcher.catalog_policy(),
             records_unkeyed: 0,
@@ -857,31 +1152,16 @@ pub fn run(
             output,
             ResultDelivery::Deferred,
         );
-        let progress_writer = presentation_progress.clone();
-        let mut progress = move |progress: lingrep_core::execution::ExecutionProgress,
-                                 _sink: &SummarySink<'_>| {
-            let (sentences, matches) = (progress.sentences_matched, progress.matches_found);
-            progress_writer.snapshot(move || {
-                format!("matched {sentences} sentences, found {matches} matches")
-            });
-        };
         // `summarize` has no `--raw-matches`: a summary of the raw stream
         // would count records the catalog does not publish.
-        let publication = match args.trace_policy {
-            Some(capacity) if capacity > 0 => {
-                Publication::from(PolicySelection::Apply).with_trace(capacity)
-            }
-            _ => Publication::from(PolicySelection::Apply),
-        };
-        let outcome = session.execute(
+        let outcome = match session.execute(
             sample.filter(|_| !args.sample.blocks),
-            publication,
+            publication(PolicySelection::Apply, args.trace_policy),
             config,
             terminal,
             &mut sink,
-            &mut progress,
-        );
-        let outcome = match outcome {
+            &mut match_progress(presentation_progress.clone()),
+        ) {
             Ok(outcome) => outcome,
             Err(ExecutionError::SinkIo(error)) => return Err(CliError::Aggregation(error)),
             Err(error) => return Err(error.into()),
@@ -901,132 +1181,80 @@ pub fn run(
         let SummarySink {
             grouping_coverage,
             accumulator,
-            mut records_unkeyed,
+            records_unkeyed,
             ..
         } = sink;
 
-        let (complete_corpus, inventory) = completed.lifecycle.complete(
-            FilesystemCompletion::Full,
-            completed.metrics.source_stats.filesystem_observation(),
-        )?;
         let pattern_names = descriptors
             .iter()
             .map(|descriptor| catalog_policy.published_name(descriptor.name.as_str()))
             .collect::<Vec<_>>();
-        let mut grouping_coverage = grouping_coverage
-            .map(GroupingTally::into_records)
-            .transpose()
-            .map_err(CliError::Aggregation)?;
-        let complete_grouping_coverage = grouping_coverage
-            .as_mut()
-            .map(|coverage| coverage.take_partition(None, &pattern_names))
-            .transpose()
-            .map_err(CliError::Aggregation)?;
         let published = pattern_projection
             .selected
             .iter()
             .copied()
             .collect::<Vec<_>>();
-        let finalized_output = match accumulator {
-            SummaryAccumulator::Windows(windows) => {
-                let finalized = windows.finalize(&pool).map_err(CliError::Aggregation)?;
-                records_unkeyed = finalized.records_unkeyed();
-                FinalizedSummarizeOutput::Windows(finalized)
-            }
-            SummaryAccumulator::Corpus(aggregation) => FinalizedSummarizeOutput::Rows {
-                finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
-                extras: RowExtras::None,
+        // A degraded run does not publish a successful completion: a total
+        // missing a sentence nobody was told about is worse than no total.
+        let finished = finish_run(
+            terminal,
+            || {
+                completed.lifecycle.complete(
+                    FilesystemCompletion::Full,
+                    completed.metrics.source_stats.filesystem_observation(),
+                )
             },
-            SummaryAccumulator::ByDocument {
-                aggregation,
-                documents,
-            } => FinalizedSummarizeOutput::Rows {
-                finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
-                extras: RowExtras::Documents(documents.finish().map_err(CliError::Aggregation)?),
-            },
-            SummaryAccumulator::BySection {
-                aggregation,
-                sections,
-            } => FinalizedSummarizeOutput::Rows {
-                finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
-                extras: RowExtras::Sections(Box::new(
-                    sections
-                        .into_records(&published, &pattern_names)
-                        .map_err(CliError::Aggregation)?,
-                )),
-            },
-            SummaryAccumulator::ByMetadata {
-                aggregation,
-                metadata_values,
-            } => FinalizedSummarizeOutput::Rows {
-                finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
-                extras: RowExtras::MetadataValues(Box::new(
-                    metadata_values
-                        .into_records(&published, &pattern_names)
-                        .map_err(CliError::Aggregation)?,
-                )),
-            },
-            SummaryAccumulator::WriteTable {
-                path,
-                aggregation,
-                documents,
-            } => {
-                let crate::protocol::query::CompleteCorpus::Prepared {
-                    analysis_identity, ..
-                } = &complete_corpus
-                else {
-                    return Err(CliError::InvalidArgs(
-                        "--write-table requires a prepared corpus".to_owned(),
-                    ));
-                };
-                let key = lingrep_corpus::CountTableKey {
-                    analysis_identity: analysis_identity.clone(),
-                    catalog_fingerprint: table_fingerprint,
-                    matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
-                };
-                match write_count_table(
-                    path,
-                    key,
-                    aggregation,
-                    documents,
-                    &pattern_ordinals,
+            |(complete_corpus, _)| {
+                let mut grouping_coverage = grouping_coverage
+                    .map(GroupingTally::into_records)
+                    .transpose()
+                    .map_err(CliError::Aggregation)?;
+                let complete_grouping_coverage = grouping_coverage
+                    .as_mut()
+                    .map(|coverage| coverage.take_partition(None, &pattern_names))
+                    .transpose()
+                    .map_err(CliError::Aggregation)?;
+                let finalized = finalize_summary(
+                    accumulator,
+                    complete_corpus,
+                    &published,
                     &pattern_names,
-                    Arc::clone(&pool),
-                    terminal.cancellation(),
-                ) {
-                    Ok((staged, peak_temp_bytes)) => FinalizedSummarizeOutput::Table {
-                        path,
-                        staged,
-                        peak_temp_bytes,
+                    TableContext {
+                        catalog_fingerprint,
+                        pattern_ordinals: &pattern_ordinals,
+                        pool: Arc::clone(&pool),
+                        terminal,
                     },
-                    Err(_) if terminal.cancellation().is_cancelled() => {
-                        return Ok(CommandOutcome::Cancelled);
-                    }
-                    Err(error) => return Err(error),
-                }
+                )?;
+                Ok(finalized
+                    .map(|finalized| (finalized, grouping_coverage, complete_grouping_coverage)))
+            },
+            || {
+                completed
+                    .metrics
+                    .source_stats
+                    .oversized_sentence_omissions()
+            },
+        )?;
+        let (
+            (complete_corpus, inventory),
+            (finalized_output, grouping_coverage, complete_grouping_coverage),
+        ) = match finished {
+            Finished::Cancelled => return Ok(CommandOutcome::Cancelled),
+            Finished::Publish(finished) => finished,
+        };
+        let records_unkeyed = match &finalized_output {
+            FinalizedSummarizeOutput::Windows(windows) => windows.records_unkeyed(),
+            FinalizedSummarizeOutput::Rows { .. } | FinalizedSummarizeOutput::Table { .. } => {
+                records_unkeyed
             }
         };
-
-        if !terminal.try_claim_completion() {
-            return Ok(CommandOutcome::Cancelled);
-        }
-        // Before publication, as in `matches`: a degraded run does not publish
-        // a successful completion. A summary is a total, and a total missing a
-        // sentence nobody was told about is worse than no total.
-        completed.metrics.check_oversized_omissions()?;
         if let Some(inventory) = inventory
             .as_ref()
             .filter(|stats| stats.alias_documents != 0)
         {
             write_alias_warning(config, &run_id, inventory)?;
         }
-        let temp_high_water = match &finalized_output {
-            FinalizedSummarizeOutput::Windows(windows) => windows.peak_temp_bytes(),
-            FinalizedSummarizeOutput::Rows { finalized, .. } => finalized.peak_temp_bytes(),
-            FinalizedSummarizeOutput::Table {
-                peak_temp_bytes, ..
-            } => *peak_temp_bytes,
-        };
 
         // `summarize` publishes no per-match prefix, so it always runs to
         // completion: its basis is the corpus on both paths.
@@ -1046,176 +1274,32 @@ pub fn run(
             elapsed_millis: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
             resources: completed
                 .metrics
-                .resource_high_water(temp_high_water, config),
+                .resource_high_water(finalized_output.peak_temp_bytes(), config),
             committed_prefix: None,
             inventory,
             termination: Termination::Eof,
-            scope: scope_report.clone(),
+            scope: scope_report,
         };
-        match finalized_output {
-            FinalizedSummarizeOutput::Windows(mut windows) => {
-                let mut event_writer = MachineSummaryEventWriter {
-                    writer: &mut writer,
-                    scratch: &mut scratch,
-                    output,
-                    pool: &pool,
-                };
-                publish_summary_rows_and_complete(
-                    &mut windows,
-                    top,
-                    &pattern_names,
-                    complete,
-                    &mut event_writer,
-                )?;
-            }
-            FinalizedSummarizeOutput::Rows {
-                mut finalized,
-                extras,
-            } => {
-                match extras {
-                    RowExtras::None => {}
-                    RowExtras::Documents(mut documents) => {
-                        while let Some((ordinal, tally)) =
-                            documents.next().map_err(CliError::Aggregation)?
-                        {
-                            write_jsonl_buffered(
-                                &mut writer,
-                                &mut scratch,
-                                &QueryEnvelope::new(QueryEvent::Document(DocumentData {
-                                    grouping_coverage: grouping_coverage
-                                        .as_mut()
-                                        .map(|coverage| {
-                                            coverage.take_partition(Some(ordinal), &pattern_names)
-                                        })
-                                        .transpose()
-                                        .map_err(CliError::Aggregation)?,
-                                    document: ordinal,
-                                    source_name: tally.source_name.to_string(),
-                                    sentences_admitted: tally.sentences,
-                                    tokens_admitted: tally.tokens,
-                                    source_metadata: tally.source_metadata,
-                                })),
-                            )
-                            .map_err(execution_output_error)?;
-                        }
-                    }
-                    RowExtras::Sections(mut sections) => {
-                        while let Some(mut section) =
-                            sections.next_record().map_err(CliError::Aggregation)?
-                        {
-                            if args.pattern_filter.is_some() || args.group_patterns_by.is_some() {
-                                let mut groups = Vec::new();
-                                if args.group_patterns_by.is_some() {
-                                    let by_name = section
-                                        .patterns
-                                        .iter()
-                                        .map(|pattern| (pattern.pattern.as_str(), pattern))
-                                        .collect::<BTreeMap<_, _>>();
-                                    for row in &pattern_projection.rows {
-                                        let names = row
-                                            .members
-                                            .iter()
-                                            .map(|ordinal| pattern_names[*ordinal as usize])
-                                            .collect::<BTreeSet<_>>();
-                                        let members = names
-                                            .iter()
-                                            .filter_map(|name| by_name.get(name))
-                                            .collect::<Vec<_>>();
-                                        groups.push(crate::protocol::query::SectionPatternGroup {
-                                            value: row.name.clone(),
-                                            patterns: names
-                                                .into_iter()
-                                                .map(str::to_owned)
-                                                .collect(),
-                                            matches: members
-                                                .iter()
-                                                .map(|pattern| pattern.matches)
-                                                .sum(),
-                                            pattern_sentences: members
-                                                .iter()
-                                                .map(|pattern| pattern.sentences_matched)
-                                                .sum(),
-                                        });
-                                    }
-                                    groups.sort_by(|left, right| {
-                                        right
-                                            .pattern_sentences
-                                            .cmp(&left.pattern_sentences)
-                                            .then_with(|| left.value.cmp(&right.value))
-                                    });
-                                    section.patterns.clear();
-                                }
-                                section.pattern_metadata =
-                                    Some(crate::protocol::query::SectionPatternMetadata {
-                                        selection: pattern_request
-                                            .clone()
-                                            .expect("requested metadata selection"),
-                                        groups,
-                                    });
-                            }
-                            write_jsonl_buffered(
-                                &mut writer,
-                                &mut scratch,
-                                &QueryEnvelope::new(QueryEvent::Section(section)),
-                            )
-                            .map_err(execution_output_error)?;
-                        }
-                    }
-                    RowExtras::MetadataValues(mut values) => {
-                        while let Some(value) =
-                            values.next_record().map_err(CliError::Aggregation)?
-                        {
-                            write_jsonl_buffered(
-                                &mut writer,
-                                &mut scratch,
-                                &QueryEnvelope::new(QueryEvent::MetadataValue(value)),
-                            )
-                            .map_err(execution_output_error)?;
-                        }
-                    }
-                }
-                let mut event_writer = MachineSummaryEventWriter {
-                    writer: &mut writer,
-                    scratch: &mut scratch,
-                    output,
-                    pool: &pool,
-                };
-                publish_summary_rows_and_complete(
-                    &mut finalized,
-                    top,
-                    &pattern_names,
-                    complete,
-                    &mut event_writer,
-                )?;
-            }
-            FinalizedSummarizeOutput::Table { path, staged, .. } => {
-                let stats = staged
-                    .publish()
-                    .map_err(|error| CliError::from(error).at_path(path))?;
-                let mut event_writer = MachineSummaryEventWriter {
-                    writer: &mut writer,
-                    scratch: &mut scratch,
-                    output,
-                    pool: &pool,
-                };
-                if output == OutputMode::Human {
-                    writeln!(
-                        event_writer.writer,
-                        "wrote count table {}: {} entries, {} document pairs, {} bytes",
-                        sanitize_terminal(&path.display().to_string()),
-                        stats.entries,
-                        stats.pairs,
-                        stats.bytes
-                    )
-                    .map_err(execution_output_io)?;
-                }
-                event_writer.write_complete(&complete)?;
-            }
-        }
+        publish_finalized(
+            finalized_output,
+            ExtrasContext {
+                pattern_names: &pattern_names,
+                grouping_coverage,
+                projection: &pattern_projection,
+                pattern_request: pattern_request.as_ref(),
+            },
+            complete,
+            top,
+            &mut MachineSummaryEventWriter {
+                writer: &mut writer,
+                scratch: &mut scratch,
+                output,
+                pool: &pool,
+            },
+        )?;
         writer.flush().map_err(execution_output_io)?;
         Ok(CommandOutcome::Success)
-    })();
-    post_run.map_err(|error| error.with_run_id(run_id, None))
+    })
 }
 
 struct SummarySink<'a> {

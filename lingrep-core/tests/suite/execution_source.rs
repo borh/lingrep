@@ -17,10 +17,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use lingrep_core::analysis::{InputUnitId, NormalizationPolicy, TextUnitKind};
 use lingrep_core::execution::{
     DEFAULT_MAX_STAGE_SENTENCES, ExecutionBatch, ExecutionError, ExecutionLimits,
-    FallibleTextIteratorSource, FallibleTokenizedIteratorSource, SentenceBatchSource,
-    TextIteratorSource, cached_run_attributes, estimate_token_info_bytes,
+    SentenceBatchSource, cached_run_attributes, estimate_token_info_bytes,
 };
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
+use lingrep_core::testing::{
+    FallibleTextIteratorSource, FallibleTokenizedIteratorSource, TextIteratorSource,
+};
 use lingrep_core::token_match::TokenInfo;
 
 fn text_values(batch: ExecutionBatch) -> Vec<(u64, String)> {

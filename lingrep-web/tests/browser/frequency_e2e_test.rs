@@ -81,7 +81,7 @@ fn metadata() -> Vec<Metadata> {
 pub(crate) fn table_key(artifact: &std::path::Path, catalog: &str) -> CountTableKey {
     let opened = lingrep_corpus::CorpusArtifact::open(artifact).unwrap();
     CountTableKey {
-        analysis_identity: lingrep_corpus::format_identity(opened.analysis_identity().as_bytes()),
+        analysis_identity: *opened.analysis_identity(),
         catalog_fingerprint: lingrep_core::fsm::catalog_fingerprint(catalog),
         matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
     }

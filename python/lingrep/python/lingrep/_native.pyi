@@ -78,7 +78,14 @@ class CompiledQuery:
 
 
 class PreparedTokenStream:
-    def __init__(self, path: str | PathLike[str], attributes: Sequence[str], flags: Sequence[str]) -> None: ...
+    def __init__(
+        self,
+        path: str | PathLike[str],
+        attributes: Sequence[str],
+        flags: Sequence[str],
+        exclude_sentences: str | PathLike[str] | None = ...,
+        flag_exclusions: bool = ...,
+    ) -> None: ...
     @property
     def attribute_is_set(self) -> list[bool]: ...
     def __iter__(self) -> PreparedTokenStream: ...

@@ -19,7 +19,7 @@ use std::{
 };
 
 use lingrep_core::{
-    corpus::{CorpusReadConfig, admission_identity_digest},
+    corpus::CorpusReadConfig,
     dictionary::load_dictionary_data,
     execution::{
         CancellationFlag, ExecutionError, ExecutionLimits, MatchSink, SentenceLocation,
@@ -39,7 +39,7 @@ use lingrep_web::corpus_runtime::{
 use tempfile::tempdir;
 
 use crate::support::{test_context, token};
-use crate::v6_support::{build_artifact, open_artifact};
+use crate::v6_support::{build_artifact, full_sentence_source, open_artifact};
 
 async fn wait_ready(runtime: &CorpusRuntime) -> ReadyCorpus {
     let mut readiness = runtime.readiness();
@@ -100,7 +100,7 @@ fn artifact_directories(parent: &Path) -> Vec<PathBuf> {
 fn direct_analysis_inputs(config: &CorpusReadConfig, dictionary: &[u8]) -> AnalysisInputs {
     AnalysisInputs::new(
         ReaderIdentity::derive(config, lingrep_core::analysis::NormalizationPolicy::None),
-        AdmissionIdentity::from_bytes(admission_identity_digest()),
+        AdmissionIdentity::current(),
         // The runtime derives its descriptor from the dictionary fingerprint
         // before loading anything; deriving it the same way here is what makes
         // the comparison a plumbing claim rather than a formula restatement.
@@ -173,7 +173,7 @@ async fn web_runtime_matches_prepared_sentences_from_nested_aliases() {
     let mut progress = |_, _: &MatchLog| {};
     let mut observer = |_: TokenizedBatchObservation| Ok(());
     execute_fixture(
-        ready.artifact.sentence_source().unwrap(),
+        full_sentence_source(&ready.artifact),
         |_| unreachable!("prepared artifact sentences are tokenized"),
         &compiled.matcher,
         &ready.pool,
@@ -521,6 +521,43 @@ async fn a_second_report_during_the_rebuild_is_ignored() {
 
     drop(permit);
     assert_eq!(wait_ready(&runtime).await.identity, ready.identity);
+}
+
+#[tokio::test]
+async fn a_corruption_rebuild_publishes_building_then_ready_with_the_same_identity() {
+    let directory = tempdir().unwrap();
+    let corpus = directory.path().join("corpus.jsonl");
+    fs::write(&corpus, "{\"sentences\":[\"猫。\"]}\n").unwrap();
+    let dictionary = MiniDictionary::new();
+    let context = test_context(dictionary.path());
+    let runtime = CorpusRuntime::new(context.clone(), &corpus).unwrap();
+    runtime.start_or_observe().await;
+    let ready = wait_ready(&runtime).await;
+    let mut readiness = runtime.readiness();
+    readiness.borrow_and_update();
+    let permit = context.build_permit().acquire_owned().await.unwrap();
+
+    assert!(runtime.invalidator().invalidate_corrupt(&ready).await);
+
+    assert!(readiness.has_changed().unwrap());
+    assert_eq!(
+        *readiness.borrow_and_update(),
+        CacheReadiness::Building { lines_processed: 0 }
+    );
+    assert!(runtime.ready().await.is_none());
+    drop(permit);
+    let published = readiness
+        .wait_for(|state| matches!(state, CacheReadiness::Ready { .. }))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(
+        published,
+        CacheReadiness::Ready {
+            identity: ready.identity.clone()
+        }
+    );
+    assert_eq!(runtime.ready().await.unwrap().identity, ready.identity);
 }
 
 #[tokio::test]

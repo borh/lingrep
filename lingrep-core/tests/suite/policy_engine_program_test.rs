@@ -25,7 +25,7 @@ use crate::policy_helpers::{
 /// The published stream for a catalog run over `words`.
 fn published(source: &str, words: &[&str]) -> Vec<Match> {
     matcher_for(source)
-        .find_published_matches(&tokens_with_orth(words))
+        .try_find_published_matches(&tokens_with_orth(words))
         .expect("the fixture declares no anchor, so nothing can fail to resolve")
 }
 
@@ -72,7 +72,7 @@ fn the_sentence_end_anchor_needs_no_declaration() {
          policy\n  admit @p terminal: {exact: true, anchor: sentence_end}.\nend\n",
     );
     assert!(
-        matcher.catalog_policy().anchors.is_empty(),
+        matcher.catalog_policy().anchors().is_empty(),
         "the fixture must declare no anchor for this to mean anything"
     );
 }
@@ -498,7 +498,10 @@ fn a_filtering_operation_never_invents_a_record() {
     );
     let tokens = tokens_with_orth(&["猫", "犬", "鳥"]);
     let raw = matcher.find_matches(&tokens).len();
-    let published = matcher.find_published_matches(&tokens).expect("runs").len();
+    let published = matcher
+        .try_find_published_matches(&tokens)
+        .expect("runs")
+        .len();
     assert!(published <= raw, "{published} published from {raw} raw");
 }
 
@@ -577,7 +580,7 @@ fn detach_preserves_record_count_and_raw_identity() {
     let count = |records: &[Match]| records.iter().filter(|r| r.pattern == "a").count();
     assert_eq!(
         count(&matcher.find_matches(&tokens)),
-        count(&matcher.find_published_matches(&tokens).expect("runs")),
+        count(&matcher.try_find_published_matches(&tokens).expect("runs")),
         "detach shrinks a record; it never splits one in two"
     );
 }
@@ -815,7 +818,7 @@ fn admit_tokens() -> Vec<lingrep_core::token_match::TokenInfo> {
 /// [`ADMIT_CATALOG`] with `program` installed, published over [`admit_tokens`].
 fn admitted(program: &str) -> Vec<Match> {
     matcher_for(&ADMIT_CATALOG.replace("{PROGRAM}", program))
-        .find_published_matches(&admit_tokens())
+        .try_find_published_matches(&admit_tokens())
         .expect("the catalog's own positions answer its own anchor")
 }
 

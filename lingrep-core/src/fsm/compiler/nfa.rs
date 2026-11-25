@@ -1,6 +1,7 @@
 //! Lowering from the validated lingrep patterns graph to NFA builder inputs.
 
-use crate::fsm::state_machine::{StateMachineBuilder, StateMachineData};
+use super::diagnostic::DiagnosticSeverity;
+use crate::fsm::state_machine::{StateMachineData, lower};
 use crate::fsm::{AttrValueType, Pattern, PatternElement, Patterns, SymbolicAttrValue, TokenSpec};
 use compact_str::CompactString;
 use indexmap::IndexMap;
@@ -111,7 +112,7 @@ impl<'a> CompatibilityLowerer<'a> {
                 &source_label,
             )?;
 
-            // StateMachineBuilder allocates one private start state and one
+            // Lowering allocates one private start state and one
             // global-start epsilon transition for every top-level pattern.
             self.charge(
                 NfaCost {
@@ -148,31 +149,18 @@ impl<'a> CompatibilityLowerer<'a> {
 
         // Construction starts only after every definition has lowered and the
         // complete generated-NFA budget has been accepted.
-        let mut builder = StateMachineBuilder::new();
-        for (name, pattern) in &patterns.0 {
-            if !nfa_patterns.contains(name) {
-                continue;
-            }
-            builder
-                .add_pattern(name, pattern)
-                .map_err(|message| CompileError::new(name, message))?;
-        }
-        let data = builder.build();
+        let data = lower(
+            patterns
+                .0
+                .iter()
+                .filter(|(name, _)| nfa_patterns.contains(*name)),
+        );
 
         debug_assert_eq!(
-            data.state_transitions.values().map(Vec::len).sum::<usize>(),
+            data.transitions.iter().map(Vec::len).sum::<usize>(),
             self.transitions
         );
-        let highest_state = data
-            .state_transitions
-            .iter()
-            .flat_map(|(from, transitions)| {
-                std::iter::once(*from).chain(transitions.iter().map(|(_, to)| *to))
-            })
-            .chain(data.final_states.iter().map(|state| state.state_id))
-            .max()
-            .unwrap_or(0);
-        debug_assert_eq!(highest_state, self.states);
+        debug_assert_eq!(data.transitions.len().saturating_sub(1), self.states);
 
         Ok(NfaOutput {
             patterns,
@@ -660,7 +648,7 @@ fn generated_output_owned_bytes(
     source_label: &Arc<str>,
 ) -> Result<usize, CompileError> {
     // The final catalog owns a one-element token-spec vector. Its compatibility
-    // tree is then cloned once by StateMachineBuilder before each consuming
+    // tree is then cloned once by lowering before each consuming
     // transition receives its own TokenSpec payload clone.
     let mut bytes = size_of::<PatternElement>();
     bytes = checked_owned_add(bytes, cost.element_owned_bytes, source_label)?;
@@ -671,10 +659,9 @@ fn generated_output_owned_bytes(
         source_label,
     )?;
 
-    // Two catalog names, one builder-local name, and two names per final state
-    // (FinalState plus state_patterns) own the source-level pattern name.
-    let final_name_copies = checked_owned_mul(cost.finals, 2, source_label)?;
-    let name_copies = checked_owned_add(3, final_name_copies, source_label)?;
+    // Two catalog names and one name per final state own the source-level
+    // pattern name.
+    let name_copies = checked_owned_add(2, cost.finals, source_label)?;
     checked_owned_add(
         bytes,
         checked_owned_mul(pattern_name.len(), name_copies, source_label)?,
@@ -853,14 +840,10 @@ fn diagnostic_at(
     code: DiagnosticCode,
     message: &str,
 ) -> CompileError {
-    let (line, column) = sources.line_column(span);
-    CompileError::from_diagnostics(vec![Diagnostic::error_with_source_label(
+    CompileError::from_diagnostics(vec![sources.diagnostic(
+        span,
         code,
-        sources.source_label(span.source()),
-        usize::try_from(span.byte_range().start).expect("source offsets fit usize")
-            ..usize::try_from(span.byte_range().end).expect("source offsets fit usize"),
         message,
-        line,
-        column,
+        DiagnosticSeverity::Error,
     )])
 }

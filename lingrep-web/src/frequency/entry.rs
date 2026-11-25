@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use lingrep_core::analysis::VibratoSession;
 use lingrep_core::execution::{
-    AnalysisBinding, CancellationFlag, ExecutionError, ExecutionLimits, MatchSink, PolicySelection,
-    RunOutcome, SentenceAdmission, SentenceLocation, SinkControl, execute_analyzed,
+    AnalysisBinding, CancellationFlag, ExecutionError, ExecutionLimits, ExecutionRun, MatchSink,
+    PolicySelection, RunOutcome, SentenceAdmission, SentenceLocation, SinkControl,
+    execute_analyzed,
 };
 use lingrep_core::fsm::{
     BoundCatalog, CatalogPolicy, GroupBy, LexicalProjectedKeyValue, Match, PatternSource,
@@ -19,9 +19,10 @@ use serde::Serialize;
 
 use super::{
     Condition, Dimension, DimensionKind, FrequencyPair, MAX_MASK_BYTES, MAX_QUERY_ITEMS,
-    ProjectionBudget, QueryError, Unsupported, document_clause, predicates, shell_word,
+    ProjectionBudget, QueryError, Unsupported, document_clause, predicates,
 };
 use crate::corpus_runtime::ReadyCorpus;
+use crate::ling_invocation::{LingInvocation, shell_word};
 
 const LINE_PAGE: usize = 50;
 const MAX_LINE_PAGE: usize = 200;
@@ -138,21 +139,20 @@ impl EntryMatcher {
         }
         let source = source.with_ordinals(sentences).map_err(failed)?;
         let schema = artifact.token_schema().map_err(failed)?;
-        let mut progress = |_, _: &EntrySink<'_>| {};
-        let mut observer = |_: lingrep_core::execution::TokenizedBatchObservation| Ok(());
-        let outcome = execute_analyzed::<_, VibratoSession, _, _, _>(
+        let outcome = execute_analyzed(
+            ExecutionRun {
+                binding: AnalysisBinding::prepared(schema),
+                catalog: &catalog.bound,
+                limits: ExecutionLimits::default(),
+                logical_batch_sentences: 1_024,
+                admission: &SentenceAdmission::All,
+                publication: PolicySelection::Apply.into(),
+            },
             source,
-            AnalysisBinding::Prepared(schema),
-            &catalog.bound,
             &self.ready.pool,
-            &ExecutionLimits::default(),
-            1_024,
             cancel,
             sink,
-            &mut progress,
-            &mut observer,
-            PolicySelection::Apply,
-            &SentenceAdmission::All,
+            &mut (),
         )?;
         match outcome {
             RunOutcome::Completed(_) => Ok(()),
@@ -828,21 +828,16 @@ impl FrequencyPair {
         let Some((corpus, catalog)) = self.command_inputs() else {
             return String::new();
         };
-        let mut command = String::from("ling --json matches");
-        if !clause.is_empty() {
-            command.push_str(" --where ");
-            command.push_str(&shell_word(clause));
-        }
-        command.push_str(&format!(
-            " --corpus {} --patterns {} | jq -c {}",
-            shell_word(corpus),
-            shell_word(catalog),
-            shell_word(&format!(
-                "select(.type == \"match\" and .data.pattern == {} and {test})",
-                serde_json::Value::from(pattern)
-            ))
-        ));
-        command
+        let matches = LingInvocation::new(["--json", "matches"])
+            .scope(Some(clause).filter(|clause| !clause.is_empty()))
+            .option("--corpus", corpus)
+            .option("--patterns", catalog)
+            .to_shell();
+        let filter = format!(
+            "select(.type == \"match\" and .data.pattern == {} and {test})",
+            serde_json::Value::from(pattern)
+        );
+        format!("{matches} | jq -c {}", shell_word(&filter))
     }
 
     /// The entry's occurrences under `conditions` from `offset`, in corpus
@@ -942,7 +937,7 @@ impl FrequencyPair {
             .take(limit)
             .collect();
         Ok(Ok(Lines {
-            analysis_identity: self.table.key().analysis_identity.clone(),
+            analysis_identity: self.table.key().analysis_identity.to_string(),
             catalog_fingerprint: self.table.key().catalog_fingerprint.clone(),
             total,
             offset,
@@ -1061,6 +1056,57 @@ fn json_number(number: f64) -> serde_json::Number {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn displayed_lines_commands_filter_matches_by_pattern_and_group() {
+        let (_directory, pair) = crate::frequency::tests::table_pair(
+            vec!["v".into()],
+            crate::frequency::tests::surface_schema(),
+            Box::new([]),
+        );
+        let head = "ling --json matches";
+        let inputs = "--corpus 'corpus.lingcorpus' --patterns 'catalog.lx'";
+        for (group, clause, expected) in [
+            (
+                serde_json::json!({"kind": "surface", "value": "猫"}),
+                "",
+                format!(
+                    "{head} {inputs} | jq -c 'select(.type == \"match\" and .data.pattern == \"p\" \
+                     and .data.unit == null and .data.lexical == null and .data.surface == \"猫\")'"
+                ),
+            ),
+            (
+                serde_json::json!({"kind": "unit", "value": "猫"}),
+                "@document.author = 'x'",
+                format!(
+                    "{head} --where '@document.author = '\\''x'\\''' {inputs} | jq -c \
+                     'select(.type == \"match\" and .data.pattern == \"p\" and .data.unit == \"猫\")'"
+                ),
+            ),
+            (
+                serde_json::json!({"kind": "term", "value": "猫"}),
+                "",
+                format!(
+                    "{head} {inputs} | jq -c 'select(.type == \"match\" and .data.pattern == \"p\" \
+                     and .data.unit == null and .data.lexical.term == \"猫\")'"
+                ),
+            ),
+            (
+                serde_json::json!({"kind": "key", "fields": [
+                    {"kind": "scalar", "name": "lemma", "value": "猫"},
+                    {"kind": "list", "name": "roles", "values": ["a", "b"]},
+                ]}),
+                "",
+                format!(
+                    "{head} {inputs} | jq -c 'select(.type == \"match\" and .data.pattern == \"p\" \
+                     and .data.key == [{{\"kind\":\"scalar\",\"name\":\"lemma\",\"value\":\"猫\"}},\
+                     {{\"kind\":\"list\",\"name\":\"roles\",\"values\":[\"a\",\"b\"]}}])'"
+                ),
+            ),
+        ] {
+            assert_eq!(pair.lines_command("p", &group, clause), expected, "{group}");
+        }
+    }
 
     fn role(name: &str, start: usize, end: usize) -> crate::occurrence::Role {
         crate::occurrence::Role {

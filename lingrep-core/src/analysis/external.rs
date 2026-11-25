@@ -51,16 +51,60 @@ impl Default for ExternalProtocolLimits {
     }
 }
 
+/// The protocol stage or rule an [`ExternalProtocolError`] reports.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ExternalErrorCategory {
+    Alignment,
+    Analysis,
+    Document,
+    Framing,
+    Handshake,
+    Io,
+    Json,
+    Limit,
+    Order,
+    Protocol,
+    Range,
+    Schema,
+    State,
+    Truncated,
+    Utf8,
+    Warning,
+}
+
+impl fmt::Display for ExternalErrorCategory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Alignment => "alignment",
+            Self::Analysis => "analysis",
+            Self::Document => "document",
+            Self::Framing => "framing",
+            Self::Handshake => "handshake",
+            Self::Io => "io",
+            Self::Json => "json",
+            Self::Limit => "limit",
+            Self::Order => "order",
+            Self::Protocol => "protocol",
+            Self::Range => "range",
+            Self::Schema => "schema",
+            Self::State => "state",
+            Self::Truncated => "truncated",
+            Self::Utf8 => "utf8",
+            Self::Warning => "warning",
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalProtocolError {
-    category: &'static str,
+    category: ExternalErrorCategory,
     message: String,
     batch_id: Option<u64>,
     input_id: Option<InputUnitId>,
 }
 
 impl ExternalProtocolError {
-    fn new(category: &'static str, message: impl Into<String>) -> Self {
+    fn new(category: ExternalErrorCategory, message: impl Into<String>) -> Self {
         Self {
             category,
             message: message.into(),
@@ -80,7 +124,7 @@ impl ExternalProtocolError {
     }
 
     pub(crate) fn new_for_execution(
-        category: &'static str,
+        category: ExternalErrorCategory,
         message: impl Into<String>,
         batch_id: Option<u64>,
     ) -> Self {
@@ -90,7 +134,7 @@ impl ExternalProtocolError {
     }
 
     #[must_use]
-    pub const fn category(&self) -> &'static str {
+    pub const fn category(&self) -> ExternalErrorCategory {
         self.category
     }
 
@@ -193,7 +237,7 @@ impl ExternalRunConfig {
                 .any(|component| component.name.len() > limits.max_schema_key_bytes)
         {
             return Err(ExternalProtocolError::new(
-                "limit",
+                ExternalErrorCategory::Limit,
                 "component closure exceeds configured name/count limits",
             ));
         }
@@ -203,7 +247,7 @@ impl ExternalRunConfig {
             || projection.schema_digest() != schema.digest()
         {
             return Err(ExternalProtocolError::new(
-                "schema",
+                ExternalErrorCategory::Schema,
                 "run descriptor, schema, and projection must share one digest",
             ));
         }
@@ -213,14 +257,14 @@ impl ExternalRunConfig {
             .any(|pair| pair[0].name == pair[1].name)
         {
             return Err(ExternalProtocolError::new(
-                "protocol",
+                ExternalErrorCategory::Protocol,
                 "external component names must be unique",
             ));
         }
         if descriptor.component_closure_digest() != &external_component_closure_digest(&components)
         {
             return Err(ExternalProtocolError::new(
-                "handshake",
+                ExternalErrorCategory::Handshake,
                 "analyzer descriptor does not bind the component closure",
             ));
         }
@@ -302,7 +346,7 @@ impl ExternalRunConfig {
         let record = parse_framed_record(bytes, self.limits.max_record_bytes)?;
         let ExternalRecord::RunReady(ready) = record else {
             return Err(ExternalProtocolError::new(
-                "state",
+                ExternalErrorCategory::State,
                 "run_header must be followed by run_ready",
             ));
         };
@@ -336,11 +380,12 @@ impl ExternalRunConfig {
         inputs: &[TextUnit],
         max_input_record_bytes: usize,
     ) -> Result<Vec<Vec<u8>>, ExternalProtocolError> {
-        let document_count = u64::try_from(inputs.len())
-            .map_err(|_| ExternalProtocolError::new("limit", "document count overflow"))?;
+        let document_count = u64::try_from(inputs.len()).map_err(|_| {
+            ExternalProtocolError::new(ExternalErrorCategory::Limit, "document count overflow")
+        })?;
         if inputs.len() > self.limits.max_documents_per_batch {
             return Err(ExternalProtocolError::new(
-                "limit",
+                ExternalErrorCategory::Limit,
                 "document count exceeds max_documents_per_batch",
             )
             .batch(batch_id));
@@ -364,7 +409,7 @@ impl ExternalRunConfig {
         for (ordinal, input) in inputs.iter().enumerate() {
             if input.normalization() != self.header.normalization.into() {
                 return Err(ExternalProtocolError::new(
-                    "document",
+                    ExternalErrorCategory::Document,
                     "input normalization differs from the run",
                 )
                 .batch(batch_id)
@@ -374,7 +419,11 @@ impl ExternalRunConfig {
                 record: DocumentTag::Document,
                 batch_id,
                 document_ordinal: u64::try_from(ordinal).map_err(|_| {
-                    ExternalProtocolError::new("limit", "document ordinal overflow").batch(batch_id)
+                    ExternalProtocolError::new(
+                        ExternalErrorCategory::Limit,
+                        "document ordinal overflow",
+                    )
+                    .batch(batch_id)
                 })?,
                 input_id: input.id().get(),
                 kind: input.kind().into(),
@@ -391,8 +440,11 @@ impl ExternalRunConfig {
                 .max_request_batch_bytes
                 .checked_sub(request_bytes)
                 .ok_or_else(|| {
-                    ExternalProtocolError::new("limit", "request batch bytes exhausted")
-                        .batch(batch_id)
+                    ExternalProtocolError::new(
+                        ExternalErrorCategory::Limit,
+                        "request batch bytes exhausted",
+                    )
+                    .batch(batch_id)
                 })?;
             let bytes = encode_bounded_record(
                 &document,
@@ -407,7 +459,7 @@ impl ExternalRunConfig {
             request_bytes = admit_request_record(&bytes, request_bytes, self.limits, batch_id)?;
             if bytes.len() > max_input_record_bytes {
                 return Err(ExternalProtocolError::new(
-                    "limit",
+                    ExternalErrorCategory::Limit,
                     "document record exceeds max_input_record_bytes",
                 )
                 .batch(batch_id)
@@ -424,7 +476,11 @@ impl ExternalRunConfig {
             .max_request_batch_bytes
             .checked_sub(request_bytes)
             .ok_or_else(|| {
-                ExternalProtocolError::new("limit", "request batch bytes exhausted").batch(batch_id)
+                ExternalProtocolError::new(
+                    ExternalErrorCategory::Limit,
+                    "request batch bytes exhausted",
+                )
+                .batch(batch_id)
             })?;
         let end = encode_bounded_record(
             &end_value,
@@ -445,17 +501,22 @@ fn admit_request_record(
     batch_id: u64,
 ) -> Result<usize, ExternalProtocolError> {
     if record.len() > limits.max_record_bytes {
-        return Err(
-            ExternalProtocolError::new("limit", "request record exceeds max_record_bytes")
-                .batch(batch_id),
-        );
+        return Err(ExternalProtocolError::new(
+            ExternalErrorCategory::Limit,
+            "request record exceeds max_record_bytes",
+        )
+        .batch(batch_id));
     }
     let total = current_bytes.checked_add(record.len()).ok_or_else(|| {
-        ExternalProtocolError::new("limit", "request batch byte count overflow").batch(batch_id)
+        ExternalProtocolError::new(
+            ExternalErrorCategory::Limit,
+            "request batch byte count overflow",
+        )
+        .batch(batch_id)
     })?;
     if total > limits.max_request_batch_bytes {
         return Err(ExternalProtocolError::new(
-            "limit",
+            ExternalErrorCategory::Limit,
             "request batch exceeds max_request_batch_bytes",
         )
         .batch(batch_id));
@@ -519,22 +580,27 @@ impl<R: BufRead> RecordCursor<R> {
         batch_id: u64,
     ) -> Result<(ExternalRecord, usize), ExternalProtocolError> {
         self.read_record()?.ok_or_else(|| {
-            ExternalProtocolError::new("truncated", format!("missing {expected}")).batch(batch_id)
+            ExternalProtocolError::new(
+                ExternalErrorCategory::Truncated,
+                format!("missing {expected}"),
+            )
+            .batch(batch_id)
         })
     }
 
     fn read_record(&mut self) -> Result<Option<(ExternalRecord, usize)>, ExternalProtocolError> {
         let mut bytes = Vec::new();
-        let read_limit = self
-            .max_record_bytes
-            .checked_add(1)
-            .ok_or_else(|| ExternalProtocolError::new("limit", "record bound overflow"))?;
+        let read_limit = self.max_record_bytes.checked_add(1).ok_or_else(|| {
+            ExternalProtocolError::new(ExternalErrorCategory::Limit, "record bound overflow")
+        })?;
         let read = self
             .reader
             .by_ref()
             .take(read_limit as u64)
             .read_until(b'\n', &mut bytes)
-            .map_err(|error| ExternalProtocolError::new("io", error.to_string()))?;
+            .map_err(|error| {
+                ExternalProtocolError::new(ExternalErrorCategory::Io, error.to_string())
+            })?;
         if read == 0 {
             return Ok(None);
         }
@@ -549,30 +615,31 @@ fn parse_framed_record(
 ) -> Result<ExternalRecord, ExternalProtocolError> {
     if bytes.len() > max_record_bytes {
         return Err(ExternalProtocolError::new(
-            "limit",
+            ExternalErrorCategory::Limit,
             "protocol record exceeds max_record_bytes",
         ));
     }
     let Some(payload) = bytes.strip_suffix(b"\n") else {
         return Err(ExternalProtocolError::new(
-            "framing",
+            ExternalErrorCategory::Framing,
             "protocol record is missing its final LF",
         ));
     };
     if payload.ends_with(b"\r") {
         return Err(ExternalProtocolError::new(
-            "framing",
+            ExternalErrorCategory::Framing,
             "CRLF records are not admitted",
         ));
     }
     if payload.is_empty() {
         return Err(ExternalProtocolError::new(
-            "framing",
+            ExternalErrorCategory::Framing,
             "blank protocol records are not admitted",
         ));
     }
-    std::str::from_utf8(payload)
-        .map_err(|error| ExternalProtocolError::new("utf8", error.to_string()))?;
+    std::str::from_utf8(payload).map_err(|error| {
+        ExternalProtocolError::new(ExternalErrorCategory::Utf8, error.to_string())
+    })?;
     let value = decode_unique_json(payload)?;
     decode_record(value)
 }
@@ -595,23 +662,23 @@ impl<R: BufRead> ExternalTranscript<R> {
     pub fn open(reader: R, limits: ExternalProtocolLimits) -> Result<Self, ExternalProtocolError> {
         validate_limits(limits)?;
         let mut cursor = RecordCursor::new(reader, limits.max_record_bytes);
-        let (record, _) = cursor
-            .read_record()?
-            .ok_or_else(|| ExternalProtocolError::new("truncated", "missing run_header"))?;
+        let (record, _) = cursor.read_record()?.ok_or_else(|| {
+            ExternalProtocolError::new(ExternalErrorCategory::Truncated, "missing run_header")
+        })?;
         let ExternalRecord::RunHeader(header) = record else {
             return Err(ExternalProtocolError::new(
-                "state",
+                ExternalErrorCategory::State,
                 "first record must be run_header",
             ));
         };
         validate_header(&header, limits)?;
 
-        let (record, _) = cursor
-            .read_record()?
-            .ok_or_else(|| ExternalProtocolError::new("truncated", "missing run_ready"))?;
+        let (record, _) = cursor.read_record()?.ok_or_else(|| {
+            ExternalProtocolError::new(ExternalErrorCategory::Truncated, "missing run_ready")
+        })?;
         let ExternalRecord::RunReady(ready) = record else {
             return Err(ExternalProtocolError::new(
-                "state",
+                ExternalErrorCategory::State,
                 "run_header must be followed by run_ready",
             ));
         };
@@ -674,13 +741,13 @@ impl<R: BufRead> ExternalTranscript<R> {
         };
         let ExternalRecord::BatchBegin(begin) = record else {
             return Err(ExternalProtocolError::new(
-                "state",
+                ExternalErrorCategory::State,
                 "expected batch_begin at the run boundary",
             ));
         };
         if begin.batch_id != self.next_batch_id {
             return Err(ExternalProtocolError::new(
-                "order",
+                ExternalErrorCategory::Order,
                 format!(
                     "expected batch {}, received {}",
                     self.next_batch_id, begin.batch_id
@@ -964,7 +1031,7 @@ impl<'a> ExternalBatchAssembler<'a> {
                 || !warning.code.contains('.')
             {
                 return Err(ExternalProtocolError::new(
-                    "warning",
+                    ExternalErrorCategory::Warning,
                     "warning identity or provider-namespaced code is invalid",
                 )
                 .batch(batch_id)
@@ -980,7 +1047,7 @@ impl<'a> ExternalBatchAssembler<'a> {
             })?;
         if sentence.values.len() != expected_values {
             return Err(ExternalProtocolError::new(
-                "alignment",
+                ExternalErrorCategory::Alignment,
                 "returned value count does not equal word_count times projection width",
             )
             .batch(batch_id)
@@ -1013,7 +1080,7 @@ impl<'a> ExternalBatchAssembler<'a> {
                         Ok(ProjectedAttributeValue::StringSet(Vec::new()))
                     }
                     _ => Err(ExternalProtocolError::new(
-                        "schema",
+                        ExternalErrorCategory::Schema,
                         "returned cell kind differs from its projection kind",
                     )
                     .batch(batch_id)
@@ -1176,7 +1243,7 @@ fn validate_limits(limits: ExternalProtocolLimits) -> Result<(), ExternalProtoco
         || limits.max_warning_message_bytes == 0
     {
         return Err(ExternalProtocolError::new(
-            "limit",
+            ExternalErrorCategory::Limit,
             "external protocol limits must be nonzero",
         ));
     }
@@ -1189,7 +1256,7 @@ fn validate_header(
 ) -> Result<(), ExternalProtocolError> {
     if header.protocol != PROTOCOL {
         return Err(ExternalProtocolError::new(
-            "protocol",
+            ExternalErrorCategory::Protocol,
             format!("unsupported protocol identity `{}`", header.protocol),
         ));
     }
@@ -1198,7 +1265,7 @@ fn validate_header(
         || header.boundary_policy.is_empty()
     {
         return Err(ExternalProtocolError::new(
-            "protocol",
+            ExternalErrorCategory::Protocol,
             "run and policy identities must be nonempty",
         ));
     }
@@ -1216,13 +1283,13 @@ fn validate_header(
             .any(|component| component.name.len() > limits.max_schema_key_bytes)
     {
         return Err(ExternalProtocolError::new(
-            "limit",
+            ExternalErrorCategory::Limit,
             "run identity or component closure exceeds configured limits",
         ));
     }
     if header.protocol_limits != limits {
         return Err(ExternalProtocolError::new(
-            "handshake",
+            ExternalErrorCategory::Handshake,
             "run_header protocol limits differ from the admitting limits",
         ));
     }
@@ -1237,7 +1304,7 @@ fn validate_header(
             .any(|pair| pair[0].name >= pair[1].name)
     {
         return Err(ExternalProtocolError::new(
-            "protocol",
+            ExternalErrorCategory::Protocol,
             "component closure must be nonempty and strictly name-ordered",
         ));
     }
@@ -1272,19 +1339,19 @@ fn validate_ready(
         || ready.component_closure != header.component_closure
     {
         return Err(ExternalProtocolError::new(
-            "handshake",
+            ExternalErrorCategory::Handshake,
             "run_ready does not describe the requested run",
         ));
     }
     if ready.returned_projection != header.projection {
         return Err(ExternalProtocolError::new(
-            "handshake",
+            ExternalErrorCategory::Handshake,
             "returned projection differs from the requested ordered projection",
         ));
     }
     if !ready.capabilities.contains(&header.profile) {
         return Err(ExternalProtocolError::new(
-            "handshake",
+            ExternalErrorCategory::Handshake,
             "run_ready omits the requested capability",
         ));
     }
@@ -1294,11 +1361,12 @@ fn validate_ready(
         .iter()
         .map(WireSchemaAttribute::to_schema_attribute)
         .collect::<Result<Vec<_>, _>>()?;
-    let schema = TokenSchema::new(attributes)
-        .map_err(|error| ExternalProtocolError::new("schema", error.to_string()))?;
+    let schema = TokenSchema::new(attributes).map_err(|error| {
+        ExternalProtocolError::new(ExternalErrorCategory::Schema, error.to_string())
+    })?;
     if wire_schema(schema.attributes()) != ready.schema {
         return Err(ExternalProtocolError::new(
-            "schema",
+            ExternalErrorCategory::Schema,
             "produced schema is not in canonical key order",
         ));
     }
@@ -1307,13 +1375,13 @@ fn validate_ready(
         .iter()
         .map(|attribute| AttributeKey::new(&attribute.key).map_err(|error| error.to_string()))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| ExternalProtocolError::new("schema", error))?;
-    let projection = schema
-        .bind_projection(projection_keys)
-        .map_err(|error| ExternalProtocolError::new("schema", error.to_string()))?;
+        .map_err(|error| ExternalProtocolError::new(ExternalErrorCategory::Schema, error))?;
+    let projection = schema.bind_projection(projection_keys).map_err(|error| {
+        ExternalProtocolError::new(ExternalErrorCategory::Schema, error.to_string())
+    })?;
     if wire_projection(&projection) != ready.returned_projection {
         return Err(ExternalProtocolError::new(
-            "schema",
+            ExternalErrorCategory::Schema,
             "returned projection kinds differ from the produced schema",
         ));
     }
@@ -1341,7 +1409,7 @@ fn validate_ready(
         ready.output_config_digest.0,
         schema.digest(),
     )
-    .map_err(|error| ExternalProtocolError::new("handshake", error))?;
+    .map_err(|error| ExternalProtocolError::new(ExternalErrorCategory::Handshake, error))?;
     let execution = ExecutionProvenance {
         backend: ready.execution.backend.clone().into_boxed_str(),
         runtime: ready.execution.runtime.clone().into_boxed_str(),
@@ -1358,7 +1426,7 @@ fn validate_schema_attributes(
 ) -> Result<(), ExternalProtocolError> {
     if attributes.is_empty() || attributes.len() > limits.max_schema_keys {
         return Err(ExternalProtocolError::new(
-            "limit",
+            ExternalErrorCategory::Limit,
             "schema/projection key count is outside protocol limits",
         ));
     }
@@ -1367,7 +1435,7 @@ fn validate_schema_attributes(
         .any(|attribute| attribute.key.len() > limits.max_schema_key_bytes)
     {
         return Err(ExternalProtocolError::new(
-            "limit",
+            ExternalErrorCategory::Limit,
             "schema/projection key exceeds max_schema_key_bytes",
         ));
     }
@@ -1375,11 +1443,12 @@ fn validate_schema_attributes(
         .iter()
         .map(WireSchemaAttribute::to_schema_attribute)
         .collect::<Result<Vec<_>, _>>()?;
-    let canonical = TokenSchema::new(parsed)
-        .map_err(|error| ExternalProtocolError::new("schema", error.to_string()))?;
+    let canonical = TokenSchema::new(parsed).map_err(|error| {
+        ExternalProtocolError::new(ExternalErrorCategory::Schema, error.to_string())
+    })?;
     if wire_schema(canonical.attributes()) != attributes {
         return Err(ExternalProtocolError::new(
-            "schema",
+            ExternalErrorCategory::Schema,
             "schema/projection attributes are not in canonical order",
         ));
     }
@@ -1419,7 +1488,7 @@ fn validate_canonical_set(
             .any(|pair| pair[0].as_bytes() >= pair[1].as_bytes())
     {
         return Err(ExternalProtocolError::new(
-            "schema",
+            ExternalErrorCategory::Schema,
             "string-set cells must be nonempty-member, bytewise-sorted, and deduplicated",
         )
         .batch(batch_id)
@@ -1448,13 +1517,13 @@ fn admit_document(
         provenance,
     )
     .map_err(|error| {
-        ExternalProtocolError::new("document", error.to_string())
+        ExternalProtocolError::new(ExternalErrorCategory::Document, error.to_string())
             .batch(batch_id)
             .input(document.input_id)
     })?;
     if input.text() != authored_text {
         return Err(ExternalProtocolError::new(
-            "document",
+            ExternalErrorCategory::Document,
             "document text is not already canonical under the run normalization",
         )
         .batch(batch_id)
@@ -1472,31 +1541,34 @@ fn validate_batch_id(actual: u64, expected: u64) -> Result<(), ExternalProtocolE
 }
 
 fn state_error(message: &str, batch_id: u64) -> ExternalProtocolError {
-    ExternalProtocolError::new("state", message).batch(batch_id)
+    ExternalProtocolError::new(ExternalErrorCategory::State, message).batch(batch_id)
 }
 
 fn order_error(message: &str, batch_id: u64) -> ExternalProtocolError {
-    ExternalProtocolError::new("order", message).batch(batch_id)
+    ExternalProtocolError::new(ExternalErrorCategory::Order, message).batch(batch_id)
 }
 
 fn limit_error(message: &str, batch_id: u64) -> ExternalProtocolError {
-    ExternalProtocolError::new("limit", message).batch(batch_id)
+    ExternalProtocolError::new(ExternalErrorCategory::Limit, message).batch(batch_id)
 }
 
 fn alignment_error(batch_id: u64, input_id: u64) -> ExternalProtocolError {
-    ExternalProtocolError::new("alignment", "invalid surface-to-word alignment")
-        .batch(batch_id)
-        .input(input_id)
+    ExternalProtocolError::new(
+        ExternalErrorCategory::Alignment,
+        "invalid surface-to-word alignment",
+    )
+    .batch(batch_id)
+    .input(input_id)
 }
 
 fn range_error(error: impl fmt::Display, batch_id: u64, input_id: u64) -> ExternalProtocolError {
-    ExternalProtocolError::new("range", error.to_string())
+    ExternalProtocolError::new(ExternalErrorCategory::Range, error.to_string())
         .batch(batch_id)
         .input(input_id)
 }
 
 fn analysis_error(error: impl fmt::Display, batch_id: u64) -> ExternalProtocolError {
-    ExternalProtocolError::new("analysis", error.to_string()).batch(batch_id)
+    ExternalProtocolError::new(ExternalErrorCategory::Analysis, error.to_string()).batch(batch_id)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1647,7 +1719,7 @@ impl Serialize for Digest {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&hex_digest(&self.0))
+        serializer.serialize_str(&crate::digest::encode_digest(&self.0))
     }
 }
 
@@ -1662,33 +1734,8 @@ impl<'de> Deserialize<'de> for Digest {
 }
 
 fn parse_digest(value: &str) -> Result<[u8; 32], &'static str> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return Err("digests must contain exactly 64 lowercase hexadecimal characters");
-    }
-    let mut digest = [0_u8; 32];
-    let bytes = value.as_bytes();
-    for (index, byte) in digest.iter_mut().enumerate() {
-        let high = hex_nibble(bytes[index * 2]).ok_or("invalid hexadecimal digest")?;
-        let low = hex_nibble(bytes[index * 2 + 1]).ok_or("invalid hexadecimal digest")?;
-        *byte = (high << 4) | low;
-    }
-    Ok(digest)
-}
-
-const fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    }
-}
-
-fn hex_digest(digest: &[u8; 32]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::digest::decode_digest(value)
+        .ok_or("digests must contain exactly 64 lowercase hexadecimal characters")
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1747,8 +1794,9 @@ struct WireSchemaAttribute {
 
 impl WireSchemaAttribute {
     fn to_schema_attribute(&self) -> Result<SchemaAttribute, ExternalProtocolError> {
-        SchemaAttribute::new(&self.key, self.kind.into())
-            .map_err(|error| ExternalProtocolError::new("schema", error.to_string()))
+        SchemaAttribute::new(&self.key, self.kind.into()).map_err(|error| {
+            ExternalProtocolError::new(ExternalErrorCategory::Schema, error.to_string())
+        })
     }
 }
 
@@ -1919,12 +1967,19 @@ fn decode_record(value: Value) -> Result<ExternalRecord, ExternalProtocolError> 
         .as_object()
         .and_then(|object| object.get("record"))
         .and_then(Value::as_str)
-        .ok_or_else(|| ExternalProtocolError::new("json", "record tag is missing or invalid"))?;
+        .ok_or_else(|| {
+            ExternalProtocolError::new(
+                ExternalErrorCategory::Json,
+                "record tag is missing or invalid",
+            )
+        })?;
     macro_rules! decode {
         ($ty:ty, $variant:ident) => {
             serde_json::from_value::<$ty>(value)
                 .map(ExternalRecord::$variant)
-                .map_err(|error| ExternalProtocolError::new("json", error.to_string()))
+                .map_err(|error| {
+                    ExternalProtocolError::new(ExternalErrorCategory::Json, error.to_string())
+                })
         };
     }
     match tag {
@@ -1936,7 +1991,7 @@ fn decode_record(value: Value) -> Result<ExternalRecord, ExternalProtocolError> 
         "sentence" => decode!(Sentence, Sentence),
         "batch_complete" => decode!(BatchComplete, BatchComplete),
         other => Err(ExternalProtocolError::new(
-            "json",
+            ExternalErrorCategory::Json,
             format!("unknown record tag `{other}`"),
         )),
     }
@@ -1978,7 +2033,7 @@ fn encode_bounded_record<T: Serialize>(
     batch_id: Option<u64>,
 ) -> Result<Vec<u8>, ExternalProtocolError> {
     let Some(json_limit) = record_limit.checked_sub(1) else {
-        let error = ExternalProtocolError::new("limit", limit_message);
+        let error = ExternalProtocolError::new(ExternalErrorCategory::Limit, limit_message);
         return Err(batch_id.map_or(error.clone(), |batch| error.batch(batch)));
     };
     let mut writer = BoundedRecordWriter {
@@ -1988,12 +2043,16 @@ fn encode_bounded_record<T: Serialize>(
     };
     if let Err(error) = serde_json::to_writer(&mut writer, value) {
         if writer.exceeded {
-            let protocol_error = ExternalProtocolError::new("limit", limit_message);
+            let protocol_error =
+                ExternalProtocolError::new(ExternalErrorCategory::Limit, limit_message);
             return Err(
                 batch_id.map_or(protocol_error.clone(), |batch| protocol_error.batch(batch))
             );
         }
-        return Err(ExternalProtocolError::new("json", error.to_string()));
+        return Err(ExternalProtocolError::new(
+            ExternalErrorCategory::Json,
+            error.to_string(),
+        ));
     }
     writer.bytes.push(b'\n');
     Ok(writer.bytes)
@@ -2003,10 +2062,12 @@ fn decode_unique_json(bytes: &[u8]) -> Result<Value, ExternalProtocolError> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let value = UniqueValueSeed
         .deserialize(&mut deserializer)
-        .map_err(|error| ExternalProtocolError::new("json", error.to_string()))?;
-    deserializer
-        .end()
-        .map_err(|error| ExternalProtocolError::new("json", error.to_string()))?;
+        .map_err(|error| {
+            ExternalProtocolError::new(ExternalErrorCategory::Json, error.to_string())
+        })?;
+    deserializer.end().map_err(|error| {
+        ExternalProtocolError::new(ExternalErrorCategory::Json, error.to_string())
+    })?;
     Ok(value)
 }
 

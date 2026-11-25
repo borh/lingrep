@@ -908,7 +908,7 @@ fn verify_examples(
             "locally-executed",
             plan.schema(),
         ),
-        resource_identity: crate::direct_source::encode_digest(resolved.resource_identity),
+        resource_identity: crate::direct_source::encode_digest(&resolved.resource_identity),
         checked: report.checked as u64,
         failures,
         post_policy_checked: report.post_policy_checked as u64,

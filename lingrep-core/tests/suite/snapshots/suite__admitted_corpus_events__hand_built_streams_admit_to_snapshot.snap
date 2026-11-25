@@ -1,0 +1,1140 @@
+---
+source: lingrep-core/tests/suite/admitted_corpus_events.rs
+expression: rendered
+---
+[
+    (
+        "observations and divisions change the structure between sentences",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {},
+                            divisions: [],
+                        },
+                        id: SentenceId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 0,
+                        text: "前。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionObservation {
+                    document_id: DocumentId(
+                        0,
+                    ),
+                    kind: "paragraph",
+                    observation: Unavailable {
+                        reason: "none",
+                    },
+                },
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Unavailable {
+                                    reason: "none",
+                                },
+                            },
+                            divisions: [],
+                        },
+                        id: SentenceId(
+                            1,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 1,
+                        text: "観察後。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "section",
+                        parent_id: None,
+                        metadata: [
+                            (
+                                "classes",
+                                Scalars(
+                                    [],
+                                ),
+                            ),
+                            (
+                                "level",
+                                Scalar(
+                                    Number(
+                                        "1",
+                                    ),
+                                ),
+                            ),
+                            (
+                                "title",
+                                Scalar(
+                                    String(
+                                        "一",
+                                    ),
+                                ),
+                            ),
+                        ],
+                    },
+                ),
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Unavailable {
+                                    reason: "none",
+                                },
+                                "section": Observed,
+                            },
+                            divisions: [
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        0,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "section",
+                                    parent_id: None,
+                                    metadata: [
+                                        (
+                                            "classes",
+                                            Scalars(
+                                                [],
+                                            ),
+                                        ),
+                                        (
+                                            "level",
+                                            Scalar(
+                                                Number(
+                                                    "1",
+                                                ),
+                                            ),
+                                        ),
+                                        (
+                                            "title",
+                                            Scalar(
+                                                String(
+                                                    "一",
+                                                ),
+                                            ),
+                                        ),
+                                    ],
+                                },
+                            ],
+                        },
+                        id: SentenceId(
+                            2,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 2,
+                        text: "見出し後。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            1,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            2,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: Some(
+                            DivisionId(
+                                1,
+                            ),
+                        ),
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Unavailable {
+                                    reason: "none",
+                                },
+                                "region": Observed,
+                                "section": Observed,
+                            },
+                            divisions: [
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        0,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "section",
+                                    parent_id: None,
+                                    metadata: [
+                                        (
+                                            "classes",
+                                            Scalars(
+                                                [],
+                                            ),
+                                        ),
+                                        (
+                                            "level",
+                                            Scalar(
+                                                Number(
+                                                    "1",
+                                                ),
+                                            ),
+                                        ),
+                                        (
+                                            "title",
+                                            Scalar(
+                                                String(
+                                                    "一",
+                                                ),
+                                            ),
+                                        ),
+                                    ],
+                                },
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        1,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "region",
+                                    parent_id: None,
+                                    metadata: [],
+                                },
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        2,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "region",
+                                    parent_id: Some(
+                                        DivisionId(
+                                            1,
+                                        ),
+                                    ),
+                                    metadata: [],
+                                },
+                            ],
+                        },
+                        id: SentenceId(
+                            3,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 3,
+                        text: "入れ子。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        2,
+                    ),
+                },
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Unavailable {
+                                    reason: "none",
+                                },
+                                "region": Observed,
+                                "section": Observed,
+                            },
+                            divisions: [
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        0,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "section",
+                                    parent_id: None,
+                                    metadata: [
+                                        (
+                                            "classes",
+                                            Scalars(
+                                                [],
+                                            ),
+                                        ),
+                                        (
+                                            "level",
+                                            Scalar(
+                                                Number(
+                                                    "1",
+                                                ),
+                                            ),
+                                        ),
+                                        (
+                                            "title",
+                                            Scalar(
+                                                String(
+                                                    "一",
+                                                ),
+                                            ),
+                                        ),
+                                    ],
+                                },
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        1,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "region",
+                                    parent_id: None,
+                                    metadata: [],
+                                },
+                            ],
+                        },
+                        id: SentenceId(
+                            4,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 4,
+                        text: "外側。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        1,
+                    ),
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            3,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "section",
+                        parent_id: Some(
+                            DivisionId(
+                                0,
+                            ),
+                        ),
+                        metadata: [
+                            (
+                                "classes",
+                                Scalars(
+                                    [],
+                                ),
+                            ),
+                            (
+                                "level",
+                                Scalar(
+                                    Number(
+                                        "2",
+                                    ),
+                                ),
+                            ),
+                            (
+                                "title",
+                                Scalar(
+                                    String(
+                                        "二",
+                                    ),
+                                ),
+                            ),
+                        ],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        3,
+                    ),
+                },
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        0,
+                    ),
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            4,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "section",
+                        parent_id: None,
+                        metadata: [
+                            (
+                                "classes",
+                                Scalars(
+                                    [],
+                                ),
+                            ),
+                            (
+                                "level",
+                                Scalar(
+                                    Number(
+                                        "1",
+                                    ),
+                                ),
+                            ),
+                            (
+                                "title",
+                                Scalar(
+                                    String(
+                                        "三",
+                                    ),
+                                ),
+                            ),
+                        ],
+                    },
+                ),
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Unavailable {
+                                    reason: "none",
+                                },
+                                "region": Observed,
+                                "section": Observed,
+                            },
+                            divisions: [
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        4,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "section",
+                                    parent_id: None,
+                                    metadata: [
+                                        (
+                                            "classes",
+                                            Scalars(
+                                                [],
+                                            ),
+                                        ),
+                                        (
+                                            "level",
+                                            Scalar(
+                                                Number(
+                                                    "1",
+                                                ),
+                                            ),
+                                        ),
+                                        (
+                                            "title",
+                                            Scalar(
+                                                String(
+                                                    "三",
+                                                ),
+                                            ),
+                                        ),
+                                    ],
+                                },
+                            ],
+                        },
+                        id: SentenceId(
+                            5,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 5,
+                        text: "後。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        4,
+                    ),
+                },
+            ),
+            Ok(
+                DocumentEnd {
+                    id: DocumentId(
+                        0,
+                    ),
+                },
+            ),
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        1,
+                    ),
+                    source_name: "b",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {},
+                            divisions: [],
+                        },
+                        id: SentenceId(
+                            6,
+                        ),
+                        document_id: DocumentId(
+                            1,
+                        ),
+                        document_sentence_ordinal: 0,
+                        text: "次文書。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DocumentEnd {
+                    id: DocumentId(
+                        1,
+                    ),
+                },
+            ),
+        ],
+    ),
+    (
+        "sentence outside a document",
+        [
+            Err(
+                "sentence emitted outside a document",
+            ),
+        ],
+    ),
+    (
+        "paragraph outside a document",
+        [
+            Err(
+                "paragraph started outside a document",
+            ),
+        ],
+    ),
+    (
+        "heading outside a document",
+        [
+            Err(
+                "division outside document",
+            ),
+        ],
+    ),
+    (
+        "division outside a document",
+        [
+            Err(
+                "division outside document",
+            ),
+        ],
+    ),
+    (
+        "division with a parent outside a document",
+        [
+            Err(
+                "division parent must be open in the same document",
+            ),
+        ],
+    ),
+    (
+        "observation outside a document",
+        [
+            Err(
+                "structural observation outside document",
+            ),
+        ],
+    ),
+    (
+        "paragraph end without a paragraph",
+        [
+            Err(
+                "paragraph ended without an open paragraph",
+            ),
+        ],
+    ),
+    (
+        "document end without a document",
+        [
+            Err(
+                "document ended without an open document",
+            ),
+        ],
+    ),
+    (
+        "nested document start",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Err(
+                "document started while another structure is open",
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+    (
+        "nested paragraph start",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "paragraph",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Err(
+                "paragraph started while another paragraph is open",
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+    (
+        "document end with an open paragraph, then more events",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "paragraph",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Err(
+                "document ended with an open paragraph",
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Observed,
+                            },
+                            divisions: [
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        0,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "paragraph",
+                                    parent_id: None,
+                                    metadata: [],
+                                },
+                            ],
+                        },
+                        id: SentenceId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 0,
+                        text: "続き。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        0,
+                    ),
+                },
+            ),
+            Ok(
+                DocumentEnd {
+                    id: DocumentId(
+                        0,
+                    ),
+                },
+            ),
+        ],
+    ),
+    (
+        "document end with an open reader division, then another document",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Err(
+                "document ended with open divisions",
+            ),
+            Err(
+                "document started while another structure is open",
+            ),
+            Err(
+                "sentence emitted outside a document",
+            ),
+            Err(
+                "document ended without an open document",
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+    (
+        "reader division ordinals restart only at a document start",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        0,
+                    ),
+                },
+            ),
+            Ok(
+                DocumentEnd {
+                    id: DocumentId(
+                        0,
+                    ),
+                },
+            ),
+            Err(
+                "division source IDs must increase in opening order",
+            ),
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        1,
+                    ),
+                    source_name: "b",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            1,
+                        ),
+                        document_id: DocumentId(
+                            1,
+                        ),
+                        kind: "region",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionEnd {
+                    id: DivisionId(
+                        1,
+                    ),
+                },
+            ),
+            Ok(
+                DocumentEnd {
+                    id: DocumentId(
+                        1,
+                    ),
+                },
+            ),
+        ],
+    ),
+    (
+        "decreasing reader division ordinals",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Err(
+                "division source IDs must increase in opening order",
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+    (
+        "unknown division end and close before child",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Err(
+                "division close has no open identity",
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            1,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "region",
+                        parent_id: Some(
+                            DivisionId(
+                                0,
+                            ),
+                        ),
+                        metadata: [],
+                    },
+                ),
+            ),
+            Err(
+                "division closed before its child",
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+    (
+        "heading level out of range",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Err(
+                "heading level is outside 1..=6",
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+    (
+        "stream ends with an open document",
+        [
+            Ok(
+                DocumentStart {
+                    id: DocumentId(
+                        0,
+                    ),
+                    source_name: "a",
+                    metadata: [],
+                },
+            ),
+            Ok(
+                DivisionStart(
+                    Division {
+                        source_id: None,
+                        id: DivisionId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        kind: "paragraph",
+                        parent_id: None,
+                        metadata: [],
+                    },
+                ),
+            ),
+            Ok(
+                Sentence(
+                    AdmittedSentence {
+                        structure: StructuralContext {
+                            observations: {
+                                "paragraph": Observed,
+                            },
+                            divisions: [
+                                Division {
+                                    source_id: None,
+                                    id: DivisionId(
+                                        0,
+                                    ),
+                                    document_id: DocumentId(
+                                        0,
+                                    ),
+                                    kind: "paragraph",
+                                    parent_id: None,
+                                    metadata: [],
+                                },
+                            ],
+                        },
+                        id: SentenceId(
+                            0,
+                        ),
+                        document_id: DocumentId(
+                            0,
+                        ),
+                        document_sentence_ordinal: 0,
+                        text: "文。",
+                        annotations: [],
+                        words: None,
+                        enhanced_graph: None,
+                        active_labels: [],
+                        metadata: [],
+                    },
+                ),
+            ),
+            Err(
+                "corpus event stream ended with open structure",
+            ),
+        ],
+    ),
+]

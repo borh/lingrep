@@ -45,7 +45,7 @@ pub(super) fn open_table(
     catalog_fingerprint: &str,
 ) -> Result<(CountTable, CountTableKey), CliError> {
     let key = CountTableKey {
-        analysis_identity: encode_digest(artifact.analysis_identity().as_bytes()),
+        analysis_identity: *artifact.analysis_identity(),
         catalog_fingerprint: catalog_fingerprint.to_owned(),
         matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
     };
@@ -113,11 +113,6 @@ enum TableMode<'a> {
 
 impl<'a> TableMode<'a> {
     fn parse(args: &'a TableArgs, output: OutputMode) -> Result<Self, CliError> {
-        if args.by_document && output != OutputMode::Jsonl {
-            return Err(CliError::InvalidArgs(
-                "table --by-document requires --json".into(),
-            ));
-        }
         if let Some(key) = args
             .source_metadata
             .iter()
@@ -130,11 +125,6 @@ impl<'a> TableMode<'a> {
         let metadata =
             lingrep_core::corpus::SourceMetadataProjection::new(args.source_metadata.clone())
                 .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
-        if args.by_metadata.is_some() && output != OutputMode::Jsonl {
-            return Err(CliError::InvalidArgs(
-                "table --by-metadata requires --json".to_owned(),
-            ));
-        }
         if let Some(key) = args
             .by_metadata
             .as_ref()
@@ -273,7 +263,7 @@ pub fn run(
                 &mut writer,
                 TableEvent::Run(TableRun {
                     table: table_path.display().to_string(),
-                    analysis_identity: key.analysis_identity.clone(),
+                    analysis_identity: key.analysis_identity.to_string(),
                     catalog_fingerprint: key.catalog_fingerprint.clone(),
                     matcher_revision: key.matcher_revision.clone(),
                     clause: args.clause.clone(),
@@ -423,7 +413,7 @@ pub fn run(
                     &mut writer,
                     TableEvent::Run(TableRun {
                         table: table_path.display().to_string(),
-                        analysis_identity: key.analysis_identity.clone(),
+                        analysis_identity: key.analysis_identity.to_string(),
                         catalog_fingerprint: key.catalog_fingerprint.clone(),
                         matcher_revision: key.matcher_revision.clone(),
                         clause: args.clause.clone(),
@@ -658,7 +648,7 @@ fn export_documents(
         &mut writer,
         TableEvent::Run(TableRun {
             table: table_path.display().to_string(),
-            analysis_identity: key.analysis_identity.clone(),
+            analysis_identity: key.analysis_identity.to_string(),
             catalog_fingerprint: key.catalog_fingerprint.clone(),
             matcher_revision: key.matcher_revision.clone(),
             source_identity: Some(encode_digest(artifact.source_identity().as_bytes())),

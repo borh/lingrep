@@ -33,7 +33,7 @@ fn raw(matcher: &CompiledCatalog, sentence: &str) -> Vec<Match> {
 
 fn published(matcher: &CompiledCatalog, sentence: &str) -> Vec<Match> {
     matcher
-        .find_published_matches(&tokenize_japanese(sentence))
+        .try_find_published_matches(&tokenize_japanese(sentence))
         .expect("the catalog declares no anchor, so publication cannot fail on one")
 }
 

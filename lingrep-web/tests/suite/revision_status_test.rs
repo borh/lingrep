@@ -5,13 +5,13 @@ use lingrep_web::coordinator::CoordinatorView;
 use lingrep_web::corpus_runtime::CorpusIdentity;
 use lingrep_web::revision::{
     AttemptFailure, CacheReadinessView, CancelReason, CoordinatorEvent, ErrorCategory,
-    RevisionCoordinatorState, RevisionId, WorkbenchId,
+    RevisionCoordinatorState, RevisionId,
 };
 use lingrep_web::revision_status::{RevisionStatusKind, project_revision_status};
 use lingrep_web::snapshot::CompletedSnapshot;
 
 fn state() -> RevisionCoordinatorState {
-    RevisionCoordinatorState::new(WorkbenchId::new("status"))
+    RevisionCoordinatorState::default()
 }
 
 fn view(state: RevisionCoordinatorState) -> CoordinatorView {
@@ -44,9 +44,7 @@ fn snapshot_with_patterns(
         revision,
         corpus_identity: CorpusIdentity::new("status"),
         source: std::sync::Arc::from(""),
-        derive_compounds: false,
-        overlaps: Default::default(),
-        compound_category: lingrep_web::snapshot::CompoundCategory::Compound,
+        run_options: Default::default(),
         patterns,
         match_refs: Box::default(),
         result_index: None,
@@ -77,7 +75,6 @@ fn first_running_revision_is_busy_but_not_stale() {
 
 #[test]
 fn newer_running_revision_is_stale_only_when_an_older_snapshot_exists() {
-    let workbench = WorkbenchId::new("status");
     let mut state = state();
     assert!(state.accept(
         RevisionId(1),
@@ -87,7 +84,6 @@ fn newer_running_revision_is_stale_only_when_an_older_snapshot_exists() {
     ));
     assert!(state.mark_running(RevisionId(1)));
     assert!(state.apply_terminal(CoordinatorEvent::Completed {
-        workbench: workbench.clone(),
         revision: RevisionId(1),
         snapshot: snapshot(RevisionId(1)),
     }));
@@ -107,7 +103,6 @@ fn newer_running_revision_is_stale_only_when_an_older_snapshot_exists() {
 
 #[test]
 fn cancelled_is_superseded_not_failed() {
-    let workbench = WorkbenchId::new("status");
     let mut state = state();
     assert!(state.accept(
         RevisionId(1),
@@ -116,7 +111,6 @@ fn cancelled_is_superseded_not_failed() {
         Default::default()
     ));
     assert!(state.apply_terminal(CoordinatorEvent::Cancelled {
-        workbench,
         revision: RevisionId(1),
         reason: CancelReason::Superseded,
     }));
@@ -129,7 +123,6 @@ fn cancelled_is_superseded_not_failed() {
 
 #[test]
 fn a_revision_cancelled_for_an_absent_page_is_not_reported_as_superseded() {
-    let workbench = WorkbenchId::new("status");
     let mut state = state();
     assert!(state.accept(
         RevisionId(1),
@@ -138,7 +131,6 @@ fn a_revision_cancelled_for_an_absent_page_is_not_reported_as_superseded() {
         Default::default()
     ));
     assert!(state.apply_terminal(CoordinatorEvent::Cancelled {
-        workbench,
         revision: RevisionId(1),
         reason: CancelReason::Abandoned,
     }));
@@ -156,7 +148,6 @@ fn failed_status(
     category: ErrorCategory,
     message: &str,
 ) -> lingrep_web::revision_status::RevisionStatus {
-    let workbench = WorkbenchId::new("status");
     let mut state = state();
     assert!(state.accept(
         RevisionId(1),
@@ -165,7 +156,6 @@ fn failed_status(
         Default::default()
     ));
     assert!(state.apply_terminal(CoordinatorEvent::Failed {
-        workbench,
         revision: RevisionId(1),
         failure: AttemptFailure {
             category,
@@ -231,7 +221,6 @@ fn matched_pattern(exact_total: u64) -> lingrep_web::snapshot::PatternDescriptor
 }
 
 fn stale_export_revision_after_a_newer_accept(exact_total: u64) -> Option<u64> {
-    let workbench = WorkbenchId::new("status");
     let mut state = state();
     assert!(state.accept(
         RevisionId(1),
@@ -240,7 +229,6 @@ fn stale_export_revision_after_a_newer_accept(exact_total: u64) -> Option<u64> {
         Default::default()
     ));
     assert!(state.apply_terminal(CoordinatorEvent::Completed {
-        workbench,
         revision: RevisionId(1),
         snapshot: snapshot_with_patterns(RevisionId(1), Box::new([matched_pattern(exact_total)])),
     }));
@@ -280,7 +268,6 @@ fn a_completed_run_reports_a_vector_file_the_catalog_does_not_declare() {
                 declaration,
             });
         assert!(state.apply_terminal(CoordinatorEvent::Completed {
-            workbench: WorkbenchId::new("status"),
             revision: RevisionId(1),
             snapshot: Arc::new(snapshot),
         }));

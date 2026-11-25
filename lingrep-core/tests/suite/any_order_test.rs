@@ -286,6 +286,16 @@ fn any_order_refuses_shapes_that_are_not_distinct_named_nodes() {
 }
 
 #[test]
+fn any_order_measures_a_same_as_operand_by_its_capture() {
+    let error = compile_err("pattern p := (?<x> [] []) any_order((?<a> same_as($x)), (?<b> [])).");
+    assert!(
+        refuses_with(&error, DiagnosticCode::AnyOrderOperandNotSingleToken),
+        "{error:?}",
+    );
+    compile("pattern p := (?<x> []) any_order((?<a> same_as($x)), (?<b> [])).");
+}
+
+#[test]
 fn any_order_uses_the_existing_expansion_budget_instead_of_a_fixed_operand_limit() {
     let operands = (0..10)
         .map(|index| format!("(?<n{index}> [text={index}])"))

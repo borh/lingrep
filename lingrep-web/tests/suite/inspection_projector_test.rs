@@ -103,7 +103,7 @@ fn constellation_groups_equal_spans_and_uses_the_nearest_container_as_parent() {
         TokenInfo::default().with_orth("丙"),
     ];
     let explanation = matcher
-        .explain_sentence(&sentence)
+        .try_explain_sentence(&sentence)
         .expect("policy-free explanation succeeds");
 
     let constellation =
@@ -132,7 +132,7 @@ fn constellation_reads_research_classes_only_as_optional_badges() {
         TokenInfo::default().with_orth("あろう"),
     ];
     let explanation = matcher
-        .explain_sentence(&sentence)
+        .try_explain_sentence(&sentence)
         .expect("policy-free explanation succeeds");
 
     let node = project_sentence_patterns(&matcher, &explanation, &sentence, 0)
@@ -270,7 +270,7 @@ fn compose(
     let matcher = compiled(source);
     let tokens = sentence_of(orths);
     let explanation = matcher
-        .explain_sentence(&tokens)
+        .try_explain_sentence(&tokens)
         .expect("policy-free explanation succeeds");
     project_sentence_patterns(&matcher, &explanation, &tokens, base_index)
 }

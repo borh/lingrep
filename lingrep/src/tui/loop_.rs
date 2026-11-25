@@ -1,6 +1,6 @@
 use crate::tui::command::Command;
 use crate::tui::message::{ExplorerMessage, UiMsg};
-use crate::tui::model::{Model, PlaygroundMatch};
+use crate::tui::model::{Model, PlaygroundMatch, PlaygroundResult};
 use crate::tui::types::{AppMode, LoadStatus, Tab, TaskKind};
 use crate::tui::update::update;
 use crate::tui::workers::{IoJob, TaskHandles, WatcherGuard};
@@ -456,7 +456,7 @@ fn get_header_text(model: &Model) -> String {
 
     let selected = model
         .selected_pattern
-        .and_then(|pid| model.pattern_ids.get(&pid))
+        .and_then(|pid| model.patterns.name(pid))
         .map_or_else(|| "-".into(), |name| sanitize_terminal(name));
 
     let tab_name = match &model.mode {
@@ -542,7 +542,7 @@ fn view_frequencies_widget(f: &mut Frame, model: &Model, area: Rect) {
     f.render_widget(table, chunks[0]);
 
     let details_text = if let Some(pid) = model.selected_pattern {
-        if let Some(name) = model.pattern_ids.get(&pid) {
+        if let Some(name) = model.patterns.name(pid) {
             let count = vm
                 .patterns
                 .iter()
@@ -569,7 +569,7 @@ fn view_surface_widget(f: &mut Frame, model: &Model, area: Rect) {
     let vm = crate::tui::model::derive_viewmodel(model, area.width);
 
     if let Some(pid) = model.selected_pattern
-        && let Some(pattern_name) = model.pattern_ids.get(&pid)
+        && let Some(pattern_name) = model.patterns.name(pid)
     {
         let status = match &model.tasks.surface.status {
             LoadStatus::Idle => "Waiting...",
@@ -654,7 +654,7 @@ fn view_context_widget(f: &mut Frame, model: &Model, area: Rect) {
     let vm = crate::tui::model::derive_viewmodel(model, kwic_area.width);
 
     if let Some(pid) = model.selected_pattern
-        && let Some(pattern_name) = model.pattern_ids.get(&pid)
+        && let Some(pattern_name) = model.patterns.name(pid)
     {
         let status = match &model.tasks.kwic.status {
             LoadStatus::Idle => "Waiting...",
@@ -832,13 +832,12 @@ fn view_playground_widget(f: &mut Frame, model: &Model, area: Rect) {
         crate::tui::types::PlaygroundFocus::Pattern => (">", " "),
         crate::tui::types::PlaygroundFocus::Sample => (" ", ">"),
     };
-    let result = if let Some(error) = &model.playground_error {
-        format!("Error: {}", sanitize_terminal(error))
-    } else if model.playground_matches.is_empty() {
-        "No matches yet".to_string()
-    } else {
-        model
-            .playground_matches
+    let result = match &model.playground_result {
+        PlaygroundResult::Failed(error) => format!("Error: {}", sanitize_terminal(error)),
+        PlaygroundResult::Pending(_) => "Running…".to_string(),
+        PlaygroundResult::Idle => "No matches yet".to_string(),
+        PlaygroundResult::Matched(matches) if matches.is_empty() => "No matches yet".to_string(),
+        PlaygroundResult::Matched(matches) => matches
             .iter()
             .map(|matched| {
                 format!(
@@ -850,7 +849,7 @@ fn view_playground_widget(f: &mut Frame, model: &Model, area: Rect) {
                 )
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n"),
     };
     let para = Paragraph::new(format!(
         "Pattern {pattern_focus} {}\n\nSample  {sample_focus} {}\n\n\
@@ -987,6 +986,120 @@ mod tests {
     }
 
     #[test]
+    fn pending_playground_run_is_not_rendered_as_an_empty_result() {
+        let mut model = Model {
+            mode: AppMode::Viewing {
+                tab: Tab::Playground,
+            },
+            ..Default::default()
+        };
+        model.playground.pattern = "p := [text=猫].".into();
+        model.playground.sample = "猫。".into();
+        let (model, command) = crate::tui::update::update(
+            crate::tui::message::ExplorerMessage::Ui(UiMsg::SubmitPlayground),
+            model,
+        );
+        assert!(matches!(command, Some(Command::StartPlayground { .. })));
+
+        let screen = rendered_screen(&model);
+
+        assert!(screen.contains("Running"), "{screen}");
+        assert!(!screen.contains("No matches"), "{screen}");
+    }
+
+    fn playground_results(messages: impl IntoIterator<Item = ExplorerMessage>) -> String {
+        let mut model = Model {
+            mode: AppMode::Viewing {
+                tab: Tab::Playground,
+            },
+            ..Default::default()
+        };
+        model.playground.pattern = "p := [text=猫].".into();
+        model.playground.sample = "猫。".into();
+        for message in messages {
+            model = crate::tui::update::update(message, model).0;
+        }
+        let screen = rendered_screen(&model);
+        let (_, results) = screen.split_once("Results:").expect("results label");
+        results
+            .split('│')
+            .find(|cell| !cell.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+
+    fn cat_match() -> Vec<PlaygroundMatch> {
+        vec![PlaygroundMatch {
+            start_token: 0,
+            end_token: 1,
+            matched_text: "猫".into(),
+            pattern_name: Some("p".into()),
+        }]
+    }
+
+    #[test]
+    fn playground_results_follow_the_latest_request() {
+        let submit = || ExplorerMessage::Ui(UiMsg::SubmitPlayground);
+        let complete = |request: u64, matches| ExplorerMessage::PlaygroundComplete {
+            request_id: RequestId(request),
+            matches,
+        };
+        let failed = |request: u64| ExplorerMessage::PlaygroundFailed {
+            request_id: RequestId(request),
+            error: "bad pattern".into(),
+        };
+        let edit = || {
+            ExplorerMessage::Ui(UiMsg::KeyPress(KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            )))
+        };
+        for (label, messages, expected) in [
+            ("idle", vec![], "No matches yet"),
+            ("submitted", vec![submit()], "Running…"),
+            (
+                "matched",
+                vec![submit(), complete(0, cat_match())],
+                "p [0..1] 猫",
+            ),
+            (
+                "matched nothing",
+                vec![submit(), complete(0, vec![])],
+                "No matches yet",
+            ),
+            ("failed", vec![submit(), failed(0)], "Error: bad pattern"),
+            (
+                "reply to a superseded request",
+                vec![submit(), submit(), complete(0, cat_match())],
+                "Running…",
+            ),
+            (
+                "failure of a superseded request",
+                vec![submit(), submit(), failed(0), complete(1, cat_match())],
+                "p [0..1] 猫",
+            ),
+            (
+                "reply after an edit",
+                vec![submit(), edit(), complete(0, cat_match())],
+                "No matches yet",
+            ),
+            (
+                "edit after a result",
+                vec![submit(), complete(0, cat_match()), edit()],
+                "No matches yet",
+            ),
+            (
+                "resubmit after a failure",
+                vec![submit(), failed(0), submit()],
+                "Running…",
+            ),
+        ] {
+            assert_eq!(playground_results(messages), expected, "{label}");
+        }
+    }
+
+    #[test]
     fn direct_playground_executes_with_the_retained_tokenizer() {
         let (_directory, execution) = crate::interactive_execution::direct_test_execution("猫。\n");
 
@@ -1007,7 +1120,7 @@ mod tests {
     fn cross_page_kwic_highlight_and_detail_follow_the_absolute_selection() {
         let mut model = Model::default();
         let request = RequestId(71);
-        let pattern = model.get_or_create_pattern_id("paged");
+        let pattern = model.patterns.intern("paged");
         model.selected_pattern = Some(pattern);
         model.mode = AppMode::Viewing { tab: Tab::Context };
         model.show_detail_panel = true;
@@ -1076,7 +1189,7 @@ mod tests {
     fn replaced_short_kwic_result_is_immediately_visible_selected_and_detailed() {
         let mut model = Model::default();
         let request = RequestId(72);
-        let pattern = model.get_or_create_pattern_id("replaced");
+        let pattern = model.patterns.intern("replaced");
         model.selected_pattern = Some(pattern);
         model.mode = AppMode::Viewing { tab: Tab::Context };
         model.show_detail_panel = true;
@@ -1136,9 +1249,7 @@ mod tests {
         let hostile = "source\u{001b}[2J\u{0085}\u{202e}";
         let mut model = Model::default();
         let request_id = RequestId(7);
-        let pattern_id = PatternId(3);
-        model.pattern_names.insert(hostile.into(), pattern_id);
-        model.pattern_ids.insert(pattern_id, hostile.into());
+        let pattern_id = model.patterns.intern(hostile);
         model.selected_pattern = Some(pattern_id);
         model.reload_status = Some(hostile.into());
         model
@@ -1248,7 +1359,7 @@ mod tests {
     fn kwic_displays_both_context_columns_in_a_wide_short_pane() {
         let mut model = Model::default();
         let request = RequestId(73);
-        let pattern = model.get_or_create_pattern_id("wide");
+        let pattern = model.patterns.intern("wide");
         model.selected_pattern = Some(pattern);
         model.mode = AppMode::Viewing { tab: Tab::Context };
         model.tasks.kwic.status = LoadStatus::Loading;

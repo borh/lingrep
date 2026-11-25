@@ -178,32 +178,17 @@ impl Iterator for TeiReading {
                 return None;
             }
             let start = self.position;
-            let mut end = self.text.len();
             let Some(remaining) = self.text.get(start..) else {
                 self.position = self.text.len();
                 return Some(Err(invalid("invalid TEI sentence start")));
             };
-            let mut chars = remaining.char_indices().peekable();
-            while let Some((offset, c)) = chars.next() {
-                if c == '\n' {
-                    end = start + offset;
-                    self.position = end + 1;
-                    break;
-                }
-                if crate::utils::is_sentence_delimiter(c) {
-                    end = start + offset + c.len_utf8();
-                    if let Some(&(offset, quote)) = chars.peek()
-                        && crate::utils::is_sentence_closing_quotation(quote)
-                    {
-                        end = start + offset + quote.len_utf8();
-                    }
-                    self.position = end;
-                    break;
-                }
-            }
-            if end == self.text.len() {
-                self.position = end;
-            }
+            let line = remaining.split('\n').next().unwrap_or_default();
+            let sentence = crate::utils::sentence_boundaries(line)
+                .next()
+                .map_or(0, |sentence| sentence.end);
+            let end = start + sentence;
+            let newline_follows = sentence == line.len() && line.len() < remaining.len();
+            self.position = end + usize::from(newline_follows);
             let Some(text) = self.text.get(start..end) else {
                 self.position = self.text.len();
                 return Some(Err(invalid("invalid TEI sentence range")));
@@ -573,6 +558,80 @@ mod tests {
             .unwrap()
             .collect::<io::Result<Vec<_>>>()
             .unwrap()
+    }
+    mod segmentation {
+        use crate::analysis::{
+            InputUnitId, JapaneseSegmentationPolicy, NormalizationPolicy, TextUnit,
+        };
+        use crate::utils::split_sentence_ja;
+        use proptest::prelude::*;
+
+        const ATOMS: &[&str] = &[
+            "a", "あ", " ", "\u{3000}", "é", "「", "。", "！", "？", "!", "?", "」", "』", ")",
+            "）", "]", "\n",
+        ];
+
+        fn texts(newlines: bool) -> impl Strategy<Value = String> {
+            let atoms = ATOMS
+                .iter()
+                .copied()
+                .filter(move |atom| newlines || *atom != "\n")
+                .collect::<Vec<_>>();
+            proptest::collection::vec(proptest::sample::select(atoms), 0..24)
+                .prop_map(|atoms| atoms.concat())
+        }
+
+        fn tei_sentences(text: &str) -> Vec<String> {
+            super::TeiReading {
+                text: text.to_owned(),
+                annotations: Vec::new(),
+                active: super::BTreeMap::new(),
+                next_annotation: 0,
+                position: 0,
+                max_record_bytes: usize::MAX,
+                metadata: Box::new([]),
+                work_identifier: None,
+                soranoha_profile: false,
+            }
+            .map(|sentence| sentence.unwrap().text().to_owned())
+            .collect()
+        }
+
+        fn nonblank(sentences: impl IntoIterator<Item = String>) -> Vec<String> {
+            sentences
+                .into_iter()
+                .filter(|sentence| !sentence.trim().is_empty())
+                .collect()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(1024))]
+
+            #[test]
+            fn direct_analyzer_and_tei_boundaries_agree_on_one_line(text in texts(false)) {
+                let direct = split_sentence_ja(&text);
+                let unit = TextUnit::sentence(InputUnitId::new(0), text.clone(), NormalizationPolicy::None)
+                    .unwrap();
+                let analyzer = JapaneseSegmentationPolicy::V1
+                    .sentence_ranges(&unit)
+                    .unwrap()
+                    .iter()
+                    .map(|range| {
+                        text.get(range.start() as usize..range.end() as usize)
+                            .unwrap()
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>();
+                prop_assert_eq!(&analyzer, &direct);
+                prop_assert_eq!(tei_sentences(&text), nonblank(direct));
+            }
+
+            #[test]
+            fn tei_segments_each_line_and_drops_blank_sentences(text in texts(true)) {
+                let expected = nonblank(text.split('\n').flat_map(split_sentence_ja));
+                prop_assert_eq!(tei_sentences(&text), expected);
+            }
+        }
     }
     #[test]
     fn principal_reading_excludes_alternatives_and_preserves_ruby_base_annotations() {

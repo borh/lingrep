@@ -247,7 +247,6 @@ fn captures_and_span_equality_share_the_sentence_lookaround_facts() {
     .matcher;
     let tokens = [token("x", "X"), token("a", "X")];
     let matches = capture.find_matches(&tokens);
-    assert_eq!(capture.find_matches_with_trace(&tokens).matches, matches);
     assert_eq!((matches[0].start, matches[0].end), (0, 1));
     assert_eq!(
         (matches[0].captures[0].start, matches[0].captures[0].end),
@@ -265,7 +264,6 @@ fn captures_and_span_equality_share_the_sentence_lookaround_facts() {
     .matcher;
     let tokens = [token("x", "X"), token("a", "X"), token("x", "X")];
     let matches = equality.find_matches(&tokens);
-    assert_eq!(equality.find_matches_with_trace(&tokens).matches, matches);
     assert_eq!(
         matches
             .iter()

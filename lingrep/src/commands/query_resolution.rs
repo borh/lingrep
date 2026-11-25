@@ -6,37 +6,35 @@ use std::sync::Arc;
 
 use lingrep_core::analysis::AnalyzerSession;
 use lingrep_core::corpus::{
-    AdmittedCorpus, CorpusFormat, CorpusReadConfig, ScopeCounts, SectionPolicy,
-    SourceMetadataProjection, resolve_input_format,
+    AdmittedCorpus, CorpusFormat, CorpusReadConfig, MarkdownDiagnostics, ScopeCounts,
+    SectionPolicy, SourceMetadataProjection, resolve_input_format,
 };
 use lingrep_core::execution::{
-    AnalysisBinding, CorpusSample, ExecutionError, ExecutionProgress, ExecutionReport, MatchSink,
-    NativeAnalysisSource, Publication, RunOutcome, SampledSentences, SentenceAdmission,
-    TokenizedAdmission, execute_analyzed,
+    AnalysisBinding, CancellationFlag, CorpusSample, ExecutionError, ExecutionProgress,
+    ExecutionReport, ExecutionRun, MatchSink, NativeAnalysisSource, Publication, RunOutcome,
+    SampledSentences, SentenceAdmission, TokenizedAdmission, execute_observed,
 };
 use lingrep_core::fsm::{BoundCatalog, CompileOutput, CompiledCatalog, SentenceFilter};
 use lingrep_core::scope::ScopeClause;
 use lingrep_core::token_match::{AttributeKey, BoundProjection, TokenSchema};
 use lingrep_corpus::{
-    AnalysisInputs, AnalyzerRecord, BlockingProvenance, CorpusArtifact, ReaderIdentity,
-    ScopeResolution, TokenSchemaIdentity,
+    AnalysisInputs, AnalyzerRecord, BlockingProvenance, CorpusArtifact, PreparedSentenceSource,
+    ReaderIdentity, ScopeResolution, TokenSchemaIdentity,
 };
 use rayon::ThreadPool;
 
-use super::admission_identity;
 use super::query_completion::CompletionObservation;
 use super::query_scope::resolve_prepared_scope;
 use super::query_source::{BoxQuerySource, QueryInputStats, QuerySentenceSource};
 use super::query_support::{
-    build_worker_pool, oversized_omissions_error, protocol_execution_limits, protocol_inventory,
-    protocol_traversal_limits, protocol_traversal_limits_from_report, random_id,
+    build_worker_pool, protocol_execution_limits, protocol_inventory, random_id,
     write_binding_notice, write_token_schema_notice,
 };
 use crate::analyzer_selection::{CliAnalyzerPlan, ResolvedInputAnalyzer, resolve_input};
 use crate::cli::{AnalyzerCliConfig, ExecutionCliConfig, QueryInputArgs};
 use crate::direct_source::{
-    FilesystemCorpusEvents, admitted_filesystem_events, encode_digest, scoped, source_from_events,
-    source_from_events_skipping_oversized,
+    DirectSentenceSource, FilesystemCorpusEvents, StdinObservation, admitted_filesystem_events,
+    encode_digest, scoped, source_from_events, source_from_events_skipping_oversized,
 };
 use crate::error::CliError;
 use crate::protocol::query::{
@@ -239,8 +237,38 @@ pub(crate) enum OpenedCorpus<'a> {
     Direct(Box<OpenedDirectCorpus<'a>>),
 }
 
+/// The command family a sentence source is opened for, from which its
+/// oversized-sentence handling follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceProfile {
+    /// `tokenize` and `attributes`, which read tokens without matching.
+    TokenStream,
+    /// `matches`, `summarize` and `summarize --by-window`.
+    Matching(QueryMode),
+    /// `ling explore` scans.
+    Interactive,
+}
+
+impl SourceProfile {
+    /// How a prepared source admits a sentence whose tokens exceed the
+    /// tokenized-byte limit.
+    fn prepared_oversized_admission(self) -> TokenizedAdmission {
+        match self {
+            Self::TokenStream | Self::Interactive => TokenizedAdmission::Fail,
+            Self::Matching(_) => TokenizedAdmission::Omit,
+        }
+    }
+
+    /// Whether a direct Markdown root skips an oversized sentence and fails
+    /// after the run instead of stopping at it.
+    fn skips_oversized_direct_markdown(self) -> bool {
+        self == Self::Matching(QueryMode::Matches)
+    }
+}
+
 /// Options governing how an [`OpenedCorpus`] opens its sentence stream.
 pub(crate) struct CorpusSourceSpec<'a> {
+    pub(crate) profile: SourceProfile,
     pub(crate) projection: BoundProjection,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
     pub(crate) exclude_sentences: Option<&'a Path>,
@@ -251,15 +279,16 @@ pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) sentence_filter: Option<&'a SentenceFilter>,
     pub(crate) needs_provenance: bool,
     pub(crate) decode_pool: Option<Arc<ThreadPool>>,
-    pub(crate) omit_oversized_prepared: bool,
-    pub(crate) skip_oversized_direct_markdown: bool,
-    pub(crate) early_open_prepared_source: bool,
-    pub(crate) attach_cancellation: bool,
+    /// Attached to a prepared source; a direct source does not read it.
+    pub(crate) cancellation: Option<CancellationFlag>,
 }
 
 impl CorpusSourceSpec<'_> {
-    pub(crate) fn token_stream(projection: BoundProjection) -> Self {
+    /// A spec reading every sentence with character offsets and no
+    /// selection, metadata, lookaround or cancellation.
+    pub(crate) fn new(profile: SourceProfile, projection: BoundProjection) -> Self {
         Self {
+            profile,
             projection,
             scope_clause: None,
             exclude_sentences: None,
@@ -270,11 +299,15 @@ impl CorpusSourceSpec<'_> {
             sentence_filter: None,
             needs_provenance: false,
             decode_pool: None,
-            omit_oversized_prepared: false,
-            skip_oversized_direct_markdown: false,
-            early_open_prepared_source: false,
-            attach_cancellation: false,
+            cancellation: None,
         }
+    }
+
+    fn needs_prepared_provenance(&self) -> bool {
+        self.needs_provenance
+            || self.scope_clause.is_some()
+            || self.metadata_projection.is_some()
+            || !self.lookaround_divisions.is_empty()
     }
 }
 
@@ -418,299 +451,331 @@ impl<'a> OpenedCorpus<'a> {
         self,
         spec: CorpusSourceSpec<'_>,
         config: &ExecutionCliConfig,
-        terminal: &TerminalArbiter,
     ) -> Result<ResolvedCorpusSource, CliError> {
-        let mut scope = QueryScope::default();
         match self {
-            Self::Prepared(prepared) => {
-                let OpenedPreparedCorpus {
-                    artifact, schema, ..
-                } = *prepared;
-                let provenance = if spec.needs_provenance
-                    || spec.scope_clause.is_some()
-                    || spec.metadata_projection.is_some()
-                    || !spec.lookaround_divisions.is_empty()
-                {
-                    Some(artifact.provenance_reader()?)
-                } else {
-                    None
-                };
-                if let Some(reader) = provenance.as_deref()
-                    && !spec.lookaround_divisions.is_empty()
-                {
-                    let observed: BTreeSet<String> = reader
-                        .block_on(reader.view().division_observation_counts())?
-                        .into_iter()
-                        .filter(|(_, documents)| *documents > 0)
-                        .map(|(kind, _)| kind)
-                        .collect();
-                    crate::attribute_binding::write_unobserved_division_notices(
-                        &spec.lookaround_divisions,
-                        |kind| observed.contains(kind),
-                        config,
-                        None,
-                    )?;
-                }
-                let resolved_scope = spec
-                    .scope_clause
-                    .map(|clause| {
-                        resolve_prepared_scope(
-                            provenance
-                                .as_deref()
-                                .expect("scoped query opened provenance"),
-                            clause,
-                        )
-                    })
-                    .transpose()?;
-                scope.prepared_scope = resolved_scope.map(|(resolution, labels)| {
-                    scope.section_labels = labels;
-                    resolution
-                });
-                let admission = scope
-                    .prepared_scope
-                    .as_ref()
-                    .map_or(SentenceAdmission::All, |resolved| {
-                        resolved.admission.clone()
-                    });
-
-                let exclusions = spec
-                    .exclude_sentences
-                    .map(|path| super::query_scope::read_sentence_exclusions(path, &artifact))
-                    .transpose()?;
-                let open_source = || {
-                    let source = match &spec.metadata_projection {
-                        Some(metadata) => artifact.bound_sentence_source_with_metadata(
-                            &spec.projection,
-                            metadata.clone(),
-                            Arc::clone(
-                                provenance
-                                    .as_ref()
-                                    .expect("metadata projection opened provenance"),
-                            ),
-                        )?,
-                        None => match spec.sentence_filter {
-                            Some(filter) => {
-                                artifact.filtered_sentence_source(&spec.projection, filter)?
-                            }
-                            None => artifact.bound_sentence_source(&spec.projection)?,
-                        },
-                    };
-                    let source = if spec.lookaround_divisions.is_empty() {
-                        source
-                    } else {
-                        artifact.with_lookaround_divisions(
-                            source,
-                            spec.lookaround_divisions.clone(),
-                            Arc::clone(
-                                provenance
-                                    .as_ref()
-                                    .expect("lookaround divisions opened provenance"),
-                            ),
-                        )?
-                    };
-                    let source = if spec.char_offsets {
-                        source
-                    } else {
-                        source.without_char_offsets()
-                    };
-                    let source = match &spec.decode_pool {
-                        Some(pool) => source.with_decode_pool(Arc::clone(pool)),
-                        None => source,
-                    };
-                    let source = source
-                        .with_block_sample(spec.block_sample)
-                        .with_admission(admission.clone());
-                    let source = if let Some((ordinals, _)) = &exclusions {
-                        source.with_excluded_sentences(Arc::clone(ordinals))
-                    } else {
-                        source
-                    };
-                    let source = if spec.attach_cancellation {
-                        source.with_cancellation(terminal.cancellation().clone())
-                    } else {
-                        source
-                    };
-                    Ok::<_, CliError>(source)
-                };
-                let early_source = if spec.early_open_prepared_source {
-                    Some(open_source()?)
-                } else {
-                    None
-                };
-                let analysis = artifact.analysis_inputs()?;
-                write_token_schema_notice(artifact.analyzer(), &analysis, &schema, config)?;
-                let source_identity = encode_digest(artifact.source_identity().as_bytes());
-                let analysis_identity = encode_digest(artifact.analysis_identity().as_bytes());
-                let inventory = protocol_inventory(*artifact.inventory_stats());
-                let traversal_limits =
-                    protocol_traversal_limits_from_report(artifact.discovery_report());
-                let analyzer_run = AnalyzerRun::new(
-                    artifact.analyzer(),
-                    artifact.trust_class().address_component(),
-                    &schema,
-                );
-                let source = match early_source {
-                    Some(source) => source,
-                    None => open_source()?,
-                };
-                let source = if spec.omit_oversized_prepared {
-                    source.with_tokenized_admission(TokenizedAdmission::Omit)
-                } else {
-                    source
-                };
-                let pretokenized_conllu = schema == lingrep_core::corpus::conllu::token_schema();
-                Ok(ResolvedCorpusSource {
-                    scope,
-                    provenance,
-                    source: Box::new(source),
-                    lifecycle: CompletionObservation::Prepared {
-                        source_identity,
-                        analysis_identity,
-                        inventory,
-                    },
-                    analysis: ResolvedAnalysis::Tokenized(schema.clone()),
-                    schema,
-                    run: QueryRunFacts {
-                        analyzer: analyzer_run,
-                        dictionary_identity: encode_digest(
-                            artifact.dictionary_fingerprint()?.as_bytes(),
-                        ),
-                        reader_identity: encode_digest(analysis.reader().as_bytes()),
-                        token_schema_identity: encode_digest(analysis.token_schema().as_bytes()),
-                        traversal_limits,
-                        block_sample_report: spec.block_sample.map(|sample| {
-                            SampleReport::token_block(
-                                sample,
-                                artifact
-                                    .recorded_identity()
-                                    .components
-                                    .get("tokens.v1.zst")
-                                    .expect("validated artifact has a token component")
-                                    .clone(),
-                            )
-                        }),
-                        sentence_exclusions: exclusions.map(|(_, report)| report),
-                    },
-                    is_prepared: true,
-                    pretokenized_conllu,
-                })
-            }
-            Self::Direct(direct) => {
-                let OpenedDirectCorpus {
-                    input,
-                    root,
-                    stdin,
-                    format,
-                    resolved,
-                    analyzer_record,
-                    ..
-                } = *direct;
-                let schema = resolved.schema().clone();
-                let descriptor = resolved.descriptor().clone();
-                let dictionary_digest = resolved.resource_identity();
-                let analyzer_plan = resolved.into_native_plan();
-                let analyzer_run = AnalyzerRun::new(&analyzer_record, "locally-executed", &schema);
-
-                let (reader_config, policy) =
-                    build_direct_reader_config(format, root, stdin, &input.markdown, config)?;
-                if let Some(clause) = spec.scope_clause {
-                    refuse_unanswerable(
-                        clause,
-                        format.supports_section_labels(),
-                        &format!("{format:?} input").to_lowercase(),
-                    )?;
-                }
-                scope.read_time_policy = Some(policy);
-                let reader_identity =
-                    ReaderIdentity::derive(&reader_config, config.reader_normalization(format));
-                let analysis_inputs = AnalysisInputs::with_token_schema(
-                    reader_identity,
-                    admission_identity(),
-                    &descriptor,
-                    TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes()),
-                )
-                .map_err(CliError::corpus)?;
-                let dictionary_identity = encode_digest(dictionary_digest);
-                let reader_identity_text = encode_digest(reader_identity.as_bytes());
-                let token_schema_identity =
-                    encode_digest(analysis_inputs.token_schema().as_bytes());
-                let (source, lifecycle): (BoxQuerySource, _) = if stdin {
-                    let (observation, events) = crate::direct_source::stdin_events(
-                        &reader_config,
-                        config.limits.max_input_record_bytes,
-                    );
-                    let stream_id = random_id();
-                    (
-                        Box::new(
-                            source_from_events(scoped(
-                                AdmittedCorpus::new(events),
-                                spec.scope_clause,
-                            ))
-                            .with_normalization(config.normalization)
-                            .with_segmentation(config.segmentation)
-                            .with_projection(spec.projection)
-                            .with_source_metadata(spec.metadata_projection)
-                            .with_lookaround_divisions(spec.lookaround_divisions),
-                        ),
-                        CompletionObservation::Stdin {
-                            stream_id,
-                            observation,
-                        },
-                    )
-                } else {
-                    let root = root.expect("filesystem root");
-                    let (events, diagnostics) = FilesystemCorpusEvents::new(
-                        root,
-                        reader_config,
-                        config.traversal.clone(),
-                        config.limits.max_input_record_bytes,
-                    )?;
-                    scope.markdown_diagnostics = Some(diagnostics);
-                    let admitted = scoped(admitted_filesystem_events(events), spec.scope_clause);
-                    let source = if spec.skip_oversized_direct_markdown
-                        && format == CorpusFormat::Markdown
-                    {
-                        source_from_events_skipping_oversized(admitted)
-                    } else {
-                        source_from_events(admitted)
-                    }
-                    .with_normalization(config.normalization)
-                    .with_segmentation(config.segmentation)
-                    .with_projection(spec.projection)
-                    .with_source_metadata(spec.metadata_projection)
-                    .with_lookaround_divisions(spec.lookaround_divisions);
-                    (
-                        Box::new(source),
-                        CompletionObservation::Filesystem {
-                            analysis: analysis_inputs,
-                        },
-                    )
-                };
-                Ok(ResolvedCorpusSource {
-                    scope,
-                    provenance: None,
-                    source,
-                    lifecycle,
-                    analysis: analyzer_plan.map_or_else(
-                        || ResolvedAnalysis::Tokenized(schema.clone()),
-                        |plan| ResolvedAnalysis::Direct(Box::new(plan)),
-                    ),
-                    schema,
-                    run: QueryRunFacts {
-                        block_sample_report: None,
-                        analyzer: analyzer_run,
-                        dictionary_identity,
-                        reader_identity: reader_identity_text,
-                        token_schema_identity,
-                        traversal_limits: protocol_traversal_limits(config),
-                        sentence_exclusions: None,
-                    },
-                    is_prepared: false,
-                    pretokenized_conllu: format == CorpusFormat::Conllu,
-                })
-            }
+            Self::Prepared(prepared) => prepared.into_source(spec, config),
+            Self::Direct(direct) => direct.into_source(spec, config),
         }
     }
+}
+
+impl OpenedPreparedCorpus {
+    fn into_source(
+        self,
+        spec: CorpusSourceSpec<'_>,
+        config: &ExecutionCliConfig,
+    ) -> Result<ResolvedCorpusSource, CliError> {
+        let Self {
+            artifact, schema, ..
+        } = self;
+        let provenance = spec
+            .needs_prepared_provenance()
+            .then(|| artifact.provenance_reader())
+            .transpose()?;
+        if let Some(reader) = provenance.as_deref()
+            && !spec.lookaround_divisions.is_empty()
+        {
+            let observed: BTreeSet<String> = reader
+                .block_on(reader.view().division_observation_counts())?
+                .into_iter()
+                .filter(|(_, documents)| *documents > 0)
+                .map(|(kind, _)| kind)
+                .collect();
+            crate::attribute_binding::write_unobserved_division_notices(
+                &spec.lookaround_divisions,
+                |kind| observed.contains(kind),
+                config,
+                None,
+            )?;
+        }
+        let (prepared_scope, section_labels) = match spec.scope_clause {
+            Some(clause) => {
+                let (resolution, labels) = resolve_prepared_scope(
+                    provenance
+                        .as_deref()
+                        .expect("scoped query opened provenance"),
+                    clause,
+                )?;
+                (Some(resolution), labels)
+            }
+            None => (None, BTreeSet::new()),
+        };
+        let admission = prepared_scope
+            .as_ref()
+            .map_or(SentenceAdmission::All, |resolved| {
+                resolved.admission.clone()
+            });
+        let (excluded, sentence_exclusions) = spec
+            .exclude_sentences
+            .map(|path| super::query_scope::read_sentence_exclusions(path, &artifact))
+            .transpose()?
+            .unzip();
+        let analysis = artifact.analysis_inputs()?;
+        write_token_schema_notice(artifact.analyzer(), &analysis, &schema, config)?;
+        let source =
+            prepared_sentence_stream(&artifact, &spec, provenance.as_ref(), admission, excluded)?;
+        let run = QueryRunFacts {
+            analyzer: AnalyzerRun::new(
+                artifact.analyzer(),
+                artifact.trust_class().address_component(),
+                &schema,
+            ),
+            dictionary_identity: encode_digest(artifact.dictionary_fingerprint()?.as_bytes()),
+            reader_identity: encode_digest(analysis.reader().as_bytes()),
+            token_schema_identity: encode_digest(analysis.token_schema().as_bytes()),
+            traversal_limits: TraversalLimits::from(&artifact.discovery_report().configured_limits),
+            block_sample_report: spec.block_sample.map(|sample| {
+                SampleReport::token_block(
+                    sample,
+                    artifact
+                        .recorded_identity()
+                        .components
+                        .get("tokens.v1.zst")
+                        .expect("validated artifact has a token component")
+                        .clone(),
+                )
+            }),
+            sentence_exclusions,
+        };
+        let pretokenized_conllu = schema == lingrep_core::corpus::conllu::token_schema();
+        Ok(ResolvedCorpusSource {
+            scope: QueryScope {
+                prepared_scope,
+                section_labels,
+                ..QueryScope::default()
+            },
+            provenance,
+            source: Box::new(source),
+            lifecycle: CompletionObservation::Prepared {
+                source_identity: encode_digest(artifact.source_identity().as_bytes()),
+                analysis_identity: encode_digest(artifact.analysis_identity().as_bytes()),
+                inventory: protocol_inventory(*artifact.inventory_stats()),
+            },
+            analysis: ResolvedAnalysis::Tokenized(schema.clone()),
+            schema,
+            run,
+            is_prepared: true,
+            pretokenized_conllu,
+        })
+    }
+}
+
+/// Opens `artifact`'s sentence stream as `spec` selects, opening the
+/// provenance reader the selection reads.
+pub(crate) fn open_prepared_sentence_stream(
+    artifact: &CorpusArtifact,
+    spec: &CorpusSourceSpec<'_>,
+) -> Result<PreparedSentenceSource, CliError> {
+    let provenance = spec
+        .needs_prepared_provenance()
+        .then(|| artifact.provenance_reader())
+        .transpose()?;
+    prepared_sentence_stream(
+        artifact,
+        spec,
+        provenance.as_ref(),
+        SentenceAdmission::All,
+        None,
+    )
+}
+
+/// Opens `artifact`'s sentence stream as `spec` selects, admitting the
+/// sentences `admission` admits and `excluded` does not name.
+fn prepared_sentence_stream(
+    artifact: &CorpusArtifact,
+    spec: &CorpusSourceSpec<'_>,
+    provenance: Option<&Arc<BlockingProvenance>>,
+    admission: SentenceAdmission,
+    excluded: Option<Arc<roaring::RoaringTreemap>>,
+) -> Result<PreparedSentenceSource, CliError> {
+    let source = match (&spec.metadata_projection, spec.sentence_filter) {
+        (Some(metadata), _) => artifact.bound_sentence_source_with_metadata(
+            &spec.projection,
+            metadata.clone(),
+            Arc::clone(provenance.expect("metadata projection opened provenance")),
+        )?,
+        (None, Some(filter)) => artifact.filtered_sentence_source(&spec.projection, filter)?,
+        (None, None) => artifact.bound_sentence_source(&spec.projection)?,
+    };
+    let source = if spec.lookaround_divisions.is_empty() {
+        source
+    } else {
+        artifact.with_lookaround_divisions(
+            source,
+            spec.lookaround_divisions.clone(),
+            Arc::clone(provenance.expect("lookaround divisions opened provenance")),
+        )?
+    };
+    let source = if spec.char_offsets {
+        source
+    } else {
+        source.without_char_offsets()
+    };
+    let source = match &spec.decode_pool {
+        Some(pool) => source.with_decode_pool(Arc::clone(pool)),
+        None => source,
+    };
+    let source = source
+        .with_block_sample(spec.block_sample)
+        .with_admission(admission)
+        .with_tokenized_admission(spec.profile.prepared_oversized_admission());
+    let source = match excluded {
+        Some(ordinals) => source.with_excluded_sentences(ordinals),
+        None => source,
+    };
+    Ok(match &spec.cancellation {
+        Some(cancellation) => source.with_cancellation(cancellation.clone()),
+        None => source,
+    })
+}
+
+impl OpenedDirectCorpus<'_> {
+    fn into_source(
+        self,
+        spec: CorpusSourceSpec<'_>,
+        config: &ExecutionCliConfig,
+    ) -> Result<ResolvedCorpusSource, CliError> {
+        let Self {
+            input,
+            root,
+            stdin,
+            format,
+            resolved,
+            analyzer_record,
+            ..
+        } = self;
+        let schema = resolved.schema().clone();
+        let descriptor = resolved.descriptor().clone();
+        let dictionary_digest = resolved.resource_identity();
+        let analyzer_plan = resolved.into_native_plan();
+        let analyzer_run = AnalyzerRun::new(&analyzer_record, "locally-executed", &schema);
+
+        let (reader_config, policy) =
+            build_direct_reader_config(format, root, stdin, &input.markdown, config)?;
+        if let Some(clause) = spec.scope_clause {
+            refuse_unanswerable(
+                clause,
+                format.supports_section_labels(),
+                &format!("{format:?} input").to_lowercase(),
+            )?;
+        }
+        let reader_identity =
+            ReaderIdentity::derive(&reader_config, config.reader_normalization(format));
+        let analysis_inputs = AnalysisInputs::with_token_schema(
+            reader_identity,
+            lingrep_corpus::AdmissionIdentity::current(),
+            &descriptor,
+            TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes()),
+        )
+        .map_err(CliError::corpus)?;
+        let run = QueryRunFacts {
+            block_sample_report: None,
+            analyzer: analyzer_run,
+            dictionary_identity: encode_digest(&dictionary_digest),
+            reader_identity: encode_digest(reader_identity.as_bytes()),
+            token_schema_identity: encode_digest(analysis_inputs.token_schema().as_bytes()),
+            traversal_limits: TraversalLimits::from(&config.traversal),
+            sentence_exclusions: None,
+        };
+        let (source, observation) = open_direct_sentence_stream(
+            root.filter(|_| !stdin),
+            reader_config,
+            format,
+            spec,
+            config,
+        )?;
+        let (lifecycle, markdown_diagnostics) = match observation {
+            DirectReadObservation::Stdin(observation) => (
+                CompletionObservation::Stdin {
+                    stream_id: random_id(),
+                    observation,
+                },
+                None,
+            ),
+            DirectReadObservation::Filesystem(diagnostics) => (
+                CompletionObservation::Filesystem {
+                    analysis: analysis_inputs,
+                },
+                Some(diagnostics),
+            ),
+        };
+        Ok(ResolvedCorpusSource {
+            scope: QueryScope {
+                markdown_diagnostics,
+                read_time_policy: Some(policy),
+                ..QueryScope::default()
+            },
+            provenance: None,
+            source,
+            lifecycle,
+            analysis: analyzer_plan.map_or_else(
+                || ResolvedAnalysis::Tokenized(schema.clone()),
+                |plan| ResolvedAnalysis::Direct(Box::new(plan)),
+            ),
+            schema,
+            run,
+            is_prepared: false,
+            pretokenized_conllu: format == CorpusFormat::Conllu,
+        })
+    }
+}
+
+/// What reading a direct input observed beside its sentences.
+pub(crate) enum DirectReadObservation {
+    Stdin(StdinObservation),
+    Filesystem(MarkdownDiagnostics),
+}
+
+/// Opens the direct sentence stream under `root`, or over stdin when `root`
+/// is `None`, as `spec` selects.
+pub(crate) fn open_direct_sentence_stream(
+    root: Option<&Path>,
+    reader_config: CorpusReadConfig,
+    format: CorpusFormat,
+    spec: CorpusSourceSpec<'_>,
+    config: &ExecutionCliConfig,
+) -> Result<(BoxQuerySource, DirectReadObservation), CliError> {
+    let Some(root) = root else {
+        let (observation, events) = crate::direct_source::stdin_events(
+            &reader_config,
+            config.limits.max_input_record_bytes,
+        );
+        let source = source_from_events(scoped(AdmittedCorpus::new(events), spec.scope_clause));
+        return Ok((
+            Box::new(with_direct_options(source, spec, config)),
+            DirectReadObservation::Stdin(observation),
+        ));
+    };
+    let (events, diagnostics) = FilesystemCorpusEvents::new(
+        root,
+        reader_config,
+        config.traversal.clone(),
+        config.limits.max_input_record_bytes,
+    )?;
+    let admitted = scoped(admitted_filesystem_events(events), spec.scope_clause);
+    let source =
+        if spec.profile.skips_oversized_direct_markdown() && format == CorpusFormat::Markdown {
+            source_from_events_skipping_oversized(admitted)
+        } else {
+            source_from_events(admitted)
+        };
+    Ok((
+        Box::new(with_direct_options(source, spec, config)),
+        DirectReadObservation::Filesystem(diagnostics),
+    ))
+}
+
+fn with_direct_options<I>(
+    source: DirectSentenceSource<I>,
+    spec: CorpusSourceSpec<'_>,
+    config: &ExecutionCliConfig,
+) -> DirectSentenceSource<I> {
+    source
+        .with_normalization(config.normalization)
+        .with_segmentation(config.segmentation)
+        .with_projection(spec.projection)
+        .with_source_metadata(spec.metadata_projection)
+        .with_lookaround_divisions(spec.lookaround_divisions)
 }
 
 /// Typed specification for opening a matching-query session (`matches`,
@@ -769,6 +834,15 @@ impl MatchingQuerySession {
         config: &ExecutionCliConfig,
         terminal: &TerminalArbiter,
     ) -> Result<Self, CliError> {
+        Self::open_with_token_reader(spec, config, terminal, false).map(|(session, _)| session)
+    }
+
+    pub(crate) fn open_with_token_reader(
+        spec: MatchingQuerySpec<'_>,
+        config: &ExecutionCliConfig,
+        terminal: &TerminalArbiter,
+        read_token_counts: bool,
+    ) -> Result<(Self, Option<lingrep_corpus::PreparedTokenReader>), CliError> {
         if spec.exclude_sentences.is_some() && spec.selected_corpus.is_none() {
             return Err(CliError::InvalidArgs(
                 "--exclude-sentences requires --corpus or --cache".into(),
@@ -791,8 +865,15 @@ impl MatchingQuerySession {
             config,
         )?;
         let division_kinds = spec.compiled.matcher.lookaround_division_kinds();
+        let token_reader = match &opened {
+            OpenedCorpus::Prepared(prepared) if read_token_counts => {
+                Some(prepared.artifact.token_reader()?)
+            }
+            _ => None,
+        };
         let resolved = opened.into_source(
             CorpusSourceSpec {
+                profile: SourceProfile::Matching(spec.mode),
                 projection: bound.projection().clone(),
                 scope_clause: spec.scope_clause,
                 exclude_sentences: spec.exclude_sentences,
@@ -803,28 +884,27 @@ impl MatchingQuerySession {
                 sentence_filter: bound.sentence_filter().filter(|_| spec.allow_selective),
                 needs_provenance: spec.needs_provenance,
                 decode_pool: Some(Arc::clone(&pool)),
-                omit_oversized_prepared: true,
-                skip_oversized_direct_markdown: spec.mode == QueryMode::Matches,
-                early_open_prepared_source: spec.mode == QueryMode::Matches,
-                attach_cancellation: true,
+                cancellation: Some(terminal.cancellation().clone()),
             },
             config,
-            terminal,
         )?;
-        Ok(Self {
-            pool,
-            run_id: random_id(),
-            source: resolved.source,
-            lifecycle: resolved.lifecycle,
-            analysis: resolved.analysis,
-            bound,
-            run: resolved.run,
-            scope: resolved.scope,
-            provenance: resolved.provenance,
-        })
+        Ok((
+            Self {
+                pool,
+                run_id: random_id(),
+                source: resolved.source,
+                lifecycle: resolved.lifecycle,
+                analysis: resolved.analysis,
+                bound,
+                run: resolved.run,
+                scope: resolved.scope,
+                provenance: resolved.provenance,
+            },
+            token_reader,
+        ))
     }
 
-    /// Runs `execute_analyzed` over the session's bound catalog and corpus,
+    /// Runs `execute_observed` over the session's bound catalog and corpus,
     /// tracking tokenized-batch high-water bytes and honoring scope admission.
     pub(crate) fn execute<S>(
         self,
@@ -854,19 +934,21 @@ impl MatchingQuerySession {
             .as_ref()
             .map_or(&SentenceAdmission::All, |resolved| &resolved.admission);
         let mut source = self.source;
-        let outcome = execute_analyzed(
+        let outcome = execute_observed(
+            ExecutionRun {
+                binding,
+                catalog: &self.bound,
+                limits: config.limits,
+                logical_batch_sentences: config.limits.max_stage_sentences,
+                admission,
+                publication: publication.into(),
+            },
             SampledSentences::new(&mut source, sentence_sample),
-            binding,
-            &self.bound,
             &self.pool,
-            &config.limits,
-            config.limits.max_stage_sentences,
             terminal.cancellation(),
             sink,
             progress,
             &mut observer,
-            publication,
-            admission,
         )?;
         match outcome {
             RunOutcome::Cancelled(_) => Ok(MatchingRunOutcome::Cancelled),
@@ -930,13 +1012,6 @@ impl QueryCompletionMetrics {
         Ok(())
     }
 
-    pub(crate) fn check_oversized_omissions(&self) -> Result<(), CliError> {
-        if let Some(summary) = self.source_stats.oversized_sentence_omissions() {
-            return Err(oversized_omissions_error(summary));
-        }
-        Ok(())
-    }
-
     pub(crate) fn run_counters(
         &self,
         records_emitted: u64,
@@ -946,6 +1021,7 @@ impl QueryCompletionMetrics {
         let sentences_proven_absent = self.source_stats.sentences_proven_absent();
         let sentences_admitted = self
             .report
+            .counts
             .sentences_admitted
             .checked_add(sentences_proven_absent)
             .ok_or_else(|| CliError::Corpus("sentence admission counter overflow".into()))?;
@@ -953,9 +1029,9 @@ impl QueryCompletionMetrics {
             documents_admitted: self.source_stats.documents_admitted(),
             sentences_admitted,
             sentences_proven_absent,
-            sentences_matched: self.report.sentences_matched,
-            tokens_scanned: self.report.tokens_scanned,
-            matches_found: self.report.matches_found,
+            sentences_matched: self.report.counts.sentences_matched,
+            tokens_scanned: self.report.counts.tokens_scanned,
+            matches_found: self.report.counts.matches_found,
             records_emitted,
             records_unkeyed,
             captures_dropped: self.report.policy_stats.captures_dropped,

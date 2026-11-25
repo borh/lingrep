@@ -253,7 +253,7 @@ mod tests {
     /// Drains a sampled source and reports the ordinals that survived, plus
     /// the batch sizes, so a test can also see that no empty batch escaped.
     fn drain(sentences: usize, sample: Option<CorpusSample>) -> (Vec<u64>, Vec<usize>) {
-        let source = super::super::source::TextIteratorSource::new(
+        let source = crate::testing::TextIteratorSource::new(
             (0..sentences).map(|index| format!("sentence {index}")),
         );
         let mut sampled = SampledSentences::new(source, sample);
@@ -316,10 +316,10 @@ mod tests {
 
     #[test]
     fn lookahead_is_delegated_rather_than_answered_here() {
-        let inner = super::super::source::TextIteratorSource::new(std::iter::empty::<String>());
+        let inner = crate::testing::TextIteratorSource::new(std::iter::empty::<String>());
         let expected = inner.wants_lookahead();
         let sampled = SampledSentences::new(
-            super::super::source::TextIteratorSource::new(std::iter::empty::<String>()),
+            crate::testing::TextIteratorSource::new(std::iter::empty::<String>()),
             CorpusSample::new(RATE_SCALE / 2, 0),
         );
         assert_eq!(sampled.wants_lookahead(), expected);

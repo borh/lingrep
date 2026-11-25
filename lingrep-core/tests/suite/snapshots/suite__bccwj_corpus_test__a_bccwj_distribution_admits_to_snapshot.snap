@@ -1,0 +1,465 @@
+---
+source: lingrep-core/tests/suite/bccwj_corpus_test.rs
+expression: events
+---
+[
+    Ok(
+        DocumentStart {
+            id: DocumentId(
+                0,
+            ),
+            source_name: "LBa/one.xml",
+            metadata: [
+                (
+                    "author",
+                    Scalar(
+                        String(
+                            "著一",
+                        ),
+                    ),
+                ),
+                (
+                    "basename",
+                    Scalar(
+                        String(
+                            "one",
+                        ),
+                    ),
+                ),
+                (
+                    "category",
+                    Scalars(
+                        [
+                            String(
+                                "書籍",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "corpus",
+                    Scalar(
+                        String(
+                            "BCCWJ",
+                        ),
+                    ),
+                ),
+                (
+                    "genre",
+                    Scalars(
+                        [
+                            String(
+                                "書籍",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "permission",
+                    Scalar(
+                        Bool(
+                            true,
+                        ),
+                    ),
+                ),
+                (
+                    "publisher",
+                    Scalar(
+                        String(
+                            "社一",
+                        ),
+                    ),
+                ),
+                (
+                    "sampling",
+                    Scalar(
+                        String(
+                            "variable",
+                        ),
+                    ),
+                ),
+                (
+                    "subcorpus",
+                    Scalar(
+                        String(
+                            "書籍",
+                        ),
+                    ),
+                ),
+                (
+                    "title",
+                    Scalar(
+                        String(
+                            "題一",
+                        ),
+                    ),
+                ),
+                (
+                    "year",
+                    Scalar(
+                        Number(
+                            "2000",
+                        ),
+                    ),
+                ),
+            ],
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                0,
+            ),
+            kind: "paragraph",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    0,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "paragraph",
+                parent_id: None,
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    0,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 0,
+                text: "一文目。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    1,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 1,
+                text: "二文目。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                0,
+            ),
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    1,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "paragraph",
+                parent_id: None,
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                1,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    2,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 2,
+                text: "引用文。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [
+                    "speech",
+                ],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                1,
+            ),
+        },
+    ),
+    Ok(
+        DocumentEnd {
+            id: DocumentId(
+                0,
+            ),
+        },
+    ),
+    Ok(
+        DocumentStart {
+            id: DocumentId(
+                1,
+            ),
+            source_name: "LBa/solo.xml",
+            metadata: [
+                (
+                    "author",
+                    Scalar(
+                        String(
+                            "著二",
+                        ),
+                    ),
+                ),
+                (
+                    "basename",
+                    Scalar(
+                        String(
+                            "solo",
+                        ),
+                    ),
+                ),
+                (
+                    "category",
+                    Scalars(
+                        [
+                            String(
+                                "新聞",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "corpus",
+                    Scalar(
+                        String(
+                            "BCCWJ",
+                        ),
+                    ),
+                ),
+                (
+                    "genre",
+                    Scalars(
+                        [
+                            String(
+                                "新聞",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "permission",
+                    Scalar(
+                        Bool(
+                            true,
+                        ),
+                    ),
+                ),
+                (
+                    "publisher",
+                    Scalar(
+                        String(
+                            "社二",
+                        ),
+                    ),
+                ),
+                (
+                    "sampling",
+                    Scalar(
+                        String(
+                            "variable",
+                        ),
+                    ),
+                ),
+                (
+                    "subcorpus",
+                    Scalar(
+                        String(
+                            "新聞",
+                        ),
+                    ),
+                ),
+                (
+                    "title",
+                    Scalar(
+                        String(
+                            "題二",
+                        ),
+                    ),
+                ),
+                (
+                    "year",
+                    Scalar(
+                        Number(
+                            "2001",
+                        ),
+                    ),
+                ),
+            ],
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                1,
+            ),
+            kind: "paragraph",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    2,
+                ),
+                document_id: DocumentId(
+                    1,
+                ),
+                kind: "paragraph",
+                parent_id: None,
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                2,
+                            ),
+                            document_id: DocumentId(
+                                1,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    3,
+                ),
+                document_id: DocumentId(
+                    1,
+                ),
+                document_sentence_ordinal: 0,
+                text: "本文。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                2,
+            ),
+        },
+    ),
+    Ok(
+        DocumentEnd {
+            id: DocumentId(
+                1,
+            ),
+        },
+    ),
+]

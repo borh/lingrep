@@ -23,10 +23,8 @@ use lingrep_corpus::{
     artifact_bytes, canonical_artifact_path, derive_analysis_identity,
 };
 
-use super::query_support::{
-    execution_output_error, protocol_inventory, protocol_traversal_limits, random_id,
-};
-use super::{CommandOutcome, admission_identity};
+use super::CommandOutcome;
+use super::query_support::{execution_output_error, protocol_inventory, random_id, with_run_id};
 use crate::analyzer_selection::resolve_input;
 use crate::cli::{
     CorpusBuildArgs, CorpusInspectArgs, CorpusRenderArgs, CorpusSourcesArgs, ExecutionCliConfig,
@@ -422,38 +420,39 @@ pub(crate) fn ensure_artifact(
                 continue;
             }
             let bound_words = sentence.and_then(|sentence| sentence.words.clone());
-            let location = builder.push_corpus_event(&event)?;
+            let pending = builder.push_corpus_event(&event)?;
             if sentence.is_some() {
                 stored_sentences += 1;
             }
-            if let (Some(location), Some(mut analyzed)) = (location.as_ref(), analyzed_sentence) {
-                if let Some(labels) = &mut labels {
-                    let words = labels.project(
-                        location.document_ordinal,
-                        analyzed.input().text(),
-                        analyzed.sentences()[0].words(),
-                        &projection,
-                        config.limits.max_tokenized_bytes,
-                    )?;
-                    analyzed = analyzed
-                        .with_word_projection(words)
-                        .map_err(CliError::corpus)?;
+            match (pending, analyzed_sentence, sentence.zip(bound_words)) {
+                (Some(pending), Some(mut analyzed), _) => {
+                    if let Some(labels) = &mut labels {
+                        let words = labels.project(
+                            pending.location().document_ordinal,
+                            analyzed.input().text(),
+                            analyzed.sentences()[0].words(),
+                            &projection,
+                            config.limits.max_tokenized_bytes,
+                        )?;
+                        analyzed = analyzed
+                            .with_word_projection(words)
+                            .map_err(CliError::corpus)?;
+                    }
+                    pending.push_analyzed_sentence(analyzed, &projection)?;
                 }
-                builder.push_analyzed_sentence(location, analyzed, &projection)?;
-            }
-            if let (Some(location), Some(sentence), Some(mut words)) =
-                (location.as_ref(), sentence, bound_words)
-            {
-                if let Some(labels) = &mut labels {
-                    words = labels.project(
-                        location.document_ordinal,
-                        &sentence.text,
-                        &words,
-                        &projection,
-                        config.limits.max_tokenized_bytes,
-                    )?;
+                (Some(pending), None, Some((sentence, mut words))) => {
+                    if let Some(labels) = &mut labels {
+                        words = labels.project(
+                            pending.location().document_ordinal,
+                            &sentence.text,
+                            &words,
+                            &projection,
+                            config.limits.max_tokenized_bytes,
+                        )?;
+                    }
+                    pending.push_bound_sentence(words, &projection)?;
                 }
-                builder.push_bound_sentence(location, words, &projection)?;
+                _ => {}
             }
         }
         progress.snapshot(move || format!("build pass: stored {stored_sentences} sentences"));
@@ -567,7 +566,7 @@ pub(crate) fn resolve_build_inputs(
     // Sudachi split modes address one artifact.
     let analysis = AnalysisInputs::with_token_schema(
         reader,
-        admission_identity(),
+        lingrep_corpus::AdmissionIdentity::current(),
         descriptor,
         TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes()),
     )
@@ -999,7 +998,7 @@ async fn inspect_artifact(
     let analysis = artifact.analysis_inputs()?;
     let report = artifact.discovery_report().clone();
     let run_id = random_id();
-    let post_run = (|| -> Result<CommandOutcome, CliError> {
+    with_run_id(run_id.clone(), || {
         let stdout = io::stdout();
         let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
         let mut scratch = Vec::new();
@@ -1036,7 +1035,7 @@ async fn inspect_artifact(
                 source_kind: SourcesKind::Artifact,
                 reader_identity: encode_digest(analysis.reader().as_bytes()),
                 admission_policy_identity: encode_digest(analysis.admission().as_bytes()),
-                traversal_limits: traversal_limits_from_report(&report),
+                traversal_limits: TraversalLimits::from(&report.configured_limits),
                 aggregate_state: AggregateState::Known {
                     inventory: protocol_inventory(report.inventory),
                 },
@@ -1082,7 +1081,7 @@ async fn inspect_artifact(
                     max_directory_entries: report.observed.max_directory_entries as u64,
                     index_bytes: report.observed.index_bytes as u64,
                 },
-                ordered_inventory_digest: encode_digest(report.ordered_inventory_digest),
+                ordered_inventory_digest: encode_digest(&report.ordered_inventory_digest),
                 elapsed_millis: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
                 termination: Termination::Eof,
                 verification,
@@ -1092,18 +1091,7 @@ async fn inspect_artifact(
         )?;
         writer.flush().map_err(CliError::stdout)?;
         Ok(CommandOutcome::Success)
-    })();
-    post_run.map_err(|error| error.with_run_id(run_id, None))
-}
-
-fn traversal_limits_from_report(report: &DiscoveryReport) -> TraversalLimits {
-    TraversalLimits {
-        max_depth: report.configured_limits.max_depth as u64,
-        max_source_entries: report.configured_limits.max_source_entries,
-        max_directory_entries: report.configured_limits.max_directory_entries as u64,
-        max_documents: report.configured_limits.max_documents,
-        max_index_bytes: report.configured_limits.max_index_bytes as u64,
-    }
+    })
 }
 
 /// Preflight source observation used to name a canonical artifact before the
@@ -1208,8 +1196,10 @@ fn run_sources_to<W: Write>(
         reader_identity: encode_digest(
             ReaderIdentity::derive(&reader_config, config.reader_normalization(format)).as_bytes(),
         ),
-        admission_policy_identity: encode_digest(admission_identity().as_bytes()),
-        traversal_limits: protocol_traversal_limits(config),
+        admission_policy_identity: encode_digest(
+            lingrep_corpus::AdmissionIdentity::current().as_bytes(),
+        ),
+        traversal_limits: TraversalLimits::from(&config.traversal),
         aggregate_state: AggregateState::Pending,
         artifact_path: None,
         analyzer: None,
@@ -1222,7 +1212,7 @@ fn run_sources_to<W: Write>(
         ResultDelivery::Streaming,
     );
 
-    let result = (|| {
+    with_run_id(run_id, || {
         publish_projected(writer, &run, output)?;
         if terminal.cancellation().is_cancelled() {
             return Ok(CommandOutcome::Cancelled);
@@ -1246,9 +1236,7 @@ fn run_sources_to<W: Write>(
             output,
             &progress,
         )
-    })();
-
-    result.map_err(|error: CliError| error.with_run_id(run_id, None))
+    })
 }
 
 trait SourceDiscovery {
@@ -1378,7 +1366,7 @@ fn protocol_complete(report: DiscoveryReport, elapsed_millis: u64) -> SourcesCom
             max_directory_entries: report.observed.max_directory_entries as u64,
             index_bytes: report.observed.index_bytes as u64,
         },
-        ordered_inventory_digest: encode_digest(report.ordered_inventory_digest),
+        ordered_inventory_digest: encode_digest(&report.ordered_inventory_digest),
         elapsed_millis,
         termination: Termination::Eof,
         verification: None,

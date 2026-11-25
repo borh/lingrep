@@ -74,6 +74,13 @@ names for the two sentence coordinates are `corpus_sentence_ordinal` and
 stored boolean sentence field as `@sentence.review`. Missing values become
 null. The iterator can only read sentences present in the artifact.
 
+Pass `exclude_sentences="exclude.json"` to use the same
+[artifact-bound exclusion list](cli-usage-guide.md#skip-specific-prepared-sentences)
+as `ling summarize --exclude-sentences`. By default, the iterator skips the
+listed sentences and preserves the original ordinals. Set
+`exclusion_mode="flag"` to keep all rows and add a boolean
+`sentence_excluded` column.
+
 The default attributes, `surface` and `lemma`, carry corpus text. Pass
 `attributes=[]` for positions and any requested sentence flags only. The caller
 applies the corpus's text-use policy before writing or sharing results.

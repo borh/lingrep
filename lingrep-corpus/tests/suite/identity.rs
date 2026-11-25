@@ -13,10 +13,7 @@
 use lingrep_core::analysis::{
     AnalyzerDescriptor, AnalyzerFamily, ExtractionProfile, NormalizationPolicy, SegmentationMode,
 };
-use lingrep_core::corpus::{
-    CorpusReadConfig, admission_identity_digest, reader_identity_digest,
-    token_schema_identity_digest,
-};
+use lingrep_core::corpus::{CorpusReadConfig, token_schema_identity_digest};
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisInputs, IdentityError, ReaderIdentity, SourceObservation,
     derive_analysis_identity, vibrato_fixture_descriptor,
@@ -237,17 +234,21 @@ fn blake3_full_width_byte_order_is_canonical() {
 
 #[test]
 fn shared_semantic_identity_digests_use_versioned_blake3_framing() {
+    let mut policy = blake3::Hasher::new();
+    policy.update(b"lingrep/corpus-reader/v1");
+    policy.update(&CorpusReadConfig::Plain.reader_tag().to_le_bytes());
+    policy.update(&[1]);
     let mut reader = blake3::Hasher::new();
-    reader.update(b"lingrep/corpus-reader/v1");
-    reader.update(&CorpusReadConfig::Plain.reader_tag().to_le_bytes());
-    reader.update(&[1]);
+    reader.update(b"lingrep/reader-with-normalization/v1");
+    reader.update(policy.finalize().as_bytes());
+    reader.update(NormalizationPolicy::Nfc.identity_bytes());
     assert_eq!(
-        reader_identity_digest(&CorpusReadConfig::Plain),
-        *reader.finalize().as_bytes()
+        ReaderIdentity::derive(&CorpusReadConfig::Plain, NormalizationPolicy::Nfc).as_bytes(),
+        reader.finalize().as_bytes()
     );
     assert_eq!(
-        admission_identity_digest(),
-        *blake3::hash(b"lingrep/sentence-admission/v2").as_bytes()
+        AdmissionIdentity::current().as_bytes(),
+        blake3::hash(b"lingrep/sentence-admission/v2").as_bytes()
     );
 
     // The identity binds the complete ordered symbolic schema, including

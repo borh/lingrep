@@ -2285,7 +2285,6 @@ fn a_frequency_line_opens_in_a_question_run_of_its_pattern_over_its_document() {
     assert_eq!(run["phase"], "complete", "{run}");
     assert_eq!(run["source"], source);
     assert_eq!(run["definitions"], json!(["pair"]));
-    assert_eq!(run["counters"]["counters"]["documents_admitted"], 1);
     let in_document = lines["lines"]
         .as_array()
         .unwrap()

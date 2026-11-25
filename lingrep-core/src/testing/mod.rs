@@ -20,8 +20,12 @@ pub mod helpers;
 mod mini_dictionary;
 #[cfg(unix)]
 pub mod permissions;
+mod sentence_sources;
 
 pub use mini_dictionary::MiniDictionary;
+pub use sentence_sources::{
+    FallibleTextIteratorSource, FallibleTokenizedIteratorSource, TextIteratorSource,
+};
 
 pub use corpus::{AnnotatedSentence, ExpectedMatch, MatchRange};
 

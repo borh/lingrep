@@ -10,6 +10,9 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
+use lingrep_cli_common::protocol::diagnostic::{
+    DiagnosticEnvelope, DiagnosticEvent, DiagnosticStage,
+};
 use lingrep_core::corpus::{MetadataScalar, MetadataValue};
 use lingrep_core::token_match::TokenInfo;
 use lingrep_web::coordinator::RevisionRequest;
@@ -504,7 +507,6 @@ async fn pending_scope_survives_completion_and_saved_identity_mismatch_publishes
     .await;
     assert_eq!(completed["where"], condition);
     assert_eq!(completed["counts"], json!({"phrase":7,"copula":7}));
-    assert_eq!(completed["counters"]["counters"]["documents_admitted"], 1);
     assert!(
         completed["rows"]["phrase"]
             .as_array()
@@ -631,7 +633,6 @@ async fn a_replaced_revision_terminates_an_open_stream_with_a_failed_update() {
             .unwrap()
             .contains("replaced")
     );
-    assert_ne!(frames[0]["patch"]["search_complete"], true);
     assert!(frames[0]["append"].as_object().unwrap().is_empty());
     assert!(
         store
@@ -1209,4 +1210,384 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
         let lines: Vec<&str> = std::str::from_utf8(&bytes).unwrap().lines().collect();
         assert_eq!(lines.len(), 86);
     }
+}
+
+#[tokio::test]
+async fn a_compile_failure_publishes_complete_cli_diagnostic_records() {
+    let (_fixture, store, _) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let id = submit(&app, "p := [text=a].\np := [text=b].\n", "", None).await;
+    let frames = updates(&app, &id).await;
+    assert_eq!(frames.last().unwrap()["patch"]["phase"], "failed");
+    let snapshot = json_response(
+        request(
+            &app,
+            Method::GET,
+            &format!("/api/questions/runs/{id}"),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let diagnostics = snapshot["diagnostics"].as_array().unwrap();
+    assert!(!diagnostics.is_empty(), "{snapshot}");
+    let jsonl: String = diagnostics
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect();
+    lingrep_cli_common::protocol::validate_diagnostic_jsonl(jsonl.as_bytes()).unwrap();
+    for record in diagnostics {
+        let typed: DiagnosticEnvelope = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&typed).unwrap(), *record);
+        let DiagnosticEvent::Diagnostic(data) = typed.event;
+        assert_eq!(data.stage, DiagnosticStage::Catalog, "{record}");
+        assert!(data.location.is_some(), "{record}");
+    }
+    assert!(
+        diagnostics
+            .iter()
+            .any(|record| record["data"]["code"] == "DuplicateDefinition"
+                && record["data"]["related_locations"][0]["location"]["line"] == 1),
+        "{snapshot}"
+    );
+    store.coordinators.shutdown().await;
+}
+
+/// Reads `update` events from an open question SSE response one at a time.
+struct UpdateReader {
+    body: Body,
+    buffered: String,
+}
+
+impl UpdateReader {
+    fn new(response: axum::response::Response) -> Self {
+        assert_eq!(response.status(), StatusCode::OK);
+        Self {
+            body: response.into_body(),
+            buffered: String::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Option<Value> {
+        loop {
+            if let Some((frame, rest)) = self.buffered.split_once("\n\n") {
+                let frame = frame.to_owned();
+                self.buffered = rest.to_owned();
+                if let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data:")) {
+                    return Some(serde_json::from_str(data.trim()).unwrap());
+                }
+                continue;
+            }
+            let frame = tokio::time::timeout(Duration::from_secs(5), self.body.frame())
+                .await
+                .expect("question SSE must produce a frame")?
+                .unwrap();
+            if let Ok(data) = frame.into_data() {
+                self.buffered.push_str(std::str::from_utf8(&data).unwrap());
+            }
+        }
+    }
+
+    async fn rest(mut self) -> Vec<Value> {
+        let mut frames = Vec::new();
+        while let Some(frame) = self.next().await {
+            frames.push(frame);
+        }
+        frames
+    }
+}
+
+/// Replaces every frame's `patch.version` with `"<version>"` after checking
+/// that the versions strictly increase.
+fn without_versions(frames: &[Value]) -> Vec<Value> {
+    let versions: Vec<u64> = frames
+        .iter()
+        .map(|frame| frame["patch"]["version"].as_u64().unwrap())
+        .collect();
+    assert!(versions.is_sorted_by(|a, b| a < b), "{versions:?}");
+    frames
+        .iter()
+        .cloned()
+        .map(|mut frame| {
+            frame["patch"]["version"] = json!("<version>");
+            frame
+        })
+        .collect()
+}
+
+/// The snapshot a client holds after applying `frames` in order: a reset
+/// replaces the whole snapshot, a patch replaces its top-level fields, and an
+/// append extends each pattern's rows.
+fn fold_updates(frames: &[Value]) -> Value {
+    frames.iter().fold(json!({}), |mut state, frame| {
+        if frame["reset"] == true {
+            state = json!({"rows":{}});
+        }
+        for (key, value) in frame["patch"].as_object().unwrap() {
+            state[key] = value.clone();
+        }
+        for (pattern, rows) in frame["append"].as_object().unwrap() {
+            let held = state["rows"][pattern]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            state["rows"][pattern] = json!([held, rows.as_array().unwrap().clone()].concat());
+        }
+        state
+    })
+}
+
+async fn run_snapshot(app: &Router, id: &str) -> Value {
+    json_response(
+        request(app, Method::GET, &format!("/api/questions/runs/{id}"), None).await,
+        StatusCode::OK,
+    )
+    .await
+}
+
+/// A queued run's first frame, with its version replaced.
+fn queued_frame(id: &str, identity: &str) -> Value {
+    json!({
+        "id": id,
+        "reset": true,
+        "patch": {
+            "id": id, "phase": "running", "source": SOURCE, "dataset": "default", "where": "",
+            "counts": {}, "definitions": [], "received": 0, "version": "<version>",
+            "error": null, "error_code": null, "diagnostics": [], "notices": [],
+            "contract_run": {"analysis_identity": identity}
+        },
+        "append": {}
+    })
+}
+
+#[tokio::test]
+async fn a_streamed_run_resets_then_patches_changed_fields_and_appends_new_rows() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let permit = store.coordinators.acquire_scan_permit().await;
+    let id = submit(&app, SOURCE, "", None).await;
+    let mut reader = UpdateReader::new(
+        request(
+            &app,
+            Method::GET,
+            &format!("/api/questions/runs/{id}/events"),
+            None,
+        )
+        .await,
+    );
+    let first = reader.next().await.unwrap();
+    assert_eq!(
+        without_versions(std::slice::from_ref(&first)),
+        [queued_frame(&id, &identity)]
+    );
+    drop(permit);
+    let frames = [vec![first], reader.rest().await].concat();
+    let last = frames.last().unwrap();
+    assert_eq!(last["patch"]["phase"], "complete", "{last}");
+
+    for (index, frame) in frames.iter().enumerate().skip(1) {
+        let held = fold_updates(&frames[..index]);
+        assert_eq!(frame["id"], id);
+        assert_eq!(frame["reset"], false);
+        for (key, value) in frame["patch"].as_object().unwrap() {
+            assert!(
+                key == "version" || held.get(key) != Some(value),
+                "{key} in {frame}"
+            );
+        }
+        for (pattern, rows) in frame["append"].as_object().unwrap() {
+            let rows = rows.as_array().unwrap();
+            assert!(!rows.is_empty(), "{frame}");
+            let seen = held["rows"][pattern]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                rows.iter()
+                    .all(|row| !seen.iter().any(|old| old["sequence"] == row["sequence"]))
+            );
+        }
+    }
+    let mut folded = fold_updates(&frames);
+    let mut snapshot = run_snapshot(&app, &id).await;
+    folded["version"] = json!(null);
+    snapshot["version"] = json!(null);
+    assert_eq!(folded, snapshot);
+    store.coordinators.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subscriber_to_a_completed_run_receives_one_reset_holding_the_snapshot() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let id = submit(&app, SOURCE, "", None).await;
+    updates(&app, &id).await;
+    let frames = updates(&app, &id).await;
+    let mut snapshot = run_snapshot(&app, &id).await;
+    let rows = snapshot.as_object_mut().unwrap().remove("rows").unwrap();
+    snapshot["version"] = json!("<version>");
+    assert_eq!(
+        without_versions(&frames),
+        [json!({"id":id,"reset":true,"patch":snapshot,"append":rows})]
+    );
+    assert_eq!(
+        snapshot,
+        json!({
+            "id": id, "phase": "complete", "source": SOURCE, "dataset": "default", "where": "",
+            "counts": {"copula": 42, "phrase": 42}, "definitions": ["phrase", "copula"],
+            "received": 84, "version": "<version>", "error": null, "error_code": null,
+            "diagnostics": [], "notices": [], "contract_run": {"analysis_identity": identity}
+        })
+    );
+    assert_eq!(
+        rows,
+        json!({
+            "phrase": (0..30).map(|n| expected_match(2 * n)).collect::<Vec<_>>(),
+            "copula": (0..30).map(|n| expected_match(2 * n + 1)).collect::<Vec<_>>(),
+        })
+    );
+    store.coordinators.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_compile_failure_streams_one_reset_with_its_diagnostics() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let source = "p := [text=a].\np := [text=b].\n";
+    let id = submit(&app, source, "", None).await;
+    updates(&app, &id).await;
+    let frames = without_versions(&updates(&app, &id).await);
+    let diagnostics = run_snapshot(&app, &id).await["diagnostics"].clone();
+    assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
+    let error = frames[0]["patch"]["error"].clone();
+    assert!(error.as_str().unwrap().contains('p'), "{error}");
+    assert_eq!(
+        frames,
+        [json!({
+            "id": id,
+            "reset": true,
+            "patch": {
+                "id": id, "phase": "failed", "source": source, "dataset": "default", "where": "",
+                "counts": {}, "definitions": [], "received": 0, "version": "<version>",
+                "error": error, "error_code": null, "diagnostics": diagnostics, "notices": [],
+                "contract_run": {"analysis_identity": identity}
+            },
+            "append": {}
+        })]
+    );
+    store.coordinators.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_queued_run_patches_its_phase_and_ends_the_stream() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let permit = store.coordinators.acquire_scan_permit().await;
+    let id = submit(&app, SOURCE, "", None).await;
+    let mut reader = UpdateReader::new(
+        request(
+            &app,
+            Method::GET,
+            &format!("/api/questions/runs/{id}/events"),
+            None,
+        )
+        .await,
+    );
+    let first = reader.next().await.unwrap();
+    let cancelled = json_response(
+        request(
+            &app,
+            Method::POST,
+            &format!("/api/questions/runs/{id}/cancel"),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled, json!({"cancelled":true}));
+    let frames = [vec![first], reader.rest().await].concat();
+    assert_eq!(
+        without_versions(&frames),
+        [
+            queued_frame(&id, &identity),
+            json!({
+                "id": id,
+                "reset": false,
+                "patch": {"phase": "cancelled", "version": "<version>"},
+                "append": {}
+            })
+        ]
+    );
+    drop(permit);
+    store.coordinators.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stream_whose_run_was_replaced_ends_with_a_failed_patch() {
+    let (_fixture, store, _) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let permit = store.coordinators.acquire_scan_permit().await;
+    let id = submit(&app, SOURCE, "", None).await;
+    let response = request(
+        &app,
+        Method::GET,
+        &format!("/api/questions/runs/{id}/events"),
+        None,
+    )
+    .await;
+    let workbench = WorkbenchId::new(&id);
+    let slot = store.corpora.resolve(Some("default")).unwrap();
+    let revision = store
+        .coordinators
+        .accept_revision(
+            workbench.clone(),
+            slot,
+            RevisionRequest {
+                source: SOURCE.into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        without_versions(&collect_updates(response).await),
+        [json!({
+            "id": id,
+            "reset": false,
+            "patch": {
+                "phase": "failed",
+                "error": "This search was replaced. Run the saved query again.",
+                "version": "<version>"
+            },
+            "append": {}
+        })]
+    );
+    assert!(
+        store
+            .coordinators
+            .cancel(&workbench, revision)
+            .await
+            .unwrap()
+    );
+    drop(permit);
+}
+
+/// `question-ui/run-snapshot.json` is the snapshot of this run with its
+/// `id` and `analysis_identity` replaced; `run-snapshot.test.mjs` parses it.
+#[tokio::test]
+async fn a_completed_run_snapshot_is_the_question_ui_fixture() {
+    let (_fixture, store, _) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let id = submit(&app, SOURCE, "@document.author = \"B\"", None).await;
+    updates(&app, &id).await;
+    let mut snapshot = run_snapshot(&app, &id).await;
+    snapshot["id"] = json!("run");
+    snapshot["version"] = json!(1);
+    snapshot["contract_run"]["analysis_identity"] = json!("0".repeat(64));
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../question-ui/run-snapshot.json")).unwrap();
+    assert_eq!(snapshot, fixture, "{snapshot:#}");
+    store.coordinators.shutdown().await;
 }

@@ -71,6 +71,7 @@ rayon.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
+schemars = "1.2.2"
 tempfile.workspace = true
 indexmap.workspace = true
 xxhash-rust = { version = "0.8.12", features = ["xxh3"] }

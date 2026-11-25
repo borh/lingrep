@@ -24,6 +24,14 @@ mod spawn;
 pub(crate) mod spawn_candidate_metrics;
 pub(crate) mod spawn_dispatch;
 
+/// Fast non-cryptographic hash builder for matcher hot-path sets.
+///
+/// NFA simulation hashes millions of small keys (state ids, positions) per
+/// corpus; SipHash dominated the profile. HashDoS resistance is unnecessary
+/// here because keys derive from compiled pattern state ids and token
+/// positions, not attacker-controlled strings.
+pub(crate) type FastBuild = std::hash::BuildHasherDefault<rustc_hash::FxHasher>;
+
 // Re-export public API
 pub use contract::{canonical_matches, canonicalize_matches};
 

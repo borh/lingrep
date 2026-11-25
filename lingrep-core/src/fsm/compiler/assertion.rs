@@ -1,5 +1,7 @@
-use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
+use super::diagnostic::DiagnosticSeverity;
+use super::diagnostic::{CompileError, DiagnosticCode};
 use super::limits::CompileLimits;
+use super::model::ExprTree as _;
 use super::model::{
     BoundExpr, BoundProgram, DefinitionId, LookDirection, LookPolarity, SourceSpan,
 };
@@ -381,7 +383,11 @@ impl Compiler<'_> {
             ));
         }
         skip_reach
-            .or_else(|| super::capture_key::bound_max_width(body, &self.bound.definitions))
+            .or_else(|| {
+                super::width::bound_width(body, &self.bound.definitions)
+                    .ok()
+                    .and_then(|width| width.max)
+            })
             .ok_or_else(|| {
                 self.diagnostic(
                     span,
@@ -426,16 +432,11 @@ impl Compiler<'_> {
     }
 
     fn diagnostic(&self, span: SourceSpan, code: DiagnosticCode, message: &str) -> CompileError {
-        let range = span.byte_range();
-        let (line, column) = self.bound.sources.line_column(span);
-        CompileError::from_diagnostics(vec![Diagnostic::error_with_source_label(
+        CompileError::from_diagnostics(vec![self.bound.sources.diagnostic(
+            span,
             code,
-            self.bound.sources.source_label(span.source()),
-            usize::try_from(range.start).expect("source offset fits usize")
-                ..usize::try_from(range.end).expect("source offset fits usize"),
             message,
-            line,
-            column,
+            DiagnosticSeverity::Error,
         )])
     }
 
@@ -716,22 +717,13 @@ impl AutomatonBuilder<'_, '_> {
 }
 
 fn contains_lookaround(expr: &BoundExpr, definitions: &[super::model::BoundDefinition]) -> bool {
-    match expr {
+    expr.descendants().any(|node| match node {
         BoundExpr::Lookaround(_) => true,
-        BoundExpr::Token(_) | BoundExpr::Assertion(_) | BoundExpr::SameAs { .. } => false,
-        BoundExpr::Sequence(children) | BoundExpr::Alternation(children) => children
-            .iter()
-            .any(|child| contains_lookaround(child, definitions)),
-        BoundExpr::Intersection { operands, .. } | BoundExpr::AnyOrder { operands, .. } => operands
-            .iter()
-            .any(|operand| contains_lookaround(operand, definitions)),
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            contains_lookaround(expr, definitions)
-        }
         BoundExpr::Definition { id, .. } => definitions[id.index()]
             .expr()
             .is_some_and(|expr| contains_lookaround(expr, definitions)),
-    }
+        _ => false,
+    })
 }
 
 fn predicate_owned_bytes(predicate: &[SymbolicAttrValue]) -> Option<usize> {

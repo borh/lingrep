@@ -1,6 +1,5 @@
 //! Bounded direct/prepared execution shared by retained human workflows.
 
-use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::OnceLock;
@@ -12,18 +11,15 @@ use std::sync::{
 use lingrep_core::analysis::{
     AnalyzerLanes, AnalyzerPlan as _, AnalyzerSession, AnnotatedAnalysisSession, VibratoPlan,
 };
-use lingrep_core::corpus::{
-    AdmittedCorpus, CorpusFormat, CorpusReadConfig, conllu, resolve_input_format,
-    stream_input_events,
-};
+use lingrep_core::corpus::{CorpusFormat, CorpusReadConfig, conllu, resolve_input_format};
 use lingrep_core::dictionary::create_tokenizer_from_path;
 #[cfg(test)]
 use lingrep_core::dictionary::{create_tokenizer, load_dictionary_data};
 #[cfg(test)]
 use lingrep_core::execution::ExecutionLimits;
 use lingrep_core::execution::{
-    AnalysisBinding, CancellationFlag, ExecutionProgress, MatchSink, PolicySelection, RunOutcome,
-    SentenceAdmission, execute_analyzed,
+    AnalysisBinding, CancellationFlag, ExecutionProgress, ExecutionRun, MatchSink, PolicySelection,
+    RunOutcome, SentenceAdmission, execute_analyzed,
 };
 use lingrep_core::fsm::{BoundCatalog, CompiledCatalog};
 use lingrep_core::spill::TempBudget;
@@ -33,12 +29,12 @@ use lingrep_core::token_match::{
 use lingrep_corpus::CorpusArtifact;
 
 use crate::cli::{ExecutionCliConfig, QueryInputArgs};
-use crate::commands::query_resolution::build_direct_reader_config;
-use crate::commands::query_support::build_worker_pool;
-use crate::direct_source::{
-    BoundedRecordReader, BoxSentenceSource, FilesystemCorpusEvents, admitted_filesystem_events,
-    source_from_events,
+use crate::commands::query_resolution::{
+    CorpusSourceSpec, SourceProfile, build_direct_reader_config, open_direct_sentence_stream,
+    open_prepared_sentence_stream,
 };
+use crate::commands::query_source::BoxQuerySource;
+use crate::commands::query_support::build_worker_pool;
 use crate::error::CliError;
 
 /// The format of a direct root, with stdin (`-`) treated as no path.
@@ -50,6 +46,7 @@ fn direct_format(args: &QueryInputArgs) -> CorpusFormat {
 enum InputSpec {
     Direct {
         root: Option<PathBuf>,
+        format: CorpusFormat,
         analysis: DirectAnalysis,
         reader_config: CorpusReadConfig,
     },
@@ -70,6 +67,10 @@ enum DirectAnalysis {
     /// The source supplies its own tokens in this schema, as CoNLL-U does.
     Pretokenized(TokenSchema),
 }
+
+/// The schema a direct scan binds, the analyzer name binding diagnostics
+/// use, and the tokenizer with whether it adds TEI annotations.
+type DirectBinding<'a> = (TokenSchema, String, Option<(&'a VibratoPlan, bool)>);
 
 impl DirectAnalysis {
     fn vibrato(plan: Arc<VibratoPlan>, format: CorpusFormat) -> Result<Self, CliError> {
@@ -140,8 +141,9 @@ impl InteractiveExecution {
             .as_ref()
             .filter(|path| path.as_path() != Path::new("-"))
             .cloned();
+        let format = direct_format(args);
         let (reader_config, _) = build_direct_reader_config(
-            direct_format(args),
+            format,
             root.as_deref(),
             declared_stdin,
             &args.markdown,
@@ -150,6 +152,7 @@ impl InteractiveExecution {
         Ok(Self::from_input(
             InputSpec::Direct {
                 root,
+                format,
                 analysis,
                 reader_config,
             },
@@ -187,13 +190,11 @@ impl InteractiveExecution {
             InputSpec::Prepared { artifact } => {
                 let artifact = CorpusArtifact::open(artifact)?;
                 let schema = artifact.token_schema()?;
-                let projection = schema
-                    .bind_projection(schema.keys().iter().cloned())
-                    .map_err(|error| CliError::Parse(error.to_string()))?;
-                prepared_source(&artifact, &projection, Vec::new(), None)?;
+                prepared_source(&artifact, full_projection(&schema)?, Vec::new(), None)?;
             }
-            InputSpec::Direct { .. } => {
-                self.open_direct(Vec::new(), None)?;
+            InputSpec::Direct { analysis, .. } => {
+                let (schema, _, _) = direct_binding(analysis);
+                self.open_direct(Vec::new(), full_projection(&schema)?)?;
             }
         }
         Ok(())
@@ -242,36 +243,16 @@ impl InteractiveExecution {
                 let bound = bind(matcher, &schema, &analyzer_name)?;
                 let source = prepared_source(
                     &artifact,
-                    bound.projection(),
+                    bound.projection().clone(),
                     division_kinds,
                     Some(Arc::clone(&pool)),
                 )?;
                 (source, schema, bound, None)
             }
             InputSpec::Direct { analysis, .. } => {
-                let (schema, name, plan) = match analysis {
-                    DirectAnalysis::Vibrato {
-                        plan,
-                        tei_annotations,
-                    } => (
-                        tei_annotations
-                            .clone()
-                            .unwrap_or_else(TokenSchema::unidic_morphology),
-                        "vibrato morphology".to_owned(),
-                        Some((plan.as_ref(), tei_annotations.is_some())),
-                    ),
-                    DirectAnalysis::Pretokenized(schema) => (
-                        schema.clone(),
-                        crate::attribute_binding::analyzer_name(
-                            &lingrep_corpus::AnalyzerRecord::from_descriptor(
-                                &conllu::analyzer_descriptor(),
-                            ),
-                        ),
-                        None,
-                    ),
-                };
+                let (schema, name, plan) = direct_binding(analysis);
                 let bound = bind(matcher, &schema, &name)?;
-                let source = self.open_direct(division_kinds, Some(bound.projection().clone()))?;
+                let source = self.open_direct(division_kinds, bound.projection().clone())?;
                 (source, schema, bound, plan)
             }
         };
@@ -295,31 +276,33 @@ impl InteractiveExecution {
             }
         };
         execute_analyzed(
+            ExecutionRun {
+                binding,
+                catalog: &bound,
+                limits,
+                logical_batch_sentences: self.config.limits.max_stage_sentences,
+                admission: &SentenceAdmission::All,
+                publication: PolicySelection::Apply.into(),
+            },
             source,
-            binding,
-            &bound,
             &pool,
-            &limits,
-            self.config.limits.max_stage_sentences,
             cancellation,
             sink,
             progress,
-            &mut |_observation: lingrep_core::execution::TokenizedBatchObservation| Ok(()),
-            PolicySelection::Apply,
-            &SentenceAdmission::All,
         )
         .map_err(CliError::from)
     }
 
-    /// Opens the direct source. `projection` selects the attributes kept from
-    /// pretokenized rows; reading such a row without one is an error.
+    /// Opens the direct source with `projection` selecting the attributes
+    /// kept from pretokenized rows. Stdin opens once.
     fn open_direct(
         &self,
         division_kinds: Vec<compact_str::CompactString>,
-        projection: Option<BoundProjection>,
-    ) -> Result<BoxSentenceSource, CliError> {
+        projection: BoundProjection,
+    ) -> Result<BoxQuerySource, CliError> {
         let InputSpec::Direct {
             root,
+            format,
             reader_config,
             ..
         } = &self.input
@@ -328,66 +311,66 @@ impl InteractiveExecution {
                 "a prepared corpus has no direct source".into(),
             ));
         };
-        let Some(root) = root else {
-            if self.stdin_opened.swap(true, Ordering::AcqRel) {
-                return Err(CliError::InvalidArgs(
-                    "stdin cannot be reopened for another interactive scan".into(),
-                ));
-            }
-            let (reader, _) = BoundedRecordReader::new(
-                BufReader::new(io::stdin()),
-                self.config.limits.max_input_record_bytes,
-                "<stdin>",
-            );
-            let events: Box<
-                dyn Iterator<Item = io::Result<lingrep_core::corpus::CorpusEvent>> + Send,
-            > = Box::new(stream_input_events(
-                crate::direct_source::input_format(reader_config),
-                reader,
-                "<stdin>".into(),
-                None,
+        if root.is_none() && self.stdin_opened.swap(true, Ordering::AcqRel) {
+            return Err(CliError::InvalidArgs(
+                "stdin cannot be reopened for another interactive scan".into(),
             ));
-            let source = source_from_events(AdmittedCorpus::new(events))
-                .with_normalization(self.config.normalization)
-                .with_lookaround_divisions(division_kinds);
-            return Ok(match projection {
-                Some(projection) => Box::new(source.with_projection(projection)),
-                None => Box::new(source),
-            });
+        }
+        let spec = CorpusSourceSpec {
+            lookaround_divisions: division_kinds,
+            ..CorpusSourceSpec::new(SourceProfile::Interactive, projection)
         };
-        let (events, _) = FilesystemCorpusEvents::new(
-            root,
+        let (source, _) = open_direct_sentence_stream(
+            root.as_deref(),
             reader_config.clone(),
-            self.config.traversal.clone(),
-            self.config.limits.max_input_record_bytes,
+            *format,
+            spec,
+            &self.config,
         )?;
-        let source = source_from_events(admitted_filesystem_events(events))
-            .with_normalization(self.config.normalization)
-            .with_lookaround_divisions(division_kinds);
-        Ok(match projection {
-            Some(projection) => Box::new(source.with_projection(projection)),
-            None => Box::new(source),
-        })
+        Ok(source)
     }
+}
+
+fn direct_binding(analysis: &DirectAnalysis) -> DirectBinding<'_> {
+    match analysis {
+        DirectAnalysis::Vibrato {
+            plan,
+            tei_annotations,
+        } => (
+            tei_annotations
+                .clone()
+                .unwrap_or_else(TokenSchema::unidic_morphology),
+            "vibrato morphology".to_owned(),
+            Some((plan.as_ref(), tei_annotations.is_some())),
+        ),
+        DirectAnalysis::Pretokenized(schema) => (
+            schema.clone(),
+            crate::attribute_binding::analyzer_name(
+                &lingrep_corpus::AnalyzerRecord::from_descriptor(&conllu::analyzer_descriptor()),
+            ),
+            None,
+        ),
+    }
+}
+
+fn full_projection(schema: &TokenSchema) -> Result<BoundProjection, CliError> {
+    schema
+        .bind_projection(schema.keys().iter().cloned())
+        .map_err(|error| CliError::Parse(error.to_string()))
 }
 
 fn prepared_source(
     artifact: &CorpusArtifact,
-    projection: &BoundProjection,
+    projection: BoundProjection,
     division_kinds: Vec<compact_str::CompactString>,
     decode_pool: Option<Arc<rayon::ThreadPool>>,
-) -> Result<BoxSentenceSource, CliError> {
-    let source = artifact.bound_sentence_source(projection)?;
-    let source = match decode_pool {
-        Some(pool) => source.with_decode_pool(pool),
-        None => source,
+) -> Result<BoxQuerySource, CliError> {
+    let spec = CorpusSourceSpec {
+        lookaround_divisions: division_kinds,
+        decode_pool,
+        ..CorpusSourceSpec::new(SourceProfile::Interactive, projection)
     };
-    let source = if division_kinds.is_empty() {
-        source
-    } else {
-        artifact.with_lookaround_divisions(source, division_kinds, artifact.provenance_reader()?)?
-    };
-    Ok(Box::new(source))
+    Ok(Box::new(open_prepared_sentence_stream(artifact, &spec)?))
 }
 
 /// Binds `matcher` to `schema`, projecting the attributes it executes on and
@@ -476,9 +459,13 @@ fn direct_test_execution_of(
         let dictionary =
             load_dictionary_data(dictionary_path).expect("load miniature test dictionary");
         Arc::new(
-            VibratoPlan::new(
+            VibratoPlan::configured(
                 create_tokenizer(&dictionary).expect("create miniature test tokenizer"),
                 mini.path(),
+                [0; 32],
+                lingrep_core::analysis::ExtractionProfile::Morphology,
+                lingrep_core::analysis::SegmentationMode::Input,
+                config.normalization,
             )
             .expect("the miniature dictionary lexicon enumerates"),
         )
@@ -704,6 +691,217 @@ mod tests {
             .map(|(sentence, matched)| (*sentence, matched.start, matched.end))
             .collect::<Vec<_>>();
         assert_eq!(spans, [(0, 0, 1)]);
+    }
+
+    /// Runs the `ling matches` session over `input`, or over `corpus` when
+    /// given, and records every published match with its sentence. The session
+    /// binds the attributes an explore scan binds over `schema`, because bound
+    /// graph nodes carry the projected attributes.
+    fn matches_session_scan(
+        input: &QueryInputArgs,
+        corpus: Option<&Path>,
+        schema: &TokenSchema,
+        source: &str,
+    ) -> Vec<(u64, lingrep_core::fsm::Match)> {
+        use crate::commands::query_resolution::{
+            MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection,
+        };
+        let compiled = lingrep_core::fsm::compile_catalog(
+            lingrep_core::fsm::PatternSource::named("equivalence.lx", source),
+            lingrep_core::fsm::CompileLimits::default(),
+        )
+        .expect("compile the equivalence catalog");
+        let explored_attributes = compiled
+            .matcher
+            .execution_attributes()
+            .into_iter()
+            .chain(display_surface_attributes(schema))
+            .collect::<Vec<_>>();
+        let config = test_config();
+        let terminal = crate::terminal::TerminalArbiter::new();
+        let session = MatchingQuerySession::open(
+            MatchingQuerySpec {
+                input,
+                selected_corpus: corpus,
+                compiled: &compiled,
+                projection: QueryProjection {
+                    selected: &explored_attributes,
+                    additional: &[],
+                    all: false,
+                },
+                scope_clause: None,
+                exclude_sentences: None,
+                mode: crate::protocol::query::QueryMode::Matches,
+                char_offsets: true,
+                metadata_projection: None,
+                block_sample: None,
+                allow_selective: true,
+                needs_provenance: false,
+            },
+            &config,
+            &terminal,
+        )
+        .expect("open the matches session");
+        let mut sink = RecordedMatches::default();
+        let outcome = session
+            .execute(
+                None,
+                PolicySelection::Apply,
+                &config,
+                &terminal,
+                &mut sink,
+                &mut |_, _| {},
+            )
+            .expect("run the matches session");
+        assert!(matches!(outcome, MatchingRunOutcome::Completed(_)));
+        sink.0
+    }
+
+    fn build_artifact(
+        root: &Path,
+        input_format: CorpusFormat,
+        dict_path: Option<PathBuf>,
+        output: &Path,
+    ) -> PathBuf {
+        let request = crate::commands::corpus::BuildRequest {
+            root: root.to_path_buf(),
+            output: Some(output.to_path_buf()),
+            dict_path,
+            markdown: lingrep_cli_common::MarkdownReaderArgs::default()
+                .resolve()
+                .expect("default Markdown reader settings"),
+            input_format: Some(input_format),
+            token_labels: None,
+        };
+        crate::commands::corpus::ensure_artifact(
+            &request,
+            &test_config(),
+            &crate::terminal::TerminalArbiter::new(),
+            true,
+            crate::commands::corpus::PublicationRole::IntermediateCommit,
+            crate::presentation::OutputMode::Jsonl,
+        )
+        .expect("build the artifact")
+        .expect("the build was not cancelled")
+        .into_path()
+    }
+
+    fn input_args(root: Option<PathBuf>, dict_path: Option<PathBuf>) -> QueryInputArgs {
+        QueryInputArgs {
+            dict_path,
+            corpus: None,
+            root,
+            markdown: lingrep_cli_common::MarkdownReaderArgs::default(),
+            input_format: None,
+        }
+    }
+
+    const MARKDOWN_EQUIVALENCE: &str = "# First\n\n猫が鳥を見る。\n犬も見る。\n\n\
+        鳥が猫を見る。\n\n# Second\n\n犬が来る。\n";
+    const MARKDOWN_CATALOG: &str = "pattern pair := (?<first> []) (?<second> []).\n\
+        pattern section := [] $ followed_by([], within=section).\n\
+        pattern paragraph := [] $ followed_by([], within=paragraph).";
+    const CONLLU_CATALOG: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../patterns/psycholinguistics.lx"
+    ));
+
+    #[test]
+    fn explore_scans_publish_the_matches_session_values_over_direct_markdown() {
+        let (directory, execution) = direct_test_execution(MARKDOWN_EQUIVALENCE);
+        let dictionary = lingrep_core::testing::MiniDictionary::new();
+        let input = input_args(
+            Some(directory.path().to_path_buf()),
+            Some(dictionary.path().to_path_buf()),
+        );
+        let matcher = crate::tui::compile_catalog_source("equivalence.lx", MARKDOWN_CATALOG)
+            .expect("compile the equivalence catalog");
+
+        let expected = matches_session_scan(
+            &input,
+            None,
+            &TokenSchema::unidic_morphology(),
+            MARKDOWN_CATALOG,
+        );
+        assert!(expected.len() > 3, "the fixture matches every pattern");
+        assert_eq!(scan(&execution, &matcher).0, expected);
+    }
+
+    #[test]
+    fn explore_scans_publish_the_matches_session_values_over_prepared_markdown() {
+        let directory = tempfile::tempdir().expect("temporary corpus directory");
+        let root = directory.path().join("root");
+        std::fs::create_dir(&root).expect("create the corpus root");
+        std::fs::write(root.join("fixture.md"), MARKDOWN_EQUIVALENCE).expect("write the corpus");
+        let dictionary = lingrep_core::testing::MiniDictionary::new();
+        let artifact = build_artifact(
+            &root,
+            CorpusFormat::Markdown,
+            Some(dictionary.path().to_path_buf()),
+            &directory.path().join("fixture.lingcorpus"),
+        );
+        let prepared = InteractiveExecution::from_input(
+            InputSpec::Prepared {
+                artifact: artifact.clone(),
+            },
+            &test_config(),
+        );
+        let matcher = crate::tui::compile_catalog_source("equivalence.lx", MARKDOWN_CATALOG)
+            .expect("compile the equivalence catalog");
+
+        let expected = matches_session_scan(
+            &input_args(None, None),
+            Some(&artifact),
+            &TokenSchema::unidic_morphology(),
+            MARKDOWN_CATALOG,
+        );
+        assert!(expected.len() > 3, "the fixture matches every pattern");
+        assert_eq!(scan(&prepared, &matcher).0, expected);
+    }
+
+    #[test]
+    fn explore_scans_publish_the_matches_session_values_over_conllu() {
+        let fixture = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/psycholinguistics.conllu"
+        ));
+        let directory = tempfile::tempdir().expect("temporary artifact directory");
+        let artifact = build_artifact(
+            &fixture,
+            CorpusFormat::Conllu,
+            None,
+            &directory.path().join("fixture.lingcorpus"),
+        );
+        let prepared = InteractiveExecution::from_input(
+            InputSpec::Prepared {
+                artifact: artifact.clone(),
+            },
+            &test_config(),
+        );
+        let matcher = crate::tui::compile_catalog_source("equivalence.lx", CONLLU_CATALOG)
+            .expect("compile the equivalence catalog");
+
+        let direct = matches_session_scan(
+            &input_args(Some(fixture), None),
+            None,
+            &conllu::token_schema(),
+            CONLLU_CATALOG,
+        );
+        assert!(
+            direct
+                .iter()
+                .any(|(_, matched)| !matched.graph_bindings.is_empty()),
+            "the fixture binds a dependency edge"
+        );
+        assert_eq!(scan(&conllu_test_execution(), &matcher).0, direct);
+        let prepared_expected = matches_session_scan(
+            &input_args(None, None),
+            Some(&artifact),
+            &conllu::token_schema(),
+            CONLLU_CATALOG,
+        );
+        assert_eq!(prepared_expected, direct);
+        assert_eq!(scan(&prepared, &matcher).0, prepared_expected);
     }
 
     #[test]

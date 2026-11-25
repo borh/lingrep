@@ -304,6 +304,15 @@ pub enum DiagnosticCode {
     EnhancedGraphBindingUndefined,
     /// An enhanced graph component has no exact-width-one surface anchor.
     EnhancedGraphComponentUnanchored,
+    /// A `where` relation endpoint of a kind that relation does not take:
+    /// `_` or a token test as a head, as the dependent of a path or an
+    /// enhanced edge, or after a graph-node binder; `basic_head(…)` in a
+    /// basic relation; or graph-node binders at both ends of a basic edge.
+    InvalidRelationEndpoint,
+    /// A `where` relation modifier its relation does not take: `as $edge`
+    /// outside a positive enhanced edge, `first`/`last` without a `+` path,
+    /// or `+` on an enhanced edge.
+    InvalidRelationModifier,
     LimitExceeded,
     /// An attribute literal outside the label set its file's `labels:` entry
     /// declares for that attribute.
@@ -328,6 +337,8 @@ impl DiagnosticCode {
             Self::EnhancedGraphBindingDuplicate => "EnhancedGraphBindingDuplicate",
             Self::EnhancedGraphBindingUndefined => "EnhancedGraphBindingUndefined",
             Self::EnhancedGraphComponentUnanchored => "EnhancedGraphComponentUnanchored",
+            Self::InvalidRelationEndpoint => "InvalidRelationEndpoint",
+            Self::InvalidRelationModifier => "InvalidRelationModifier",
             Self::DuplicateDefinition => "DuplicateDefinition",
             Self::UndefinedReference => "UndefinedReference",
             Self::WordVectorUnavailable => "WordVectorUnavailable",
@@ -602,7 +613,7 @@ impl Diagnostic {
         self
     }
 
-    fn new(
+    pub(crate) fn new(
         code: DiagnosticCode,
         severity: DiagnosticSeverity,
         location: DiagnosticLocation,

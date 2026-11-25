@@ -28,7 +28,7 @@ use lingrep_core::{
 };
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisInputs, BuildConfig, CorpusArtifact, CorpusBuilder,
-    DictionaryFingerprint, ReaderIdentity,
+    DictionaryFingerprint, PreparedSentenceSource, ReaderIdentity,
 };
 use lingrep_web::corpus_runtime::{CorpusIdentity, CorpusRuntime, ReadyCorpus};
 use lingrep_web::corpus_set::{CorpusName, CorpusSlot};
@@ -139,7 +139,7 @@ pub fn build_artifact_with_spans(
             )))
             .unwrap();
         for (local_ordinal, tokens) in sentences.iter().enumerate() {
-            let location = builder
+            let pending = builder
                 .push_corpus_event(&AdmittedCorpusEvent::Sentence(AdmittedSentence {
                     annotations: Box::new([]),
                     structure: Default::default(),
@@ -169,11 +169,9 @@ pub fn build_artifact_with_spans(
                             .unwrap()
                             .with_spans(spans.clone())
                             .unwrap();
-                    builder
-                        .push_bound_sentence(&location, words, &projection)
-                        .unwrap();
+                    pending.push_bound_sentence(words, &projection).unwrap();
                 }
-                _ => builder.push_tokenized_sentence(&location, tokens).unwrap(),
+                _ => pending.push_tokenized_sentence(tokens).unwrap(),
             }
             sentence_ordinal += 1;
         }
@@ -308,7 +306,7 @@ impl RevisionTestExt for lingrep_web::coordinator::CoordinatorRegistry {
             workbench,
             slot,
             lingrep_web::coordinator::RevisionRequest {
-                source,
+                source: source.into(),
                 ..Default::default()
             },
         )
@@ -396,4 +394,12 @@ pub async fn markdown_fixture(documents: &[(&str, &str)]) -> MarkdownFixture {
         artifact,
         sidecar,
     }
+}
+
+pub fn full_sentence_source(artifact: &CorpusArtifact) -> PreparedSentenceSource {
+    let schema = artifact.token_schema().unwrap();
+    let projection = schema
+        .bind_projection(schema.keys().iter().cloned())
+        .unwrap();
+    artifact.bound_sentence_source(&projection).unwrap()
 }

@@ -1,6 +1,6 @@
 use crate::tui::command::Command;
 use crate::tui::message::{ExplorerMessage, UiMsg};
-use crate::tui::model::Model;
+use crate::tui::model::{Model, PlaygroundResult};
 use crate::tui::types::ErrorCode;
 use crate::tui::types::{AppMode, LoadStatus, PatternId, Tab, TaskKind};
 use crossterm::event::{KeyCode, KeyModifiers, MouseEventKind};
@@ -67,7 +67,7 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
 
             let pids: Vec<(crate::tui::types::PatternId, u64)> = delta_counts
                 .into_iter()
-                .map(|(name, count)| (model.get_or_create_pattern_id(&name), count))
+                .map(|(name, count)| (model.patterns.intern(&name), count))
                 .collect();
 
             if let Some(freqs) = model.cache.frequencies.get_mut(&request_id) {
@@ -266,20 +266,12 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
             request_id,
             matches,
         } => {
-            if model.playground_request_id == Some(request_id) {
-                model.playground_request_id = None;
-                model.playground_matches = matches;
-                model.playground_error = None;
-            }
+            model.playground_result = model.playground_result.settled(request_id, Ok(matches));
             (model, None)
         }
 
         ExplorerMessage::PlaygroundFailed { request_id, error } => {
-            if model.playground_request_id == Some(request_id) {
-                model.playground_request_id = None;
-                model.playground_matches.clear();
-                model.playground_error = Some(error);
-            }
+            model.playground_result = model.playground_result.settled(request_id, Err(error));
             (model, None)
         }
 
@@ -535,9 +527,7 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
                     _ => {}
                 }
                 if playground_input && changed {
-                    model.playground_request_id = None;
-                    model.playground_matches.clear();
-                    model.playground_error = None;
+                    model.playground_result = PlaygroundResult::Idle;
                 }
             }
             (model, None)
@@ -555,9 +545,7 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
                 return (model, None);
             }
             let request_id = model.next_request_id();
-            model.playground_request_id = Some(request_id);
-            model.playground_matches.clear();
-            model.playground_error = None;
+            model.playground_result = PlaygroundResult::Pending(request_id);
             let pattern_text = model.playground.pattern.clone();
             let sample_text = model.playground.sample.clone();
             (
@@ -608,7 +596,7 @@ fn start_pattern_scan(mut model: Model) -> (Model, Option<Command>) {
 
 fn start_surface_if_selected(mut model: Model) -> (Model, Option<Command>) {
     if let Some(pid) = model.selected_pattern
-        && let Some(pattern_name) = model.pattern_ids.get(&pid).cloned()
+        && let Some(pattern_name) = model.patterns.name(pid).map(str::to_owned)
     {
         let pattern_text = model.scanned_pattern.clone();
         let request_id = model.next_request_id();
@@ -636,7 +624,7 @@ fn start_surface_if_selected(mut model: Model) -> (Model, Option<Command>) {
 
 fn start_kwic_if_selected(mut model: Model) -> (Model, Option<Command>) {
     if let Some(pid) = model.selected_pattern
-        && let Some(pattern_name) = model.pattern_ids.get(&pid).cloned()
+        && let Some(pattern_name) = model.patterns.name(pid).map(str::to_owned)
     {
         let pattern_text = model.scanned_pattern.clone();
         let request_id = model.next_request_id();
@@ -731,7 +719,7 @@ mod tests {
 
     fn paged_kwic_model(rows: usize, selected: usize) -> Model {
         let mut model = Model::new();
-        let pattern = model.get_or_create_pattern_id("paged");
+        let pattern = model.patterns.intern("paged");
         model.selected_pattern = Some(pattern);
         model.mode = AppMode::Viewing { tab: Tab::Context };
         model.selected_kwic_line = selected;
@@ -800,7 +788,7 @@ mod tests {
     #[test]
     fn pattern_rescan_discards_in_flight_detail_results() {
         let mut model = make_model();
-        let pattern = model.get_or_create_pattern_id("p");
+        let pattern = model.patterns.intern("p");
         model.pattern_draft = "p := [text=猫].".into();
         model.tasks.surface.request_id = Some(RequestId(7));
         model.tasks.surface.status = LoadStatus::Loading;
@@ -849,7 +837,7 @@ mod tests {
         let mut model = make_model();
         model.pattern_draft = "p := [text=猫].".into();
         let (mut model, _) = start_pattern_scan(model);
-        let pattern = model.get_or_create_pattern_id("p");
+        let pattern = model.patterns.intern("p");
         model.selected_pattern = Some(pattern);
         model.pattern_draft.push_str(" unsubmitted");
 
@@ -869,7 +857,7 @@ mod tests {
     #[test]
     fn completed_detail_scan_replaces_the_previous_cached_result() {
         let mut model = make_model();
-        let pattern = model.get_or_create_pattern_id("p");
+        let pattern = model.patterns.intern("p");
         for request in [RequestId(1), RequestId(2)] {
             model.tasks.kwic.request_id = Some(request);
             (model, _) = update(
@@ -894,7 +882,9 @@ mod tests {
         model.playground.pattern = "p := [text=猫].".into();
         model.playground.sample = "猫。".into();
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::SubmitPlayground), model);
-        let request_id = model.playground_request_id.unwrap();
+        let PlaygroundResult::Pending(request_id) = model.playground_result else {
+            panic!("submitting leaves the request pending");
+        };
         let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::KeyPress(key)), model);
 
@@ -911,7 +901,7 @@ mod tests {
             model,
         );
 
-        assert!(model.playground_matches.is_empty());
+        assert_eq!(model.playground_result, PlaygroundResult::Idle);
     }
 
     #[test]
@@ -973,7 +963,7 @@ mod tests {
     #[test]
     fn completed_short_details_reset_navigation_from_replaced_long_results() {
         let mut surface = Model::new();
-        let pattern = surface.get_or_create_pattern_id("p");
+        let pattern = surface.patterns.intern("p");
         surface.selected_pattern = Some(pattern);
         surface.mode = AppMode::Viewing { tab: Tab::Surface };
         surface.scroll.surface.offset = 299;
@@ -997,7 +987,7 @@ mod tests {
         assert_eq!(view.surface_entries[0].form, "short-surface");
 
         let mut kwic = Model::new();
-        let pattern = kwic.get_or_create_pattern_id("p");
+        let pattern = kwic.patterns.intern("p");
         kwic.selected_pattern = Some(pattern);
         kwic.mode = AppMode::Viewing { tab: Tab::Context };
         kwic.scroll.context.offset = 299;
@@ -1255,8 +1245,8 @@ mod tests {
         );
 
         let freqs = new_model.cache.frequencies.get(&req_id).unwrap();
-        let pid_a = *new_model.pattern_names.get("pattern_a").unwrap();
-        let pid_b = *new_model.pattern_names.get("pattern_b").unwrap();
+        let pid_a = new_model.patterns.id("pattern_a").unwrap();
+        let pid_b = new_model.patterns.id("pattern_b").unwrap();
         assert_eq!(*freqs.get(&pid_a).unwrap(), 5);
         assert_eq!(*freqs.get(&pid_b).unwrap(), 10);
     }
@@ -1410,14 +1400,14 @@ mod tests {
             model,
         );
 
-        assert_eq!(model.pattern_names.len(), 2);
-        assert!(model.pattern_names.contains_key("pattern_1"));
-        assert!(model.pattern_names.contains_key("pattern_2"));
+        assert_eq!(model.patterns.len(), 2);
+        assert!(model.patterns.id("pattern_1").is_some());
+        assert!(model.patterns.id("pattern_2").is_some());
 
         let (model, _) = update(ExplorerMessage::PatternFinished { request_id }, model);
         assert_eq!(model.tasks.pattern.status, LoadStatus::Complete);
 
-        assert_eq!(model.pattern_names.len(), 2);
+        assert_eq!(model.patterns.len(), 2);
     }
 
     #[test]
@@ -1520,7 +1510,10 @@ mod tests {
 
         let (model, command) = update(ExplorerMessage::Ui(UiMsg::SubmitPlayground), model);
 
-        assert_eq!(model.playground_request_id, Some(RequestId(0)));
+        assert_eq!(
+            model.playground_result,
+            PlaygroundResult::Pending(RequestId(0))
+        );
         assert!(matches!(
             command,
             Some(Command::StartPlayground {
@@ -1623,7 +1616,7 @@ mod tests {
             model,
         );
         let (mut model, _) = update(ExplorerMessage::PatternFinished { request_id: req0 }, model);
-        let alpha_pid = *model.pattern_names.get("alpha").unwrap();
+        let alpha_pid = model.patterns.id("alpha").unwrap();
         model.selected_pattern = Some(alpha_pid);
 
         // Populate Surface and KWIC for the first catalog run

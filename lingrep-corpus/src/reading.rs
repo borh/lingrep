@@ -7,7 +7,7 @@
 //! sidecar whose key differs from the caller's. Its contents are a function
 //! of the key alone, so two builds write identical bytes.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -25,15 +25,15 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::publication::StagingDirectory;
+use crate::sidecar::{self, EnvelopeError, HEADER, KeyFields};
 use crate::{
-    CorpusArtifact, CorpusError, DocumentId, ObservedSources, ReaderIdentity, SentenceId,
-    SourceObservation, format_identity,
+    AnalysisIdentity, CorpusArtifact, CorpusError, DocumentId, ObservedSources, ReaderIdentity,
+    SentenceId, SourceIdentity, SourceObservation, format_identity,
 };
 
 pub const READING_SIDECAR_FORMAT: &str = "lingrep.reading-sidecar";
 pub const READING_SIDECAR_VERSION: u32 = 1;
 
-const HEADER: &str = "header.json";
 const DOCUMENT_OFFSETS: &str = "document_offsets.u64";
 const DOCUMENT_SENTENCES: &str = "document_sentences.u64";
 const RECORDS: &str = "records.zst";
@@ -45,18 +45,26 @@ const MAX_WINDOW_LOG: u32 = 26;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadingSidecarKey {
-    pub analysis_identity: String,
-    pub source_identity: String,
+    pub analysis_identity: AnalysisIdentity,
+    pub source_identity: SourceIdentity,
     pub renderer_revision: String,
 }
 
 impl ReadingSidecarKey {
     pub fn for_artifact(artifact: &CorpusArtifact) -> Self {
         Self {
-            analysis_identity: format_identity(artifact.analysis_identity().as_bytes()),
-            source_identity: format_identity(artifact.source_identity().as_bytes()),
+            analysis_identity: *artifact.analysis_identity(),
+            source_identity: *artifact.source_identity(),
             renderer_revision: MARKDOWN_RENDERER_REVISION.to_owned(),
         }
+    }
+
+    fn fields(&self) -> KeyFields<3> {
+        [
+            ("analysis identity", self.analysis_identity.to_string()),
+            ("source identity", self.source_identity.to_string()),
+            ("renderer revision", self.renderer_revision.clone()),
+        ]
     }
 }
 
@@ -114,6 +122,37 @@ pub enum ReadingSidecarError {
     Cancelled,
 }
 
+impl From<EnvelopeError> for ReadingSidecarError {
+    fn from(error: EnvelopeError) -> Self {
+        match error {
+            EnvelopeError::Io(error) => Self::Io(error),
+            EnvelopeError::Header(error) => Self::Header(error),
+            EnvelopeError::UnsupportedFormat {
+                path,
+                found,
+                version,
+            } => Self::UnsupportedFormat {
+                path,
+                found,
+                version,
+            },
+            EnvelopeError::KeyMismatch {
+                path,
+                field,
+                expected,
+                found,
+            } => Self::KeyMismatch {
+                path,
+                field,
+                expected,
+                found,
+            },
+            EnvelopeError::DestinationExists(path) => Self::DestinationExists(path),
+            EnvelopeError::Publication(error) => Self::Publication(error),
+        }
+    }
+}
+
 fn corrupt(message: impl Into<String>) -> ReadingSidecarError {
     ReadingSidecarError::Corrupt(message.into())
 }
@@ -135,12 +174,6 @@ struct Header {
     sentences: u64,
     records_bytes: u64,
     records_blake3: String,
-}
-
-#[derive(Deserialize)]
-struct HeaderVersion {
-    format: String,
-    version: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -783,15 +816,7 @@ impl StagedReadingSidecar {
     /// Renames the staged sidecar to its destination without replacing
     /// anything there.
     pub fn publish(mut self) -> Result<ReadingSidecarStats, ReadingSidecarError> {
-        self.stats.bytes =
-            self.staging
-                .publish(&self.destination)
-                .map_err(|error| match error {
-                    crate::PublicationError::DestinationExists { path } => {
-                        ReadingSidecarError::DestinationExists(path)
-                    }
-                    error => ReadingSidecarError::Publication(error),
-                })?;
+        self.stats.bytes = sidecar::publish(&mut self.staging, &self.destination)?;
         Ok(self.stats)
     }
 }
@@ -867,16 +892,11 @@ fn read_u64s(
 }
 
 fn read_header(path: &Path) -> Result<Header, ReadingSidecarError> {
-    let header_bytes = fs::read(path.join(HEADER))?;
-    let version: HeaderVersion = serde_json::from_slice(&header_bytes)?;
-    if version.format != READING_SIDECAR_FORMAT || version.version != READING_SIDECAR_VERSION {
-        return Err(ReadingSidecarError::UnsupportedFormat {
-            path: path.to_path_buf(),
-            found: version.format,
-            version: version.version,
-        });
-    }
-    Ok(serde_json::from_slice(&header_bytes)?)
+    Ok(sidecar::read_header(
+        path,
+        READING_SIDECAR_FORMAT,
+        READING_SIDECAR_VERSION,
+    )?)
 }
 
 fn ascending(values: &[u64], last: u64) -> bool {
@@ -1011,32 +1031,7 @@ impl ReadingSidecar {
     /// records are checked by [`Self::verify`].
     pub fn open(path: &Path, expected: &ReadingSidecarKey) -> Result<Self, ReadingSidecarError> {
         let header = read_header(path)?;
-        for (field, expected, found) in [
-            (
-                "analysis identity",
-                &expected.analysis_identity,
-                &header.key.analysis_identity,
-            ),
-            (
-                "source identity",
-                &expected.source_identity,
-                &header.key.source_identity,
-            ),
-            (
-                "renderer revision",
-                &expected.renderer_revision,
-                &header.key.renderer_revision,
-            ),
-        ] {
-            if expected != found {
-                return Err(ReadingSidecarError::KeyMismatch {
-                    path: path.to_path_buf(),
-                    field,
-                    expected: expected.clone(),
-                    found: found.clone(),
-                });
-            }
-        }
+        sidecar::check_key(path, expected.fields(), header.key.fields())?;
         let index_count = header
             .documents
             .checked_add(1)
@@ -1355,7 +1350,45 @@ impl ReadingSidecar {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+
+    #[test]
+    fn a_header_has_a_fixed_json_spelling() {
+        let header = Header {
+            format: READING_SIDECAR_FORMAT.into(),
+            version: READING_SIDECAR_VERSION,
+            key: ReadingSidecarKey {
+                analysis_identity: AnalysisIdentity::from_bytes([0x0a; 32]),
+                source_identity: SourceIdentity::from_bytes([0x0b; 32]),
+                renderer_revision: MARKDOWN_RENDERER_REVISION.into(),
+            },
+            documents: 2,
+            sentences: 3,
+            records_bytes: 4,
+            records_blake3: "0c".repeat(32),
+        };
+        let golden = r#"{
+  "format": "lingrep.reading-sidecar",
+  "version": 1,
+  "key": {
+    "analysis_identity": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    "source_identity": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "renderer_revision": "lingrep-core/markdown-render/5"
+  },
+  "documents": 2,
+  "sentences": 3,
+  "records_bytes": 4,
+  "records_blake3": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+}"#;
+        assert_eq!(
+            String::from_utf8(serde_json::to_vec_pretty(&header).expect("JSON")).expect("UTF-8"),
+            golden
+        );
+        let read: Header = serde_json::from_str(golden).expect("read");
+        assert_eq!(read.key, header.key);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1406,8 +1439,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path();
         let key = ReadingSidecarKey {
-            analysis_identity: "analysis".into(),
-            source_identity: "source".into(),
+            analysis_identity: AnalysisIdentity::from_bytes([0x0a; 32]),
+            source_identity: SourceIdentity::from_bytes([0x0b; 32]),
             renderer_revision: MARKDOWN_RENDERER_REVISION.into(),
         };
         let header = Header {
@@ -1685,8 +1718,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path();
         let key = ReadingSidecarKey {
-            analysis_identity: "analysis".into(),
-            source_identity: "source".into(),
+            analysis_identity: AnalysisIdentity::from_bytes([0x0a; 32]),
+            source_identity: SourceIdentity::from_bytes([0x0b; 32]),
             renderer_revision: MARKDOWN_RENDERER_REVISION.into(),
         };
         let mut header = Header {

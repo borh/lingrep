@@ -8,7 +8,6 @@ use lingrep_core::corpus::{Metadata, MetadataScalar, MetadataValue, metadata_fro
 use lingrep_core::scope::{DocumentOutcome, ExclusionReason, ScopeClause, Verdict};
 use lingrep_corpus::{
     CountTable, CountTableError, CountTableKey, DocumentMask, FieldValue, Group, KeyEquals, TopRow,
-    format_identity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +30,7 @@ const MAX_TEMP_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 use crate::catalog_index::CatalogIndex;
 use crate::corpus_runtime::{CacheReadiness, CorpusRuntime};
 use crate::corpus_set::{CorpusName, CorpusSet};
+use crate::ling_invocation::LingInvocation;
 use crate::metadata_labels::KeyLabels;
 
 /// Rows a query returns when it names no limit.
@@ -425,7 +425,7 @@ impl FrequencyViews {
                     name.clone(),
                     display.clone(),
                     path.clone(),
-                    format_identity(artifact.analysis_identity().as_bytes()),
+                    *artifact.analysis_identity(),
                 ));
             }
         }
@@ -925,10 +925,6 @@ fn document_clause(source: &str) -> Result<Option<ScopeClause>, Unsupported> {
     Ok(Some(clause))
 }
 
-pub(crate) fn shell_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 fn group_value(group: &Group<'_>) -> serde_json::Value {
     match group {
         Group::Surface(value) => serde_json::json!({"kind": "surface", "value": value}),
@@ -1170,25 +1166,25 @@ impl FrequencyPair {
             options.push(("--select", pattern));
             options.extend(keys.iter().map(|key| ("--key", key.as_str())));
         }
-        self.ling_command("table ", &options)
+        self.ling_command(LingInvocation::new(["table"]), &options)
     }
 
-    fn ling_command(&self, head: &str, options: &[(&str, &str)]) -> String {
+    /// `head` followed by the page size, each non-empty option, and this
+    /// pair's corpus and catalog; empty when the pair's inputs are not shown.
+    fn ling_command(&self, head: LingInvocation, options: &[(&str, &str)]) -> String {
         let Some([table, corpus, catalog]) = &self.command_inputs else {
             return String::new();
         };
-        let mut command = format!("ling {head}{} --top {PAGE_ROWS}", shell_word(table));
-        for (flag, value) in options {
-            if !value.is_empty() {
-                command.push_str(&format!(" {flag} {}", shell_word(value)));
-            }
-        }
-        command.push_str(&format!(
-            " --corpus {} --patterns {}",
-            shell_word(corpus),
-            shell_word(catalog)
-        ));
-        command
+        options
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            .fold(
+                head.quoted(table).setting("--top", PAGE_ROWS.to_string()),
+                |command, (flag, value)| command.option(flag, value),
+            )
+            .option("--corpus", corpus)
+            .option("--patterns", catalog)
+            .to_shell()
     }
 
     /// Whether `offset` is at or past `pattern`'s last entry, read from the
@@ -1566,7 +1562,7 @@ pub(crate) mod tests {
         (directory, views)
     }
 
-    fn table_pair(
+    pub(super) fn table_pair(
         values: Vec<String>,
         schema: lingrep_corpus::GroupSchema,
         metadata: Metadata,
@@ -1583,7 +1579,7 @@ pub(crate) mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("table");
         let key = CountTableKey {
-            analysis_identity: "analysis".into(),
+            analysis_identity: lingrep_corpus::AnalysisIdentity::from_bytes([0x0a; 32]),
             catalog_fingerprint: "catalog".into(),
             matcher_revision: "matcher".into(),
         };
@@ -1665,7 +1661,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn surface_schema() -> lingrep_corpus::GroupSchema {
+    pub(super) fn surface_schema() -> lingrep_corpus::GroupSchema {
         lingrep_corpus::GroupSchema {
             kind: lingrep_corpus::GroupKind::Surface,
             names: Vec::new(),
@@ -2400,11 +2396,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_command_quotes_the_clause_for_a_shell() {
+    fn displayed_table_and_contrast_commands_keep_their_flag_order() {
+        let (_directory, pair) = table_pair(vec!["v".into()], surface_schema(), Box::new([]));
+        let inputs = "--corpus 'corpus.lingcorpus' --patterns 'catalog.lx'";
         assert_eq!(
-            shell_word("@document.a = \"it's\""),
-            "'@document.a = \"it'\\''s\"'"
+            pair.command("", "p", &KeyEquals::new(Vec::new())),
+            format!("ling table 'table.lingtable' --top 100 {inputs}")
         );
+        assert_eq!(
+            pair.command(
+                "@document.author = 'x'",
+                "p",
+                &KeyEquals::new(vec![
+                    ("lemma".into(), "猫".into()),
+                    ("upos".into(), "NOUN".into())
+                ])
+            ),
+            format!(
+                "ling table 'table.lingtable' --top 100 --where '@document.author = '\\''x'\\''' \
+                 --select 'p' --key 'lemma=猫' --key 'upos=NOUN' {inputs}"
+            )
+        );
+        assert_eq!(
+            pair.contrast_command(&["@document.year < 1940".into(), String::new()]),
+            format!(
+                "ling contrast --table 'table.lingtable' --top 100 \
+                 --where '@document.year < 1940' {inputs}"
+            )
+        );
+        let hidden = FrequencyPair {
+            command_inputs: None,
+            ..pair
+        };
+        assert_eq!(hidden.command("", "p", &KeyEquals::new(Vec::new())), "");
     }
 
     #[test]

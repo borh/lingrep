@@ -113,9 +113,9 @@ fn a_synthesized_emitter_joins_no_group_and_shifts_none() {
     );
     let policy = matcher.catalog_policy();
     assert!(
-        policy.hidden.contains_key("__policy__N"),
+        policy.hidden().contains_key("__policy__N"),
         "the fixture must actually synthesize: {:?}",
-        policy.hidden
+        policy.hidden()
     );
     let members = policy.group_index().members_of("ev").expect("declared");
     assert_eq!(members.len(), 1, "the emitter joins no group: {members:?}");

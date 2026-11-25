@@ -1,18 +1,22 @@
-//! Match emission: construction, dedup, and the terminal overlap filter.
+//! Span emission: dedup and the terminal overlap filter.
 
-use super::resource::{MatchResourceError, OutputBudget, compact_heap_bytes, match_heap_bytes};
+use super::FastBuild;
+use super::dense::PatternIndex;
+use super::resource::{MatchResourceError, OutputBudget};
+use std::collections::HashSet;
 
-use super::pool::FastBuild;
-use crate::fsm::Match;
-use compact_str::CompactString;
-use std::collections::{HashMap, HashSet};
+/// A span the dense machine accepted for one definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DenseSpan {
+    pub(crate) pattern: PatternIndex,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
 
-type MatchKey = (CompactString, usize, usize);
-
-/// Constructs and deduplicates matches before applying the overlap filter.
+/// Deduplicates accepted spans before applying the overlap filter.
 pub(crate) struct MatchSink<'a> {
-    dedup: HashSet<MatchKey, FastBuild>,
-    out: Vec<Match>,
+    dedup: HashSet<DenseSpan, FastBuild>,
+    out: Vec<DenseSpan>,
     output: &'a OutputBudget,
 }
 
@@ -25,37 +29,32 @@ impl<'a> MatchSink<'a> {
         }
     }
 
-    /// Inserts the first match for each `(pattern, start, end)` tuple.
-    /// Captures are populated by a later pass; callers validate the span.
+    /// Records the first occurrence of each `(pattern, start, end)` span.
+    /// Callers validate the span.
     #[inline]
     pub(crate) fn emit(
         &mut self,
-        pattern: &CompactString,
+        pattern: PatternIndex,
         start: usize,
         end: usize,
     ) -> Result<(), MatchResourceError> {
-        self.output.reserve(compact_heap_bytes(pattern))?;
-        let key = (pattern.clone(), start, end);
-        if self.dedup.contains(&key) {
+        self.output.check()?;
+        let span = DenseSpan {
+            pattern,
+            start,
+            end,
+        };
+        if self.dedup.contains(&span) {
             return Ok(());
         }
         self.output.reserve_vec(&mut self.out, 1)?;
-        self.output.reserve(compact_heap_bytes(pattern))?;
-        self.dedup.insert(key);
-        self.out.push(Match {
-            pattern: pattern.clone(),
-            start,
-            end,
-            captures: Box::default(),
-            graph_bindings: Box::default(),
-            interpretations: Box::default(),
-            lexical: None,
-        });
+        self.dedup.insert(span);
+        self.out.push(span);
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<Vec<Match>, MatchResourceError> {
-        filter_and_collect_matches(&self.out, self.output)
+    pub(crate) fn finish(self) -> Result<Vec<DenseSpan>, MatchResourceError> {
+        filter_spans(self.out, self.output)
     }
 }
 
@@ -84,118 +83,61 @@ impl EarlierStarts {
     }
 }
 
-/// For each pattern, discard zero-width matches, keep the longest match from
+/// For each pattern, discard zero-width spans, keep the longest span from
 /// each start, and apply [`EarlierStarts`]. Overlaps between different
-/// patterns remain independent.
-pub(crate) fn filter_and_collect_matches(
-    matches: &[Match],
+/// patterns remain independent. The result is ordered by start, then pattern.
+pub(crate) fn filter_spans(
+    mut spans: Vec<DenseSpan>,
     output: &OutputBudget,
-) -> Result<Vec<Match>, MatchResourceError> {
-    if matches.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    #[cfg(test)]
-    log::trace!("filter_and_collect_matches: input matches: {matches:?}");
-
-    let mut pattern_matches: HashMap<&CompactString, Vec<&Match>> =
-        HashMap::with_capacity(matches.len() / 2);
-
-    for m in matches {
-        pattern_matches.entry(&m.pattern).or_default().push(m);
-    }
-
-    #[cfg(test)]
-    log::trace!("Grouped by pattern: {pattern_matches:?}");
-
-    output.reserve_buffer::<Match>(matches.len())?;
-    let mut all_matches: Vec<Match> = Vec::with_capacity(matches.len());
-
-    let mut pattern_names: Vec<_> = pattern_matches.keys().copied().collect();
-    pattern_names.sort();
-
-    for pattern_name in pattern_names {
-        #[expect(
-            clippy::unwrap_used,
-            reason = "pattern_name keys are cloned from pattern_matches, so the key is present"
-        )]
-        let pattern_group = pattern_matches.remove(&pattern_name).unwrap();
-
-        if pattern_group.is_empty() {
-            continue;
-        }
-
-        let mut longest_by_start = std::collections::BTreeMap::<usize, &Match>::new();
-        for candidate in pattern_group {
-            // Public matches always identify at least one consumed token.
-            // Nullable expressions remain useful inside sequences, but a
-            // top-level epsilon path must not escape as a zero-width match.
-            if candidate.start >= candidate.end {
-                continue;
-            }
-            longest_by_start
-                .entry(candidate.start)
-                .and_modify(|current| {
-                    if candidate.end > current.end {
-                        *current = candidate;
+) -> Result<Vec<DenseSpan>, MatchResourceError> {
+    // Public matches always identify at least one consumed token. Nullable
+    // expressions remain useful inside sequences, but a top-level epsilon
+    // path must not escape as a zero-width match.
+    spans.retain(|span| span.start < span.end);
+    spans.sort_unstable();
+    output.reserve_buffer::<DenseSpan>(spans.len())?;
+    let mut filtered = spans
+        .chunk_by(|left, right| left.pattern == right.pattern)
+        .flat_map(|definition| {
+            let mut earlier = EarlierStarts::default();
+            definition
+                .chunk_by(|left, right| left.start == right.start)
+                .filter_map(<[DenseSpan]>::last)
+                .filter(move |longest| {
+                    let kept = !earlier.extends_past(longest.end);
+                    if kept {
+                        earlier.publish(longest.end);
                     }
+                    kept
                 })
-                .or_insert(candidate);
-        }
-
-        output.reserve_buffer::<Match>(longest_by_start.len())?;
-        let mut filtered_matches = Vec::with_capacity(longest_by_start.len());
-        let mut earlier = EarlierStarts::default();
-        for candidate in longest_by_start.into_values() {
-            if !earlier.extends_past(candidate.end) {
-                earlier.publish(candidate.end);
-                output.reserve(match_heap_bytes(candidate))?;
-                filtered_matches.push(candidate.clone());
-            }
-        }
-
-        #[cfg(test)]
-        log::trace!("  Filtered matches for pattern {pattern_name}: {filtered_matches:?}");
-
-        all_matches.extend(filtered_matches);
-    }
-
-    all_matches.sort_by_key(|a| a.start);
-
-    #[cfg(test)]
-    log::trace!("Final matches: {all_matches:?}");
-
-    Ok(all_matches)
+                .copied()
+        })
+        .collect::<Vec<_>>();
+    filtered.sort_unstable_by_key(|span| (span.start, span.pattern));
+    Ok(filtered)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MatchSink, filter_and_collect_matches};
-    use crate::fsm::Match;
+    use super::{DenseSpan, MatchSink, PatternIndex, filter_spans};
 
-    fn key(p: &str) -> compact_str::CompactString {
-        p.into()
+    fn span(start: usize, end: usize) -> DenseSpan {
+        DenseSpan {
+            pattern: PatternIndex::new(0),
+            start,
+            end,
+        }
     }
 
     #[test]
     fn emit_dedups_identical_pattern_span_and_pushes_once() {
         let output = super::OutputBudget::default();
         let mut sink = MatchSink::with_output(&output);
-        sink.emit(&key("p"), 2, 4).unwrap();
-        sink.emit(&key("p"), 2, 4).unwrap();
-        sink.emit(&key("p"), 3, 5).unwrap();
+        sink.emit(PatternIndex::new(0), 2, 4).unwrap();
+        sink.emit(PatternIndex::new(0), 2, 4).unwrap();
+        sink.emit(PatternIndex::new(0), 3, 5).unwrap();
         let out = sink.finish().unwrap();
         assert_eq!(out.len(), 2);
-    }
-
-    #[test]
-    fn emit_produces_a_capture_free_match() {
-        let output = super::OutputBudget::default();
-        let mut sink = MatchSink::with_output(&output);
-        sink.emit(&key("p"), 0, 1).unwrap();
-        let out = sink.finish().unwrap();
-        assert_eq!((out[0].start, out[0].end), (0, 1));
-        assert!(out[0].captures.is_empty());
     }
 
     #[test]
@@ -203,28 +145,29 @@ mod tests {
         // Two matches at start 0 with ends 1 and 2: only the longer survives.
         let output = super::OutputBudget::default();
         let mut sink = MatchSink::with_output(&output);
-        sink.emit(&key("p"), 0, 1).unwrap();
-        sink.emit(&key("p"), 0, 2).unwrap();
-        let out = sink.finish().unwrap();
-        assert_eq!(
-            out.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>(),
-            vec![(0, 2)]
-        );
+        sink.emit(PatternIndex::new(0), 0, 1).unwrap();
+        sink.emit(PatternIndex::new(0), 0, 2).unwrap();
+        assert_eq!(sink.finish().unwrap(), vec![span(0, 2)]);
     }
 
     #[test]
-    fn filter_free_function_drops_zero_width_matches() {
-        let zero = Match {
-            pattern: key("p"),
-            start: 2,
-            end: 2,
-            captures: Box::default(),
-            graph_bindings: Box::default(),
-            interpretations: Box::default(),
-            lexical: None,
+    fn overlaps_between_patterns_are_independent_and_ordered_by_start_then_pattern() {
+        let other = |start, end| DenseSpan {
+            pattern: PatternIndex::new(1),
+            ..span(start, end)
         };
+        let filtered = filter_spans(
+            vec![other(0, 3), span(1, 2), other(1, 2), span(0, 1)],
+            &super::OutputBudget::default(),
+        )
+        .unwrap();
+        assert_eq!(filtered, vec![span(0, 1), other(0, 3), span(1, 2)]);
+    }
+
+    #[test]
+    fn filter_drops_zero_width_spans() {
         assert!(
-            filter_and_collect_matches(&[zero], &super::OutputBudget::default())
+            filter_spans(vec![span(2, 2)], &super::OutputBudget::default())
                 .unwrap()
                 .is_empty()
         );

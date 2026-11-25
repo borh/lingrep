@@ -1,0 +1,5 @@
+---
+source: lingrep-core/tests/suite/compiler_stats_test.rs
+expression: render(&stats)
+---
+definitions=2 lexicon-members=0 expressions=8 references=0 depth=3 regex-bytes=2 metadata-bytes=0 expansion-work=8 nfa-states=8 transitions=9 source-bytes=62

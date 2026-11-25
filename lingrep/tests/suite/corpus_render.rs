@@ -210,14 +210,14 @@ fn open_rejects_a_key_that_differs_and_names_the_field() {
         (
             "analysis identity",
             ReadingSidecarKey {
-                analysis_identity: "0".repeat(64),
+                analysis_identity: lingrep_corpus::AnalysisIdentity::from_bytes([0; 32]),
                 ..key.clone()
             },
         ),
         (
             "source identity",
             ReadingSidecarKey {
-                source_identity: "0".repeat(64),
+                source_identity: lingrep_corpus::SourceIdentity::from_bytes([0; 32]),
                 ..key.clone()
             },
         ),

@@ -156,13 +156,25 @@ mod tests {
 
     #[test]
     fn prepared_omissions_report_the_count_and_first_location() {
-        let mut omissions = OversizedSentenceOmissions::default();
-        omissions.record(7, Some("big.md".into()), 65_537, 65_536);
-        omissions.record(9, Some("later.md".into()), 70_000, 65_536);
+        let mut omissions = None;
+        OversizedSentenceOmissions::record(
+            &mut omissions,
+            7,
+            Some("big.md".into()),
+            65_537,
+            65_536,
+        );
+        OversizedSentenceOmissions::record(
+            &mut omissions,
+            9,
+            Some("later.md".into()),
+            70_000,
+            65_536,
+        );
         let stats = QueryInputStats::Prepared {
             documents: 0,
             sentences_proven_absent: 0,
-            omissions: omissions.summary(),
+            omissions,
         };
         assert_eq!(
             stats.oversized_sentence_omissions(),

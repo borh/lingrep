@@ -24,8 +24,9 @@ criterion. Do not add performance numbers to this guide.
 
 - `patterns/`: the tracked catalogs. Every `.lx` file in the tree is
   discovered rather than listed, so adding one requires its entries in the
-  claim-count, definition-count, execution-attribute, spawn-table,
-  dispatch-shape and browser-projection pins, plus three baseline snapshots.
+  claim-count, definition-count, compiler-stats, execution-attribute,
+  spawn-table, dispatch-shape and browser-projection pins, plus three
+  baseline snapshots.
   `collexeme.lx` and `alternation.lx` are a worked example of that checklist.
   The pins key each catalog by its repository-relative path, so moving a
   catalog requires the same checklist as adding one.
@@ -41,7 +42,9 @@ criterion. Do not add performance numbers to this guide.
   gravity is an external analysis example over `ling` JSONL.
   `word_vectors` reads the word-vector file that answers `near` tests and
   `ling neighbors`; both binaries use it, so the two select the same values.
-- `lingrep-cli-common/`: shared clap argument groups reused across the CLI binaries.
+- `lingrep-cli-common/`: shared clap argument groups reused across the CLI binaries,
+  and the `lingrep.query/v2`, `lingrep.diagnostic/v1` and `lingrep.diff/v1`
+  types that `ling` writes and `lingrep-web` reads.
 - `lingrep-perf/`: campaign tooling for performance work, not a CI feature. The
   counted-work screen and the orchestration half require `--features screen`; do
   not make `lingrep-core`'s `bench-instrumentation` feature unconditional,

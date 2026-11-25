@@ -449,7 +449,10 @@ mod tests {
                 .with_orth("られる")
                 .with_lemma("られる"),
         ];
-        let published = compiled.matcher.find_published_matches(&tokens).unwrap();
+        let published = compiled
+            .matcher
+            .try_find_published_matches(&tokens)
+            .unwrap();
         assert_eq!(
             published,
             vec![Match {

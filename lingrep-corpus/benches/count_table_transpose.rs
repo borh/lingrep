@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut writer = CountTableWriter::create(
         &destination,
         CountTableKey {
-            analysis_identity: "probe".into(),
+            analysis_identity: lingrep_corpus::AnalysisIdentity::from_bytes([0; 32]),
             catalog_fingerprint: "probe".into(),
             matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.into(),
         },

@@ -652,22 +652,115 @@ pub struct AdmittedCorpus<I> {
     events: I,
     next_document: u64,
     next_sentence: u64,
-    document: Option<(DocumentId, u64)>,
-    paragraph: Option<DivisionId>,
-    headings: Vec<(u8, DivisionId)>,
-    active_divisions: BTreeMap<DivisionId, (Arc<Division>, usize)>,
-    reader_divisions: BTreeMap<u64, DivisionId>,
-    last_reader_division: Option<u64>,
-    observations: BTreeMap<String, DivisionObservation>,
+    document: Option<OpenDocument>,
+    nesting: DivisionNesting,
+    structure: ActiveStructure,
     next_division: u64,
     pending_events: VecDeque<AdmittedCorpusEvent>,
     finished: bool,
     scope: Option<Scoped>,
     /// The current document's outcome, recomputed once per `DocumentStart`.
     outcome: DocumentOutcome,
-    /// Memoized structural snapshot invalidated whenever `observations` or
-    /// `active_divisions` changes, avoiding a per-sentence `BTreeMap` clone.
-    cached_structure: Option<Arc<StructuralContext>>,
+}
+
+/// The document between its `DocumentStart` and `DocumentEnd`.
+struct OpenDocument {
+    id: DocumentId,
+    next_sentence_ordinal: u64,
+    paragraph: Option<DivisionId>,
+}
+
+/// Heading and reader-division nesting, replaced at each `DocumentStart`.
+#[derive(Default)]
+struct DivisionNesting {
+    headings: Vec<(u8, DivisionId)>,
+    reader_divisions: BTreeMap<u64, DivisionId>,
+    last_reader_division: Option<u64>,
+}
+
+/// Open divisions and division observations, with the [`StructuralContext`]
+/// they form memoized until either changes.
+#[derive(Default)]
+struct ActiveStructure {
+    divisions: BTreeMap<DivisionId, (Arc<Division>, usize)>,
+    observations: BTreeMap<String, DivisionObservation>,
+    context: Option<Arc<StructuralContext>>,
+}
+
+impl ActiveStructure {
+    fn start_document(&mut self) {
+        self.observations.clear();
+        self.context = None;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.divisions.is_empty()
+    }
+
+    fn division(&self, id: DivisionId) -> Option<&Arc<Division>> {
+        self.divisions.get(&id).map(|(division, _)| division)
+    }
+
+    fn has_child(&self, id: DivisionId) -> bool {
+        self.divisions
+            .values()
+            .any(|(division, _)| division.parent_id == Some(id))
+    }
+
+    /// Whether opening a division of `bytes` metadata exceeds the count or
+    /// byte budget of the open divisions.
+    fn exceeds_budget(&self, bytes: usize) -> bool {
+        self.divisions.len() >= MAX_ACTIVE_DIVISIONS
+            || self
+                .divisions
+                .values()
+                .map(|(_, bytes)| bytes)
+                .sum::<usize>()
+                .saturating_add(bytes)
+                > MAX_STRUCTURAL_CONTEXT_BYTES
+    }
+
+    /// Whether observing `kind` exceeds the budget of observed kinds.
+    fn exceeds_kinds(&self, kind: &str) -> bool {
+        self.observations.len() >= MAX_DIVISION_KINDS && !self.observations.contains_key(kind)
+    }
+
+    /// Records `kind` as observed unless it already has an observation.
+    fn observe_kind(&mut self, kind: &str) {
+        self.context = None;
+        self.observations
+            .entry(kind.to_owned())
+            .or_insert(DivisionObservation::Observed);
+    }
+
+    fn observe(&mut self, kind: String, observation: DivisionObservation) {
+        self.observations.insert(kind, observation);
+        self.context = None;
+    }
+
+    fn open(&mut self, division: Arc<Division>, bytes: usize) {
+        self.divisions.insert(division.id, (division, bytes));
+        self.context = None;
+    }
+
+    fn close(&mut self, id: DivisionId) -> Option<Arc<Division>> {
+        let (division, _) = self.divisions.remove(&id)?;
+        self.context = None;
+        Some(division)
+    }
+
+    fn context(&mut self) -> Arc<StructuralContext> {
+        Arc::clone(self.context.get_or_insert_with(|| {
+            Arc::new(StructuralContext {
+                observations: self.observations.clone(),
+                divisions: self
+                    .divisions
+                    .values()
+                    .map(|(division, _)| Arc::clone(division))
+                    .collect(),
+            })
+        }))
+    }
 }
 
 struct Scoped {
@@ -688,18 +781,13 @@ impl<I> AdmittedCorpus<I> {
             next_document: 0,
             next_sentence: 0,
             document: None,
-            paragraph: None,
-            headings: Vec::new(),
-            active_divisions: BTreeMap::new(),
-            reader_divisions: BTreeMap::new(),
-            last_reader_division: None,
-            observations: BTreeMap::new(),
+            nesting: DivisionNesting::default(),
+            structure: ActiveStructure::default(),
             next_division: 0,
             pending_events: VecDeque::new(),
             finished: false,
             scope: None,
             outcome: DocumentOutcome::Decided(Verdict::Admitted),
-            cached_structure: None,
         }
     }
 
@@ -756,10 +844,7 @@ where
                     return None;
                 }
                 self.finished = true;
-                if self.paragraph.is_some()
-                    || self.document.is_some()
-                    || !self.active_divisions.is_empty()
-                {
+                if self.document.is_some() || !self.structure.is_empty() {
                     return Some(Err(Self::invalid(
                         "corpus event stream ended with open structure",
                     )));
@@ -797,18 +882,11 @@ impl<I> AdmittedCorpus<I> {
         }
         let document_id = self
             .document
+            .as_ref()
             .ok_or_else(|| Self::invalid("division outside document"))?
-            .0;
+            .id;
         let bytes = super::divisions::validate_metadata(&metadata)?;
-        if self.active_divisions.len() >= MAX_ACTIVE_DIVISIONS
-            || self
-                .active_divisions
-                .values()
-                .map(|(_, bytes)| bytes)
-                .sum::<usize>()
-                .saturating_add(bytes)
-                > MAX_STRUCTURAL_CONTEXT_BYTES
-        {
+        if self.structure.exceeds_budget(bytes) {
             return Err(Self::invalid(
                 "active structural context exceeds count or byte budget",
             ));
@@ -816,9 +894,9 @@ impl<I> AdmittedCorpus<I> {
         let mut parent = parent_id;
         let mut depth = 0;
         while let Some(id) = parent {
-            let (division, _) = self
-                .active_divisions
-                .get(&id)
+            let division = self
+                .structure
+                .division(id)
                 .ok_or_else(|| Self::invalid("division parent is not open"))?;
             depth += 1;
             if depth >= MAX_DIVISION_DEPTH {
@@ -826,13 +904,10 @@ impl<I> AdmittedCorpus<I> {
             }
             parent = division.parent_id;
         }
-        if self.observations.len() >= MAX_DIVISION_KINDS && !self.observations.contains_key(&kind) {
+        if self.structure.exceeds_kinds(&kind) {
             return Err(Self::invalid("too many observed division kinds"));
         }
-        self.cached_structure = None;
-        self.observations
-            .entry(kind.clone())
-            .or_insert(DivisionObservation::Observed);
+        self.structure.observe_kind(&kind);
         let division = Arc::new(Division {
             source_id,
             id: DivisionId(Self::take(&mut self.next_division, "division ID")?),
@@ -841,23 +916,17 @@ impl<I> AdmittedCorpus<I> {
             parent_id,
             metadata,
         });
-        self.active_divisions
-            .insert(division.id, (Arc::clone(&division), bytes));
+        self.structure.open(Arc::clone(&division), bytes);
         Ok(division)
     }
 
     fn close_division(&mut self, id: DivisionId) -> io::Result<()> {
-        if self
-            .active_divisions
-            .values()
-            .any(|(division, _)| division.parent_id == Some(id))
-        {
+        if self.structure.has_child(id) {
             return Err(Self::invalid("division closed before its child"));
         }
-        self.active_divisions
-            .remove(&id)
+        self.structure
+            .close(id)
             .ok_or_else(|| Self::invalid("division closed twice"))?;
-        self.cached_structure = None;
         self.pending_events
             .push_back(AdmittedCorpusEvent::DivisionEnd { id });
         Ok(())
@@ -895,18 +964,19 @@ impl<I> AdmittedCorpus<I> {
                 source_name,
                 metadata,
             } => {
-                if self.document.is_some() || self.paragraph.is_some() {
+                if self.document.is_some() || !self.structure.is_empty() {
                     return Err(Self::invalid(
                         "document started while another structure is open",
                     ));
                 }
                 let id = DocumentId::new(Self::take(&mut self.next_document, "document ID")?);
-                self.document = Some((id, 0));
-                self.headings.clear();
-                self.observations.clear();
-                self.reader_divisions.clear();
-                self.last_reader_division = None;
-                self.cached_structure = None;
+                self.document = Some(OpenDocument {
+                    id,
+                    next_sentence_ordinal: 0,
+                    paragraph: None,
+                });
+                self.nesting = DivisionNesting::default();
+                self.structure.start_document();
                 if let Some(scoped) = &mut self.scope {
                     self.outcome = scoped.clause.evaluate_document(&metadata);
                     // A document that reaches sentence evaluation is admitted
@@ -931,16 +1001,19 @@ impl<I> AdmittedCorpus<I> {
                 }))
             }
             CorpusEvent::ParagraphStart { metadata } => {
-                let Some(_) = self.document else {
-                    return Err(Self::invalid("paragraph started outside a document"));
-                };
-                if self.paragraph.is_some() {
-                    return Err(Self::invalid(
-                        "paragraph started while another paragraph is open",
-                    ));
+                match &self.document {
+                    None => return Err(Self::invalid("paragraph started outside a document")),
+                    Some(document) if document.paragraph.is_some() => {
+                        return Err(Self::invalid(
+                            "paragraph started while another paragraph is open",
+                        ));
+                    }
+                    Some(_) => {}
                 }
                 let division = self.open_division("paragraph".into(), None, metadata, None)?;
-                self.paragraph = Some(division.id);
+                if let Some(document) = &mut self.document {
+                    document.paragraph = Some(division.id);
+                }
                 Ok(Some(AdmittedCorpusEvent::DivisionStart(division)))
             }
             CorpusEvent::Heading {
@@ -952,21 +1025,22 @@ impl<I> AdmittedCorpus<I> {
                     return Err(Self::invalid("heading level is outside 1..=6"));
                 }
                 while self
+                    .nesting
                     .headings
                     .last()
                     .is_some_and(|(open_level, _)| *open_level >= level)
                 {
-                    if let Some((_, id)) = self.headings.pop() {
+                    if let Some((_, id)) = self.nesting.headings.pop() {
                         self.close_division(id)?;
                     }
                 }
-                let parent = self.headings.last().map(|(_, id)| *id);
+                let parent = self.nesting.headings.last().map(|(_, id)| *id);
                 let metadata = metadata_from_json(
                     serde_json::json!({"title":text,"level":level,"classes":classes}),
                     "heading",
                 )?;
                 let division = self.open_division("section".into(), parent, metadata, None)?;
-                self.headings.push((level, division.id));
+                self.nesting.headings.push((level, division.id));
                 self.pending_events
                     .push_back(AdmittedCorpusEvent::DivisionStart(division));
                 Ok(None)
@@ -976,15 +1050,13 @@ impl<I> AdmittedCorpus<I> {
                 super::divisions::validate_kind(&kind)?;
                 let document_id = self
                     .document
+                    .as_ref()
                     .ok_or_else(|| Self::invalid("structural observation outside document"))?
-                    .0;
-                if self.observations.len() >= MAX_DIVISION_KINDS
-                    && !self.observations.contains_key(&kind)
-                {
+                    .id;
+                if self.structure.exceeds_kinds(&kind) {
                     return Err(Self::invalid("too many observed division kinds"));
                 }
-                self.observations.insert(kind.clone(), observation.clone());
-                self.cached_structure = None;
+                self.structure.observe(kind.clone(), observation.clone());
                 Ok(Some(AdmittedCorpusEvent::DivisionObservation {
                     document_id,
                     kind,
@@ -999,6 +1071,7 @@ impl<I> AdmittedCorpus<I> {
                 metadata,
             } => {
                 if self
+                    .nesting
                     .last_reader_division
                     .is_some_and(|last| source_ordinal <= last)
                 {
@@ -1006,20 +1079,27 @@ impl<I> AdmittedCorpus<I> {
                         "division source IDs must increase in opening order",
                     ));
                 }
-                self.last_reader_division = Some(source_ordinal);
+                self.nesting.last_reader_division = Some(source_ordinal);
                 let parent_id = parent_source_ordinal
                     .map(|id| {
-                        self.reader_divisions.get(&id).copied().ok_or_else(|| {
-                            Self::invalid("division parent must be open in the same document")
-                        })
+                        self.nesting
+                            .reader_divisions
+                            .get(&id)
+                            .copied()
+                            .ok_or_else(|| {
+                                Self::invalid("division parent must be open in the same document")
+                            })
                     })
                     .transpose()?;
                 let division = self.open_division(kind, parent_id, metadata, source_id)?;
-                self.reader_divisions.insert(source_ordinal, division.id);
+                self.nesting
+                    .reader_divisions
+                    .insert(source_ordinal, division.id);
                 Ok(Some(AdmittedCorpusEvent::DivisionStart(division)))
             }
             CorpusEvent::DivisionEnd { source_ordinal } => {
                 let id = self
+                    .nesting
                     .reader_divisions
                     .remove(&source_ordinal)
                     .ok_or_else(|| Self::invalid("division close has no open identity"))?;
@@ -1033,9 +1113,10 @@ impl<I> AdmittedCorpus<I> {
                 active_labels,
                 metadata,
             } => {
-                let Some((document_id, document_ordinal)) = self.document else {
+                let Some(document) = &self.document else {
                     return Err(Self::invalid("sentence emitted outside a document"));
                 };
+                let (document_id, document_ordinal) = (document.id, document.next_sentence_ordinal);
                 if text.trim().is_empty() {
                     return Ok(None);
                 }
@@ -1048,20 +1129,13 @@ impl<I> AdmittedCorpus<I> {
                         "active section labels exceed their byte budget",
                     ));
                 }
-                let structure = Arc::clone(self.cached_structure.get_or_insert_with(|| {
-                    Arc::new(StructuralContext {
-                        observations: self.observations.clone(),
-                        divisions: self
-                            .active_divisions
-                            .values()
-                            .map(|(division, _)| Arc::clone(division))
-                            .collect(),
-                    })
-                }));
+                let structure = self.structure.context();
                 let next_ordinal = document_ordinal
                     .checked_add(1)
                     .ok_or_else(|| Self::invalid("document sentence ordinal overflow"))?;
-                self.document = Some((document_id, next_ordinal));
+                if let Some(document) = &mut self.document {
+                    document.next_sentence_ordinal = next_ordinal;
+                }
                 if let Some(scoped) = &mut self.scope {
                     if self.outcome == DocumentOutcome::RequiresSentences {
                         scoped
@@ -1080,11 +1154,10 @@ impl<I> AdmittedCorpus<I> {
                             &structure,
                         ),
                     };
-                    if let Verdict::Excluded(reason) = verdict {
-                        scoped.counts.record_excluded_sentence(reason)?;
+                    scoped.counts.record_sentence(verdict)?;
+                    if let Verdict::Excluded(_) = verdict {
                         return Ok(None);
                     }
-                    scoped.counts.record_admitted_sentence()?;
                 }
                 let id = SentenceId::new(Self::take(&mut self.next_sentence, "sentence ID")?);
                 Ok(Some(AdmittedCorpusEvent::Sentence(AdmittedSentence {
@@ -1102,23 +1175,28 @@ impl<I> AdmittedCorpus<I> {
             }
             CorpusEvent::ParagraphEnd => {
                 let id = self
-                    .paragraph
-                    .take()
+                    .document
+                    .as_mut()
+                    .and_then(|document| document.paragraph.take())
                     .ok_or_else(|| Self::invalid("paragraph ended without an open paragraph"))?;
                 self.close_division(id)?;
                 Ok(None)
             }
             CorpusEvent::DocumentEnd => {
-                if self.paragraph.is_some() {
+                if self
+                    .document
+                    .as_ref()
+                    .is_some_and(|document| document.paragraph.is_some())
+                {
                     return Err(Self::invalid("document ended with an open paragraph"));
                 }
-                let Some((id, _)) = self.document.take() else {
+                let Some(OpenDocument { id, .. }) = self.document.take() else {
                     return Err(Self::invalid("document ended without an open document"));
                 };
-                while let Some((_, division_id)) = self.headings.pop() {
+                while let Some((_, division_id)) = self.nesting.headings.pop() {
                     self.close_division(division_id)?;
                 }
-                if !self.active_divisions.is_empty() {
+                if !self.structure.is_empty() {
                     return Err(Self::invalid("document ended with open divisions"));
                 }
                 self.pending_events

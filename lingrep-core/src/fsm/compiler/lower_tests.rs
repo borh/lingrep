@@ -453,7 +453,7 @@ fn charges_a_defaults_entry_source_bytes_once() {
     )
     .expect("document lowers");
     assert_eq!(
-        lowered.metadata_bytes,
+        lowered.stats.metadata_bytes,
         entry.trim_start().len(),
         "one authored entry is charged once — not once per materialized copy, \
              and not zero; leading indentation is `extras` and is not charged"

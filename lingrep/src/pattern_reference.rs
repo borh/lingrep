@@ -133,6 +133,8 @@ Reduce links.length, nodes.depth, or boundaries.open_links with count, mean,
 or max. Read tree(word).depth($v)
 for one captured word, or count(match.words[TEST]) for a matched span.
 A measure keeps the occurrence and can supply a key with key: [$n].
+After an expression, measure starts this clause; match the word with
+[text=measure].
 
 Compare scalar attributes on captured words or graph-bound words:
   where $a.lemma = $b.lemma, $a.surface != $b.surface
@@ -306,8 +308,10 @@ ATTRIBUTES AND VALUES
 
 Portable attributes are `text`, `surface`, `lemma`, `norm`, `upos`, and
 `xpos`. UD features use `feat.Name` or `feat.Name[layer]`; analyzer-specific
-attributes use a lowercase dotted name such as `unidic.pos1`. Run `ling
-coverage` to see which attributes are present in a corpus.
+attributes use two or more lowercase dotted segments, each starting with a
+letter, such as `unidic.pos1`, and the first segment cannot be a portable
+name or `feat`. A key contains no white space. Run `ling coverage` to see which
+attributes are present in a corpus.
 
 `surface` is the exact source text of a token and `text` is its match key: the surface without variation selectors, with half-width katakana
 widened, U+FF5E as U+301C, canonical composition (NFC), and full-width ASCII

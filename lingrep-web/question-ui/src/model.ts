@@ -74,24 +74,16 @@ export function workExcerpts(rows:readonly MatchRecord[],context:number) {
 }
 export interface Diagnostic { readonly schema: "lingrep.diagnostic/v1"; readonly type: "diagnostic"; readonly data: { readonly stage: string; readonly severity: string; readonly message: string; readonly location?: { readonly line?: number; readonly column?: number; readonly source_span?: {readonly start:number;readonly end:number} } | null; readonly related_locations?: readonly { readonly message: string }[]; readonly [key:string]:unknown }; }
 export interface SnapshotFields extends Question {
-  readonly diagnostics?: readonly Diagnostic[];
-  readonly notices?: readonly string[];
+  readonly diagnostics: readonly Diagnostic[];
+  readonly notices: readonly string[];
   readonly id: string;
   readonly counts: Readonly<Record<string, number>>;
   readonly rows: Readonly<Record<string, readonly MatchRecord[]>>;
   readonly definitions: readonly string[];
-  readonly bodies: Readonly<Record<string, string>>;
-  readonly elapsed: number;
   readonly received: number;
   readonly version: number;
-  readonly started: number;
   readonly error: string | null;
-  readonly error_code?: 'analysis_changed' | 'vectors_changed' | 'result_limit' | null;
-  /** Set on a failed run whose search completed although its results could not be displayed. */
-  readonly search_complete?: boolean;
-  /** Present with `search_complete`: whether the run's export holds every match. */
-  readonly exportable?: boolean;
-  readonly counters: { readonly counters: { readonly documents_admitted: number } } | null;
+  readonly error_code: 'analysis_changed' | 'vectors_changed' | 'result_limit' | null;
   readonly contract_run: { readonly analysis_identity: string; readonly vectors_blake3?:string } | null;
 }
 export type RunningSnapshot = SnapshotFields & { readonly phase: 'running' };
@@ -129,7 +121,7 @@ export function element<T extends HTMLElement = HTMLElement>(selector: string, r
   return node;
 }
 export function runningSnapshot(id: string, question: Question): RunningSnapshot {
-  return { ...question, id, phase: 'running', counts: {}, rows: {}, definitions: [], bodies: {}, elapsed: 0, received: 0, version: 0, started: 0, error: null, counters: null, contract_run: null };
+  return { ...question, id, phase: 'running', counts: {}, rows: {}, definitions: [], received: 0, version: 0, error: null, error_code: null, diagnostics: [], notices: [], contract_run: null };
 }
 export interface SearchUpdate {
   readonly id: string;
@@ -139,7 +131,6 @@ export interface SearchUpdate {
 }
 const objectValue = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const finiteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
-const stringMap = (value: unknown): boolean => objectValue(value) && Object.values(value).every(value => typeof value === 'string');
 const tokenValue = (value: unknown): boolean => objectValue(value) && Number.isSafeInteger(value.index) && Number(value.index)>=0 && objectValue(value.attributes) && typeof value.attributes.text==='string' && (value.space_before===undefined||typeof value.space_before==='boolean') && Object.values(value.attributes).every(v=>typeof v==='string'||Array.isArray(v)&&v.every(member=>typeof member==='string'));
 function diagnosticValue(value:unknown):boolean {
   if(!objectValue(value)||value.schema!=='lingrep.diagnostic/v1'||value.type!=='diagnostic'||!objectValue(value.data))return false;
@@ -162,29 +153,31 @@ function matchValue(value: unknown): boolean {
 }
 export const validVectorDigest = (value:unknown): value is string => typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
 
+const snapshotChecks: Readonly<Record<Exclude<keyof RunSnapshot,'rows'>,(value: unknown)=>boolean>> = {
+  id: v=>typeof v==='string', source:v=>typeof v==='string',dataset:v=>typeof v==='string',where:v=>typeof v==='string',
+  phase:v=>typeof v==='string'&&['running','complete','failed','cancelled'].includes(v),
+  received:finiteNumber,version:finiteNumber,
+  diagnostics:v=>Array.isArray(v)&&v.every(diagnosticValue),
+  notices:v=>Array.isArray(v)&&v.every(value=>typeof value==='string'),
+  error:v=>v===null||typeof v==='string',error_code:v=>v===null||v==='analysis_changed'||v==='vectors_changed'||v==='result_limit',definitions:v=>Array.isArray(v)&&v.every(x=>typeof x==='string'),
+  counts:v=>objectValue(v)&&Object.values(v).every(finiteNumber),
+  contract_run:v=>v===null||objectValue(v)&&typeof v.analysis_identity==='string'&&(v.vectors_blake3===undefined||validVectorDigest(v.vectors_blake3)),
+};
+/** Every field of a run snapshot except `rows`, which an update carries as `append`. */
+export const SNAPSHOT_FIELDS: readonly string[] = Object.keys(snapshotChecks);
+
 export function parseUpdate(text: string): SearchUpdate {
   const value: unknown = JSON.parse(text);
   if (!objectValue(value) || typeof value.id !== 'string' || typeof value.reset !== 'boolean' || !objectValue(value.patch) || !objectValue(value.append)) throw new Error('Invalid search update envelope.');
   if(value.patch.id!==undefined&&value.patch.id!==value.id)throw new Error('Search update identity mismatch.');
-  const checks: Record<string,(value: unknown)=>boolean> = {
-    id: v=>typeof v==='string', source:v=>typeof v==='string',dataset:v=>typeof v==='string',where:v=>typeof v==='string',
-    phase:v=>typeof v==='string'&&['running','complete','failed','cancelled'].includes(v),
-    elapsed:finiteNumber,received:finiteNumber,version:finiteNumber,started:finiteNumber,
-    diagnostics:v=>Array.isArray(v)&&v.every(diagnosticValue),
-    notices:v=>Array.isArray(v)&&v.every(value=>typeof value==='string'),
-    error:v=>v===null||typeof v==='string',search_complete:v=>typeof v==='boolean',exportable:v=>typeof v==='boolean',error_code:v=>v===null||v==='analysis_changed'||v==='vectors_changed'||v==='result_limit',definitions:v=>Array.isArray(v)&&v.every(x=>typeof x==='string'),
-    bodies:stringMap, counts:v=>objectValue(v)&&Object.values(v).every(finiteNumber),
-    contract_run:v=>v===null||objectValue(v)&&typeof v.analysis_identity==='string'&&(v.vectors_blake3===undefined||validVectorDigest(v.vectors_blake3)),
-    counters:v=>v===null||objectValue(v)&&objectValue(v.counters)&&finiteNumber(v.counters.documents_admitted),
-  };
-  for(const [key,field] of Object.entries(value.patch))if(checks[key]&&!checks[key](field))throw new Error(`Invalid search update field: ${key}.`);
+  for(const [key,field] of Object.entries(value.patch))if(!Object.hasOwn(snapshotChecks,key)||!snapshotChecks[key as keyof typeof snapshotChecks](field))throw new Error(`Invalid search update field: ${key}.`);
   for(const rows of Object.values(value.append))if(!Array.isArray(rows)||!rows.every(matchValue))throw new Error('Invalid example records in search update.');
   if(Object.values(value.append).some(rows=>(rows as unknown[]).length)&&!finiteNumber(value.patch.version))throw new Error('Example update has no version.');
   return value as unknown as SearchUpdate;
 }
 
 export function parseSnapshot(value: unknown): RunSnapshot {
-  if(!objectValue(value)||typeof value.id!=='string'||!['source','dataset','where','phase'].every(key=>typeof value[key]==='string')||!objectValue(value.rows)||!objectValue(value.counts)||!Array.isArray(value.definitions))throw new Error('The saved search could not be read. Run the question again.');
+  if(!objectValue(value)||!objectValue(value.rows)||!SNAPSHOT_FIELDS.every(key=>Object.hasOwn(value,key)))throw new Error('The saved search could not be read. Run the question again.');
   parseUpdate(JSON.stringify({id:value.id,reset:true,patch:Object.fromEntries(Object.entries(value).filter(([key])=>key!=='rows')),append:value.rows}));
   return value as unknown as RunSnapshot;
 }

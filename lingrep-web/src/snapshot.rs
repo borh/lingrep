@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use lingrep_core::fsm::policy_program::Overlaps;
 use serde::{Deserialize, Serialize};
 
 use crate::corpus_runtime::CorpusIdentity;
@@ -29,6 +30,48 @@ pub enum PatternMetadataValue {
 pub enum CompoundCategory {
     Compound,
     SourceCategories,
+}
+
+/// Whether a run derives a compound pattern from every chain of adjacent
+/// matches, and which category a derived compound carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compounds {
+    #[default]
+    Off,
+    Derive(CompoundCategory),
+}
+
+impl Compounds {
+    pub fn derived(self) -> bool {
+        matches!(self, Self::Derive(_))
+    }
+}
+
+/// The options a workbench run applies on top of its catalog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    pub compounds: Compounds,
+    /// Count, per pattern, the documents it occurs in.
+    pub document_reach: bool,
+    pub overlaps: Overlaps,
+}
+
+/// The `--overlaps` value, and the `o` link key, for `overlaps`; `None` for
+/// [`Overlaps::Catalog`], which both omit.
+pub fn overlaps_value(overlaps: Overlaps) -> Option<&'static str> {
+    match overlaps {
+        Overlaps::Catalog => None,
+        Overlaps::Keep => Some("keep"),
+        Overlaps::Longest => Some("longest"),
+    }
+}
+
+/// Missing or unrecognized values select [`Overlaps::Catalog`].
+pub fn overlaps_of_form(value: Option<&str>) -> Overlaps {
+    [Overlaps::Keep, Overlaps::Longest]
+        .into_iter()
+        .find(|&overlaps| overlaps_value(overlaps) == value)
+        .unwrap_or_default()
 }
 
 /// Where a published pattern came from. A compound is identified by its
@@ -134,9 +177,7 @@ pub struct CompletedSnapshot {
     pub revision: RevisionId,
     pub corpus_identity: CorpusIdentity,
     pub source: std::sync::Arc<str>,
-    pub derive_compounds: bool,
-    pub overlaps: lingrep_core::fsm::policy_program::Overlaps,
-    pub compound_category: CompoundCategory,
+    pub run_options: RunOptions,
     pub patterns: Box<[PatternDescriptor]>,
     pub match_refs: Box<[MatchRef]>,
     pub result_index: Option<std::sync::Arc<crate::result_index::ResultIndex>>,
@@ -145,7 +186,7 @@ pub struct CompletedSnapshot {
     /// none. Run-result data rather than catalog description, which is why it
     /// hangs here and not off `PatternDescriptor`.
     pub sections: crate::section_tally::SectionAvailability,
-    /// Sentences the sink observed. Checked against `ExecutionReport::sentences_admitted` before
+    /// Sentences the sink observed. Checked against `ExecutionProgress::sentences_admitted` before
     /// publication; see `resolve_scan`.
     pub observed_sentences: u64,
     /// Observed sentences with at least one published match, counted once per

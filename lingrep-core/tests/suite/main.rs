@@ -16,6 +16,7 @@ mod support;
 #[path = "../fixtures/mod.rs"]
 mod fixtures;
 
+mod admitted_corpus_events;
 mod alternation_lx_test;
 mod analysis_view_contract;
 mod analyzer_contract;
@@ -32,6 +33,7 @@ mod catalog_drift_test;
 mod catalog_examples;
 mod catalog_labels_test;
 mod collexeme_lx_test;
+mod compiler_stats_test;
 mod concord_lx_test;
 mod corpus_discovery;
 mod corpus_loading_tests;

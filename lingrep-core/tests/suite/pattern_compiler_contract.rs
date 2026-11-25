@@ -24,7 +24,7 @@ use lingrep_core::token_match::{
 };
 
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1355,7 +1355,7 @@ fn pinned_tree_sitter_exposes_named_tree_layers() {
     let tree = parse_with_pinned_grammar(source);
     let root = tree.root_node();
     assert!(!root.has_error(), "{root}");
-    assert_eq!(count_named_nodes(root, "tree_layer"), 2);
+    assert_eq!(count_named_nodes(root, "tree_source"), 2);
     assert_eq!(count_named_nodes(root, "span_layer_name"), 1);
     assert_eq!(count_named_nodes(root, "metadata_string"), 1);
 }
@@ -1384,7 +1384,7 @@ fn pinned_tree_sitter_exposes_span_equality_cst() {
     );
     assert_eq!(count_named_nodes(root, "same_as"), 1);
     assert_eq!(count_named_nodes(root, "capture_reference"), 1);
-    assert_eq!(count_named_nodes(root, "capture_projection"), 1);
+    assert_eq!(count_named_nodes(root, "attribute_key"), 2);
 }
 
 #[test]
@@ -1415,6 +1415,95 @@ fn lookaround_keywords_are_reserved_but_remain_plain_attribute_values() {
             CompileLimits::default(),
         )
         .expect("lookaround spelling remains valid as a bracketed value");
+    }
+}
+
+#[test]
+fn a_measure_clause_applies_after_an_alternation_an_intersection_a_quantified_operand_and_a_where_clause()
+ {
+    use lingrep_core::fsm::{Capture, GraphBinding, Measurement};
+
+    let sentence = "1\t猫\t猫\tNOUN\t_\t_\t3\tnsubj\t_\t_\n\
+                    2\t魚\t魚\tNOUN\t_\t_\t3\tobj\t_\t_\n\
+                    3\t食べる\t食べる\tVERB\t_\t_\t0\troot\t_\t_\n";
+    let matches = |body: &str| {
+        let source = format!("p := {body} measure count(match.words[]) as $n.");
+        let bound = compile_catalog(
+            PatternSource::named("measure-after.lx", &source),
+            CompileLimits::default(),
+        )
+        .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+        .matcher
+        .bind(&lingrep_core::corpus::conllu::token_schema())
+        .expect("the CoNLL-U schema carries dep.head and dep.rel");
+        bound
+            .find_matches(&conllu_sentence(sentence, &bound))
+            .expect("schema matches")
+    };
+    let measured = |start: usize, end: usize, captures: &[(&str, usize)]| Match {
+        pattern: "p".into(),
+        start,
+        end,
+        captures: captures
+            .iter()
+            .map(|&(name, start)| Capture {
+                name: name.into(),
+                path: format!("p/{name}").into(),
+                start,
+                end: start + 1,
+            })
+            .collect(),
+        graph_bindings: Box::new([GraphBinding::Measure {
+            name: "n".into(),
+            value: Measurement::Number {
+                sum: (end - start) as u64,
+                count: std::num::NonZeroU64::MIN,
+            },
+        }]),
+        interpretations: Box::default(),
+        lexical: None,
+    };
+
+    assert_eq!(
+        matches("[upos=NOUN] | [upos=VERB]"),
+        vec![
+            measured(0, 1, &[]),
+            measured(1, 2, &[]),
+            measured(2, 3, &[])
+        ]
+    );
+    assert_eq!(matches("[] & [upos=VERB]"), vec![measured(2, 3, &[])]);
+    assert_eq!(
+        matches("[upos=VERB] | [upos=NOUN]+"),
+        vec![
+            measured(0, 2, &[]),
+            measured(1, 2, &[]),
+            measured(2, 3, &[])
+        ]
+    );
+    assert_eq!(
+        matches("(?<s> []) [] (?<v> []) where $v -[nsubj]-> $s"),
+        vec![measured(0, 3, &[("s", 0), ("v", 2)])]
+    );
+}
+
+#[test]
+fn measure_is_reserved_after_an_expression_but_remains_a_name_and_a_bracketed_value() {
+    let error = match compile_catalog(
+        PatternSource::named("reserved-measure.lx", "p := [] measure."),
+        CompileLimits::default(),
+    ) {
+        Ok(_) => panic!("a bare `measure` after an expression must be a syntax error"),
+        Err(error) => error,
+    };
+    assert_eq!(error.diagnostics[0].code(), DiagnosticCode::Syntax);
+
+    for source in ["measure := [].", "p := [text=measure]."] {
+        compile_catalog(
+            PatternSource::named("measure-spelling.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap_or_else(|error| panic!("{source}: {error:?}"));
     }
 }
 
@@ -1812,6 +1901,67 @@ fn enhanced_where_clause_reaches_empty_nodes_from_a_surface_anchor() {
 }
 
 #[test]
+fn complete_matches_with_and_without_lookaround_and_graph_are_pinned() {
+    let source = "# text = I saw saw it\n1\tI\tI\tPRON\t_\t_\t2\tnsubj\t2:nsubj\t_\n2\tsaw\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n3\tsaw\tsee\tVERB\t_\t_\t2\tconj\t2:conj\t_\n4\tit\tit\tPRON\t_\t_\t3\tobj\t3:obj\t_\n";
+    let object = "pattern object := (?<v> [upos=VERB]) where $v -[enhanced obj as $edge]-> (?<o> [upos=PRON]).";
+    let catalogs = [
+        (
+            "with-lookaround.lx",
+            format!(
+                "pattern after_pron := preceded_by([upos=PRON]) (?<v> [upos=VERB]).\n\
+                 pattern repeat := (?<w> [upos=VERB]) same_as($w) followed_by([upos=PRON]).\n\
+                 {object}\n"
+            ),
+        ),
+        (
+            "without-lookaround.lx",
+            format!(
+                "pattern verb := (?<v> [upos=VERB]).\n\
+                 pattern repeat := (?<w> [upos=VERB]) same_as($w).\n\
+                 {object}\n"
+            ),
+        ),
+    ];
+    let mut reader = lingrep_core::corpus::conllu::Reader::new(
+        std::io::BufReader::new(source.as_bytes()),
+        "complete-matches",
+    );
+    let sentence = reader.next().unwrap().unwrap();
+    let observations = [
+        ("graph", sentence.enhanced_graph().clone()),
+        (
+            "unavailable",
+            lingrep_core::corpus::conllu::EnhancedGraphObservation::Unavailable,
+        ),
+    ];
+    let mut results = Vec::new();
+    for (name, catalog) in &catalogs {
+        let compiled = compile_catalog(
+            PatternSource::named(name, catalog),
+            CompileLimits::default(),
+        )
+        .expect("the fixture catalog compiles")
+        .matcher;
+        let bound = compiled
+            .bind(&lingrep_core::corpus::conllu::token_schema())
+            .expect("the CoNLL-U schema binds the fixture catalog");
+        let words = sentence.project(bound.projection()).unwrap();
+        for (observation_name, observation) in &observations {
+            let input = BoundSentenceInput::new(
+                words.clone(),
+                EnhancedGraphInput::Observation(observation.clone()),
+            );
+            results.push((
+                *name,
+                *observation_name,
+                bound.find_matches_input(&input).unwrap(),
+            ));
+        }
+    }
+    insta::assert_debug_snapshot!(results);
+}
+
+#[test]
 fn graph_where_clause_rejects_ambiguous_or_unanchored_bindings() {
     let cases = [
         (
@@ -1872,6 +2022,28 @@ fn graph_where_clause_rejects_ambiguous_or_unanchored_bindings() {
             error.diagnostics
         );
     }
+}
+
+#[test]
+fn a_negative_basic_path_binding_is_reported_as_a_basic_dependency_path() {
+    let Err(error) = compile_catalog(
+        PatternSource::named(
+            "negative-path.lx",
+            "pattern p := (?<v> [upos=VERB]) where not $v -[+ *]-> (?<n> [upos=NOUN]).",
+        ),
+        CompileLimits::default(),
+    ) else {
+        panic!("a negative path cannot bind a node");
+    };
+    let diagnostic = &error.diagnostics[0];
+    assert_eq!(
+        diagnostic.code(),
+        DiagnosticCode::EnhancedGraphBindingUndefined
+    );
+    assert_eq!(
+        diagnostic.message,
+        "a negative basic dependency path cannot introduce a graph binding"
+    );
 }
 
 #[test]
@@ -2620,7 +2792,7 @@ fn enhanced_observation_state_filters_only_graph_definitions_in_a_mixed_catalog(
     );
     assert_eq!(
         compiled
-            .find_matches_with_enhanced_graph(&words, &incomplete)
+            .try_find_matches_with_enhanced_graph(&words, &incomplete)
             .unwrap()
             .into_iter()
             .map(|matched| matched.pattern)
@@ -4424,55 +4596,98 @@ fn tilde_rejects_a_set_operand() {
     assert!(!error.diagnostics.is_empty());
 }
 
-/// The metadata surface added seven top-level keywords, and five of them cost
-/// nothing: `required`, `string`, `number`, `boolean` and `list` are only valid
-/// inside a `schema` block, so at top level they are absent from the parser's
-/// valid-token set and lex as ordinary identifiers. `end` is safe for the same
-/// reason.
-///
-/// One probe per name, because a single `ERROR` cascades and makes an
-/// unaffected name downstream of it look broken.
-#[test]
-fn a_definition_may_be_named_after_a_block_scoped_metadata_keyword() {
-    for name in ["required", "string", "number", "boolean", "list", "end"] {
-        let source = format!("{name} := a.\n");
-        compile_catalog(
-            PatternSource::named("t.lx", &source),
-            CompileLimits::default(),
-        )
-        .unwrap_or_else(|error| panic!("`{name}` must remain a legal definition name: {error}"));
+/// Every alphabetic literal in the pinned grammar, plus the `schema` value
+/// types, which the grammar spells as identifiers.
+fn grammar_keywords() -> BTreeSet<String> {
+    fn walk(value: &serde_json::Value, words: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if map.get("type").and_then(serde_json::Value::as_str) == Some("STRING")
+                    && let Some(word) = map.get("value").and_then(serde_json::Value::as_str)
+                    && word.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
+                {
+                    words.insert(word.to_owned());
+                }
+                map.values().for_each(|child| walk(child, words));
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|child| walk(child, words)),
+            _ => {}
+        }
     }
+    let grammar: serde_json::Value =
+        serde_json::from_str(tree_sitter_lingrep::GRAMMAR_JSON).expect("grammar.json parses");
+    let mut words = BTreeSet::new();
+    walk(&grammar["rules"], &mut words);
+    words.extend(["string", "number", "boolean", "list", "map"].map(str::to_owned));
+    words
 }
 
-/// The two that do cost something, pinned as the deliberate price.
-///
-/// `defaults` and `schema` are valid at top level, so the lexer commits them to
-/// the keyword before the parser is consulted. Neither `word: $ => $.identifier`
-/// nor a `conflicts:` entry avoids it — the generator calls those conflicts
-/// *unnecessary*, because the grammar is unambiguous with one token of
-/// lookahead and the collision is purely lexical. `pattern` and `fragment`
-/// behave identically and predate this work; `metadata` was reserved the same
-/// way and is freed by it.
-#[test]
-fn the_top_level_reserved_names_are_exactly_the_four_measured() {
-    for name in ["defaults", "schema", "pattern", "fragment"] {
-        let source = format!("{name} := a.\n");
-        assert!(
+/// The backticked words of the bullet in the reference's "Reserved names"
+/// section that starts with `prefix`.
+fn documented_reserved_words(prefix: &str) -> BTreeSet<String> {
+    let reference = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../docs/pattern-language-reference.md"
+    ))
+    .expect("the pattern-language reference is readable");
+    let section = reference
+        .split("\n## ")
+        .find(|section| section.starts_with("Reserved names"))
+        .expect("the reference has a Reserved names section");
+    let bullet = section
+        .split("\n- ")
+        .find(|bullet| bullet.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no Reserved names bullet starts with {prefix:?}"));
+    let bullet = bullet.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clause = bullet
+        .split([',', ';'])
+        .take_while(|part| !part.contains(" so ") && !part.contains("because"))
+        .collect::<String>();
+    clause
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// One probe per word, because a single `ERROR` cascades and makes an
+/// unaffected word downstream of it look broken.
+fn words_rejected_in(template: impl Fn(&str) -> String) -> BTreeSet<String> {
+    grammar_keywords()
+        .into_iter()
+        .filter(|word| {
             compile_catalog(
-                PatternSource::named("t.lx", &source),
-                CompileLimits::default()
+                PatternSource::named("t.lx", &template(word)),
+                CompileLimits::default(),
             )
-            .is_err(),
-            "`{name}` is reserved at top level; if this now compiles, the reserved \
-             set shrank and the results doc and AGENTS.md must say so"
-        );
+            .is_err()
+        })
+        .collect()
+}
+
+#[test]
+fn reserved_words_are_exactly_the_ones_the_reference_lists() {
+    assert_eq!(
+        words_rejected_in(|word| format!("{word} := [].\n")),
+        BTreeSet::new(),
+        "every keyword is a legal bare definition name"
+    );
+    assert_eq!(
+        words_rejected_in(|word| format!("{word}: \"x\"\np := [].\n")),
+        documented_reserved_words("A metadata key cannot be"),
+    );
+    assert_eq!(
+        words_rejected_in(|word| format!("{word} := [].\np := {word}.\n")),
+        documented_reserved_words("In an expression,"),
+    );
+    for word in documented_reserved_words("In an expression,") {
+        compile_catalog(
+            PatternSource::named("t.lx", &format!("{word} := [].\np := @{word}.\n")),
+            CompileLimits::default(),
+        )
+        .unwrap_or_else(|error| panic!("`@{word}` must reference the definition: {error}"));
     }
-    // Freed by this change: `metadata` was a top-level keyword and is not one now.
-    compile_catalog(
-        PatternSource::named("t.lx", "metadata := a.\n"),
-        CompileLimits::default(),
-    )
-    .expect("`metadata` is no longer a keyword, so it is a legal definition name");
 }
 
 /// The CST's `pattern_reference` count and the compiler's `reference_edges`
@@ -5091,6 +5306,64 @@ fn duplicate_builder_registrations_fail_when_the_complete_program_is_bound() {
             .message
             .contains("duplicate definition p")
     );
+}
+
+#[test]
+fn analyzer_and_vectors_entries_accumulate_across_documents_in_registration_order() {
+    let digest = "0".repeat(64);
+    let mut builder = FsmBuilder::new();
+    for (name, resource, table, pattern) in [
+        ("a.lx", "unidic-cwj", "first", "a := [text=あ]."),
+        ("b.lx", "unidic-csj", "second", "b := [text=い]."),
+    ] {
+        builder
+            .add_document(PatternSource::named(
+                name,
+                &format!(
+                    "analyzer: {{ family: \"vibrato\", resource: \"{resource}\" }}\n\
+                     vectors: {{ resource: \"{table}\", blake3: \"{digest}\" }}\n{pattern}\n"
+                ),
+            ))
+            .unwrap_or_else(|error| panic!("{name} registers: {error}"));
+    }
+    let matcher = builder.build().expect("catalog builds").matcher;
+    let analyzers = matcher
+        .analyzer_constraints()
+        .iter()
+        .map(|constraint| constraint.resource())
+        .collect::<Vec<_>>();
+    assert_eq!(analyzers, [Some("unidic-cwj"), Some("unidic-csj")]);
+    let tables = matcher
+        .vectors()
+        .iter()
+        .map(|vectors| vectors.resource.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(tables, ["first", "second"]);
+}
+
+/// `add_definition` registers a definition, never a catalog declaration.
+#[test]
+fn a_registered_definition_document_with_a_catalog_declaration_is_rejected() {
+    for source in [
+        "a := [text=あ].\npolicy\n  exclude @a with: @a, relation: within, evidence: raw.\nend\n",
+        "test t := text=あ.\na := [@t].",
+    ] {
+        let mut builder = FsmBuilder::new();
+        let error = builder
+            .add_definition(PatternSource::named("a.lx", source))
+            .expect_err("a catalog declaration is not a definition");
+        assert_eq!(
+            error.diagnostics[0].code(),
+            DiagnosticCode::Syntax,
+            "{source}"
+        );
+        assert!(
+            error.diagnostics[0]
+                .message
+                .contains("no catalog declarations"),
+            "{source}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -6254,6 +6527,265 @@ fn where_clause_diagnostics_in_a_later_document_name_that_document() {
             diagnostic.location().column(),
             start - source.rfind("\np").unwrap(),
             "{form}"
+        );
+    }
+}
+
+/// Keys on which the pinned grammar and `AttributeKey::new` must agree.
+const ATTRIBUTE_KEY_VERDICTS: &[(&str, bool)] = &[
+    ("text", true),
+    ("surface", true),
+    ("lemma", true),
+    ("norm", true),
+    ("upos", true),
+    ("xpos", true),
+    ("feat.Number", true),
+    ("feat.Number[psor]", true),
+    ("feat.NumType2", true),
+    ("unidic.pos1", true),
+    ("dep.rel", true),
+    ("conllu.misc", true),
+    ("a.b.c", true),
+    ("orth", false),
+    ("unidic", false),
+    ("text.foo", false),
+    ("lemma.x", false),
+    ("feat.number", false),
+    ("feat.Number[]", false),
+    ("feat.Person[1st]", false),
+    ("feat.Number[Psor]", false),
+    ("unidic.1pos", false),
+    ("1unidic.pos", false),
+    ("unidic.Pos1", false),
+    ("unidic..pos1", false),
+    ("unidic.pos_1", false),
+    ("feat . Number", false),
+    ("unidic .pos1", false),
+    ("unidic. pos1", false),
+    ("feat.Number [psor]", false),
+    ("unidic #c\n.pos1", false),
+];
+
+#[test]
+fn the_grammar_and_attribute_key_validation_accept_the_same_keys() {
+    for &(key, valid) in ATTRIBUTE_KEY_VERDICTS {
+        let tree = parse_with_pinned_grammar(&format!("p := [{key}=x].\n"));
+        assert_eq!(
+            !tree.root_node().has_error(),
+            valid,
+            "grammar verdict on `{key}`"
+        );
+        assert_eq!(
+            lingrep_core::token_match::AttributeKey::new(key).is_ok(),
+            valid,
+            "AttributeKey::new verdict on `{key}`"
+        );
+    }
+}
+
+#[test]
+fn a_comment_inside_an_operator_compiles_as_the_operator() {
+    for (spaced, commented) in [
+        (
+            "p := [feat.Number not has Sing].\n",
+            "p := [feat.Number not # c\n has Sing].\n",
+        ),
+        (
+            "p := [feat.Number not has any {Sing}].\n",
+            "p := [feat.Number not # c\n has # d\n any {Sing}].\n",
+        ),
+        (
+            "p := [text not in {a}].\n",
+            "p := [text not # c\n in {a}].\n",
+        ),
+    ] {
+        let digest = |source: &str| {
+            compile_catalog(
+                PatternSource::named("t.lx", source),
+                CompileLimits::default(),
+            )
+            .unwrap_or_else(|error| panic!("{source:?} must compile: {error}"))
+            .matcher
+            .predicate_digest()
+        };
+        assert_eq!(digest(spaced), digest(commented), "{commented:?}");
+    }
+}
+
+/// Each unsupported endpoint or modifier combination in a `where` relation,
+/// the diagnostic code it gets, and the source text that diagnostic spans.
+const RELATION_RESTRICTIONS: &[(&str, DiagnosticCode, &str)] = &[
+    (
+        "not (?<x> []) -[obj]-> $v",
+        DiagnosticCode::EnhancedGraphBindingUndefined,
+        "(?<x> [])",
+    ),
+    (
+        "not $v -[obj]-> (?<x> [])",
+        DiagnosticCode::EnhancedGraphBindingUndefined,
+        "(?<x> [])",
+    ),
+    (
+        "not $v -[+ obj]-> (?<x> [])",
+        DiagnosticCode::EnhancedGraphBindingUndefined,
+        "(?<x> [])",
+    ),
+    (
+        "not (?<x> []) -[+ obj]-> $v",
+        DiagnosticCode::EnhancedGraphBindingUndefined,
+        "(?<x> [])",
+    ),
+    (
+        "not $v -[enhanced obj]-> (?<x> [])",
+        DiagnosticCode::EnhancedGraphBindingUndefined,
+        "(?<x> [])",
+    ),
+    (
+        "not $v -[obj]-> [] {2}",
+        DiagnosticCode::InvalidQuantifier,
+        "{2}",
+    ),
+    (
+        "not $v -[obj]-> [] as $n",
+        DiagnosticCode::InvalidQuantifier,
+        "$n",
+    ),
+    (
+        "$v -[obj]-> $w {2}",
+        DiagnosticCode::InvalidQuantifier,
+        "{2}",
+    ),
+    (
+        "$v -[obj]-> $w as $n",
+        DiagnosticCode::InvalidQuantifier,
+        "$n",
+    ),
+    (
+        "$v -[obj]-> _ {2}",
+        DiagnosticCode::InvalidQuantifier,
+        "{2}",
+    ),
+    (
+        "$v -[enhanced obj]-> $w {2}",
+        DiagnosticCode::InvalidQuantifier,
+        "{2}",
+    ),
+    (
+        "$v -[+ obj]-> $w {2}",
+        DiagnosticCode::InvalidQuantifier,
+        "{2}",
+    ),
+    (
+        "$v -[obj as $e]-> $w",
+        DiagnosticCode::InvalidRelationModifier,
+        "$e",
+    ),
+    (
+        "$v -[+ obj as $e]-> $w",
+        DiagnosticCode::InvalidRelationModifier,
+        "$e",
+    ),
+    (
+        "not $v -[enhanced obj as $e]-> $w",
+        DiagnosticCode::InvalidRelationModifier,
+        "$e",
+    ),
+    (
+        "$v -[enhanced + obj]-> $w",
+        DiagnosticCode::InvalidRelationModifier,
+        "+",
+    ),
+    (
+        "$v -[obj first nsubj]-> $w",
+        DiagnosticCode::InvalidRelationModifier,
+        "first",
+    ),
+    (
+        "$v -[enhanced obj last nsubj]-> $w",
+        DiagnosticCode::InvalidRelationModifier,
+        "last",
+    ),
+    (
+        "$v -[+ obj]-> _",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "_",
+    ),
+    (
+        "$v -[+ obj]-> [upos=NOUN]",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "[upos=NOUN]",
+    ),
+    (
+        "$v -[enhanced obj]-> _",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "_",
+    ),
+    (
+        "$v -[enhanced obj]-> []",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "[]",
+    ),
+    (
+        "$v -[obj]-> basic_head($w)",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "basic_head($w)",
+    ),
+    (
+        "basic_head($v) -[obj]-> $w",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "basic_head($v)",
+    ),
+    (
+        "$v -[+ obj]-> basic_head($w)",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "basic_head($w)",
+    ),
+    (
+        "_ -[obj]-> $v",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "_",
+    ),
+    (
+        "[] -[obj]-> $v",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "[]",
+    ),
+    (
+        "(?<x> []) -[obj]-> (?<y> [])",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "(?<y> [])",
+    ),
+    (
+        "(?<x> []) -[obj]-> []",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "[]",
+    ),
+    (
+        "(?<x> []) -[obj]-> _",
+        DiagnosticCode::InvalidRelationEndpoint,
+        "_",
+    ),
+];
+
+#[test]
+fn each_unsupported_relation_form_has_its_own_diagnostic() {
+    for &(relation, code, spanned) in RELATION_RESTRICTIONS {
+        let source = format!("p := (?<v> []) (?<w> []) where {relation}.\n");
+        let error = match compile_catalog(
+            PatternSource::named("t.lx", &source),
+            CompileLimits::default(),
+        ) {
+            Ok(_) => panic!("`{relation}` must be rejected"),
+            Err(error) => error,
+        };
+        let diagnostic = &error.diagnostics[0];
+        assert_eq!(
+            (
+                diagnostic.code(),
+                &source[diagnostic.location().byte_range()]
+            ),
+            (code, spanned),
+            "{relation}"
         );
     }
 }

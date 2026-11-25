@@ -89,7 +89,7 @@ fn no_copula_evidence_record_starts_where_its_subject_starts() {
                 .filter(|record| subjects.contains(&record.pattern.as_str()))
             {
                 for evidence in &matches {
-                    if definition_of(&evidence.pattern, domain, &policy.hidden) == Some(copula)
+                    if definition_of(&evidence.pattern, domain, policy.hidden()) == Some(copula)
                         && evidence.end == subject.end
                         && evidence.start == subject.start
                     {

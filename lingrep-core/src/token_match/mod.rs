@@ -26,7 +26,6 @@ pub use storage::{CharSpan, SequenceToken, TokenInfoTrait, TokenSequence};
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::str::FromStr;
 
 impl fmt::Display for TokenAttributeIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -34,176 +33,93 @@ impl fmt::Display for TokenAttributeIndex {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum TokenAttributeIndex {
-    Pos1,
-    Pos2,
-    Pos3,
-    Pos4,
-    CType,
-    CForm,
-    LForm,
-    Lemma,
-    Orth,
-    Pron,
-    OrthBase,
-    PronBase,
-    Goshu,
-    IType,
-    IForm,
-    FType,
-    FForm,
-    IConType,
-    FConType,
-    Type,
-    Kana,
-    KanaBase,
-    Form,
-    FormBase,
-    AType,
-    AConType,
-    AModType,
-    // Derived attributes.
-    Pos,
-    Tag,
-    Norm,
-    Surface,
-    LexType,
-    LemmaId,
+/// Declares the slots with their physical UniDic names and canonical V1 keys,
+/// and derives every conversion between them from that one list.
+macro_rules! token_attributes {
+    ($($variant:ident => $physical:literal, $canonical:literal;)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        pub enum TokenAttributeIndex {
+            $($variant,)*
+        }
+
+        impl TokenAttributeIndex {
+            /// The number of attributes, and so the width of a [`TokenInfo`].
+            pub const COUNT: usize = [$(Self::$variant,)*].len();
+
+            pub const ALL: [Self; Self::COUNT] = [$(Self::$variant,)*];
+
+            /// The physical UniDic column name.
+            pub const fn pattern_key(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $physical,)*
+                }
+            }
+
+            const fn canonical_key(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $canonical,)*
+                }
+            }
+
+            #[doc(hidden)]
+            pub fn from_attribute_key(key: &AttributeKey) -> Option<Self> {
+                match key.as_str() {
+                    $($canonical => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+token_attributes! {
+    Pos1 => "pos1", "unidic.pos1";
+    Pos2 => "pos2", "unidic.pos2";
+    Pos3 => "pos3", "unidic.pos3";
+    Pos4 => "pos4", "unidic.pos4";
+    CType => "ctype", "unidic.ctype";
+    CForm => "cform", "unidic.cform";
+    LForm => "lform", "unidic.lform";
+    Lemma => "lemma", "lemma";
+    Orth => "orth", "text";
+    Pron => "pron", "unidic.pron";
+    OrthBase => "orthbase", "unidic.orthbase";
+    PronBase => "pronbase", "unidic.pronbase";
+    Goshu => "goshu", "unidic.goshu";
+    IType => "itype", "unidic.itype";
+    IForm => "iform", "unidic.iform";
+    FType => "ftype", "unidic.ftype";
+    FForm => "fform", "unidic.fform";
+    IConType => "icontype", "unidic.icontype";
+    FConType => "fcontype", "unidic.fcontype";
+    Type => "type", "unidic.type";
+    Kana => "kana", "unidic.kana";
+    KanaBase => "kanabase", "unidic.kanabase";
+    Form => "form", "unidic.form";
+    FormBase => "formbase", "unidic.formbase";
+    AType => "atype", "unidic.atype";
+    AConType => "acontype", "unidic.acontype";
+    AModType => "amodtype", "unidic.amodtype";
+    Pos => "pos", "upos";
+    Tag => "tag", "xpos";
+    Norm => "norm", "norm";
+    Surface => "surface", "surface";
+    LexType => "lextype", "unidic.lextype";
+    LemmaId => "lemmaid", "unidic.lemmaid";
 }
 
 impl TokenAttributeIndex {
-    /// The number of attributes, and so the width of a [`TokenInfo`].
-    pub const COUNT: usize = 33;
-
-    pub const ALL: [Self; Self::COUNT] = [
-        Pos1, Pos2, Pos3, Pos4, CType, CForm, LForm, Lemma, Orth, Pron, OrthBase, PronBase, Goshu,
-        IType, IForm, FType, FForm, IConType, FConType, Type, Kana, KanaBase, Form, FormBase,
-        AType, AConType, AModType, Pos, Tag, Norm, Surface, LexType, LemmaId,
-    ];
-
-    pub const fn pattern_key(self) -> &'static str {
-        match self {
-            Pos1 => "pos1",
-            Pos2 => "pos2",
-            Pos3 => "pos3",
-            Pos4 => "pos4",
-            CType => "ctype",
-            CForm => "cform",
-            LForm => "lform",
-            Lemma => "lemma",
-            Orth => "orth",
-            Pron => "pron",
-            OrthBase => "orthbase",
-            PronBase => "pronbase",
-            Goshu => "goshu",
-            IType => "itype",
-            IForm => "iform",
-            FType => "ftype",
-            FForm => "fform",
-            IConType => "icontype",
-            FConType => "fcontype",
-            Type => "type",
-            Kana => "kana",
-            KanaBase => "kanabase",
-            Form => "form",
-            FormBase => "formbase",
-            AType => "atype",
-            AConType => "acontype",
-            AModType => "amodtype",
-            Pos => "pos",
-            Tag => "tag",
-            Norm => "norm",
-            Surface => "surface",
-            LexType => "lextype",
-            LemmaId => "lemmaid",
-        }
-    }
-
     pub fn from_usize(index: usize) -> Option<Self> {
         Self::ALL.get(index).copied()
-    }
-
-    #[doc(hidden)]
-    pub fn from_attribute_key(key: &AttributeKey) -> Option<Self> {
-        match key.as_str() {
-            "text" => return Some(Self::Orth),
-            "lemma" => return Some(Self::Lemma),
-            "norm" => return Some(Self::Norm),
-            "upos" => return Some(Self::Pos),
-            "xpos" => return Some(Self::Tag),
-            "unidic.form" => return Some(Self::Form),
-            _ => {}
-        }
-        let unprefixed = key
-            .as_str()
-            .strip_prefix("unidic.")
-            .unwrap_or_else(|| key.as_str());
-        Self::ALL
-            .into_iter()
-            .find(|attribute| attribute.pattern_key() == unprefixed)
     }
 }
 
 impl From<TokenAttributeIndex> for AttributeKey {
     fn from(attribute: TokenAttributeIndex) -> Self {
-        let key = match attribute {
-            TokenAttributeIndex::Orth => "text".to_owned(),
-            TokenAttributeIndex::Lemma => "lemma".to_owned(),
-            TokenAttributeIndex::Norm => "norm".to_owned(),
-            TokenAttributeIndex::Pos => "upos".to_owned(),
-            TokenAttributeIndex::Tag => "xpos".to_owned(),
-            TokenAttributeIndex::Surface => "surface".to_owned(),
-            other => format!("unidic.{}", other.pattern_key()),
-        };
-        Self::new(key).expect("physical Vibrato attributes have canonical V1 keys")
+        Self::new(attribute.canonical_key())
+            .expect("physical Vibrato attributes have canonical V1 keys")
     }
 }
-
-impl FromStr for TokenAttributeIndex {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "pos1" => Ok(Pos1),
-            "pos2" => Ok(Pos2),
-            "pos3" => Ok(Pos3),
-            "pos4" => Ok(Pos4),
-            "ctype" => Ok(CType),
-            "cform" => Ok(CForm),
-            "lform" => Ok(LForm),
-            "lemma" => Ok(Lemma),
-            "orth" => Ok(Orth),
-            "pron" => Ok(Pron),
-            "orthbase" | "orth_base" => Ok(OrthBase),
-            "pronbase" | "pron_base" => Ok(PronBase),
-            "goshu" => Ok(Goshu),
-            "itype" => Ok(IType),
-            "iform" => Ok(IForm),
-            "ftype" => Ok(FType),
-            "fform" => Ok(FForm),
-            "icontype" => Ok(IConType),
-            "fcontype" => Ok(FConType),
-            "type" => Ok(Type),
-            "kana" => Ok(Kana),
-            "kanabase" => Ok(KanaBase),
-            "form" => Ok(Form),
-            "formbase" => Ok(FormBase),
-            "atype" => Ok(AType),
-            "acontype" => Ok(AConType),
-            "amodtype" => Ok(AModType),
-            "pos" => Ok(Pos),
-            "tag" => Ok(Tag),
-            "norm" => Ok(Norm),
-            "surface" => Ok(Surface),
-            "lextype" => Ok(LexType),
-            "lemmaid" => Ok(LemmaId),
-            _ => Err(()),
-        }
-    }
-}
-
-use TokenAttributeIndex::*;
 
 /// Serializes as named fields for the physical token attributes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -694,18 +610,6 @@ mod tests {
         // Two tokens of inline storage; every value here is short enough to
         // live inline in its `CompactString`, so no heap capacity is counted.
         assert_eq!(estimate_token_info_bytes(&sentence).unwrap(), 2 * 792);
-    }
-
-    #[test]
-    fn base_form_underscore_aliases_match_canonical_names() {
-        assert_eq!(
-            "orthbase".parse::<TokenAttributeIndex>(),
-            "orth_base".parse::<TokenAttributeIndex>()
-        );
-        assert_eq!(
-            "pronbase".parse::<TokenAttributeIndex>(),
-            "pron_base".parse::<TokenAttributeIndex>()
-        );
     }
 
     #[test]

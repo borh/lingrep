@@ -1,18 +1,20 @@
 #[cfg(feature = "bench-instrumentation")]
 use super::assertion::AssertionMetrics;
 use super::assertion::{
-    AssertionCatalog, AssertionProgramId, AssertionSession, CompiledAssertionCatalog,
+    AssertionCatalog, AssertionLookup, AssertionProgramId, AssertionSession,
+    CompiledAssertionCatalog, NoAssertions,
 };
 use super::canonical_matches;
 use super::capture::CapturePlan;
 use super::dense::DenseMachine;
+use super::emit::DenseSpan;
 use super::evaluated::EvaluatedPlan;
-use super::exec::Matcher;
+use super::exec;
 #[cfg(feature = "bench-instrumentation")]
 use super::predicate::PredicateMetrics;
 use super::predicate::{PredicateCatalog, PredicateDigest, PredicateSession};
 use super::program::Program;
-use super::resource::{MatchBudget, MatchResourceError, OutputBudget};
+use super::resource::{MatchBudget, MatchResourceError, OutputBudget, compact_heap_bytes};
 #[cfg(feature = "bench-instrumentation")]
 use super::spawn_candidate_metrics::SpawnCandidateAccumulator;
 use crate::corpus::conllu::{EnhancedGraph, EnhancedGraphObservation};
@@ -24,7 +26,7 @@ use crate::fsm::policy::{
     apply_policy_records, is_hidden,
 };
 use crate::fsm::state_machine::StateMachineData;
-use crate::fsm::types::{Match, Pattern, Patterns, Trace, TraceEvent};
+use crate::fsm::types::{Match, Pattern, Patterns};
 use crate::token_match::{AttributeKey, AttributeKind, TokenSequence};
 use compact_str::CompactString;
 use indexmap::IndexMap;
@@ -170,7 +172,8 @@ pub struct CompiledCatalog {
     pub(crate) sentence_filter: Option<crate::fsm::SentenceFilter>,
     dense: DenseMachine,
     predicates: PredicateCatalog,
-    capture_plans: IndexMap<CompactString, CapturePlan>,
+    /// Indexed by [`super::dense::PatternIndex`].
+    capture_plans: Box<[Option<CapturePlan>]>,
     evaluated_plans: Box<[EvaluatedPlan]>,
     shared: Arc<CatalogStatic>,
 }
@@ -319,163 +322,6 @@ impl CompiledLexiconDefinition {
     }
 }
 
-trait MatchAssertionMode<S: TokenSequence + ?Sized> {
-    fn run_dense(
-        &mut self,
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Vec<Match>, MatchResourceError>;
-
-    fn run_dense_with_trace(
-        &mut self,
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Trace, MatchResourceError>;
-
-    fn extract_capture(
-        &mut self,
-        plan: &CapturePlan,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        matched: &mut Match,
-    ) -> Result<(), MatchResourceError>;
-
-    fn run_evaluated(
-        &mut self,
-        plan: &EvaluatedPlan,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        graph: Option<&EnhancedGraph>,
-    ) -> Result<Vec<Match>, MatchResourceError>;
-}
-
-struct NoAssertions;
-
-impl<S: TokenSequence + ?Sized> MatchAssertionMode<S> for NoAssertions {
-    #[inline(always)]
-    fn run_dense(
-        &mut self,
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        Matcher::try_find_matches_dense(output, dense, predicates, tokens)
-    }
-
-    #[inline(always)]
-    fn run_dense_with_trace(
-        &mut self,
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Trace, MatchResourceError> {
-        Matcher::try_find_matches_with_trace_dense(output, dense, predicates, tokens)
-    }
-
-    #[inline(always)]
-    fn extract_capture(
-        &mut self,
-        plan: &CapturePlan,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        matched: &mut Match,
-    ) -> Result<(), MatchResourceError> {
-        plan.extract_without_assertions(budget, predicates, tokens, matched)
-    }
-
-    #[inline(always)]
-    fn run_evaluated(
-        &mut self,
-        plan: &EvaluatedPlan,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        graph: Option<&EnhancedGraph>,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        match graph {
-            Some(graph) => plan
-                .try_find_matches_without_assertions_with_graph(budget, predicates, tokens, graph),
-            None => plan.try_find_matches_without_assertions(budget, predicates, tokens),
-        }
-    }
-}
-
-struct WithAssertions<'a, 't, S: TokenSequence + ?Sized>(AssertionSession<'a, 't, S>);
-
-impl<S: TokenSequence + ?Sized> MatchAssertionMode<S> for WithAssertions<'_, '_, S> {
-    #[inline(always)]
-    fn run_dense(
-        &mut self,
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        Matcher::try_find_matches_dense_with_assertions(
-            output,
-            dense,
-            predicates,
-            tokens,
-            &mut self.0,
-        )
-    }
-
-    #[inline(always)]
-    fn run_dense_with_trace(
-        &mut self,
-        output: &OutputBudget,
-        dense: &DenseMachine,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Trace, MatchResourceError> {
-        Matcher::try_find_matches_with_trace_dense_with_assertions(
-            output,
-            dense,
-            predicates,
-            tokens,
-            &mut self.0,
-        )
-    }
-
-    #[inline(always)]
-    fn extract_capture(
-        &mut self,
-        plan: &CapturePlan,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        matched: &mut Match,
-    ) -> Result<(), MatchResourceError> {
-        plan.extract(budget, predicates, tokens, matched, &mut self.0)
-    }
-
-    #[inline(always)]
-    fn run_evaluated(
-        &mut self,
-        plan: &EvaluatedPlan,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        graph: Option<&EnhancedGraph>,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        match graph {
-            Some(graph) => {
-                plan.try_find_matches_with_graph(budget, predicates, tokens, &mut self.0, graph)
-            }
-            None => plan.try_find_matches(budget, predicates, tokens, &mut self.0),
-        }
-    }
-}
-
 trait MatchObserver {
     type Timer;
 
@@ -600,12 +446,13 @@ impl CompiledCatalog {
     ///    [`Self::patterns`] map after all matching structures are derived.
     pub(crate) fn from_parts(parts: CompiledCatalogParts) -> Self {
         let mut predicates = PredicateCatalog::default();
-        let dense = DenseMachine::build(
-            &parts.state_machine.state_transitions,
-            &parts.state_machine.final_states,
-            &parts.state_machine.state_patterns,
-            &mut predicates,
-        );
+        let capture_names = parts
+            .execution
+            .iter()
+            .filter(|definition| definition.capability == ExecutionCapability::Captures)
+            .map(|definition| definition.name.clone())
+            .collect::<Vec<_>>();
+        let dense = DenseMachine::build(parts.state_machine, &capture_names, &mut predicates);
         let assertion_catalog = parts.assertions.compile(&mut predicates);
 
         let sentence_filter = crate::fsm::compiler::derive_sentence_filter(&parts.execution);
@@ -629,16 +476,17 @@ impl CompiledCatalog {
                 }
             }
         }
-        let mut capture_plans = IndexMap::new();
+        let mut capture_plans = vec![None; dense.pattern_count()].into_boxed_slice();
         let mut evaluated = Vec::new();
         for definition in parts.execution {
             match definition.capability {
                 ExecutionCapability::Plain => {}
                 ExecutionCapability::Captures => {
-                    capture_plans.insert(
-                        definition.name.clone(),
-                        CapturePlan(Program::new(definition, &mut predicates)),
-                    );
+                    let index = dense
+                        .pattern_index(&definition.name)
+                        .expect("every capture definition is indexed");
+                    capture_plans[index.get()] =
+                        Some(CapturePlan(Program::new(definition, &mut predicates)));
                 }
                 ExecutionCapability::SpanEquality
                 | ExecutionCapability::Intersection
@@ -658,7 +506,8 @@ impl CompiledCatalog {
             .required_attributes()
             .chain(
                 capture_plans
-                    .values()
+                    .iter()
+                    .flatten()
                     .flat_map(|plan| plan.0.required_attributes()),
             )
             .chain(
@@ -828,7 +677,7 @@ impl CompiledCatalog {
     /// [`AnchorPositions::get`]. [`AnchorSetDigest::default`] for a catalog
     /// declaring no anchor.
     pub fn anchor_digest(&self) -> &AnchorSetDigest {
-        &self.shared.catalog_policy.anchor_digest
+        self.shared.catalog_policy.anchor_digest()
     }
 
     /// Each declared anchor's `max_nesting` claim, by anchor name.
@@ -840,7 +689,7 @@ impl CompiledCatalog {
     ///
     /// [`CatalogPolicy::anchors`]: crate::fsm::CatalogPolicy::anchors
     pub fn nesting_claims(&self) -> &BTreeMap<CompactString, NestingClaim> {
-        &self.shared.catalog_policy.nesting_claims
+        self.shared.catalog_policy.nesting_claims()
     }
 
     /// A borrowed view of everything the anchor pre-pass needs.
@@ -859,7 +708,7 @@ impl CompiledCatalog {
             programs: &self.shared.anchor_programs,
             assertions: &self.shared.assertion_catalog,
             predicates: &self.predicates,
-            digest: self.shared.catalog_policy.anchor_digest,
+            digest: *self.shared.catalog_policy.anchor_digest(),
         }
     }
 
@@ -880,26 +729,8 @@ impl CompiledCatalog {
     ///
     /// # Errors
     ///
-    /// Returns an anchor-resolution error if the catalog's anchor cannot be resolved.
-    /// # Panics
-    /// Panics when matching exceeds a resource budget; use [`Self::try_find_published_matches`] to handle this error.
-    #[expect(
-        clippy::panic,
-        clippy::panic_in_result_fn,
-        reason = "The legacy error type cannot represent resource exhaustion; the try_* replacement returns it."
-    )]
-    pub fn find_published_matches<S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &S,
-    ) -> Result<Vec<Match>, crate::fsm::policy::AnchorResolutionError> {
-        match self.try_find_published_matches(tokens) {
-            Ok(value) => Ok(value),
-            Err(crate::fsm::MatchPublicationError::Policy(error)) => Err(error),
-            Err(crate::fsm::MatchPublicationError::Resource(error)) => panic!("{error}"),
-        }
-    }
-
-    /// As [`Self::find_published_matches`], with matching resource failures returned as errors.
+    /// Returns an error if the catalog's anchor cannot be resolved or matching
+    /// exceeds a resource budget.
     pub fn try_find_published_matches<S: TokenSequence + ?Sized>(
         &self,
         tokens: &S,
@@ -927,37 +758,15 @@ impl CompiledCatalog {
     /// Explains how each visible raw candidate in one sentence reached the
     /// publication boundary.
     ///
-    /// Unlike [`Self::find_published_matches`], this retains candidates the
+    /// Unlike [`Self::try_find_published_matches`], this retains candidates the
     /// catalog policy suppressed and pairs a surviving candidate with its
     /// possibly transformed published match. Synthesized `__policy__` evidence
-    /// is never included. This is intentionally opt-in for interactive
-    /// inspection; normal corpus execution should keep using its streaming
-    /// publication seam.
+    /// is never included. Corpus execution publishes through the streaming
+    /// publication seam instead.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::fsm::policy::AnchorResolutionError`] if the declared
-    /// result policy cannot resolve an anchor. This is the same failure mode as
-    /// [`Self::find_published_matches`].
-    /// # Panics
-    /// Panics when matching exceeds a resource budget; use [`Self::try_explain_sentence`] to handle this error.
-    #[expect(
-        clippy::panic,
-        clippy::panic_in_result_fn,
-        reason = "The legacy error type cannot represent resource exhaustion; the try_* replacement returns it."
-    )]
-    pub fn explain_sentence<S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &S,
-    ) -> Result<SentenceExplanation, crate::fsm::policy::AnchorResolutionError> {
-        match self.try_explain_sentence(tokens) {
-            Ok(value) => Ok(value),
-            Err(crate::fsm::MatchPublicationError::Policy(error)) => Err(error),
-            Err(crate::fsm::MatchPublicationError::Resource(error)) => panic!("{error}"),
-        }
-    }
-
-    /// As [`Self::explain_sentence`], with matching resource failures returned as errors.
+    /// As [`Self::try_find_published_matches`].
     pub fn try_explain_sentence<S: TokenSequence + ?Sized>(
         &self,
         tokens: &S,
@@ -965,32 +774,12 @@ impl CompiledCatalog {
         self.try_explain_sentence_with_context(tokens, None)
     }
 
-    /// [`Self::explain_sentence`] with `within=` lookarounds reading the
+    /// [`Self::try_explain_sentence`] with `within=` lookarounds reading the
     /// windows in `context`, as in [`Self::find_matches_in_context`].
     ///
     /// # Errors
     ///
-    /// As [`Self::explain_sentence`].
-    /// # Panics
-    /// Panics when matching exceeds a resource budget; use [`Self::try_explain_sentence_in_context`] to handle this error.
-    #[expect(
-        clippy::panic,
-        clippy::panic_in_result_fn,
-        reason = "The legacy error type cannot represent resource exhaustion; the try_* replacement returns it."
-    )]
-    pub fn explain_sentence_in_context<'t, S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &'t S,
-        context: &'t super::LookaroundContext<'t, S>,
-    ) -> Result<SentenceExplanation, crate::fsm::policy::AnchorResolutionError> {
-        match self.try_explain_sentence_in_context(tokens, context) {
-            Ok(value) => Ok(value),
-            Err(crate::fsm::MatchPublicationError::Policy(error)) => Err(error),
-            Err(crate::fsm::MatchPublicationError::Resource(error)) => panic!("{error}"),
-        }
-    }
-
-    /// As [`Self::explain_sentence_in_context`], with matching resource failures returned as errors.
+    /// As [`Self::try_find_published_matches`].
     pub fn try_explain_sentence_in_context<'t, S: TokenSequence + ?Sized>(
         &self,
         tokens: &'t S,
@@ -1004,7 +793,8 @@ impl CompiledCatalog {
         tokens: &'t S,
         context: Option<&'t super::LookaroundContext<'t, S>>,
     ) -> Result<SentenceExplanation, crate::fsm::MatchPublicationError> {
-        let canonical = self.try_find_matches_with_context(tokens, context)?;
+        let canonical =
+            self.try_find_matches_with(tokens, None, context, &OutputBudget::default())?;
         self.explain_candidates(tokens, canonical)
             .map_err(Into::into)
     }
@@ -1103,7 +893,7 @@ impl CompiledCatalog {
         &self,
         tokens: &S,
     ) -> Result<Vec<Match>, MatchResourceError> {
-        self.try_find_matches_with_context(tokens, None)
+        self.try_find_matches_with(tokens, None, None, &OutputBudget::default())
     }
 
     /// Matches one sentence. Each `within=` lookaround reads the window that
@@ -1118,7 +908,7 @@ impl CompiledCatalog {
         tokens: &'t S,
         context: &'t super::LookaroundContext<'t, S>,
     ) -> Vec<Match> {
-        self.try_find_matches_with_context(tokens, Some(context))
+        self.try_find_matches_with(tokens, None, Some(context), &OutputBudget::default())
             .expect("matching exceeded its resource budget")
     }
 
@@ -1128,7 +918,7 @@ impl CompiledCatalog {
         tokens: &'t S,
         context: &'t super::LookaroundContext<'t, S>,
     ) -> Result<Vec<Match>, MatchResourceError> {
-        self.try_find_matches_with_context(tokens, Some(context))
+        self.try_find_matches_with(tokens, None, Some(context), &OutputBudget::default())
     }
 
     /// The context each scope's `within=` lookarounds can read.
@@ -1150,57 +940,70 @@ impl CompiledCatalog {
             .collect()
     }
 
-    pub(crate) fn try_find_matches_with_context<'t, S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &'t S,
-        context: Option<&'t super::LookaroundContext<'t, S>>,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        self.try_find_matches_with_context_and_output(tokens, context, &OutputBudget::default())
-    }
-
     #[inline(always)]
-    fn run_match_pipeline_with_mode<S, M, O>(
+    fn run_match_pipeline<S, A, O>(
         &self,
         tokens: &S,
         run: &mut MatchRun<'_, '_, '_, O>,
-        mode: &mut M,
+        assertions: &mut A,
     ) -> Result<Vec<Match>, MatchResourceError>
     where
         S: TokenSequence + ?Sized,
-        M: MatchAssertionMode<S>,
+        A: AssertionLookup,
         O: MatchObserver,
     {
         let nfa_timer = run.observer.begin_phase();
-        let matches = mode.run_dense(run.budget.output, &self.dense, run.predicates, tokens)?;
-        run.observer.finish_nfa(nfa_timer, matches.len());
-        self.complete_dense_matches(tokens, run, mode, matches)
+        let spans = exec::try_find_matches_dense(
+            run.budget.output,
+            &self.dense,
+            run.predicates,
+            tokens,
+            assertions,
+        )?;
+        run.observer.finish_nfa(nfa_timer, spans.len());
+        self.complete_dense_matches(tokens, run, assertions, spans)
     }
 
     #[inline(always)]
-    fn complete_dense_matches<S, M, O>(
+    fn complete_dense_matches<S, A, O>(
         &self,
         tokens: &S,
         run: &mut MatchRun<'_, '_, '_, O>,
-        mode: &mut M,
-        mut matches: Vec<Match>,
+        assertions: &mut A,
+        spans: Vec<DenseSpan>,
     ) -> Result<Vec<Match>, MatchResourceError>
     where
         S: TokenSequence + ?Sized,
-        M: MatchAssertionMode<S>,
+        A: AssertionLookup,
         O: MatchObserver,
     {
         let capture_timer = run.observer.begin_phase();
-        for matched in &mut matches {
-            if let Some(plan) = self.capture_plans.get(&matched.pattern) {
-                mode.extract_capture(plan, run.budget, run.predicates, tokens, matched)?;
-                run.observer.on_capture(matched);
+        run.budget.output.reserve_buffer::<Match>(spans.len())?;
+        let mut matches = Vec::with_capacity(spans.len());
+        for span in spans {
+            let pattern = self.dense.pattern_name(span.pattern);
+            run.budget.output.reserve(compact_heap_bytes(pattern))?;
+            let mut matched = Match {
+                pattern: pattern.clone(),
+                start: span.start,
+                end: span.end,
+                captures: Box::default(),
+                graph_bindings: Box::default(),
+                interpretations: Box::default(),
+                lexical: None,
+            };
+            if let Some(plan) = &self.capture_plans[span.pattern.get()] {
+                plan.extract(run.budget, run.predicates, tokens, &mut matched, assertions)?;
+                run.observer.on_capture(&matched);
             }
+            matches.push(matched);
         }
         run.observer.finish_captures(capture_timer);
 
         let evaluated_timer = run.observer.begin_phase();
         for plan in &self.evaluated_plans {
-            let found = mode.run_evaluated(plan, run.budget, run.predicates, tokens, run.graph)?;
+            let found =
+                plan.try_find_matches(run.budget, run.predicates, tokens, assertions, run.graph)?;
             run.observer.on_evaluated_plan(found.len());
             run.budget.output.reserve_vec(&mut matches, found.len())?;
             matches.extend(found);
@@ -1208,6 +1011,16 @@ impl CompiledCatalog {
         run.observer.finish_evaluated(evaluated_timer);
 
         self.finish_catalog_matches(tokens, canonical_matches(matches), run.budget.output)
+    }
+
+    pub(crate) fn try_find_matches_with<'t, S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &'t S,
+        graph: Option<&EnhancedGraph>,
+        context: Option<&'t super::LookaroundContext<'t, S>>,
+        output: &OutputBudget,
+    ) -> Result<Vec<Match>, MatchResourceError> {
+        self.try_find_matches_core(tokens, graph, context, output, &mut NoObserver)
     }
 
     #[inline(always)]
@@ -1233,40 +1046,13 @@ impl CompiledCatalog {
             observer,
         };
         if self.requires_assertion_session() {
-            let mut mode = WithAssertions(
+            let mut session =
                 AssertionSession::new(&self.shared.assertion_catalog, &predicates, tokens)
-                    .with_context(context),
-            );
-            self.run_match_pipeline_with_mode(tokens, &mut run, &mut mode)
+                    .with_context(context);
+            self.run_match_pipeline(tokens, &mut run, &mut session)
         } else {
-            self.run_match_pipeline_with_mode(tokens, &mut run, &mut NoAssertions)
+            self.run_match_pipeline(tokens, &mut run, &mut NoAssertions)
         }
-    }
-
-    fn run_trace_with_mode<S, M>(
-        &self,
-        tokens: &S,
-        run: &mut MatchRun<'_, '_, '_, NoObserver>,
-        mode: &mut M,
-    ) -> Result<Trace, MatchResourceError>
-    where
-        S: TokenSequence + ?Sized,
-        M: MatchAssertionMode<S>,
-    {
-        let mut trace =
-            mode.run_dense_with_trace(run.budget.output, &self.dense, run.predicates, tokens)?;
-        let matches = std::mem::take(&mut trace.matches);
-        trace.matches = self.complete_dense_matches(tokens, run, mode, matches)?;
-        Ok(trace)
-    }
-
-    pub(crate) fn try_find_matches_with_context_and_output<'t, S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &'t S,
-        context: Option<&'t super::LookaroundContext<'t, S>>,
-        output: &OutputBudget,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        self.try_find_matches_core(tokens, None, context, output, &mut NoObserver)
     }
 
     /// Matches with an explicit enhanced-graph observation.
@@ -1276,26 +1062,11 @@ impl CompiledCatalog {
     /// plain [`Self::find_matches`] method has those same unavailable-graph
     /// semantics; bound execution additionally fails when its source did not
     /// request a graph required by the catalog.
-    /// # Panics
-    /// Panics when matching exceeds a resource budget; use [`Self::try_find_matches_with_enhanced_graph`] to handle this error.
-    #[expect(
-        clippy::panic,
-        clippy::panic_in_result_fn,
-        reason = "The legacy error type cannot represent resource exhaustion; the try_* replacement returns it."
-    )]
-    pub fn find_matches_with_enhanced_graph<S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &S,
-        observation: &EnhancedGraphObservation,
-    ) -> Result<Vec<Match>, crate::fsm::EnhancedGraphExecutionError> {
-        match self.try_find_matches_with_enhanced_graph(tokens, observation) {
-            Ok(value) => Ok(value),
-            Err(crate::fsm::EnhancedMatchError::Graph(error)) => Err(error),
-            Err(crate::fsm::EnhancedMatchError::Resource(error)) => panic!("{error}"),
-        }
-    }
-
-    /// As [`Self::find_matches_with_enhanced_graph`], with matching resource failures returned as errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the graph's word count differs from the sentence's
+    /// or matching exceeds a resource budget.
     pub fn try_find_matches_with_enhanced_graph<S: TokenSequence + ?Sized>(
         &self,
         tokens: &S,
@@ -1311,32 +1082,8 @@ impl CompiledCatalog {
             }
             .into());
         }
-        self.try_find_matches_with_complete_graph(tokens, graph, None)
+        self.try_find_matches_with(tokens, Some(graph), None, &OutputBudget::default())
             .map_err(Into::into)
-    }
-
-    pub(crate) fn try_find_matches_with_complete_graph<'t, S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &'t S,
-        graph: &EnhancedGraph,
-        context: Option<&'t super::LookaroundContext<'t, S>>,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        self.try_find_matches_with_complete_graph_and_output(
-            tokens,
-            graph,
-            context,
-            &OutputBudget::default(),
-        )
-    }
-
-    pub(crate) fn try_find_matches_with_complete_graph_and_output<'t, S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &'t S,
-        graph: &EnhancedGraph,
-        context: Option<&'t super::LookaroundContext<'t, S>>,
-        output: &OutputBudget,
-    ) -> Result<Vec<Match>, MatchResourceError> {
-        self.try_find_matches_core(tokens, Some(graph), context, output, &mut NoObserver)
     }
 
     /// Runs normal matching and reports assertion-evaluator work.
@@ -1358,11 +1105,8 @@ impl CompiledCatalog {
         let output = OutputBudget::default();
         let mut budget = MatchBudget::with_output(&output);
         let predicates = PredicateSession::new(&self.predicates);
-        let mut mode = WithAssertions(AssertionSession::new(
-            &self.shared.assertion_catalog,
-            &predicates,
-            tokens,
-        ));
+        let mut session =
+            AssertionSession::new(&self.shared.assertion_catalog, &predicates, tokens);
         let mut observer = NoObserver;
         let mut run = MatchRun {
             budget: &mut budget,
@@ -1371,9 +1115,9 @@ impl CompiledCatalog {
             observer: &mut observer,
         };
         let matches = self
-            .run_match_pipeline_with_mode(tokens, &mut run, &mut mode)
+            .run_match_pipeline(tokens, &mut run, &mut session)
             .expect("matching exceeded its resource budget");
-        let metrics = mode.0.metrics();
+        let metrics = session.metrics();
         (matches, metrics)
     }
 
@@ -1422,7 +1166,7 @@ impl CompiledCatalog {
             predicates.begin_spawn_candidate_measurement(group_count, shape_count);
         }
         let mut observer = ExecutionMetricsObserver(ExecutionMetrics {
-            active_capture_plans: self.capture_plans.len(),
+            active_capture_plans: self.capture_plans.iter().flatten().count(),
             ..ExecutionMetrics::default()
         });
         let mut run = MatchRun {
@@ -1432,14 +1176,11 @@ impl CompiledCatalog {
             observer: &mut observer,
         };
         let matches = if self.requires_assertion_session() {
-            let mut mode = WithAssertions(AssertionSession::new(
-                &self.shared.assertion_catalog,
-                &predicates,
-                tokens,
-            ));
-            self.run_match_pipeline_with_mode(tokens, &mut run, &mut mode)
+            let mut session =
+                AssertionSession::new(&self.shared.assertion_catalog, &predicates, tokens);
+            self.run_match_pipeline(tokens, &mut run, &mut session)
         } else {
-            self.run_match_pipeline_with_mode(tokens, &mut run, &mut NoAssertions)
+            self.run_match_pipeline(tokens, &mut run, &mut NoAssertions)
         }
         .expect("matching exceeded its resource budget");
         observer.0.record_predicate_metrics(predicates.metrics());
@@ -1447,72 +1188,6 @@ impl CompiledCatalog {
             predicates.merge_spawn_candidate_metrics(accumulator);
         }
         (matches, observer.0)
-    }
-
-    /// # Panics
-    /// Panics when matching exceeds a resource budget; use [`Self::try_find_matches_with_trace`] to handle this error.
-    pub fn find_matches_with_trace<S: TokenSequence + ?Sized>(&self, tokens: &S) -> Trace {
-        self.try_find_matches_with_trace(tokens)
-            .expect("matching exceeded its resource budget")
-    }
-
-    /// As [`Self::find_matches_with_trace`], with matching resource failures returned as errors.
-    pub fn try_find_matches_with_trace<S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &S,
-    ) -> Result<Trace, MatchResourceError> {
-        let output = OutputBudget::default();
-        let mut budget = MatchBudget::with_output(&output);
-        let predicates = PredicateSession::new(&self.predicates);
-        let mut observer = NoObserver;
-        let mut run = MatchRun {
-            budget: &mut budget,
-            predicates: &predicates,
-            graph: None,
-            observer: &mut observer,
-        };
-        let mut trace = if self.requires_assertion_session() {
-            let mut mode = WithAssertions(AssertionSession::new(
-                &self.shared.assertion_catalog,
-                &predicates,
-                tokens,
-            ));
-            self.run_trace_with_mode(tokens, &mut run, &mut mode)?
-        } else {
-            self.run_trace_with_mode(tokens, &mut run, &mut NoAssertions)?
-        };
-        trace
-            .events
-            .extend(trace.entries.iter().cloned().map(TraceEvent::Transition));
-        for matched in &trace.matches {
-            for capture in &matched.captures {
-                trace.events.push(TraceEvent::CaptureOpen {
-                    path: capture.path.clone(),
-                    position: capture.start,
-                });
-                trace.events.push(TraceEvent::CaptureClose {
-                    path: capture.path.clone(),
-                    start: capture.start,
-                    end: capture.end,
-                });
-            }
-            if let Some(plan) = self
-                .evaluated_plans
-                .iter()
-                .find(|plan| plan.0.definition().name == matched.pattern)
-                && let Some((path, projection)) = plan.0.comparison()
-                && let Some(capture) = matched.captures.iter().find(|capture| capture.path == path)
-            {
-                trace.events.push(TraceEvent::SpanComparison {
-                    path: capture.path.clone(),
-                    projection,
-                    start: capture.start,
-                    end: capture.end,
-                    matched: true,
-                });
-            }
-        }
-        Ok(trace)
     }
 
     pub fn patterns(&self) -> &IndexMap<CompactString, Pattern> {
@@ -1530,7 +1205,7 @@ impl CompiledCatalog {
         let policy = &self.shared.catalog_policy;
         if self.shared.lexicons.is_some()
             || self.sentence_filter.is_some()
-            || !policy.hidden.is_empty()
+            || !policy.hidden().is_empty()
             || !policy.program().ops.is_empty()
             || self.shared.patterns.0.is_empty()
         {
@@ -1630,7 +1305,8 @@ impl CompiledCatalog {
     pub fn relation_attributes(&self) -> Vec<AttributeKey> {
         let mut programs = self
             .capture_plans
-            .values()
+            .iter()
+            .flatten()
             .map(|plan| &plan.0)
             .chain(self.evaluated_plans.iter().map(|plan| &plan.0));
         let basic = programs
@@ -1656,7 +1332,8 @@ impl CompiledCatalog {
 
     pub(crate) fn requires_enhanced_graph(&self) -> bool {
         self.capture_plans
-            .values()
+            .iter()
+            .flatten()
             .map(|plan| &plan.0)
             .chain(self.evaluated_plans.iter().map(|plan| &plan.0))
             .any(Program::has_enhanced_relations)
@@ -1745,7 +1422,7 @@ impl CompiledCatalog {
 
     fn bind_attributes(&mut self, projection: &crate::token_match::BoundProjection) {
         self.predicates.bind_attributes(projection);
-        for plan in self.capture_plans.values_mut() {
+        for plan in self.capture_plans.iter_mut().flatten() {
             plan.0.bind_attributes(projection);
         }
         for plan in &mut self.evaluated_plans {
@@ -1827,7 +1504,7 @@ mod tests {
             .matcher;
             let output = super::OutputBudget::new(0);
             assert!(matches!(
-                matcher.try_find_matches_with_context_and_output(&[token.clone()], None, &output),
+                matcher.try_find_matches_with(&[token.clone()], None, None, &output),
                 Err(super::MatchResourceError::BatchOutput { limit: 0 })
             ));
             assert_eq!(matcher.try_find_matches(&[token.clone()]).unwrap().len(), 1);
@@ -1853,22 +1530,22 @@ mod tests {
         let input = [TokenInfo::default()];
         let output = super::OutputBudget::new(1_000_000);
         plain
-            .try_find_matches_with_context_and_output(&input, None, &output)
+            .try_find_matches_with(&input, None, None, &output)
             .unwrap();
         let small = super::OutputBudget::new(output.allocated_bytes());
         assert!(matches!(
-            interpreted.try_find_matches_with_context_and_output(&input, None, &small),
+            interpreted.try_find_matches_with(&input, None, None, &small),
             Err(super::MatchResourceError::BatchOutput { .. })
         ));
         let cancel = CancellationFlag::new();
         let cancellable = super::OutputBudget::default().with_cancellation(Some(&cancel));
         cancel.cancel();
         assert_eq!(
-            plain.try_find_matches_with_context_and_output(&input, None, &cancellable),
+            plain.try_find_matches_with(&input, None, None, &cancellable),
             Err(super::MatchResourceError::Cancelled)
         );
         assert_eq!(
-            interpreted.try_find_matches_with_context_and_output(&input, None, &cancellable),
+            interpreted.try_find_matches_with(&input, None, None, &cancellable),
             Err(super::MatchResourceError::Cancelled)
         );
     }
@@ -1885,7 +1562,7 @@ mod tests {
         .matcher;
         let output = super::OutputBudget::new(1_000_000);
         plain
-            .try_find_matches_with_context_and_output(&[token.clone()], None, &output)
+            .try_find_matches_with(&[token.clone()], None, None, &output)
             .unwrap();
         let plain_bytes = output.allocated_bytes();
         let captured = compile_catalog(
@@ -1896,7 +1573,7 @@ mod tests {
         .matcher;
         let output = super::OutputBudget::new(plain_bytes);
         assert!(matches!(
-            captured.try_find_matches_with_context_and_output(&[token.clone()], None, &output),
+            captured.try_find_matches_with(&[token.clone()], None, None, &output),
             Err(super::MatchResourceError::BatchOutput { .. })
         ));
         let expected = captured.try_find_matches(&[token]).unwrap();
@@ -2490,64 +2167,5 @@ mod tests {
             "with_overlaps must copy-on-write when shared with a bound catalog"
         );
         assert_ne!(relaxed.catalog_policy(), bound.catalog_policy());
-    }
-
-    #[test]
-    fn trace_returns_matching_records_and_events_with_or_without_assertions() {
-        use crate::fsm::types::TraceEvent;
-
-        let tokens = vec![token("a", "X"), token("a", "X"), token("b", "X")];
-        for (source, expect_assertions) in [
-            (
-                concat!(
-                    "pattern plain := [text=a].\n",
-                    "pattern captured := (?<x> [text=a]) [text=b].\n",
-                    "pattern equal := (?<u> [text=a]) same_as($u).\n",
-                    "lexicon lex by [text] := {\"b\"}.\n",
-                ),
-                false,
-            ),
-            (
-                concat!(
-                    "pattern plain := [text=a] followed_by([text=a]).\n",
-                    "pattern captured := (?<x> [text=a]) followed_by([text=b]).\n",
-                    "pattern equal := (?<u> [text=a]) same_as($u) followed_by([text=b]).\n",
-                    "lexicon lex by [text] := {\"b\"}.\n",
-                ),
-                true,
-            ),
-        ] {
-            let matcher = compile_for_test("trace-parity.lx", source);
-            assert_eq!(matcher.requires_assertion_session(), expect_assertions);
-
-            let expected = matcher.find_matches(&tokens);
-            let trace = matcher.find_matches_with_trace(&tokens);
-            assert_eq!(trace.matches, expected);
-            assert!(!trace.entries.is_empty());
-            assert!(
-                trace
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, TraceEvent::Transition(_)))
-            );
-            assert!(
-                trace
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, TraceEvent::CaptureOpen { .. }))
-            );
-            assert!(
-                trace
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, TraceEvent::CaptureClose { .. }))
-            );
-            assert!(
-                trace
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, TraceEvent::SpanComparison { matched: true, .. }))
-            );
-        }
     }
 }

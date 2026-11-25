@@ -18,17 +18,19 @@ use std::sync::{
 };
 
 use lingrep_core::analysis::{
-    AnalyzerPlan, InputUnitId, NormalizationPolicy, TextUnit, VibratoPlan, VibratoSession,
+    AnalyzerPlan, InputUnitId, NormalizationPolicy, TextUnit, VibratoPlan,
 };
 use lingrep_core::corpus::{DivisionId, DocumentId};
 use lingrep_core::execution::{
     AnalysisBinding, BoundSentenceInput, CancellationFlag, DEFAULT_MAX_INPUT_RECORD_BYTES,
     EnhancedGraphInput, ExecutionBatch, ExecutionError, ExecutionLimits, ExecutionProgress,
-    ExecutionReport, ExecutionSentence, MatchSink, ProgressSink, RunOutcome, SentenceAdmission,
-    SentenceBatchSource, SentenceLocation, SinkControl, TextIteratorSource,
+    ExecutionReport, ExecutionRun, ExecutionSentence, MatchSink, ProgressSink, RunOutcome,
+    SentenceAdmission, SentenceBatchSource, SentenceLocation, SinkControl,
     TokenizedBatchObservation, TokenizedBatchObserver, estimate_token_info_bytes, execute_analyzed,
+    execute_observed,
 };
 use lingrep_core::fsm::{CompileLimits, CompiledCatalog, Match, PatternSource, compile_catalog};
+use lingrep_core::testing::TextIteratorSource;
 use lingrep_core::testing::token;
 use lingrep_core::token_match::{
     AttributeKind, BoundTokenSentence, SchemaAttribute, TokenAttributeIndex, TokenInfo,
@@ -239,13 +241,17 @@ fn canonical_vibrato_session_preserves_bounded_matcher_batches() {
     let mut sink = ProtocolRecordingSink::default();
     let mut observations = Vec::new();
 
-    let outcome = execute_analyzed(
+    let outcome = execute_observed(
+        ExecutionRun {
+            binding: AnalysisBinding::Session(plan.create_session()),
+            catalog: &bound,
+            limits: ExecutionLimits::default(),
+            logical_batch_sentences: 2,
+            admission: &SentenceAdmission::All,
+            publication: lingrep_core::execution::PolicySelection::Apply.into(),
+        },
         source,
-        AnalysisBinding::Session(plan.create_session()),
-        &bound,
         &pool(),
-        &ExecutionLimits::default(),
-        2,
         &CancellationFlag::new(),
         &mut sink,
         &mut NoopProgress,
@@ -253,8 +259,6 @@ fn canonical_vibrato_session_preserves_bounded_matcher_batches() {
             observations.push(observation);
             Ok(())
         },
-        lingrep_core::execution::PolicySelection::Apply,
-        &SentenceAdmission::All,
     )
     .unwrap();
 
@@ -291,19 +295,20 @@ fn prepared_bound_batches_execute_without_an_analyzer_session() {
     );
     let mut sink = ProtocolRecordingSink::default();
 
-    let outcome = execute_analyzed::<_, VibratoSession, _, _, _>(
+    let outcome = execute_analyzed(
+        ExecutionRun {
+            binding: AnalysisBinding::prepared(schema),
+            catalog: &bound,
+            limits: ExecutionLimits::default(),
+            logical_batch_sentences: 1,
+            admission: &SentenceAdmission::All,
+            publication: lingrep_core::execution::PolicySelection::Apply.into(),
+        },
         source,
-        AnalysisBinding::Prepared(schema),
-        &bound,
         &pool(),
-        &ExecutionLimits::default(),
-        1,
         &CancellationFlag::new(),
         &mut sink,
         &mut NoopProgress,
-        &mut NoopObserver,
-        lingrep_core::execution::PolicySelection::Apply,
-        &SentenceAdmission::All,
     )
     .unwrap();
 
@@ -357,19 +362,20 @@ fn a_prepared_run_executes_under_its_own_non_vibrato_schema() {
     );
     let mut sink = ProtocolRecordingSink::default();
 
-    let outcome = execute_analyzed::<_, VibratoSession, _, _, _>(
+    let outcome = execute_analyzed(
+        ExecutionRun {
+            binding: AnalysisBinding::prepared(schema),
+            catalog: &bound,
+            limits: ExecutionLimits::default(),
+            logical_batch_sentences: 1,
+            admission: &SentenceAdmission::All,
+            publication: lingrep_core::execution::PolicySelection::Apply.into(),
+        },
         source,
-        AnalysisBinding::Prepared(schema),
-        &bound,
         &pool(),
-        &ExecutionLimits::default(),
-        1,
         &CancellationFlag::new(),
         &mut sink,
         &mut NoopProgress,
-        &mut NoopObserver,
-        lingrep_core::execution::PolicySelection::Apply,
-        &SentenceAdmission::All,
     )
     .unwrap();
 
@@ -390,19 +396,20 @@ fn a_prepared_run_refuses_a_binding_from_another_schema() {
     let source = RecordingSource::new(Arc::new(AtomicUsize::new(0)), Vec::new());
     let mut sink = ProtocolRecordingSink::default();
 
-    let error = execute_analyzed::<_, VibratoSession, _, _, _>(
+    let error = execute_analyzed(
+        ExecutionRun {
+            binding: AnalysisBinding::prepared(TokenSchema::unidic_morphology()),
+            catalog: &bound,
+            limits: ExecutionLimits::default(),
+            logical_batch_sentences: 1,
+            admission: &SentenceAdmission::All,
+            publication: lingrep_core::execution::PolicySelection::Apply.into(),
+        },
         source,
-        AnalysisBinding::Prepared(TokenSchema::unidic_morphology()),
-        &bound,
         &pool(),
-        &ExecutionLimits::default(),
-        1,
         &CancellationFlag::new(),
         &mut sink,
         &mut NoopProgress,
-        &mut NoopObserver,
-        lingrep_core::execution::PolicySelection::Apply,
-        &SentenceAdmission::All,
     )
     .unwrap_err();
 
@@ -454,7 +461,7 @@ fn stop_after_first_push_does_not_pull_another_batch() {
 
     assert_eq!(pulls.load(Ordering::SeqCst), 1);
     assert_eq!(sink.locations, vec![expected]);
-    assert_eq!(report.records_emitted, 1);
+    assert_eq!(report.counts.records_emitted, 1);
 }
 
 /// Opts an inner source into the runner's one-batch lookahead, which
@@ -562,7 +569,7 @@ fn lookahead_pulls_at_most_one_batch_past_an_early_stop() {
     };
 
     assert_eq!(sink.locations, vec![expected]);
-    assert_eq!(report.records_emitted, 1);
+    assert_eq!(report.counts.records_emitted, 1);
     let pulled = pulls.load(Ordering::SeqCst);
     assert!(
         pulled <= 2,
@@ -658,11 +665,11 @@ fn continuing_sink_reports_the_records_it_emitted_not_the_records_supplied() {
 
     assert_eq!(sink.pushes, 1);
     assert_eq!(
-        report.matches_found, 2,
+        report.counts.matches_found, 2,
         "the matcher's own count is unaffected by what the sink published"
     );
     assert_eq!(
-        report.records_emitted, 1,
+        report.counts.records_emitted, 1,
         "records_emitted must count what the sink emitted, not what it was handed"
     );
 }
@@ -693,8 +700,8 @@ fn stopping_sink_reports_only_the_successfully_published_match_prefix() {
     };
 
     assert_eq!(sink.pushes, 1);
-    assert_eq!(report.matches_found, 2);
-    assert_eq!(report.records_emitted, 1);
+    assert_eq!(report.counts.matches_found, 2);
+    assert_eq!(report.counts.records_emitted, 1);
 }
 
 #[test]
@@ -723,7 +730,7 @@ fn stop_after_first_push_prevents_another_partition_push() {
 
     assert_eq!(pulls.load(Ordering::SeqCst), 1);
     assert_eq!(sink.locations, vec![expected]);
-    assert_eq!(report.records_emitted, 1);
+    assert_eq!(report.counts.records_emitted, 1);
 }
 
 #[test]
@@ -814,16 +821,18 @@ fn expected_report(
     records_emitted: u64,
 ) -> ExecutionReport {
     ExecutionReport {
+        counts: ExecutionProgress {
+            sentences_admitted,
+            sentences_matched,
+            tokens_scanned,
+            matches_found,
+            records_emitted,
+        },
         policy_stats: lingrep_core::fsm::PolicyStats::default(),
         program_stats: lingrep_core::fsm::ProgramStats::default(),
         trace: None,
         out_of_set_labels: Vec::new(),
         span_kinds_observed: Vec::new(),
-        sentences_admitted,
-        sentences_matched,
-        tokens_scanned,
-        matches_found,
-        records_emitted,
     }
 }
 
@@ -1773,7 +1782,10 @@ fn cancellation_from_observer_stops_before_sink_publication() {
     assert_eq!(
         outcome,
         RunOutcome::Cancelled(ExecutionReport {
-            sentences_admitted: 1,
+            counts: ExecutionProgress {
+                sentences_admitted: 1,
+                ..Default::default()
+            },
             ..ExecutionReport::default()
         })
     );
@@ -2516,10 +2528,10 @@ fn an_excluded_sentence_is_never_matched() {
         panic!("the run must complete");
     };
     assert_eq!(
-        report.sentences_admitted, 2,
+        report.counts.sentences_admitted, 2,
         "only admitted sentences are counted"
     );
-    assert_eq!(report.sentences_matched, 2);
+    assert_eq!(report.counts.sentences_matched, 2);
     assert_eq!(
         sink.records
             .iter()
@@ -2547,7 +2559,7 @@ fn a_wholly_excluded_batch_completes_the_run_without_an_empty_partition() {
     let RunOutcome::Completed(report) = outcome else {
         panic!("a wholly excluded batch still completes");
     };
-    assert_eq!(report.sentences_admitted, 0);
+    assert_eq!(report.counts.sentences_admitted, 0);
     assert!(sink.records.is_empty());
 }
 
@@ -2713,18 +2725,19 @@ fn source_metadata_follows_every_analyzer_created_sentence() {
     }
     let mut sink = ProtocolRecordingSink::default();
     execute_analyzed(
+        ExecutionRun {
+            binding: AnalysisBinding::Session(plan.create_session()),
+            catalog: &bound,
+            limits: ExecutionLimits::default(),
+            logical_batch_sentences: 2,
+            admission: &SentenceAdmission::All,
+            publication: lingrep_core::execution::PolicySelection::Apply.into(),
+        },
         source(),
-        AnalysisBinding::Session(plan.create_session()),
-        &bound,
         &pool(),
-        &ExecutionLimits::default(),
-        2,
         &CancellationFlag::new(),
         &mut sink,
         &mut NoopProgress,
-        &mut NoopObserver,
-        lingrep_core::execution::PolicySelection::Apply,
-        &SentenceAdmission::All,
     )
     .unwrap();
     assert_eq!(sink.locations.len(), 2);
@@ -2789,22 +2802,23 @@ mod document_lookarounds {
                     ));
                 }
                 let mut sink = ProtocolRecordingSink::default();
-                let result = execute_analyzed::<_, VibratoSession, _, _, _>(
-                    RecordingSource::new(Arc::new(AtomicUsize::new(0)), batches),
-                    AnalysisBinding::Prepared(schema),
-                    &bound,
-                    &pool(),
-                    &ExecutionLimits {
-                        max_tokenized_bytes: 1024,
-                        ..ExecutionLimits::default()
+                let result = execute_analyzed(
+                    ExecutionRun {
+                        binding: AnalysisBinding::prepared(schema),
+                        catalog: &bound,
+                        limits: ExecutionLimits {
+                            max_tokenized_bytes: 1024,
+                            ..ExecutionLimits::default()
+                        },
+                        logical_batch_sentences: 3,
+                        admission: &SentenceAdmission::Sentences(admitted),
+                        publication: lingrep_core::execution::PolicySelection::Apply.into(),
                     },
-                    3,
+                    RecordingSource::new(Arc::new(AtomicUsize::new(0)), batches),
+                    &pool(),
                     &CancellationFlag::new(),
                     &mut sink,
                     &mut NoopProgress,
-                    &mut NoopObserver,
-                    lingrep_core::execution::PolicySelection::Apply,
-                    &SentenceAdmission::Sentences(admitted),
                 );
                 if boundary == "continuous" {
                     assert!(matches!(
@@ -2859,18 +2873,21 @@ mod document_lookarounds {
             }
             let mut sink = ProtocolRecordingSink::default();
             execute_analyzed(
+                ExecutionRun {
+                    binding: AnalysisBinding::Session(plan.create_session()),
+                    catalog: &bound,
+                    limits: ExecutionLimits::default(),
+                    logical_batch_sentences: 3,
+                    admission: &SentenceAdmission::Sentences(roaring::RoaringTreemap::from_iter([
+                        0, 2,
+                    ])),
+                    publication: lingrep_core::execution::PolicySelection::Apply.into(),
+                },
                 RecordingSource::new(Arc::new(AtomicUsize::new(0)), batches),
-                AnalysisBinding::Session(plan.create_session()),
-                &bound,
                 &pool(),
-                &ExecutionLimits::default(),
-                3,
                 &CancellationFlag::new(),
                 &mut sink,
                 &mut NoopProgress,
-                &mut NoopObserver,
-                lingrep_core::execution::PolicySelection::Apply,
-                &SentenceAdmission::Sentences(roaring::RoaringTreemap::from_iter([0, 2])),
             )
             .unwrap();
             assert_eq!(
@@ -2916,21 +2933,22 @@ mod document_lookarounds {
                 .collect();
             let mut sink = ProtocolRecordingSink::default();
             execute_analyzed(
+                ExecutionRun {
+                    binding: AnalysisBinding::Session(plan.create_session()),
+                    catalog: &bound,
+                    limits: ExecutionLimits::default(),
+                    logical_batch_sentences: 3,
+                    admission: &SentenceAdmission::All,
+                    publication: lingrep_core::execution::PolicySelection::Apply.into(),
+                },
                 RecordingSource::new(
                     Arc::new(AtomicUsize::new(0)),
                     vec![ExecutionBatch::Text(units)],
                 ),
-                AnalysisBinding::Session(plan.create_session()),
-                &bound,
                 &pool(),
-                &ExecutionLimits::default(),
-                3,
                 &CancellationFlag::new(),
                 &mut sink,
                 &mut NoopProgress,
-                &mut NoopObserver,
-                lingrep_core::execution::PolicySelection::Apply,
-                &SentenceAdmission::All,
             )
             .unwrap();
             assert_eq!(
@@ -3083,19 +3101,20 @@ mod document_lookarounds {
         let admitted_ordinals =
             roaring::RoaringTreemap::from_iter((0..ordinal).filter(|o| !dropped.contains(o)));
         let mut sink = ProtocolRecordingSink::default();
-        let outcome = execute_analyzed::<_, VibratoSession, _, _, _>(
+        let outcome = execute_analyzed(
+            ExecutionRun {
+                binding: AnalysisBinding::prepared(schema),
+                catalog: &bound,
+                limits: ExecutionLimits::default(),
+                logical_batch_sentences,
+                admission: &SentenceAdmission::Sentences(admitted_ordinals),
+                publication: lingrep_core::execution::PolicySelection::Apply.into(),
+            },
             RecordingSource::new(Arc::new(AtomicUsize::new(0)), batches),
-            AnalysisBinding::Prepared(schema),
-            &bound,
             &pool(),
-            &ExecutionLimits::default(),
-            logical_batch_sentences,
             &CancellationFlag::new(),
             &mut sink,
             &mut NoopProgress,
-            &mut NoopObserver,
-            lingrep_core::execution::PolicySelection::Apply,
-            &SentenceAdmission::Sentences(admitted_ordinals),
         )
         .unwrap();
         assert!(matches!(outcome, RunOutcome::Completed(_)));
@@ -3215,19 +3234,20 @@ fn analyzed_executor_does_not_finalize_after_cancellation_while_pulling_eof() {
     let catalog = matcher("plain := [text=a].");
     let schema = TokenSchema::unidic_morphology();
     let bound = catalog.bind(&schema).unwrap();
-    let outcome = execute_analyzed::<_, VibratoSession, _, _, _>(
+    let outcome = execute_analyzed(
+        ExecutionRun {
+            binding: AnalysisBinding::prepared(schema),
+            catalog: &bound,
+            limits: ExecutionLimits::default(),
+            logical_batch_sentences: 2,
+            admission: &SentenceAdmission::All,
+            publication: lingrep_core::execution::PolicySelection::Apply.into(),
+        },
         source,
-        AnalysisBinding::Prepared(schema),
-        &bound,
         &pool(),
-        &ExecutionLimits::default(),
-        2,
         &cancel,
         &mut sink,
         &mut |update: ExecutionProgress, _sink: &RecordingSink| progress.push(update),
-        &mut NoopObserver,
-        lingrep_core::execution::PolicySelection::Apply,
-        &SentenceAdmission::All,
     )
     .unwrap();
 

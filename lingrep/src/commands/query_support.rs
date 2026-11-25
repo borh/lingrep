@@ -1,9 +1,13 @@
 //! Shared protocol and diagnostic mechanics for query-like commands.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use lingrep_core::execution::ExecutionError;
+use lingrep_core::execution::{
+    CorpusSample, ExecutionError, ExecutionProgress, PolicySelection, Publication,
+};
+use lingrep_core::token_match::AttributeKey;
 use rand::random;
 
 use crate::catalog_input::{AuthoredDefinition, AuthoredDefinitionBody};
@@ -16,11 +20,121 @@ use crate::protocol::diagnostic::{
     DiagnosticData, DiagnosticEnvelope, DiagnosticEvent, DiagnosticSeverity, DiagnosticStage,
 };
 use crate::protocol::query::{
-    DefinitionBody, DefinitionData, ExecutionLimits, InventoryStats, PublishedProjection,
-    QueryEnvelope, QueryEvent, SourceSpan, TokenAttributes, TokenEvidence, TraversalLimits,
+    DefinitionBody, DefinitionData, ExecutionLimits, InventoryStats, MatchOrder, OverlapsReport,
+    PatternMetadataRequest, PublishedProjection, QueryEnvelope, QueryEvent, QueryMode, QueryRun,
+    SampleReport, SourceSpan, SpanConvention, TemporaryStorageLimits, TokenAttributes,
+    TokenEvidence, WordVectorsReport,
 };
 use crate::protocol::write_jsonl;
-use crate::terminal::RunStderr;
+use crate::terminal::{PresentationProgress, RunStderr, TerminalArbiter};
+
+use super::query_resolution::MatchingQuerySession;
+
+/// Panics when `name` is not a canonical attribute key.
+pub(crate) fn attribute_key(name: &str) -> AttributeKey {
+    AttributeKey::new(name).expect("a canonical attribute key")
+}
+
+/// The sorted, deduplicated union of `base` and `extras`.
+pub(crate) fn projection_keys(
+    base: impl IntoIterator<Item = AttributeKey>,
+    extras: impl IntoIterator<Item = AttributeKey>,
+) -> Vec<AttributeKey> {
+    base.into_iter()
+        .chain(extras)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// `--trace-policy 0` requests only the run totals, which every run counts.
+pub(crate) fn publication(selection: PolicySelection, trace_policy: Option<usize>) -> Publication {
+    match trace_policy {
+        Some(capacity) if capacity > 0 => Publication::from(selection).with_trace(capacity),
+        _ => Publication::from(selection),
+    }
+}
+
+/// Attaches `run_id` to an error from work done after the run record exists.
+pub(crate) fn with_run_id<T>(
+    run_id: String,
+    body: impl FnOnce() -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    body().map_err(|error| error.with_run_id(run_id, None))
+}
+
+/// The stderr progress callback shared by match-counting queries.
+pub(crate) fn match_progress<S, W: Write>(
+    progress: PresentationProgress<W>,
+) -> impl FnMut(ExecutionProgress, &S) {
+    move |snapshot: ExecutionProgress, _sink: &S| {
+        let (sentences, matches) = (snapshot.sentences_matched, snapshot.matches_found);
+        progress
+            .snapshot(move || format!("matched {sentences} sentences, found {matches} matches"));
+    }
+}
+
+/// The `run` record fields a query command chooses; the rest come from its session.
+pub(crate) struct QueryRunFields {
+    pub(crate) mode: QueryMode,
+    pub(crate) catalog_fingerprint: String,
+    pub(crate) definition_count: usize,
+    pub(crate) word_vectors: Option<WordVectorsReport>,
+    pub(crate) overlaps: crate::cli::OverlapsArg,
+    pub(crate) sample: Option<CorpusSample>,
+    pub(crate) pattern_metadata: Option<PatternMetadataRequest>,
+    pub(crate) published_attributes: Vec<String>,
+    pub(crate) published_source_metadata: Vec<String>,
+    pub(crate) char_offsets: bool,
+    pub(crate) requested_context: u64,
+    pub(crate) requested_limit: Option<u64>,
+    pub(crate) requested_top: Option<u64>,
+    pub(crate) by_span: Option<String>,
+}
+
+pub(crate) fn query_run(
+    session: &MatchingQuerySession,
+    config: &ExecutionCliConfig,
+    fields: QueryRunFields,
+) -> QueryRun {
+    QueryRun {
+        pattern_metadata: fields.pattern_metadata,
+        matcher_semantics_identity: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
+        run_id: session.run_id.clone(),
+        mode: fields.mode,
+        catalog_fingerprint: fields.catalog_fingerprint,
+        definition_count: fields.definition_count as u64,
+        analyzer: session.run.analyzer.clone(),
+        corpus: session.lifecycle.run_corpus(),
+        dictionary_identity: session.run.dictionary_identity.clone(),
+        reader_identity: session.run.reader_identity.clone(),
+        token_schema_identity: session.run.token_schema_identity.clone(),
+        published_attributes: fields.published_attributes,
+        published_source_metadata: fields.published_source_metadata,
+        sample: session
+            .run
+            .block_sample_report
+            .clone()
+            .or_else(|| fields.sample.map(SampleReport::of)),
+        overlaps: OverlapsReport::of(fields.overlaps.into()),
+        word_vectors: fields.word_vectors,
+        ordering: MatchOrder::CorpusSentenceStartEndPatternCapturesGraphBindingsTerm,
+        span_convention: SpanConvention::HalfOpenToken,
+        char_offsets: fields.char_offsets,
+        requested_context: fields.requested_context,
+        requested_limit: fields.requested_limit,
+        requested_top: fields.requested_top,
+        by_span: fields.by_span,
+        sentence_exclusions: session.run.sentence_exclusions.clone(),
+        execution_limits: protocol_execution_limits(config),
+        temporary_storage_limits: TemporaryStorageLimits {
+            max_temp_bytes: config.max_temp_bytes,
+        },
+        traversal_limits: session.run.traversal_limits.clone(),
+        inventory: session.lifecycle.run_inventory(),
+        worker_count: config.workers as u64,
+    }
+}
 
 pub(crate) fn execution_output_error(error: OutputError) -> ExecutionError {
     let kind = match &error {
@@ -133,7 +247,38 @@ pub(crate) fn build_worker_pool(workers: usize) -> Result<Arc<rayon::ThreadPool>
         })
 }
 
-pub(crate) fn oversized_omissions_error(summary: OversizedSentenceOmissionSummary) -> CliError {
+/// How a run ends once its matching pass returned.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Finished<T> {
+    Cancelled,
+    Publish(T),
+}
+
+/// Ends a run in one order: `validate` the corpus lifecycle, `finalize` the
+/// mode's output from the validated facts, claim completion against
+/// cancellation, then fail when `omissions` reports skipped oversized
+/// sentences. `finalize` returns `None` when cancellation interrupted it.
+/// A failure at any step skips every later step.
+pub(crate) fn finish_run<V, T>(
+    terminal: &TerminalArbiter,
+    validate: impl FnOnce() -> Result<V, CliError>,
+    finalize: impl FnOnce(&V) -> Result<Option<T>, CliError>,
+    omissions: impl FnOnce() -> Option<OversizedSentenceOmissionSummary>,
+) -> Result<Finished<(V, T)>, CliError> {
+    let validated = validate()?;
+    let Some(finalized) = finalize(&validated)? else {
+        return Ok(Finished::Cancelled);
+    };
+    if !terminal.try_claim_completion() {
+        return Ok(Finished::Cancelled);
+    }
+    if let Some(summary) = omissions() {
+        return Err(oversized_omissions_error(summary));
+    }
+    Ok(Finished::Publish((validated, finalized)))
+}
+
+fn oversized_omissions_error(summary: OversizedSentenceOmissionSummary) -> CliError {
     CliError::OversizedSentencesSkipped {
         count: summary.count,
         first_source_name: summary.first_source_name,
@@ -174,28 +319,6 @@ pub(crate) fn protocol_execution_limits(config: &ExecutionCliConfig) -> Executio
         max_stage_sentences: config.limits.max_stage_sentences as u64,
         max_stage_input_bytes: config.limits.max_stage_input_bytes as u64,
         max_tokenized_bytes: config.limits.max_tokenized_bytes as u64,
-    }
-}
-
-pub(crate) fn protocol_traversal_limits(config: &ExecutionCliConfig) -> TraversalLimits {
-    TraversalLimits {
-        max_depth: config.traversal.max_depth as u64,
-        max_source_entries: config.traversal.max_source_entries,
-        max_directory_entries: config.traversal.max_directory_entries as u64,
-        max_documents: config.traversal.max_documents,
-        max_index_bytes: config.traversal.max_index_bytes as u64,
-    }
-}
-
-pub(crate) fn protocol_traversal_limits_from_report(
-    report: &lingrep_core::corpus::DiscoveryReport,
-) -> TraversalLimits {
-    TraversalLimits {
-        max_depth: report.configured_limits.max_depth as u64,
-        max_source_entries: report.configured_limits.max_source_entries,
-        max_directory_entries: report.configured_limits.max_directory_entries as u64,
-        max_documents: report.configured_limits.max_documents,
-        max_index_bytes: report.configured_limits.max_index_bytes as u64,
     }
 }
 
@@ -343,18 +466,12 @@ pub(crate) fn random_id() -> String {
 pub(crate) fn resolve_query_sample(
     sample_args: &crate::cli::SampleArgs,
     cache: bool,
-    tsv: bool,
     output: crate::presentation::OutputMode,
     mode: crate::protocol::query::QueryMode,
 ) -> Result<Option<lingrep_core::execution::CorpusSample>, CliError> {
     use crate::presentation::OutputMode;
     use crate::protocol::query::QueryMode;
     let sample = sample_args.resolve().map_err(CliError::InvalidArgs)?;
-    if sample_args.blocks && output != OutputMode::Jsonl {
-        return Err(CliError::InvalidArgs(
-            "--sample-blocks requires --json so the run declares its correlated sample unit".into(),
-        ));
-    }
     if sample.is_some() && cache {
         return Err(CliError::InvalidArgs(
             "--sample cannot be combined with --cache: the artifact would name a \
@@ -363,7 +480,7 @@ pub(crate) fn resolve_query_sample(
                 .to_owned(),
         ));
     }
-    if sample.is_some() && tsv {
+    if sample.is_some() && output == OutputMode::Tsv {
         let message = match mode {
             QueryMode::Matches => {
                 "--sample cannot be combined with --tsv: `lingrep.matches-tsv/v1` \
@@ -382,4 +499,118 @@ pub(crate) fn resolve_query_sample(
         return Err(CliError::InvalidArgs(message));
     }
     Ok(sample)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn omission() -> OversizedSentenceOmissionSummary {
+        OversizedSentenceOmissionSummary {
+            count: 2,
+            first_source_name: "00027.md".into(),
+            first_ordinal: 7,
+            first_actual: 187_965,
+            limit: 65_536,
+        }
+    }
+
+    #[test]
+    fn validation_failure_skips_finalization_and_the_omission_read() {
+        let terminal = TerminalArbiter::new();
+        let omission_read = Cell::new(false);
+
+        let error = finish_run(
+            &terminal,
+            || Err::<(), CliError>(CliError::Execution(ExecutionError::InventoryMismatch)),
+            |()| -> Result<Option<()>, CliError> {
+                panic!("a failed validation must not finalize")
+            },
+            || {
+                omission_read.set(true);
+                None
+            },
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            CliError::Execution(ExecutionError::InventoryMismatch)
+        ));
+        assert!(!omission_read.get());
+        assert!(terminal.try_claim_completion());
+    }
+
+    #[test]
+    fn cancellation_after_validation_wins_over_an_omission() {
+        let terminal = TerminalArbiter::new();
+
+        let outcome = finish_run(
+            &terminal,
+            || Ok("validated"),
+            |_| {
+                assert!(terminal.try_cancel(1));
+                Ok(Some("finalized"))
+            },
+            || Some(omission()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, Finished::Cancelled);
+    }
+
+    #[test]
+    fn cancelled_finalization_leaves_completion_unclaimed() {
+        let terminal = TerminalArbiter::new();
+
+        let outcome = finish_run(
+            &terminal,
+            || Ok("validated"),
+            |_| Ok(None::<()>),
+            || panic!("a cancelled finalization must not read omission stats"),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, Finished::Cancelled);
+        assert!(terminal.try_claim_completion());
+    }
+
+    #[test]
+    fn omission_fails_the_run_after_the_completion_claim() {
+        let terminal = TerminalArbiter::new();
+
+        let error = finish_run(
+            &terminal,
+            || Ok("validated"),
+            |_| Ok(Some("finalized")),
+            || Some(omission()),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            CliError::OversizedSentencesSkipped { count: 2, .. }
+        ));
+        assert!(!terminal.try_cancel(1));
+    }
+
+    #[test]
+    fn a_complete_run_publishes_the_validated_and_finalized_values() {
+        let terminal = TerminalArbiter::new();
+
+        let outcome = finish_run(
+            &terminal,
+            || Ok("validated"),
+            |validated| Ok(Some(format!("{validated} then finalized"))),
+            || None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            Finished::Publish(("validated", "validated then finalized".to_owned()))
+        );
+    }
 }

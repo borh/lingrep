@@ -3,6 +3,7 @@ mod args;
 pub mod external_analyzer;
 mod markdown_args;
 pub mod packaged_dictionaries;
+pub mod protocol;
 pub mod release_download;
 mod safe_text;
 mod shell;

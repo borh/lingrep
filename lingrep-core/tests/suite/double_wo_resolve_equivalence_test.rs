@@ -371,7 +371,7 @@ fn noun(orth: &str) -> TokenInfo {
 /// needed on either side.
 fn published(matcher: &CompiledCatalog, tokens: &[TokenInfo]) -> Vec<Match> {
     matcher
-        .find_published_matches(tokens)
+        .try_find_published_matches(tokens)
         .expect("no admit statement, so anchor resolution cannot fail")
 }
 

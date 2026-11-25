@@ -30,32 +30,18 @@ impl std::fmt::Display for TrustedFragmentHtml {
     }
 }
 
-/// Defaults apply when a shared link omits run-option keys.
+/// The run-option controls a Workbench page renders. A shared link's `d`,
+/// `g`, `n` and `o` keys set them; the category control keeps its value while
+/// compound derivation is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunOptions {
+pub struct RunControls {
     pub derive_compounds: bool,
     pub compound_category: CompoundCategory,
     pub document_reach: bool,
     pub overlaps: Overlaps,
 }
 
-pub fn overlaps_value(overlaps: Overlaps) -> Option<&'static str> {
-    match overlaps {
-        Overlaps::Catalog => None,
-        Overlaps::Keep => Some("keep"),
-        Overlaps::Longest => Some("longest"),
-    }
-}
-
-/// Missing or unrecognized values select [`Overlaps::Catalog`].
-pub fn overlaps_of_form(value: Option<&str>) -> Overlaps {
-    [Overlaps::Keep, Overlaps::Longest]
-        .into_iter()
-        .find(|&overlaps| overlaps_value(overlaps) == value)
-        .unwrap_or_default()
-}
-
-impl Default for RunOptions {
+impl Default for RunControls {
     fn default() -> Self {
         Self {
             derive_compounds: false,
@@ -95,7 +81,7 @@ pub struct IndexPage {
     /// offer a shared link's retention maps to. See
     /// [`link_retention`](crate::state::link_retention).
     pub retained_default: usize,
-    pub run_options: RunOptions,
+    pub run_controls: RunControls,
 }
 
 impl IndexPage {
@@ -378,7 +364,7 @@ pub struct HitDetailFragment<'a> {
     pub capture_lanes: Vec<KwicCaptureLaneData>,
     pub captures: Vec<KwicCaptureData>,
     pub interpretations: &'a [lingrep_core::fsm::Interpretation],
-    pub graph_bindings: Vec<GraphBindingData>,
+    pub graph_bindings: Vec<crate::graph_binding_view::GraphBindingView<'a>>,
     pub provenance: Option<crate::provenance_view::HitProvenance>,
     /// The hit as `sentence.start.end`, its address in the reader's URL.
     pub read: String,
@@ -424,21 +410,6 @@ pub struct KwicCaptureData {
     pub grid_start: usize,
     pub grid_span: usize,
     pub detail_html: TrustedFragmentHtml,
-}
-
-#[derive(Clone)]
-pub struct GraphBindingData {
-    pub name: String,
-    pub kind: &'static str,
-    pub identity: String,
-    pub relation: Option<String>,
-    pub attributes: Vec<GraphBindingAttributeData>,
-}
-
-#[derive(Clone)]
-pub struct GraphBindingAttributeData {
-    pub name: String,
-    pub value: String,
 }
 
 #[derive(Template)]
@@ -688,7 +659,7 @@ mod tests {
             catalog_keys: vec![],
             retained_options: crate::state::retention_offers(1_000),
             retained_default: 1_000,
-            run_options: Default::default(),
+            run_controls: Default::default(),
         };
         let html = page.render().unwrap();
         // An empty seed leaves the editor blank (placeholder shows), so nothing
@@ -728,7 +699,7 @@ mod tests {
             catalog_keys: vec![],
             retained_options: crate::state::retention_offers(1_000),
             retained_default: 1_000,
-            run_options: Default::default(),
+            run_controls: Default::default(),
         };
         let html = page.render().unwrap();
         let band = html
@@ -819,7 +790,7 @@ mod tests {
             catalog_keys: vec![],
             retained_options: crate::state::retention_offers(1_000),
             retained_default: 1_000,
-            run_options: Default::default(),
+            run_controls: Default::default(),
         };
         let html = page.render().unwrap();
         assert!(html.contains("hx-post"));

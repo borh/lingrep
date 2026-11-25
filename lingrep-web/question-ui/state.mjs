@@ -8,7 +8,6 @@ export function receive(state, snapshot) {
 export function begin(state, snapshot) {
     return { ...state, previous: state.completed, current: snapshot };
 }
-export const exportable = (run) => (run.phase === 'complete' || run.phase === 'failed' && run.search_complete === true && run.exportable === true) && Object.values(run.counts).some(total => total > 0);
 export function visible(state, behavior) {
     if (behavior === 'keep' && state.current?.phase !== 'complete' && state.previous)
         return state.previous;
@@ -27,5 +26,5 @@ export function receiveUpdate(state, update) {
     if (current.contract_run && update.patch.contract_run && current.contract_run.analysis_identity !== update.patch.contract_run.analysis_identity)
         throw new Error('Corpus identity changed during an update.');
     const rows = update.reset ? update.append : Object.keys(update.append).length ? { ...current.rows, ...Object.fromEntries(Object.entries(update.append).map(([name, added]) => [name, [...(Object.hasOwn(current.rows, name) ? current.rows[name] : []), ...added]])) } : current.rows;
-    return receive(state, { ...current, ...update.patch, counts: update.reset ? update.patch.counts ?? {} : update.patch.counts ? { ...current.counts, ...update.patch.counts } : current.counts, bodies: update.reset ? update.patch.bodies ?? {} : update.patch.bodies ? { ...current.bodies, ...update.patch.bodies } : current.bodies, rows });
+    return receive(state, { ...current, ...update.patch, counts: update.reset ? update.patch.counts ?? {} : update.patch.counts ? { ...current.counts, ...update.patch.counts } : current.counts, rows });
 }

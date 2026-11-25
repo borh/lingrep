@@ -1,25 +1,39 @@
-pub fn split_sentence_ja(s: &str) -> Vec<String> {
-    let mut sentences = Vec::new();
+use std::ops::Range;
+
+/// Byte ranges of the sentences in `text`, in order, covering it without gaps.
+///
+/// A sentence ends after a sentence delimiter, or after the closing quotation
+/// that immediately follows one; the last sentence runs to the end of `text`.
+/// No range is empty.
+pub fn sentence_boundaries(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut characters = text.char_indices().peekable();
     let mut start = 0;
-    let mut end = 0;
-    let chars: Vec<char> = s.chars().collect();
+    std::iter::from_fn(move || {
+        (start < text.len()).then(|| {
+            let end = characters
+                .find(|&(_, character)| is_sentence_delimiter(character))
+                .map_or(text.len(), |(offset, delimiter)| {
+                    characters
+                        .next_if(|&(_, character)| is_sentence_closing_quotation(character))
+                        .map_or(offset + delimiter.len_utf8(), |(offset, quote)| {
+                            offset + quote.len_utf8()
+                        })
+                });
+            let sentence = start..end;
+            start = end;
+            sentence
+        })
+    })
+}
 
-    while end < chars.len() {
-        if is_sentence_delimiter(chars[end]) {
-            if end + 1 < chars.len() && is_sentence_closing_quotation(chars[end + 1]) {
-                end += 1;
-            }
-            sentences.push(chars[start..=end].iter().collect());
-            start = end + 1;
-        }
-        end += 1;
-    }
-
-    if start < chars.len() {
-        sentences.push(chars[start..].iter().collect());
-    }
-
-    sentences
+pub fn split_sentence_ja(s: &str) -> Vec<String> {
+    sentence_boundaries(s)
+        .map(|sentence| {
+            s.get(sentence)
+                .expect("sentence boundaries fall on character boundaries")
+                .to_owned()
+        })
+        .collect()
 }
 
 /// All delimiters must remain NFC starters.
@@ -96,6 +110,27 @@ mod spaced_script_boundary_tests {
                 spaced,
                 "{before:?} then {after:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod sentence_boundary_tests {
+    use super::split_sentence_ja;
+
+    #[test]
+    fn a_sentence_ends_after_a_delimiter_and_at_most_one_closing_quotation() {
+        for (text, sentences) in [
+            ("", &[][..]),
+            ("猫", &["猫"][..]),
+            ("猫。犬", &["猫。", "犬"][..]),
+            ("「猫。」犬", &["「猫。」", "犬"][..]),
+            ("猫。」』犬", &["猫。」", "』犬"][..]),
+            ("猫」犬。", &["猫」犬。"][..]),
+            ("猫！？", &["猫！", "？"][..]),
+            ("Yes! No?", &["Yes!", " No?"][..]),
+        ] {
+            assert_eq!(split_sentence_ja(text), sentences, "{text:?}");
         }
     }
 }

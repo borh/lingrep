@@ -254,7 +254,7 @@ impl BoundCatalog {
     }
 
     /// Explains one bound sentence input as
-    /// [`CompiledCatalog::explain_sentence_in_context`] does, over the
+    /// [`CompiledCatalog::try_explain_sentence_in_context`] does, over the
     /// windows and enhanced graph [`Self::find_matches_input_in_windows`] reads.
     ///
     /// # Errors
@@ -321,7 +321,7 @@ impl BoundCatalog {
         if !self.compiled.requires_enhanced_graph() {
             return self
                 .compiled
-                .try_find_matches_with_context_and_output(&tokens, context, output)
+                .try_find_matches_with(&tokens, None, context, output)
                 .map_err(BoundExecutionError::Resource);
         }
         match input.enhanced_graph() {
@@ -330,7 +330,7 @@ impl BoundCatalog {
                 let Some(graph) = observation.complete() else {
                     return self
                         .compiled
-                        .try_find_matches_with_context_and_output(&tokens, context, output)
+                        .try_find_matches_with(&tokens, None, context, output)
                         .map_err(BoundExecutionError::Resource);
                 };
                 if graph.word_count() != input.words().len() {
@@ -340,9 +340,7 @@ impl BoundCatalog {
                     });
                 }
                 self.compiled
-                    .try_find_matches_with_complete_graph_and_output(
-                        &tokens, graph, context, output,
-                    )
+                    .try_find_matches_with(&tokens, Some(graph), context, output)
                     .map_err(BoundExecutionError::Resource)
             }
         }

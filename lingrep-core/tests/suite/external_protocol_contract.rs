@@ -4,7 +4,9 @@ use std::io::{self, BufRead, Cursor, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lingrep_core::analysis::{ExternalProtocolLimits, ExternalTranscript, InputUnitId};
+use lingrep_core::analysis::{
+    ExternalErrorCategory, ExternalProtocolLimits, ExternalTranscript, InputUnitId,
+};
 use lingrep_core::token_match::{AttributeOrdinal, AttributeValueRef};
 
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -75,11 +77,11 @@ fn v2_set_values_round_trip_canonically_and_empty_sets_are_missing() {
 
 #[test]
 fn v2_rejects_noncanonical_sets_and_schema_value_kind_mismatches() {
-    for (values, category) in [
-        ("[\"猫\",[\"Sing\",\"Plur\"],\"。\",null]", "schema"),
-        ("[\"猫\",[\"Sing\",\"Sing\"],\"。\",null]", "schema"),
-        ("[\"猫\",\"Sing\",\"。\",null]", "schema"),
-        ("[[\"猫\"],[\"Sing\"],\"。\",null]", "schema"),
+    for values in [
+        "[\"猫\",[\"Sing\",\"Plur\"],\"。\",null]",
+        "[\"猫\",[\"Sing\",\"Sing\"],\"。\",null]",
+        "[\"猫\",\"Sing\",\"。\",null]",
+        "[[\"猫\"],[\"Sing\"],\"。\",null]",
     ] {
         let mut transcript = ExternalTranscript::open(
             Cursor::new(mixed_transcript(values).into_bytes()),
@@ -88,7 +90,7 @@ fn v2_rejects_noncanonical_sets_and_schema_value_kind_mismatches() {
         .unwrap();
         assert_eq!(
             transcript.next_validated_batch().unwrap_err().category(),
-            category
+            ExternalErrorCategory::Schema
         );
     }
 }
@@ -141,7 +143,7 @@ fn canonical_records_round_trip_with_required_lf() {
     )
     .unwrap();
     let error = transcript.next_validated_batch().unwrap_err();
-    assert_eq!(error.category(), "framing");
+    assert_eq!(error.category(), ExternalErrorCategory::Framing);
 }
 
 #[test]
@@ -174,7 +176,7 @@ fn duplicate_keys_are_rejected() {
         ExternalProtocolLimits::default(),
     )
     .unwrap_err();
-    assert_eq!(error.category(), "json");
+    assert_eq!(error.category(), ExternalErrorCategory::Json);
 }
 
 #[test]
@@ -191,7 +193,10 @@ fn unknown_fields_and_versions_are_rejected() {
             ExternalProtocolLimits::default(),
         )
         .unwrap_err();
-        assert!(matches!(error.category(), "json" | "protocol"));
+        assert!(matches!(
+            error.category(),
+            ExternalErrorCategory::Json | ExternalErrorCategory::Protocol
+        ));
     }
 }
 
@@ -202,7 +207,7 @@ fn record_limit_applies_before_json_decode() {
         ..ExternalProtocolLimits::default()
     };
     let error = ExternalTranscript::open(Cursor::new(header().into_bytes()), limits).unwrap_err();
-    assert_eq!(error.category(), "limit");
+    assert_eq!(error.category(), ExternalErrorCategory::Limit);
 }
 
 #[test]
@@ -218,7 +223,7 @@ fn premature_eof_and_batch_order_are_terminal() {
     )
     .unwrap();
     let error = truncated.next_validated_batch().unwrap_err();
-    assert_eq!(error.category(), "truncated");
+    assert_eq!(error.category(), ExternalErrorCategory::Truncated);
     assert_eq!(error.batch_id(), Some(0));
 
     let reordered = batch().replacen("\"document_ordinal\":0", "\"document_ordinal\":1", 1);
@@ -228,7 +233,7 @@ fn premature_eof_and_batch_order_are_terminal() {
     )
     .unwrap();
     let error = transcript.next_validated_batch().unwrap_err();
-    assert_eq!(error.category(), "order");
+    assert_eq!(error.category(), ExternalErrorCategory::Order);
     assert_eq!(error.input_id(), Some(InputUnitId::new(7)));
 }
 
@@ -242,7 +247,7 @@ fn utf8_ranges_and_projection_width_are_validated_before_commit() {
     .unwrap();
     assert_eq!(
         transcript.next_validated_batch().unwrap_err().category(),
-        "range"
+        ExternalErrorCategory::Range
     );
 
     let short_values =
@@ -254,7 +259,7 @@ fn utf8_ranges_and_projection_width_are_validated_before_commit() {
     .unwrap();
     assert_eq!(
         transcript.next_validated_batch().unwrap_err().category(),
-        "alignment"
+        ExternalErrorCategory::Alignment
     );
 }
 
@@ -268,7 +273,7 @@ fn identity_alignment_binds_form_to_the_admitted_source_slice() {
     .unwrap();
     assert_eq!(
         transcript.next_validated_batch().unwrap_err().category(),
-        "alignment"
+        ExternalErrorCategory::Alignment
     );
 
     let expanded = mismatched.replace(
@@ -304,7 +309,7 @@ fn nfc_transcripts_require_document_text_to_already_be_canonical() {
     .unwrap();
     assert_eq!(
         transcript.next_validated_batch().unwrap_err().category(),
-        "document"
+        ExternalErrorCategory::Document
     );
 }
 
@@ -328,7 +333,7 @@ fn declared_document_count_is_bounded_before_capacity_allocation() {
     .unwrap();
     assert_eq!(
         transcript.next_validated_batch().unwrap_err().category(),
-        "limit"
+        ExternalErrorCategory::Limit
     );
 }
 
@@ -372,7 +377,7 @@ fn empty_batches_and_globally_reordered_input_ids_are_rejected() {
     .unwrap();
     transcript.next_validated_batch().unwrap().unwrap();
     let error = transcript.next_validated_batch().unwrap_err();
-    assert_eq!(error.category(), "order");
+    assert_eq!(error.category(), ExternalErrorCategory::Order);
     assert_eq!(error.input_id(), Some(InputUnitId::new(6)));
 }
 
@@ -469,6 +474,10 @@ fn every_wire_limit_owner_rejects_its_own_overage() {
         )
         .and_then(|mut transcript| transcript.next_validated_batch().map(|_| transcript));
         let error = result.unwrap_err();
-        assert_eq!(error.category(), "limit", "wrong category for {field}");
+        assert_eq!(
+            error.category(),
+            ExternalErrorCategory::Limit,
+            "wrong category for {field}"
+        );
     }
 }

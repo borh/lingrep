@@ -16,8 +16,9 @@ use crate::section_tally::{
     SectionAvailability, SectionRefusal, SectionTallyBuilder, SectionTallyError,
 };
 use crate::snapshot::{
-    CaptureDescriptor, CaptureKey, CaptureSpanRef, CompletedSnapshot, CompoundCategory, MatchRef,
-    PatternDescriptor, PatternKey, PatternMetadataValue, PatternOrigin, UnavailableAttributes,
+    CaptureDescriptor, CaptureKey, CaptureSpanRef, CompletedSnapshot, CompoundCategory, Compounds,
+    MatchRef, PatternDescriptor, PatternKey, PatternMetadataValue, PatternOrigin, RunOptions,
+    UnavailableAttributes,
 };
 
 #[derive(Debug)]
@@ -277,35 +278,15 @@ fn reservoir_draw(pattern: PatternKey, seen: u64) -> u64 {
 /// Immutable scan-level configuration and pass-through metadata supplied when
 /// a [`SnapshotSink`] is constructed and carried straight into the published
 /// [`CompletedSnapshot`].
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct SnapshotSinkMeta {
     pub(crate) search_scope: crate::search_scope::SearchScope,
     pub(crate) admission: lingrep_core::execution::SentenceAdmission,
     pub(crate) excluded_sentences: u64,
     pub(crate) cli_arguments: String,
-    pub(crate) overlaps: lingrep_core::fsm::policy_program::Overlaps,
     pub(crate) unavailable_attributes: Option<UnavailableAttributes>,
     pub(crate) vectors_binding: Option<crate::patterns::BoundWordVectors>,
-    pub(crate) derive_compounds: bool,
-    pub(crate) compound_category: CompoundCategory,
-    pub(crate) document_reach: bool,
-}
-
-impl Default for SnapshotSinkMeta {
-    fn default() -> Self {
-        Self {
-            search_scope: Default::default(),
-            admission: Default::default(),
-            excluded_sentences: 0,
-            cli_arguments: String::new(),
-            overlaps: Default::default(),
-            unavailable_attributes: None,
-            vectors_binding: None,
-            derive_compounds: false,
-            compound_category: CompoundCategory::Compound,
-            document_reach: false,
-        }
-    }
+    pub(crate) run_options: RunOptions,
 }
 
 #[derive(Debug)]
@@ -324,14 +305,14 @@ struct PatternCatalog {
     /// the compound descriptors by `finalize_coincidences`.
     coincidences: HashMap<(PatternKey, PatternKey), u64>,
     patterns: Vec<PatternDescriptor>,
-    compound_category: CompoundCategory,
+    compounds: Compounds,
 }
 
 impl PatternCatalog {
     fn new(
         pattern_data: Vec<(String, Box<[(String, PatternMetadataValue)]>)>,
         mut metadata_conflicts: BTreeMap<String, Box<[String]>>,
-        compound_category: CompoundCategory,
+        compounds: Compounds,
     ) -> Result<Self, SnapshotSinkInitError> {
         let mut pattern_ids = HashMap::with_capacity(pattern_data.len());
         let mut patterns = Vec::with_capacity(pattern_data.len());
@@ -353,7 +334,7 @@ impl PatternCatalog {
             compound_ids: HashMap::new(),
             coincidences: HashMap::new(),
             patterns,
-            compound_category,
+            compounds,
         })
     }
 
@@ -396,10 +377,13 @@ impl PatternCatalog {
             }
         }
         let source_category = source_categories.join(" ＋ ");
-        let category = match self.compound_category {
-            CompoundCategory::Compound => "複合項目".to_owned(),
-            CompoundCategory::SourceCategories if source_category.is_empty() => "複合項目".into(),
-            CompoundCategory::SourceCategories => source_category.clone(),
+        let category = match self.compounds {
+            Compounds::Derive(CompoundCategory::SourceCategories)
+                if !source_category.is_empty() =>
+            {
+                source_category.clone()
+            }
+            _ => "複合項目".to_owned(),
         };
         let name = compound_name(&component_names, |candidate| {
             self.pattern_ids.contains_key(candidate)
@@ -676,14 +660,14 @@ impl SnapshotSink {
         meta: SnapshotSinkMeta,
     ) -> Result<Self, SnapshotSinkInitError> {
         let catalog =
-            PatternCatalog::new(pattern_data, metadata_conflicts, meta.compound_category)?;
+            PatternCatalog::new(pattern_data, metadata_conflicts, meta.run_options.compounds)?;
         let result_index = match result_index_attributes {
             Some(attributes) => {
                 ResultIndexState::open(attributes).map_err(SnapshotSinkInitError::ResultIndex)?
             }
             None => ResultIndexState::Absent,
         };
-        let document_tally = meta.document_reach.then(DocumentTally::default);
+        let document_tally = meta.run_options.document_reach.then(DocumentTally::default);
         Ok(Self {
             meta,
             catalog,
@@ -705,14 +689,7 @@ impl SnapshotSink {
         pattern_data: Vec<(String, Box<[(String, PatternMetadataValue)]>)>,
         sections: SectionScanState,
     ) -> Result<Self, ErrorCategory> {
-        Self::new_with_compounds(
-            max_refs,
-            pattern_data,
-            sections,
-            false,
-            CompoundCategory::Compound,
-            false,
-        )
+        Self::new_with_compounds(max_refs, pattern_data, sections, RunOptions::default())
     }
 
     #[cfg(test)]
@@ -720,9 +697,7 @@ impl SnapshotSink {
         max_refs: usize,
         pattern_data: Vec<(String, Box<[(String, PatternMetadataValue)]>)>,
         sections: SectionScanState,
-        derive_compounds: bool,
-        compound_category: CompoundCategory,
-        document_reach: bool,
+        run_options: RunOptions,
     ) -> Result<Self, ErrorCategory> {
         Self::new_for_scan(
             max_refs,
@@ -731,9 +706,7 @@ impl SnapshotSink {
             sections,
             None,
             SnapshotSinkMeta {
-                derive_compounds,
-                compound_category,
-                document_reach,
+                run_options,
                 ..SnapshotSinkMeta::default()
             },
         )
@@ -858,9 +831,7 @@ impl SnapshotSink {
             corpus_identity,
             source,
             documents,
-            derive_compounds: self.meta.derive_compounds,
-            overlaps: self.meta.overlaps,
-            compound_category: self.meta.compound_category,
+            run_options: self.meta.run_options,
             patterns: self.catalog.patterns.into_boxed_slice(),
             match_refs: self.reservoir.refs.into_boxed_slice(),
             result_index: self.result_index.into_index(),
@@ -1205,7 +1176,7 @@ impl SnapshotSink {
             self.matched_sentences += 1;
         }
         self.scratch.reset();
-        let derived = if self.meta.derive_compounds {
+        let derived = if self.meta.run_options.compounds.derived() {
             Some(self.derive_chains(matches)?)
         } else {
             None
@@ -1590,9 +1561,14 @@ mod tests {
                     labels: 0,
                     patterns: 2,
                 }),
-                derive_compounds,
-                CompoundCategory::Compound,
-                false,
+                RunOptions {
+                    compounds: if derive_compounds {
+                        Compounds::Derive(CompoundCategory::Compound)
+                    } else {
+                        Compounds::Off
+                    },
+                    ..RunOptions::default()
+                },
             )
             .unwrap();
             let tokens = [
@@ -1675,9 +1651,10 @@ mod tests {
                 ("c".into(), category("S2A")),
             ],
             SectionScanState::Building(Box::new(builder)),
-            true,
-            CompoundCategory::Compound,
-            false,
+            RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::Compound),
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         let matches = [
@@ -1766,9 +1743,10 @@ mod tests {
                 labels: 0,
                 patterns: 3,
             }),
-            true,
-            CompoundCategory::Compound,
-            false,
+            RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::Compound),
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         let sentence = [
@@ -1855,9 +1833,10 @@ mod tests {
             10,
             patterns(),
             refused(),
-            true,
-            CompoundCategory::Compound,
-            false,
+            RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::Compound),
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         push_both(&mut sink);
@@ -1894,9 +1873,10 @@ mod tests {
             10,
             patterns(),
             refused(),
-            false,
-            CompoundCategory::Compound,
-            false,
+            RunOptions {
+                compounds: Compounds::Off,
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         push_both(&mut sink);
@@ -1943,9 +1923,15 @@ mod tests {
                     labels: 0,
                     patterns: 3,
                 }),
-                derive_compounds,
-                CompoundCategory::Compound,
-                true,
+                RunOptions {
+                    compounds: if derive_compounds {
+                        Compounds::Derive(CompoundCategory::Compound)
+                    } else {
+                        Compounds::Off
+                    },
+                    document_reach: true,
+                    ..RunOptions::default()
+                },
             )
             .unwrap();
             let mut oracle = std::collections::BTreeMap::<(String, u64), u64>::new();
@@ -2041,9 +2027,11 @@ mod tests {
             5,
             vec![("p".into(), Box::default())],
             no_refusal(),
-            false,
-            CompoundCategory::Compound,
-            true,
+            RunOptions {
+                compounds: Compounds::Off,
+                document_reach: true,
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         for ordinal in 0..4 {
@@ -2072,9 +2060,11 @@ mod tests {
             5,
             vec![("p".into(), Box::default())],
             no_refusal(),
-            false,
-            CompoundCategory::Compound,
-            true,
+            RunOptions {
+                compounds: Compounds::Off,
+                document_reach: true,
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         sink.push(&located(0, 3), &(&[] as &[TokenInfo]), &[])
@@ -2118,9 +2108,10 @@ mod tests {
                 labels: 0,
                 patterns: 2,
             }),
-            true,
-            CompoundCategory::SourceCategories,
-            false,
+            RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::SourceCategories),
+                ..RunOptions::default()
+            },
         )
         .unwrap();
         let key = sink
@@ -2254,9 +2245,10 @@ mod tests {
                 labels: 0,
                 patterns: 0,
             }),
-            true,
-            CompoundCategory::Compound,
-            false,
+            RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::Compound),
+                ..RunOptions::default()
+            },
         )
         .unwrap()
     }

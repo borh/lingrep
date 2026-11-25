@@ -92,18 +92,20 @@ where
             ordinal: 0,
             message: error.to_string(),
         })?;
-    execute_analyzed(
+    execute_observed(
+        ExecutionRun {
+            binding: AnalysisBinding::Session(session),
+            catalog: &bound,
+            limits: *limits,
+            logical_batch_sentences,
+            admission: scope,
+            publication: policy.into(),
+        },
         source,
-        AnalysisBinding::Session(session),
-        &bound,
         pool,
-        limits,
-        logical_batch_sentences,
         cancel,
         sink,
         progress,
         observer,
-        policy,
-        scope,
     )
 }

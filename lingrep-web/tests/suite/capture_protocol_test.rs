@@ -11,14 +11,15 @@
     clippy::unwrap_used
 )]
 use lingrep_core::execution::{
-    CancellationFlag, ExecutionError, ExecutionLimits, ExecutionReport, MatchSink, RunOutcome,
-    SentenceAdmission, SentenceLocation, SinkControl, TokenizedBatchObservation,
+    CancellationFlag, ExecutionError, ExecutionLimits, ExecutionProgress, ExecutionReport,
+    MatchSink, RunOutcome, SentenceAdmission, SentenceLocation, SinkControl,
+    TokenizedBatchObservation,
 };
 use lingrep_core::fsm::{CompileLimits, Match, PatternSource, compile_catalog};
 use lingrep_core::testing::execution::execute_fixture;
 use lingrep_core::token_match::{TokenInfo, TokenSequence};
 
-use crate::v6_support::{build_artifact, open_artifact};
+use crate::v6_support::{build_artifact, full_sentence_source, open_artifact};
 
 #[derive(Default)]
 struct RecordingMatchSink {
@@ -65,7 +66,7 @@ fn schema_bound_executor_delivers_authored_capture_values_to_the_sink() {
     let mut progress = |_, _: &RecordingMatchSink| {};
     let mut observer = |_: TokenizedBatchObservation| Ok(());
     let outcome = execute_fixture(
-        artifact.sentence_source().unwrap(),
+        full_sentence_source(&artifact),
         |_| unreachable!("prepared artifact sentences are tokenized"),
         &fsm,
         &pool,
@@ -144,7 +145,7 @@ fn cancellation_is_observed_before_the_next_capture_push() {
     let mut progress = |_, _: &CancellingCaptureSink| {};
     let mut observer = |_: TokenizedBatchObservation| Ok(());
     let outcome = execute_fixture(
-        artifact.sentence_source().unwrap(),
+        full_sentence_source(&artifact),
         |_| unreachable!("prepared artifact sentences are tokenized"),
         &fsm,
         &pool,
@@ -162,16 +163,18 @@ fn cancellation_is_observed_before_the_next_capture_push() {
     assert_eq!(
         outcome,
         RunOutcome::Cancelled(ExecutionReport {
+            counts: ExecutionProgress {
+                sentences_admitted: 2,
+                sentences_matched: 2,
+                tokens_scanned: 2,
+                matches_found: 2,
+                records_emitted: 1,
+            },
             policy_stats: lingrep_core::fsm::PolicyStats::default(),
             program_stats: lingrep_core::fsm::ProgramStats::default(),
             trace: None,
             out_of_set_labels: Vec::new(),
             span_kinds_observed: Vec::new(),
-            sentences_admitted: 2,
-            sentences_matched: 2,
-            tokens_scanned: 2,
-            matches_found: 2,
-            records_emitted: 1,
         })
     );
     assert_eq!(sink.pushes, 1);
@@ -209,7 +212,7 @@ fn capture_execution_preserves_match_and_capture_counts() {
             let mut progress = |_, _: &RecordingMatchSink| {};
             let mut observer = |_: TokenizedBatchObservation| Ok(());
             let outcome = execute_fixture(
-                artifact.sentence_source().unwrap(),
+                full_sentence_source(&artifact),
                 |_| unreachable!("prepared artifact sentences are tokenized"),
                 &fsm,
                 &pool,

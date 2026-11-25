@@ -4,10 +4,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use lingrep_core::dictionary::create_tokenizer_from_path;
 use lingrep_core::execution::{
     CancellationFlag, ExecutionError, ExecutionLimits, ExecutionProgress, MatchSink, RunOutcome,
-    SentenceAdmission, SentenceLocation, SinkControl, TextIteratorSource,
-    TokenizedBatchObservation, TokenizedBatchObserver,
+    SentenceAdmission, SentenceLocation, SinkControl, TokenizedBatchObservation,
+    TokenizedBatchObserver,
 };
 use lingrep_core::fsm::{CompileLimits, Match, PatternSource, compile_catalog};
+use lingrep_core::testing::TextIteratorSource;
 use lingrep_core::token_match::{TokenSequence, tokenize};
 
 const SENTENCE_BYTES: usize = 64 * 1024;

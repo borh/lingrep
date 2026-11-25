@@ -34,15 +34,14 @@ pub use native_source::NativeAnalysisSource;
 pub use policy_sink::{PolicySelection, PolicySink, Publication};
 pub use record_reader::{BoundedRecordError, BoundedRecordReader, BoundedRecordStats};
 pub use runner::{
-    AnalysisBinding, CancellationFlag, ExecutionProgress, ExecutionReport, MatchSink,
-    PARTITION_PUBLICATION_WIDTH, ProgressSink, RunOutcome, SinkControl, TokenizedBatchObservation,
-    TokenizedBatchObserver, execute_analyzed,
+    AnalysisBinding, CancellationFlag, ExecutionProgress, ExecutionReport, ExecutionRun, MatchSink,
+    NoSession, PARTITION_PUBLICATION_WIDTH, ProgressSink, RunOutcome, SinkControl,
+    TokenizedBatchObservation, TokenizedBatchObserver, execute_analyzed, execute_observed,
 };
 pub use sampling::{CorpusSample, RATE_SCALE, SampledSentences, reservoir_draw};
 pub use source::{
     BoundSentenceInput, EnhancedGraphInput, ExecutionBatch, ExecutionSentence,
-    FallibleTextIteratorSource, FallibleTokenizedIteratorSource, OversizedSentenceOmissions,
-    SentenceBatchSource, SentenceLocation, TextIteratorSource, TokenizedAdmission,
+    OversizedSentenceOmissions, SentenceBatchSource, SentenceLocation, TokenizedAdmission,
     cached_run_attributes, surface_group,
 };
 pub use windows::explain_in_windows;

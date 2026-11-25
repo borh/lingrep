@@ -7,15 +7,18 @@ use serde::{Deserialize, Serialize};
 use crate::stats::{Block, Effect, EstimateError, geometric_mean, paired_effect};
 
 /// The evidence tier, which fixes the coverage a campaign owes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     /// Decisive simplifying substitution: one fresh-process A/B per supported
     /// mode, stopping only when every mode clears 20%.
+    #[value(name = "1")]
     One,
     /// Moderate effect, or ordinary run variance could change the decision.
+    #[value(name = "2")]
     Two,
     /// Marginal, noisy, or costly.
+    #[value(name = "3")]
     Three,
 }
 
@@ -75,8 +78,11 @@ pub struct CampaignCatalog {
 }
 
 /// A metric a campaign measures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
 pub enum Metric {
     Wall,
     User,
@@ -106,8 +112,9 @@ impl Metric {
 /// One row of `optimizing-performance`'s bound taxonomy. Required, because a
 /// campaign that cannot name its bound has skipped the step the whole method
 /// turns on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
+#[value(rename_all = "kebab-case")]
 pub enum Bound {
     Work,
     Algorithmic,
@@ -123,8 +130,9 @@ pub enum Bound {
 }
 
 /// The leverage-ladder rung a change occupies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
+#[value(rename_all = "kebab-case")]
 pub enum LadderRung {
     EliminateWork,
     BetterAlgorithm,
@@ -192,6 +200,47 @@ pub struct Arm {
 pub struct Arms {
     pub a: Arm,
     pub b: Arm,
+}
+
+impl Arms {
+    #[must_use]
+    pub fn get(&self, id: ArmId) -> &Arm {
+        match id {
+            ArmId::A => &self.a,
+            ArmId::B => &self.b,
+        }
+    }
+}
+
+/// Which of a campaign's two arms a run measured.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+#[value(rename_all = "lowercase")]
+pub enum ArmId {
+    A,
+    B,
+}
+
+impl std::fmt::Display for ArmId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use clap::ValueEnum as _;
+        let value = self
+            .to_possible_value()
+            .expect("every arm has a command-line spelling");
+        formatter.write_str(value.get_name())
+    }
 }
 
 /// How a workload input's identity is established.
@@ -476,8 +525,7 @@ pub struct Observation {
     /// Digest of the run's output with `RUN_VARIANT_FIELDS` neutralized.
     pub output_digest: String,
     pub catalog: String,
-    /// `"a"` or `"b"`.
-    pub arm: String,
+    pub arm: ArmId,
     pub block: usize,
     /// Position within the block, `0..4` for a block and `0..2` for a screen.
     pub order: usize,
@@ -632,7 +680,7 @@ pub fn worker_normalized_cpu_occupancy(campaign: &Campaign) -> BTreeMap<String, 
     }
     let mut totals: BTreeMap<String, (f64, f64, usize)> = BTreeMap::new();
     for observation in &campaign.observations {
-        if observation.arm != "a" || !observation.ok {
+        if observation.arm != ArmId::A || !observation.ok {
             continue;
         }
         let entry = totals.entry(observation.catalog.clone()).or_default();
@@ -728,7 +776,7 @@ pub enum Refusal {
     /// Two runs of the same catalog and arm executed different things.
     ExecFingerprintDiffers {
         catalog: String,
-        arm: String,
+        arm: ArmId,
     },
     /// Two runs of the same catalog saw different inputs, command lines,
     /// environments or machines — including across the two arms, which is the
@@ -1260,12 +1308,12 @@ fn check_refusals(
         // One execution identity per arm: the same command, binary, inputs and
         // machine across every block. Argv alone would not catch an edited
         // catalog, which is why the fingerprint covers observed digests.
-        let mut per_arm: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut per_arm: BTreeMap<ArmId, BTreeSet<&str>> = BTreeMap::new();
         let mut outputs: BTreeSet<&str> = BTreeSet::new();
         let mut inputs: BTreeSet<&str> = BTreeSet::new();
         for observation in blocks.values().flatten() {
             per_arm
-                .entry(observation.arm.as_str())
+                .entry(observation.arm)
                 .or_default()
                 .insert(observation.exec_fingerprint.as_str());
             outputs.insert(observation.output_digest.as_str());
@@ -1284,7 +1332,7 @@ fn check_refusals(
             if fingerprints.len() > 1 {
                 return Err(Refusal::ExecFingerprintDiffers {
                     catalog: catalog.clone(),
-                    arm: (*arm).to_owned(),
+                    arm: *arm,
                 });
             }
         }
@@ -1297,14 +1345,17 @@ fn check_refusals(
         }
 
         for (index, observations) in blocks {
-            let arms: Vec<&str> = {
+            let arms: Vec<ArmId> = {
                 let mut ordered: Vec<&Observation> = observations.clone();
                 ordered.sort_by_key(|observation| observation.order);
-                ordered.iter().map(|o| o.arm.as_str()).collect()
+                ordered.iter().map(|o| o.arm).collect()
             };
             let balanced = matches!(
                 arms.as_slice(),
-                ["a", "b", "b", "a"] | ["b", "a", "a", "b"] | ["a", "b"] | ["b", "a"]
+                [ArmId::A, ArmId::B, ArmId::B, ArmId::A]
+                    | [ArmId::B, ArmId::A, ArmId::A, ArmId::B]
+                    | [ArmId::A, ArmId::B]
+                    | [ArmId::B, ArmId::A]
             );
             if !balanced {
                 return Err(Refusal::UnbalancedArms {
@@ -1364,12 +1415,12 @@ fn blocks_for(observations: &BTreeMap<usize, Vec<&Observation>>, metric: Metric)
         ordered.sort_by_key(|observation| observation.order);
         let a: Vec<f64> = ordered
             .iter()
-            .filter(|observation| observation.arm == "a")
+            .filter(|observation| observation.arm == ArmId::A)
             .map(|observation| observation.metric(metric))
             .collect();
         let b: Vec<f64> = ordered
             .iter()
-            .filter(|observation| observation.arm == "b")
+            .filter(|observation| observation.arm == ArmId::B)
             .map(|observation| observation.metric(metric))
             .collect();
         // Once a catalog has been promoted, its original screen no longer
@@ -1504,7 +1555,9 @@ pub fn adjudicate(campaign: &Campaign) -> Result<Adjudication, Refusal> {
         let levels: Vec<f64> = campaign
             .observations
             .iter()
-            .filter(|observation| observation.catalog == target.catalog && observation.arm == "b")
+            .filter(|observation| {
+                observation.catalog == target.catalog && observation.arm == ArmId::B
+            })
             .map(|observation| observation.metric(target.metric))
             .collect();
         // The **mean** of the candidate arm, which is the statistic a target

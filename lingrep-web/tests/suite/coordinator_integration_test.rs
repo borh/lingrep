@@ -148,7 +148,6 @@ async fn indexed_revisions_validate_saved_analysis_identity_before_execution() {
             assert_eq!(failure.category, ErrorCategory::AnalysisChanged);
             assert!(failure.message.contains("corpus saved with this question"));
             assert!(view.state.displayed_snapshot().is_none());
-            assert_eq!(attempt.sentences, 0);
         }
     }
 }

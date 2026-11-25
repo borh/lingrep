@@ -363,11 +363,12 @@ fn delete(planned: &Planned<'_>) -> Result<u64, String> {
         Planned::Leftover(path, _) => {
             finish_prune_leftover(path).map_err(|error| error.to_string())
         }
-        Planned::Table(table) => CountTable::remove(
-            &table.path,
-            table.analysis_identity.as_deref().unwrap_or_default(),
-        )
-        .map_err(|error| error.to_string()),
+        Planned::Table(table) => match &table.analysis_identity {
+            Some(identity) => {
+                CountTable::remove(&table.path, identity).map_err(|error| error.to_string())
+            }
+            None => Err("not a removable count table".into()),
+        },
     }
 }
 

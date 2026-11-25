@@ -10,7 +10,7 @@
     clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
-use crate::support::source_document;
+use crate::support::{full_sentence_source, source_document};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -29,7 +29,7 @@ use lingrep_core::execution::{
     EnhancedGraphInput, ExecutionBatch, ExecutionLimits, SentenceBatchSource,
 };
 use lingrep_core::spill::TempBudget;
-use lingrep_core::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
+use lingrep_core::token_match::{AttributeKey, BoundTokenSentence, TokenAttributeIndex, TokenInfo};
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisIdentity, AnalysisInputs, BuildConfig,
     CORPUS_ARTIFACT_FORMAT_GENERATION, CorpusArtifact, CorpusBuilder, CorpusError,
@@ -253,17 +253,14 @@ pub(crate) async fn add_document(
     builder
         .push_corpus_event(&paragraph_start(source.ordinal))
         .unwrap();
-    let location = builder
+    let pending = builder
         .push_corpus_event(&sentence(sentence_ordinal, source.ordinal, 0))
         .unwrap()
         .unwrap();
-    builder
-        .push_tokenized_sentence(
-            &location,
-            &[TokenInfo::default()
-                .with_orth(format!("token-{sentence_ordinal}"))
-                .with_pos("NOUN")],
-        )
+    pending
+        .push_tokenized_sentence(&[TokenInfo::default()
+            .with_orth(format!("token-{sentence_ordinal}"))
+            .with_pos("NOUN")])
         .unwrap();
     builder
         .push_corpus_event(&paragraph_end(source.ordinal))
@@ -367,7 +364,7 @@ async fn named_span_tree_measurements_match_before_and_after_preparation() {
         panic!("expected a sentence event");
     };
     admitted.enhanced_graph = Some(parsed.enhanced_graph().clone());
-    let location = builder
+    let pending = builder
         .push_corpus_event(&AdmittedCorpusEvent::Sentence(admitted))
         .unwrap()
         .unwrap();
@@ -376,9 +373,7 @@ async fn named_span_tree_measurements_match_before_and_after_preparation() {
         .unwrap()
         .with_spans(spans.clone())
         .unwrap();
-    builder
-        .push_bound_sentence(&location, words, &projection)
-        .unwrap();
+    pending.push_bound_sentence(words, &projection).unwrap();
     builder.push_corpus_event(&paragraph_end(0)).unwrap();
     builder.push_corpus_event(&document_end(0)).unwrap();
     let artifact = builder.finish(discovery_for(&[source])).unwrap();
@@ -479,9 +474,9 @@ async fn enhanced_graph_component_round_trips_and_stays_lazy_for_morphology() {
             active_labels: Box::new([]),
             metadata: Box::new([]),
         });
-        let location = builder.push_corpus_event(&event).unwrap().unwrap();
-        builder
-            .push_bound_sentence(&location, direct.clone(), &projection)
+        let pending = builder.push_corpus_event(&event).unwrap().unwrap();
+        pending
+            .push_bound_sentence(direct.clone(), &projection)
             .unwrap();
     }
     builder.push_corpus_event(&paragraph_end(0)).unwrap();
@@ -582,15 +577,16 @@ async fn one_observed_jsonl_source_can_back_multiple_admitted_documents() {
         builder
             .push_corpus_event(&paragraph_start(document.ordinal))
             .unwrap();
-        let location = builder
+        let pending = builder
             .push_corpus_event(&sentence(ordinal as u64, document.ordinal, 0))
             .unwrap()
             .unwrap();
-        builder
-            .push_tokenized_sentence(
-                &location,
-                &[TokenInfo::default().with_orth(if ordinal == 0 { "猫" } else { "犬" })],
-            )
+        pending
+            .push_tokenized_sentence(&[TokenInfo::default().with_orth(if ordinal == 0 {
+                "猫"
+            } else {
+                "犬"
+            })])
             .unwrap();
         builder
             .push_corpus_event(&paragraph_end(document.ordinal))
@@ -604,7 +600,7 @@ async fn one_observed_jsonl_source_can_back_multiple_admitted_documents() {
 
     assert_eq!(artifact.inventory_stats().documents, 1);
     assert_eq!(artifact.documents().count(), 2);
-    assert_eq!(artifact.sentence_source().unwrap().sentence_count(), 2);
+    assert_eq!(full_sentence_source(&artifact).sentence_count(), 2);
 }
 
 #[tokio::test]
@@ -816,12 +812,12 @@ async fn postings_spill_failures_and_cancellation_release_budget_and_staging() {
         builder
             .push_corpus_event(&document_start(0, "spilled.md"))
             .unwrap();
-        let location = builder
+        let pending = builder
             .push_corpus_event(&sentence(0, 0, 0))
             .unwrap()
             .unwrap();
         let mut reservation = None;
-        builder.push_tokenized_sentence(&location, &tokens).unwrap();
+        pending.push_tokenized_sentence(&tokens).unwrap();
         {
             builder.push_corpus_event(&document_end(0)).unwrap();
             match mode {
@@ -1144,16 +1140,47 @@ async fn artifact_composes_complete_tokens_with_authoritative_and_rich_provenanc
     let root = build_two_document_artifact(directory.path()).await;
     let artifact = CorpusArtifact::open(&root).unwrap();
 
-    let mut source = artifact.sentence_source().unwrap();
+    let schema = artifact.token_schema().unwrap();
+    let projection = schema
+        .bind_projection(schema.keys().iter().cloned())
+        .unwrap();
+    let mut source = artifact.bound_sentence_source(&projection).unwrap();
     let batch = source
         .next_batch(&ExecutionLimits::default())
         .unwrap()
         .unwrap();
-    let ExecutionBatch::Tokenized { sentences, .. } = batch else {
+    let ExecutionBatch::BoundTokenized { sentences, .. } = batch else {
         panic!("prepared source returned text");
     };
     assert_eq!(sentences[0].location.source_name.as_ref(), "a.md");
-    assert_eq!(sentences[0].value[0].orth(), Some("token-0"));
+    let expected = BoundTokenSentence::project(
+        &projection,
+        &[TokenInfo::default().with_orth("token-0").with_pos("NOUN")],
+    )
+    .unwrap();
+    let values = |words: &BoundTokenSentence| {
+        let token = words.token(0).unwrap();
+        (0..words.width())
+            .map(|ordinal| {
+                token
+                    .get(lingrep_core::token_match::AttributeOrdinal::new(
+                        ordinal as u8,
+                    ))
+                    .map(|value| format!("{value:?}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sentences[0].value.words().len(), 1);
+    assert_eq!(values(sentences[0].value.words()), values(&expected));
+    assert_eq!(
+        values(&expected)[..4],
+        [
+            Some(r#""token-0""#.to_owned()),
+            None,
+            None,
+            Some(r#""NOUN""#.to_owned())
+        ]
+    );
 
     let view = artifact.provenance_view().await.unwrap();
     let provenance = artifact.sentence_provenance(&view, 1).await.unwrap();
@@ -1162,35 +1189,17 @@ async fn artifact_composes_complete_tokens_with_authoritative_and_rich_provenanc
 }
 
 #[tokio::test]
-async fn artifact_sentence_source_projects_only_requested_attributes() {
+async fn artifact_bound_sentence_source_returns_projected_batches() {
     let directory = tempfile::tempdir().unwrap();
     let root = build_two_document_artifact(directory.path()).await;
     let artifact = CorpusArtifact::open(&root).unwrap();
-
-    let mut source = artifact
-        .sentence_source_with_attributes(&[TokenAttributeIndex::Orth])
-        .unwrap();
-    let batch = source
-        .next_batch(&ExecutionLimits::default())
+    let projection = artifact
+        .token_schema()
         .unwrap()
+        .bind_projection([AttributeKey::from(TokenAttributeIndex::Orth)])
         .unwrap();
-    let ExecutionBatch::Tokenized { sentences, .. } = batch else {
-        panic!("prepared source returned text");
-    };
 
-    assert_eq!(sentences[0].value[0].orth(), Some("token-0"));
-    assert_eq!(sentences[0].value[0].pos(), None);
-}
-
-#[tokio::test]
-async fn artifact_deferred_sentence_source_returns_projected_batches() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = build_two_document_artifact(directory.path()).await;
-    let artifact = CorpusArtifact::open(&root).unwrap();
-
-    let mut source = artifact
-        .deferred_sentence_source(&[TokenAttributeIndex::Orth.into()])
-        .unwrap();
+    let mut source = artifact.bound_sentence_source(&projection).unwrap();
     let batch = source
         .next_batch(&ExecutionLimits::default())
         .unwrap()
@@ -1295,12 +1304,12 @@ async fn artifact_composition_preserves_genuine_json_numbers_and_opaque_metadata
         })
         .unwrap();
     builder.push_corpus_event(&paragraph_start(0)).unwrap();
-    let location = builder
+    let pending = builder
         .push_corpus_event(&sentence(0, 0, 0))
         .unwrap()
         .unwrap();
-    builder
-        .push_tokenized_sentence(&location, &[TokenInfo::default()])
+    pending
+        .push_tokenized_sentence(&[TokenInfo::default()])
         .unwrap();
     builder.push_corpus_event(&paragraph_end(0)).unwrap();
     builder.push_corpus_event(&document_end(0)).unwrap();
@@ -1350,9 +1359,9 @@ async fn artifact_composition_orders_regions_by_start_then_widest_span() {
             active_labels: labels.iter().map(|label| (*label).into()).collect(),
             metadata: Box::new([]),
         });
-        let location = builder.push_corpus_event(&event).unwrap().unwrap();
-        builder
-            .push_tokenized_sentence(&location, &[TokenInfo::default()])
+        let pending = builder.push_corpus_event(&event).unwrap().unwrap();
+        pending
+            .push_tokenized_sentence(&[TokenInfo::default()])
             .unwrap();
     }
     builder.push_corpus_event(&paragraph_end(0)).unwrap();
@@ -1387,6 +1396,34 @@ async fn source_registration_rejects_a_noncanonical_first_target_group() {
         .unwrap_err();
 
     assert_eq!(error.code(), "source_inventory_mismatch");
+}
+
+#[tokio::test]
+async fn an_event_after_a_sentence_without_its_tokens_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("untokenized.lingcorpus");
+    let mut builder = CorpusBuilder::begin(build_config(), &destination).unwrap();
+    builder
+        .register_source_document(&source_document(0, "a.md", 0, false))
+        .unwrap();
+    builder
+        .push_corpus_event(&document_start(0, "a.md"))
+        .unwrap();
+    builder.push_corpus_event(&paragraph_start(0)).unwrap();
+    let pending = builder.push_corpus_event(&sentence(0, 0, 0)).unwrap();
+    assert!(pending.is_some());
+    drop(pending);
+
+    let Err(error) = builder.push_corpus_event(&paragraph_end(0)) else {
+        panic!("the paragraph end was accepted");
+    };
+
+    assert!(
+        error
+            .to_string()
+            .contains("tokenized sentence must follow its admitted sentence"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -2146,9 +2183,9 @@ async fn labelled_artifact(parent: &Path, labels: &[&[&str]]) -> CorpusArtifact 
             active_labels: active.iter().map(|label| (*label).into()).collect(),
             metadata: Box::new([]),
         });
-        let location = builder.push_corpus_event(&event).unwrap().unwrap();
-        builder
-            .push_tokenized_sentence(&location, &[TokenInfo::default()])
+        let pending = builder.push_corpus_event(&event).unwrap().unwrap();
+        pending
+            .push_tokenized_sentence(&[TokenInfo::default()])
             .unwrap();
     }
     builder.push_corpus_event(&paragraph_end(0)).unwrap();
@@ -2409,6 +2446,14 @@ fn non_artifact_names_do_not_parse() {
             "corpus.jsonl.g6.a1.{}.unknown-trust.lingcorpus",
             "0a".repeat(32)
         ),
+        &format!(
+            "corpus.jsonl.g6.a1.{}.locally-executed.lingcorpus",
+            "0A".repeat(32)
+        ),
+        &format!(
+            "corpus.jsonl.g6.a1.{}.locally-executed.lingcorpus",
+            "+a".repeat(32)
+        ),
     ] {
         assert!(
             parse_artifact_name(name).is_none(),
@@ -2654,4 +2699,221 @@ async fn opening_a_missing_component_reports_its_path_and_preserves_the_io_kind(
     );
     assert!(!error.is_artifact_corruption());
     assert!(fixture.root.exists());
+}
+
+async fn build_walk_artifact(parent: &Path) -> PathBuf {
+    let destination = parent.join("walk.lingcorpus");
+    let documents = [
+        source_document(0, "a.md", 0, false),
+        source_document(1, "b.md", 1, false),
+        source_document(2, "c.md", 2, false),
+        source_document(3, "d.md", 3, false),
+    ];
+    let mut builder = CorpusBuilder::begin(build_config(), &destination).unwrap();
+    let mut ordinal = 0_u64;
+    for (document, count) in documents.iter().zip([250_u64, 0, 300, 50]) {
+        builder.register_source_document(document).unwrap();
+        let observation = builder.source_observation();
+        observation.begin_source(&document.logical_name).unwrap();
+        observation
+            .update_source_bytes(document.logical_name.as_bytes())
+            .unwrap();
+        observation.end_source().unwrap();
+        builder
+            .push_corpus_event(&document_start(document.ordinal, &document.logical_name))
+            .unwrap();
+        builder
+            .push_corpus_event(&paragraph_start(document.ordinal))
+            .unwrap();
+        for local in 0..count {
+            let width = if ordinal % 97 == 13 {
+                40
+            } else {
+                1 + ordinal % 4
+            };
+            let tokens = (0..width)
+                .map(|index| {
+                    TokenInfo::default()
+                        .with_orth(format!("w{}", (ordinal + index) % 7))
+                        .with_lemma(if ordinal % 50 == 7 && (256..512).contains(&ordinal) {
+                            "rare".to_owned()
+                        } else {
+                            format!("l{}", ordinal % 3)
+                        })
+                        .with_pos("NOUN")
+                })
+                .collect::<Vec<_>>();
+            builder
+                .push_corpus_event(&sentence(ordinal, document.ordinal, local))
+                .unwrap()
+                .unwrap()
+                .push_tokenized_sentence(&tokens)
+                .unwrap();
+            ordinal += 1;
+        }
+        builder
+            .push_corpus_event(&paragraph_end(document.ordinal))
+            .unwrap();
+        builder
+            .push_corpus_event(&document_end(document.ordinal))
+            .unwrap();
+    }
+    builder.finish(discovery_for(&documents)).unwrap();
+    destination
+}
+
+fn walk_transcript(
+    source: &mut lingrep_corpus::PreparedSentenceSource,
+    limits: &ExecutionLimits,
+) -> String {
+    let mut digest = blake3::Hasher::new();
+    let mut batches = 0;
+    let mut sentences = 0;
+    let outcome = loop {
+        match source.next_batch(limits) {
+            Ok(Some(ExecutionBatch::BoundTokenized {
+                sentences: batch,
+                charges,
+            })) => {
+                batches += 1;
+                digest.update(b"batch");
+                for (sentence, charge) in batch.iter().zip(&charges) {
+                    sentences += 1;
+                    let location = &sentence.location;
+                    let words = sentence.value.words();
+                    let first = words.token(0).and_then(|token| {
+                        token
+                            .get(lingrep_core::token_match::AttributeOrdinal::new(0))
+                            .map(|value| format!("{value:?}"))
+                    });
+                    digest.update(
+                        format!(
+                            "{}:{}:{}:{}:{}:{}:{first:?};",
+                            location.corpus_sentence_ordinal,
+                            location.document_ordinal,
+                            location.document_sentence_ordinal,
+                            location.source_name,
+                            words.len(),
+                            charge,
+                        )
+                        .as_bytes(),
+                    );
+                }
+            }
+            Ok(Some(_)) => break "unexpected batch kind".to_owned(),
+            Ok(None) => break "end".to_owned(),
+            Err(error) => break format!("error {error}"),
+        }
+    };
+    format!(
+        "batches={batches} sentences={sentences} {outcome} absent={} documents={} omissions={:?} decoded_blocks={} decoded_sentences={} verified_blocks={} digest={}",
+        source.sentences_proven_absent(),
+        source.admitted_documents(),
+        source
+            .oversized_omissions()
+            .map(|omissions| (omissions.count, omissions.first_ordinal)),
+        source.decoded_block_count(),
+        source.decoded_sentence_count(),
+        source.verified_block_count(),
+        &digest.finalize().to_hex()[..16],
+    )
+}
+
+#[tokio::test]
+async fn prepared_walk_batches_and_counters_are_pinned() {
+    use lingrep_core::execution::{CorpusSample, SentenceAdmission, TokenizedAdmission};
+    use lingrep_core::fsm::{FsmBuilder, PatternSource};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = build_walk_artifact(directory.path()).await;
+    let artifact = CorpusArtifact::open(&root).unwrap();
+    let mut catalog = FsmBuilder::new();
+    catalog
+        .add_document(PatternSource::named("walk.lx", "p := [lemma=rare]."))
+        .unwrap();
+    let catalog = catalog.build().unwrap().matcher;
+    let bound = catalog.bind(&artifact.token_schema().unwrap()).unwrap();
+    let excluded = Arc::new((0..600_u64).step_by(4).collect::<roaring::RoaringTreemap>());
+    let small = ExecutionLimits {
+        max_stage_sentences: 7,
+        max_tokenized_bytes: 900,
+        ..ExecutionLimits::default()
+    };
+    let packed = ExecutionLimits {
+        max_stage_sentences: 7,
+        max_tokenized_bytes: 3_000,
+        ..ExecutionLimits::default()
+    };
+
+    let mut transcript = String::new();
+    for range in [None, Some(100..530)] {
+        for listed in [
+            None,
+            Some(vec![0, 3, 4, 5, 13, 110, 255, 256, 257, 401, 549, 599]),
+        ] {
+            for sample in [None, CorpusSample::new(500_000, 7)] {
+                for scope in ["all", "excluded", "documents"] {
+                    for candidates in [false, true] {
+                        for (name, limits, admission) in [
+                            (
+                                "default",
+                                ExecutionLimits::default(),
+                                TokenizedAdmission::Fail,
+                            ),
+                            ("omit", small, TokenizedAdmission::Omit),
+                            ("fail", small, TokenizedAdmission::Fail),
+                            ("packed", packed, TokenizedAdmission::Omit),
+                        ] {
+                            let mut source = if candidates {
+                                artifact
+                                    .filtered_sentence_source(
+                                        bound.projection(),
+                                        bound.sentence_filter().unwrap(),
+                                    )
+                                    .unwrap()
+                            } else {
+                                artifact.bound_sentence_source(bound.projection()).unwrap()
+                            }
+                            .with_block_sample(sample)
+                            .with_tokenized_admission(admission);
+                            if let Some(range) = range.clone() {
+                                source = source.with_ordinal_range(range);
+                            }
+                            if let Some(listed) = listed.clone() {
+                                source = source.with_ordinals(listed).unwrap();
+                            }
+                            source = match scope {
+                                "excluded" => source.with_excluded_sentences(Arc::clone(&excluded)),
+                                "documents" => source
+                                    .with_excluded_sentences(Arc::clone(&excluded))
+                                    .with_admission(SentenceAdmission::Documents(
+                                        [2_u64].into_iter().collect(),
+                                    )),
+                                _ => source,
+                            };
+                            transcript.push_str(&format!(
+                                "range={} listed={} sample={} scope={scope} candidates={candidates} limits={name}: {}\n",
+                                range.is_some(),
+                                listed.is_some(),
+                                sample.is_some(),
+                                walk_transcript(&mut source, &limits),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let expected = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/prepared_walk.transcript"),
+    )
+    .unwrap_or_default();
+    if expected != transcript {
+        let actual = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prepared_walk.transcript");
+        std::fs::write(&actual, &transcript).unwrap();
+        panic!(
+            "prepared walk transcript differs; actual written to {}",
+            actual.display()
+        );
+    }
 }

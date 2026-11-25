@@ -4,7 +4,7 @@
 //! [`inject_spawns`] for how the executor uses it at each token position.
 
 use super::dense::DenseMachine;
-use super::exec::{ExecScratch, Matcher};
+use super::exec::{self, ExecScratch};
 use super::predicate::{
     CompiledPositionAssertion, PredicateCatalog, PredicateId, PredicateSession,
     SpawnPredicateDescriptor,
@@ -499,7 +499,7 @@ pub(crate) fn inject_spawns<S: TokenSequence + ?Sized, F>(
         SpawnTable::Declined(_) => {
             // Full epsilon closure for machines the bounded table construction
             // declined.
-            Matcher::epsilon_closure_into(
+            exec::epsilon_closure_into(
                 dense,
                 std::iter::once(spawn),
                 Some((tokens, index)),
@@ -577,7 +577,7 @@ pub(crate) fn inject_spawns<S: TokenSequence + ?Sized, F>(
 
 #[cfg(test)]
 mod spawn_table_tests {
-    use super::{CompiledPositionAssertion, DenseMachine, Matcher, SpawnDecline, SpawnTable};
+    use super::{CompiledPositionAssertion, DenseMachine, SpawnDecline, SpawnTable, exec};
     use crate::fsm::matcher::predicate::{PredicateCatalog, PredicateSession};
     use crate::fsm::types::{PositionAssertion, TransitionLabel};
     use crate::fsm::{CompileLimits, PatternSource, compile_catalog};
@@ -897,21 +897,21 @@ tail := [unidic.pos1=VERB] $.
                 .map(|_| token(orths[random() % orths.len()], tags[random() % tags.len()]))
                 .collect();
             let expected_session = PredicateSession::new_unmemoized(&predicates);
-            let expected = Matcher::find_matches_dense(&fallback, &expected_session, &tokens);
+            let expected = exec::find_matches_dense(&fallback, &expected_session, &tokens);
             drop(expected_session);
             let actual_session = PredicateSession::new_unmemoized(&predicates);
-            let actual = Matcher::find_matches_dense(&dense, &actual_session, &tokens);
+            let actual = exec::find_matches_dense(&dense, &actual_session, &tokens);
             assert_eq!(actual, expected, "tokens: {tokens:?}");
             total_matches += actual.len();
         }
         assert!(total_matches > 100, "vacuous differential: {total_matches}");
     }
 
-    /// The trace observable: the merged pass changed `Trace.entries` from
-    /// restart-major to position-major order, but the emitted entry multiset
-    /// and `Trace.matches` must still equal the fallback path's.
+    /// The merged pass visits transitions position-major rather than
+    /// restart-major; the accepted-transition multiset and the matches equal
+    /// the fallback path's.
     #[test]
-    fn spawn_table_trace_matches_fallback_entry_multiset() {
+    fn spawn_table_matches_fallback_transition_multiset() {
         let (dense, predicates) = dense_for(DIFFERENTIAL_PATTERN);
         let fallback = with_forced_fallback(&dense);
 
@@ -932,21 +932,19 @@ tail := [unidic.pos1=VERB] $.
                 .map(|_| token(orths[random() % orths.len()], tags[random() % tags.len()]))
                 .collect();
             let expected_session = PredicateSession::new_unmemoized(&predicates);
-            let expected =
-                Matcher::find_matches_with_trace_dense(&fallback, &expected_session, &tokens);
+            let (expected_matches, mut expected) =
+                exec::find_matches_with_transitions_dense(&fallback, &expected_session, &tokens);
             drop(expected_session);
             let actual_session = PredicateSession::new_unmemoized(&predicates);
-            let actual = Matcher::find_matches_with_trace_dense(&dense, &actual_session, &tokens);
-            assert_eq!(actual.matches, expected.matches, "tokens: {tokens:?}");
-            let sort = |mut entries: Vec<crate::fsm::types::TraceEntry>| {
-                entries.sort_by(|left, right| format!("{left:?}").cmp(&format!("{right:?}")));
-                entries
-            };
-            let actual_entries = sort(actual.entries);
-            assert_eq!(actual_entries, sort(expected.entries), "tokens: {tokens:?}");
-            total_entries += actual_entries.len();
+            let (actual_matches, mut actual) =
+                exec::find_matches_with_transitions_dense(&dense, &actual_session, &tokens);
+            assert_eq!(actual_matches, expected_matches, "tokens: {tokens:?}");
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "tokens: {tokens:?}");
+            total_entries += actual.len();
         }
-        assert!(total_entries > 100, "vacuous trace differential");
+        assert!(total_entries > 100, "vacuous transition differential");
     }
 
     /// `^`-anchored entries carry a SentenceStart condition: they spawn at

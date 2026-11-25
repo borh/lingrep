@@ -1,0 +1,317 @@
+---
+source: lingrep-core/tests/suite/admitted_corpus_events.rs
+expression: "admitted(AdmittedCorpus::new(tei(\"<head>題</head><p><ruby><rb>山</rb><rt>やま</rt></ruby>に登る。次の文。</p><p>二段落目。</p>\",\n\"first.xml\",).chain(tei(\"<p>別の文書。</p>\", \"second.xml\"))))"
+---
+[
+    Ok(
+        DocumentStart {
+            id: DocumentId(
+                0,
+            ),
+            source_name: "first.xml",
+            metadata: [],
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                0,
+            ),
+            kind: "paragraph",
+            observation: Unavailable {
+                reason: "TEI reading policy does not assert authored paragraph boundaries",
+            },
+        },
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Unavailable {
+                            reason: "TEI reading policy does not assert authored paragraph boundaries",
+                        },
+                    },
+                    divisions: [],
+                },
+                id: SentenceId(
+                    0,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 0,
+                text: "題",
+                annotations: [
+                    TextAnnotation {
+                        range: 0..3,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "body",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..3,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "head",
+                        ],
+                    },
+                ],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Unavailable {
+                            reason: "TEI reading policy does not assert authored paragraph boundaries",
+                        },
+                    },
+                    divisions: [],
+                },
+                id: SentenceId(
+                    1,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 1,
+                text: "山に登る。",
+                annotations: [
+                    TextAnnotation {
+                        range: 0..3,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "rb",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..3,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "ruby",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..3,
+                        attribute: AttributeKey(
+                            "tei.ruby",
+                        ),
+                        values: [
+                            "やま",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..15,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "body",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..15,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "p",
+                        ],
+                    },
+                ],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Unavailable {
+                            reason: "TEI reading policy does not assert authored paragraph boundaries",
+                        },
+                    },
+                    divisions: [],
+                },
+                id: SentenceId(
+                    2,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 2,
+                text: "次の文。",
+                annotations: [
+                    TextAnnotation {
+                        range: 0..12,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "body",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..12,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "p",
+                        ],
+                    },
+                ],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Unavailable {
+                            reason: "TEI reading policy does not assert authored paragraph boundaries",
+                        },
+                    },
+                    divisions: [],
+                },
+                id: SentenceId(
+                    3,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 3,
+                text: "二段落目。",
+                annotations: [
+                    TextAnnotation {
+                        range: 0..15,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "body",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..15,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "p",
+                        ],
+                    },
+                ],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DocumentEnd {
+            id: DocumentId(
+                0,
+            ),
+        },
+    ),
+    Ok(
+        DocumentStart {
+            id: DocumentId(
+                1,
+            ),
+            source_name: "second.xml",
+            metadata: [],
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                1,
+            ),
+            kind: "paragraph",
+            observation: Unavailable {
+                reason: "TEI reading policy does not assert authored paragraph boundaries",
+            },
+        },
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Unavailable {
+                            reason: "TEI reading policy does not assert authored paragraph boundaries",
+                        },
+                    },
+                    divisions: [],
+                },
+                id: SentenceId(
+                    4,
+                ),
+                document_id: DocumentId(
+                    1,
+                ),
+                document_sentence_ordinal: 0,
+                text: "別の文書。",
+                annotations: [
+                    TextAnnotation {
+                        range: 0..15,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "body",
+                        ],
+                    },
+                    TextAnnotation {
+                        range: 0..15,
+                        attribute: AttributeKey(
+                            "tei.element",
+                        ),
+                        values: [
+                            "p",
+                        ],
+                    },
+                ],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DocumentEnd {
+            id: DocumentId(
+                1,
+            ),
+        },
+    ),
+]

@@ -19,10 +19,7 @@ pub mod tei;
 pub mod text_source;
 pub mod zip;
 
-pub use analysis_identity::{
-    admission_identity_digest, markdown_reader_identity_digest_at, reader_identity_digest,
-    token_schema_identity_digest,
-};
+pub use analysis_identity::token_schema_identity_digest;
 pub use discovery::{
     CorpusDiscovery, CorpusFileKind, DiscoveryError, DiscoveryReport, InventoryStats,
     SourceDocument, TraversalHighWater, TraversalLimits, ValidatedCorpusRoot,

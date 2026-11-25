@@ -272,8 +272,6 @@ pub(crate) fn source_from_events_skipping_oversized<I>(events: I) -> DirectSente
     source_from_events_with_disposition(events, OversizedSentenceDisposition::SkipAndFail)
 }
 
-pub(crate) type BoxSentenceSource = Box<dyn SentenceBatchSource + Send>;
-
 impl<I> SentenceBatchSource for DirectSentenceSource<I>
 where
     I: Iterator<Item = io::Result<AdmittedCorpusEvent>>,

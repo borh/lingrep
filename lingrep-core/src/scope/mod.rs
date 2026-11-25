@@ -15,6 +15,7 @@ mod eval;
 mod labels;
 mod lex;
 mod parse;
+mod tally;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -23,6 +24,7 @@ use parse::Clause;
 
 pub use eval::{DocumentOutcome, ExclusionReason, Verdict};
 pub use labels::{ActiveLabels, NoLabels};
+pub use tally::{ScopeOverflow, ScopeUniverse};
 
 /// A parsed, immutable scope clause.
 #[derive(Clone, Debug)]

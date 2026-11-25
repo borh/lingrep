@@ -10,18 +10,18 @@ mod hashing;
 /// because every direct-input caller reaches it through this module.
 pub use lingrep_core::execution::{BoundedRecordError, BoundedRecordReader, BoundedRecordStats};
 
-pub(crate) use batching::{
-    BoxSentenceSource, OversizedSentenceOmissionSummary, source_from_events_skipping_oversized,
-};
 pub use batching::{DirectSentenceSource, DirectSourceStats, source_from_events};
+pub(crate) use batching::{
+    OversizedSentenceOmissionSummary, source_from_events_skipping_oversized,
+};
 
 pub use discovery::{
     AdmittedFilesystemEvents, FilesystemCorpusEvents, FilesystemObservation,
     admitted_filesystem_events, scoped,
 };
 pub(crate) use discovery::{
-    directory_file_kind, execution_discovery_error, input_format, open_bccwj_discovery,
-    open_corpus_document, stdin_events, validate_root_reader_compatibility,
+    directory_file_kind, execution_discovery_error, open_bccwj_discovery, open_corpus_document,
+    stdin_events, validate_root_reader_compatibility,
 };
 
 pub use display::{

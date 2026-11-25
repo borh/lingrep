@@ -13,6 +13,7 @@
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use clap::{Parser, Subcommand};
+use lingrep_perf::campaign::{ArmId, Bound, LadderRung, Metric, Tier};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -112,7 +113,7 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         campaign: std::path::PathBuf,
         #[arg(long, value_name = "METRIC")]
-        primary_metric: String,
+        primary_metric: Metric,
         /// Why. Required and non-blank.
         #[arg(long, value_name = "TEXT")]
         reason: String,
@@ -146,27 +147,27 @@ struct DeclareArgs {
     /// A short slug, used as the results document's title.
     #[arg(long, value_name = "NAME")]
     campaign: String,
-    /// Evidence tier: 1, 2 or 3.
+    /// Evidence tier.
     #[arg(long)]
-    tier: u8,
+    tier: Tier,
     /// The dominant constraint, named from a profile before any change.
     #[arg(long, value_name = "BOUND")]
-    bound: String,
+    bound: Bound,
     /// What this campaign is likely to hit next.
     #[arg(long, value_name = "BOUND")]
-    runner_up_bound: Option<String>,
+    runner_up_bound: Option<Bound>,
     /// The profile that named the bound, with its attribution in numbers.
     #[arg(long, value_name = "TEXT")]
     profile_evidence: String,
     /// The leverage-ladder rung this change occupies.
     #[arg(long, value_name = "RUNG")]
-    ladder_rung: String,
+    ladder_rung: LadderRung,
     /// The catalog the primary metric is read on.
     #[arg(long, value_name = "PATH")]
     primary_catalog: String,
     /// The metric the verdict turns on.
     #[arg(long, value_name = "METRIC", default_value = "wall")]
-    primary_metric: String,
+    primary_metric: Metric,
     /// A runtime regime this change can affect. Repeat for several; catalogs
     /// exercising one get paired blocks rather than a screen pair.
     #[arg(long = "affected-regime", value_name = "TAG")]
@@ -178,8 +179,8 @@ struct DeclareArgs {
     #[arg(long, value_name = "PCT", default_value_t = 1.0)]
     minimum_useful_effect_pct: f64,
     /// A guardrail ceiling, as `metric=pct`. Repeat to override one.
-    #[arg(long = "guardrail", value_name = "METRIC=PCT")]
-    guardrails: Vec<String>,
+    #[arg(long = "guardrail", value_name = "METRIC=PCT", value_parser = parse_guardrail)]
+    guardrails: Vec<(Metric, f64)>,
     /// Block counts to escalate through. Defaults to the tier's ladder.
     #[arg(long, value_name = "N", value_delimiter = ',')]
     ladder: Vec<usize>,
@@ -199,7 +200,7 @@ struct DeclareArgs {
     #[arg(long, value_name = "PATH", requires = "target_below")]
     target_catalog: Option<String>,
     #[arg(long, value_name = "METRIC", default_value = "wall")]
-    target_metric: String,
+    target_metric: Metric,
     #[arg(long, value_name = "VALUE", requires = "target_catalog")]
     target_below: Option<f64>,
     /// The cargo profile the arms were built with. `lto` and `codegen-units`
@@ -226,9 +227,10 @@ struct DeclareArgs {
     #[arg(
         long = "catalog-corpus",
         value_name = "CATALOG=PATH",
-        requires = "default_corpus"
+        requires = "default_corpus",
+        value_parser = parse_catalog_corpus
     )]
-    catalog_corpora: Vec<String>,
+    catalog_corpora: Vec<(String, String)>,
     #[arg(long, value_name = "PATH")]
     arm_a: std::path::PathBuf,
     #[arg(long, value_name = "COMMIT", default_value = "unknown")]
@@ -266,9 +268,8 @@ struct RecordArgs {
     campaign: std::path::PathBuf,
     #[arg(long, value_name = "PATH")]
     catalog: String,
-    /// `a` or `b`.
     #[arg(long)]
-    arm: String,
+    arm: ArmId,
     #[arg(long)]
     block: usize,
     /// Position within the block: 0..4 for a block, 0..2 for a screen pair.
@@ -336,7 +337,7 @@ fn main() -> std::process::ExitCode {
             campaign,
             primary_metric,
             reason,
-        } => run_reselect(&campaign, &primary_metric, &reason),
+        } => run_reselect(&campaign, primary_metric, &reason),
         Command::Digest { file } => run_digest(&file),
         Command::DigestStream => run_digest_stream(),
         Command::Declare(args) => run_declare(&args),
@@ -410,17 +411,10 @@ fn run_template(path: &std::path::Path, catalog: &str) -> std::process::ExitCode
     std::process::ExitCode::SUCCESS
 }
 
-fn run_reselect(path: &std::path::Path, metric: &str, reason: &str) -> std::process::ExitCode {
+fn run_reselect(path: &std::path::Path, metric: Metric, reason: &str) -> std::process::ExitCode {
     let mut campaign = match read_campaign(path) {
         Ok(campaign) => campaign,
         Err(code) => return code,
-    };
-    let metric: lingrep_perf::campaign::Metric = match parse_enum("primary-metric", metric) {
-        Ok(metric) => metric,
-        Err(error) => {
-            eprintln!("lingrep-perf: {error}");
-            return std::process::ExitCode::FAILURE;
-        }
     };
     let was = campaign.effective_primary_metric();
     if let Err(refusal) = lingrep_perf::campaign::reselect(&mut campaign, metric, reason) {
@@ -540,15 +534,33 @@ fn run_adjudicate(path: &std::path::Path, verdict_only: bool) -> std::process::E
     }
 }
 
-/// Parse an enum by its wire spelling.
-///
-/// Through `serde` rather than `clap::ValueEnum` so the campaign module stays
-/// free of a CLI dependency, and so the spellings a caller types are exactly
-/// the spellings a campaign file carries. Serde's error already names every
-/// accepted variant.
-fn parse_enum<T: serde::de::DeserializeOwned>(flag: &str, value: &str) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(value.to_owned()))
-        .map_err(|error| format!("--{flag}: {error}"))
+fn parse_guardrail(entry: &str) -> Result<(Metric, f64), String> {
+    use clap::ValueEnum as _;
+    let (metric, ceiling) = entry
+        .split_once('=')
+        .ok_or_else(|| format!("{entry} is not `metric=pct`"))?;
+    let metric = Metric::from_str(metric, false).map_err(|_| {
+        let names = Metric::value_variants()
+            .iter()
+            .filter_map(clap::ValueEnum::to_possible_value)
+            .map(|value| value.get_name().to_owned())
+            .collect::<Vec<_>>();
+        format!("{metric} is not one of {}", names.join(", "))
+    })?;
+    let ceiling = ceiling
+        .parse()
+        .map_err(|_| format!("{ceiling} is not a number"))?;
+    Ok((metric, ceiling))
+}
+
+fn parse_catalog_corpus(entry: &str) -> Result<(String, String), String> {
+    match entry.split_once('=') {
+        Some((catalog, corpus)) if !catalog.is_empty() && !corpus.is_empty() => {
+            Ok((catalog.to_owned(), corpus.to_owned()))
+        }
+        Some(_) => Err(format!("{entry:?} must have a nonempty catalog and path")),
+        None => Err(format!("{entry:?} is not `CATALOG=PATH`")),
+    }
 }
 
 #[cfg(feature = "screen")]
@@ -561,19 +573,12 @@ fn build_declaration(
     ),
     String,
 > {
-    use lingrep_perf::campaign::{
-        Arms, Metric, OutputCapture, Target, TemplateArg, Tier, WorkloadKind,
-    };
+    use lingrep_perf::campaign::{Arms, OutputCapture, Target, TemplateArg, WorkloadKind};
     use lingrep_perf::orchestrate::{arm, known_regimes, read_build_profile};
     use std::collections::{BTreeMap, BTreeSet};
 
-    let tier = match args.tier {
-        1 => Tier::One,
-        2 => Tier::Two,
-        3 => Tier::Three,
-        other => return Err(format!("--tier: {other} is not 1, 2 or 3")),
-    };
-    let primary_metric: Metric = parse_enum("primary-metric", &args.primary_metric)?;
+    let tier = args.tier;
+    let primary_metric = args.primary_metric;
     if let Some(tolerance) = args.calibration_wall_tolerance_pct
         && (!tolerance.is_finite()
             || tolerance <= 0.0
@@ -604,28 +609,19 @@ fn build_declaration(
         affected_regimes.insert(regime.clone());
     }
 
-    let mut guardrail_ceilings_pct: BTreeMap<Metric, f64> = [
+    let guardrail_ceilings_pct: BTreeMap<Metric, f64> = [
         (Metric::Wall, 2.0),
         (Metric::User, 2.0),
         (Metric::PeakRss, 5.0),
     ]
     .into_iter()
+    .chain(args.guardrails.iter().copied())
     .collect();
-    for entry in &args.guardrails {
-        let (metric, ceiling) = entry
-            .split_once('=')
-            .ok_or_else(|| format!("--guardrail: {entry} is not `metric=pct`"))?;
-        let metric: Metric = parse_enum("guardrail", metric)?;
-        let ceiling: f64 = ceiling
-            .parse()
-            .map_err(|_| format!("--guardrail: {ceiling} is not a number"))?;
-        guardrail_ceilings_pct.insert(metric, ceiling);
-    }
 
     let target = match (&args.target_catalog, args.target_below) {
         (Some(catalog), Some(below)) => Some(Target {
             catalog: catalog.clone(),
-            metric: parse_enum("target-metric", &args.target_metric)?,
+            metric: args.target_metric,
             below,
         }),
         _ => None,
@@ -658,16 +654,8 @@ fn build_declaration(
             catalog_corpora.insert(catalog.path, default.clone());
         }
         let mut overridden = BTreeSet::new();
-        for entry in &args.catalog_corpora {
-            let (catalog, corpus) = entry
-                .split_once('=')
-                .ok_or_else(|| format!("--catalog-corpus: {entry:?} is not `CATALOG=PATH`"))?;
-            if catalog.is_empty() || corpus.is_empty() {
-                return Err(format!(
-                    "--catalog-corpus: {entry:?} must have a nonempty catalog and path"
-                ));
-            }
-            if !overridden.insert(catalog.to_owned()) {
+        for (catalog, corpus) in &args.catalog_corpora {
+            if !overridden.insert(catalog.clone()) {
                 return Err(format!(
                     "--catalog-corpus: {catalog} is overridden more than once"
                 ));
@@ -677,7 +665,7 @@ fn build_declaration(
                     "--catalog-corpus: {catalog} is not in this campaign's suite"
                 ));
             }
-            catalog_corpora.insert(catalog.to_owned(), corpus.to_owned());
+            catalog_corpora.insert(catalog.clone(), corpus.clone());
         }
     }
 
@@ -686,14 +674,10 @@ fn build_declaration(
         lingrep_perf::orchestrate::Declaration {
             campaign: args.campaign.clone(),
             tier,
-            bound: parse_enum("bound", &args.bound)?,
-            runner_up_bound: args
-                .runner_up_bound
-                .as_deref()
-                .map(|bound| parse_enum("runner-up-bound", bound))
-                .transpose()?,
+            bound: args.bound,
+            runner_up_bound: args.runner_up_bound,
             profile_evidence: args.profile_evidence.clone(),
-            ladder_rung: parse_enum("ladder-rung", &args.ladder_rung)?,
+            ladder_rung: args.ladder_rung,
             target,
             primary_catalog: args.primary_catalog.clone(),
             primary_metric,
@@ -857,7 +841,7 @@ fn run_record(args: &RecordArgs) -> std::process::ExitCode {
     };
     let measurement = Measurement {
         catalog: args.catalog.clone(),
-        arm: args.arm.clone(),
+        arm: args.arm,
         block: args.block,
         order: args.order,
         mode: args.mode.clone(),

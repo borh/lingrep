@@ -47,6 +47,7 @@ mod value_slots;
 pub use value_slots::{DocumentSlots, TooManyValues, ValueSlots};
 mod enhanced;
 mod error;
+mod exclusions;
 pub mod fs_capability;
 mod identity;
 mod locations;
@@ -64,18 +65,21 @@ pub use reading::{
     ReadingSidecarStats, ReadingSidecarWriter, SentenceAnchor, StagedReadingSidecar,
 };
 mod scratch;
+mod sentence_walk;
 mod siblings;
+mod sidecar;
 mod tokens;
 mod verify;
 pub mod word_vectors;
 
 pub use artifact::{
     AnalyzerRecord, BuildConfig, CORPUS_ARTIFACT_FORMAT_GENERATION, CorpusArtifact, CorpusBuilder,
-    IdentityScheme, MAX_PROVENANCE_PAGE_SIZE, ParsedArtifactName, PreparedIdentity,
-    SentenceProvenance, StoredDocument, TrustClass, canonical_artifact_path, format_identity,
-    parse_artifact_name, vibrato_fixture_descriptor,
+    IdentityScheme, MAX_PROVENANCE_PAGE_SIZE, ParsedArtifactName, PendingSentence,
+    PreparedIdentity, SentenceProvenance, StoredDocument, TrustClass, canonical_artifact_path,
+    format_identity, parse_artifact_name, vibrato_fixture_descriptor,
 };
 pub use error::CorpusError;
+pub use exclusions::SentenceExclusions;
 pub mod scope_resolution;
 pub use identity::{
     AdmissionIdentity, AnalysisIdentity, AnalysisInputs, DictionaryFingerprint, IdentityError,
@@ -91,8 +95,8 @@ pub use provenance::{
     StoredSurfaceAlignment,
 };
 pub use scope_resolution::{
-    PreparedScopeError, ScopeOverflow, ScopeResolution, ScopeResolutionError, ScopeUniverse,
-    resolve_prepared_scope, resolve_scope,
+    PreparedScopeError, ScopeResolution, ScopeResolutionError, resolve_prepared_scope,
+    resolve_scope,
 };
 pub use siblings::{
     BuildOutcome, PruneLeftover, PruneLeftoverKind, Realization, RealizationRequest,

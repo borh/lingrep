@@ -1,11 +1,9 @@
 //! Ordered, bounded sentence sources for the execution protocol.
 
-use std::convert::Infallible;
-use std::fmt;
 use std::sync::Arc;
 
-use crate::analysis::{InputUnitId, NormalizationPolicy, TextUnit};
-use crate::corpus::{DivisionId, DocumentId, SentenceId};
+use crate::analysis::TextUnit;
+use crate::corpus::{DivisionId, DocumentId};
 use crate::fsm::CompiledCatalog;
 use crate::{
     corpus::conllu::EnhancedGraphObservation,
@@ -15,7 +13,7 @@ use crate::{
     },
 };
 
-use super::{ExecutionError, ExecutionLimits, estimate_token_info_bytes};
+use super::{ExecutionError, ExecutionLimits};
 
 /// One sentence and its stable position in an execution run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +53,7 @@ pub enum TokenizedAdmission {
 pub struct OversizedSentenceOmissions {
     /// Sentences omitted as oversized.
     pub count: u64,
-    /// Ordinal of the first omitted sentence (placeholder `u64::MAX` until
-    /// the first omission lands).
+    /// Ordinal of the first omitted sentence.
     pub first_ordinal: u64,
     /// Logical source name of the first omitted sentence.
     pub first_source_name: Option<Arc<str>>,
@@ -66,45 +63,35 @@ pub struct OversizedSentenceOmissions {
     pub limit: usize,
 }
 
-impl Default for OversizedSentenceOmissions {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            first_ordinal: u64::MAX,
-            first_source_name: None,
-            first_actual: 0,
-            limit: 0,
-        }
-    }
-}
-
 impl OversizedSentenceOmissions {
-    /// Records one omission; `first_*` fields hold the first occurrence.
+    /// Adds one omitted sentence to `omissions`. The first recorded omission
+    /// supplies every field except `count`.
     pub fn record(
-        &mut self,
+        omissions: &mut Option<Self>,
         ordinal: u64,
         source_name: Option<Arc<str>>,
         actual: usize,
         limit: usize,
     ) {
-        if self.count == 0 {
-            self.first_ordinal = ordinal;
-            self.first_source_name = source_name;
-            self.first_actual = actual;
-            self.limit = limit;
+        match omissions {
+            Some(omissions) => omissions.count += 1,
+            None => {
+                *omissions = Some(Self {
+                    count: 1,
+                    first_ordinal: ordinal,
+                    first_source_name: source_name,
+                    first_actual: actual,
+                    limit,
+                });
+            }
         }
-        self.count += 1;
-    }
-
-    /// Omissions summary when nonempty, for degraded-run reporting.
-    pub fn summary(&self) -> Option<Self> {
-        (self.count > 0).then(|| self.clone())
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl SentenceLocation {
     pub(crate) fn run_local(ordinal: u64) -> Self {
-        let sentence_id = SentenceId::new(ordinal);
+        let sentence_id = crate::corpus::SentenceId::new(ordinal);
         Self {
             source_metadata: None,
             lookaround_divisions: None,
@@ -383,293 +370,6 @@ impl<S: SentenceBatchSource + ?Sized> SentenceBatchSource for &mut S {
     }
 }
 
-#[derive(Debug)]
-enum TerminalFailure {
-    Source {
-        ordinal: u64,
-        message: String,
-    },
-    SentenceTooLarge {
-        ordinal: u64,
-        actual: usize,
-        limit: usize,
-        source_name: Option<String>,
-    },
-    TokenizedSentenceTooLarge {
-        ordinal: u64,
-        actual: usize,
-        limit: usize,
-        source_name: Option<String>,
-    },
-}
-
-impl TerminalFailure {
-    fn execution_error(&self) -> ExecutionError {
-        match self {
-            Self::Source { ordinal, message } => ExecutionError::Source {
-                ordinal: *ordinal,
-                message: message.clone(),
-            },
-            Self::SentenceTooLarge {
-                ordinal,
-                actual,
-                limit,
-                source_name,
-            } => ExecutionError::SentenceTooLarge {
-                ordinal: *ordinal,
-                actual: *actual,
-                limit: *limit,
-                source_name: source_name.clone(),
-            },
-            Self::TokenizedSentenceTooLarge {
-                ordinal,
-                actual,
-                limit,
-                source_name,
-            } => ExecutionError::TokenizedSentenceTooLarge {
-                ordinal: *ordinal,
-                actual: *actual,
-                limit: *limit,
-                source_name: source_name.clone(),
-            },
-        }
-    }
-}
-
-/// A bounded adapter for an infallible raw-text iterator.
-pub struct TextIteratorSource<I> {
-    source: FallibleTextIteratorSource<std::iter::Map<I, fn(String) -> Result<String, Infallible>>>,
-}
-
-impl<I> TextIteratorSource<I>
-where
-    I: Iterator<Item = String>,
-{
-    /// Creates a source whose first admitted sentence receives ordinal zero.
-    pub fn new(iterator: I) -> Self {
-        Self {
-            source: FallibleTextIteratorSource::new(
-                iterator.map(infallible_text as fn(String) -> Result<String, Infallible>),
-            ),
-        }
-    }
-}
-
-fn infallible_text(value: String) -> Result<String, Infallible> {
-    Ok(value)
-}
-
-impl<I> SentenceBatchSource for TextIteratorSource<I>
-where
-    I: Iterator<Item = String>,
-{
-    fn next_batch(
-        &mut self,
-        limits: &ExecutionLimits,
-    ) -> Result<Option<ExecutionBatch>, ExecutionError> {
-        self.source.next_batch(limits)
-    }
-
-    fn wants_lookahead(&self) -> bool {
-        self.source.wants_lookahead()
-    }
-}
-
-/// A bounded adapter for a raw-text iterator whose next item may fail.
-pub struct FallibleTextIteratorSource<I> {
-    iterator: I,
-    pending: Option<String>,
-    next_ordinal: u64,
-    terminal_failure: Option<TerminalFailure>,
-}
-
-impl<I> FallibleTextIteratorSource<I> {
-    /// Creates a source whose first admitted sentence receives ordinal zero.
-    pub fn new(iterator: I) -> Self {
-        Self {
-            iterator,
-            pending: None,
-            next_ordinal: 0,
-            terminal_failure: None,
-        }
-    }
-}
-
-impl<I, E> SentenceBatchSource for FallibleTextIteratorSource<I>
-where
-    I: Iterator<Item = Result<String, E>>,
-    E: fmt::Display,
-{
-    fn wants_lookahead(&self) -> bool {
-        // Reads from a caller-supplied iterator, whose observed position is
-        // the caller's to interpret.
-        false
-    }
-
-    fn next_batch(
-        &mut self,
-        limits: &ExecutionLimits,
-    ) -> Result<Option<ExecutionBatch>, ExecutionError> {
-        if let Some(failure) = &self.terminal_failure {
-            return Err(failure.execution_error());
-        }
-        limits.validate()?;
-
-        let mut batch = Vec::new();
-        let mut input_bytes = 0usize;
-        while batch.len() < limits.max_stage_sentences {
-            let value = match self.pending.take() {
-                Some(value) => value,
-                None => match self.iterator.next() {
-                    Some(Ok(value)) => value,
-                    Some(Err(error)) => {
-                        self.terminal_failure = Some(TerminalFailure::Source {
-                            ordinal: self.next_ordinal,
-                            message: error.to_string(),
-                        });
-                        if batch.is_empty() {
-                            return Err(self
-                                .terminal_failure
-                                .as_ref()
-                                .expect("just stored")
-                                .execution_error());
-                        }
-                        break;
-                    }
-                    None => break,
-                },
-            };
-
-            let value_bytes = value.len();
-            if value_bytes > limits.max_sentence_bytes {
-                self.terminal_failure = Some(TerminalFailure::SentenceTooLarge {
-                    ordinal: self.next_ordinal,
-                    actual: value_bytes,
-                    limit: limits.max_sentence_bytes,
-                    source_name: None,
-                });
-                if batch.is_empty() {
-                    return Err(self
-                        .terminal_failure
-                        .as_ref()
-                        .expect("just stored")
-                        .execution_error());
-                }
-                break;
-            }
-
-            let next_input_bytes = input_bytes
-                .checked_add(value_bytes)
-                .ok_or(ExecutionError::ResourceAccounting)?;
-            if !batch.is_empty() && next_input_bytes > limits.max_stage_input_bytes {
-                self.pending = Some(value);
-                break;
-            }
-
-            let ordinal = self.next_ordinal;
-            self.next_ordinal = self
-                .next_ordinal
-                .checked_add(1)
-                .ok_or(ExecutionError::ResourceAccounting)?;
-            input_bytes = next_input_bytes;
-            batch.push(ExecutionSentence {
-                location: SentenceLocation::run_local(ordinal),
-                value: TextUnit::sentence(
-                    InputUnitId::new(ordinal),
-                    value,
-                    NormalizationPolicy::None,
-                )
-                .map_err(|error| ExecutionError::Source {
-                    ordinal,
-                    message: error.to_string(),
-                })?,
-            });
-        }
-
-        Ok((!batch.is_empty()).then_some(ExecutionBatch::Text(batch)))
-    }
-}
-
-/// A bounded adapter for tokenized iterators that preserve read/decode errors.
-pub struct FallibleTokenizedIteratorSource<I> {
-    iterator: I,
-    next_ordinal: u64,
-    terminal_failure: Option<TerminalFailure>,
-}
-
-impl<I> FallibleTokenizedIteratorSource<I> {
-    /// Creates a source whose first admitted sentence receives ordinal zero.
-    pub fn new(iterator: I) -> Self {
-        Self {
-            iterator,
-            next_ordinal: 0,
-            terminal_failure: None,
-        }
-    }
-}
-
-impl<I, E> SentenceBatchSource for FallibleTokenizedIteratorSource<I>
-where
-    I: Iterator<Item = Result<Vec<TokenInfo>, E>>,
-    E: fmt::Display,
-{
-    fn wants_lookahead(&self) -> bool {
-        // Reads from a caller-supplied iterator, whose observed position is
-        // the caller's to interpret.
-        false
-    }
-
-    fn next_batch(
-        &mut self,
-        limits: &ExecutionLimits,
-    ) -> Result<Option<ExecutionBatch>, ExecutionError> {
-        if let Some(failure) = &self.terminal_failure {
-            return Err(failure.execution_error());
-        }
-        limits.validate()?;
-
-        let value = match self.iterator.next() {
-            Some(Ok(value)) => value,
-            Some(Err(error)) => {
-                self.terminal_failure = Some(TerminalFailure::Source {
-                    ordinal: self.next_ordinal,
-                    message: error.to_string(),
-                });
-                return Err(self
-                    .terminal_failure
-                    .as_ref()
-                    .expect("just stored")
-                    .execution_error());
-            }
-            None => return Ok(None),
-        };
-        let actual = estimate_token_info_bytes(&value)?;
-        if actual > limits.max_tokenized_bytes {
-            self.terminal_failure = Some(TerminalFailure::TokenizedSentenceTooLarge {
-                ordinal: self.next_ordinal,
-                actual,
-                limit: limits.max_tokenized_bytes,
-                source_name: None,
-            });
-            return Err(self
-                .terminal_failure
-                .as_ref()
-                .expect("just stored")
-                .execution_error());
-        }
-
-        let ordinal = self.next_ordinal;
-        self.next_ordinal = self
-            .next_ordinal
-            .checked_add(1)
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        Ok(Some(ExecutionBatch::tokenized(vec![ExecutionSentence {
-            location: SentenceLocation::run_local(ordinal),
-            value,
-        }])))
-    }
-}
-
 /// Returns the cache projection required by a compiled lingrep patterns run.
 ///
 /// Matcher-observed attributes are supplemented with `orth`, which aggregate
@@ -722,21 +422,31 @@ mod bound_sentence_input_tests {
     }
 
     #[test]
-    fn oversized_sentence_omissions_default_uses_max_ordinal_placeholder() {
-        let mut omissions = OversizedSentenceOmissions::default();
-        assert_eq!(omissions.count, 0);
-        assert_eq!(omissions.first_ordinal, u64::MAX);
-        assert_eq!(omissions.first_source_name, None);
-        assert_eq!(omissions.first_actual, 0);
-        assert_eq!(omissions.limit, 0);
-        assert_eq!(omissions.summary(), None);
-
-        omissions.record(0, Some(Arc::from("doc.md")), 2048, 1024);
-        assert_eq!(omissions.count, 1);
-        assert_eq!(omissions.first_ordinal, 0);
-        assert_eq!(omissions.first_source_name.as_deref(), Some("doc.md"));
-        assert_eq!(omissions.first_actual, 2048);
-        assert_eq!(omissions.limit, 1024);
-        assert_eq!(omissions.summary(), Some(omissions.clone()));
+    fn oversized_sentence_omissions_keep_the_first_omission_and_count_the_rest() {
+        let mut omissions = None;
+        OversizedSentenceOmissions::record(
+            &mut omissions,
+            3,
+            Some(Arc::from("doc.md")),
+            2048,
+            1024,
+        );
+        OversizedSentenceOmissions::record(
+            &mut omissions,
+            9,
+            Some(Arc::from("later.md")),
+            4096,
+            1024,
+        );
+        assert_eq!(
+            omissions,
+            Some(OversizedSentenceOmissions {
+                count: 2,
+                first_ordinal: 3,
+                first_source_name: Some(Arc::from("doc.md")),
+                first_actual: 2048,
+                limit: 1024,
+            })
+        );
     }
 }

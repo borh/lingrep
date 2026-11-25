@@ -40,6 +40,7 @@
 //! unreported real difference costs a silent divergence. Both halves are
 //! pinned by tests below — do not "fix" either without re-deriving them.
 
+use super::model::ExprTree as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -684,28 +685,12 @@ impl Canonicalizer<'_> {
 /// as equal to a *resolved* one.
 fn capture_declaration_name(declaration: CaptureDeclId, owner: &BoundExpr) -> CompactString {
     fn search(expr: &BoundExpr, wanted: CaptureDeclId) -> Option<CompactString> {
-        match expr {
+        expr.descendants().find_map(|node| match node {
             BoundExpr::Capture {
                 declaration, name, ..
             } if *declaration == wanted => Some(name.clone()),
-            BoundExpr::Capture { expr, .. } | BoundExpr::Repeat { expr, .. } => {
-                search(expr, wanted)
-            }
-            BoundExpr::Lookaround(lookaround) => search(&lookaround.body, wanted),
-            BoundExpr::Sequence(items) | BoundExpr::Alternation(items) => {
-                items.iter().find_map(|item| search(item, wanted))
-            }
-            BoundExpr::AnyOrder { operands, .. } => {
-                operands.iter().find_map(|operand| search(operand, wanted))
-            }
-            BoundExpr::Intersection { operands, .. } => {
-                operands.iter().find_map(|operand| search(operand, wanted))
-            }
-            BoundExpr::Token(_)
-            | BoundExpr::Assertion(_)
-            | BoundExpr::SameAs { .. }
-            | BoundExpr::Definition { .. } => None,
-        }
+            _ => None,
+        })
     }
 
     search(owner, declaration).unwrap_or_else(|| CompactString::from("__unresolved_capture__"))

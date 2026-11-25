@@ -36,9 +36,6 @@ pub mod tokenize;
 pub mod variants;
 mod window_counts;
 
-use lingrep_core::corpus::admission_identity_digest;
-use lingrep_corpus::AdmissionIdentity;
-
 use crate::cli::{
     AnalyzerCommand, Cli, Command, CorpusCommand, DictionaryCommand, ExecutionCliConfig,
 };
@@ -58,7 +55,7 @@ pub fn dispatch(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
-    let output = cli.output_mode();
+    let output = cli.output;
     if explain::requested(cli) {
         return explain::run(cli, config);
     }
@@ -130,8 +127,4 @@ pub fn dispatch(
         Command::Manpages(args) => manpages::run(args, output),
         Command::Schema(args) => schema::run(args, output),
     }
-}
-
-fn admission_identity() -> AdmissionIdentity {
-    AdmissionIdentity::from_bytes(admission_identity_digest())
 }

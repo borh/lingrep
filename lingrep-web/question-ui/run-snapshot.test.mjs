@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { SNAPSHOT_FIELDS, parseSnapshot } from './model.js';
+
+const fixture = JSON.parse(readFileSync(new URL('./run-snapshot.json', import.meta.url), 'utf8'));
+
+test('the snapshot the server serializes holds exactly the fields the page parses', () => {
+  assert.deepEqual(Object.keys(fixture).sort(), [...SNAPSHOT_FIELDS, 'rows'].sort());
+  assert.deepEqual(parseSnapshot(fixture), fixture);
+});
+
+test('a snapshot missing a field or carrying an unknown one fails to parse', () => {
+  for (const field of SNAPSHOT_FIELDS) {
+    const { [field]: _, ...missing } = fixture;
+    assert.throws(() => parseSnapshot(missing), /saved search/, field);
+  }
+  assert.throws(() => parseSnapshot({ ...fixture, elapsed: 0 }), /elapsed/);
+});

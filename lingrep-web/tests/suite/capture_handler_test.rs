@@ -14,13 +14,16 @@ use crate::v6_support::RevisionTestExt;
 use askama::Template;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
-use lingrep_core::token_match::TokenInfo;
+use lingrep_core::corpus::conllu::EnhancedNodeId;
+use lingrep_core::fsm::{GraphBinding, GraphNodeAttribute, Measurement};
+use lingrep_core::token_match::{AttributeKey, TokenInfo};
+use lingrep_web::graph_binding_view::GraphBindingView;
 use lingrep_web::inspection::{CaptureInspection, CaptureOrdinal};
 use lingrep_web::revision::WorkbenchId;
 use lingrep_web::state::{Config, DetailLimits, RequestStore};
 use lingrep_web::templates::{
-    CaptureInspectionFragment, GraphBindingAttributeData, GraphBindingData, HitDetailFragment,
-    KwicCaptureData, KwicCaptureLaneData, TrustedFragmentHtml,
+    CaptureInspectionFragment, HitDetailFragment, KwicCaptureData, KwicCaptureLaneData,
+    TrustedFragmentHtml,
 };
 use proptest::prelude::*;
 use tower::ServiceExt;
@@ -376,6 +379,35 @@ fn outer_capture_fragment(site: OuterCaptureSite, payload: &str) -> String {
 
 #[test]
 fn hit_detail_renders_typed_graph_bindings() {
+    let bindings = [
+        GraphBinding::Measure {
+            name: "mean_distance".into(),
+            value: Measurement::Number {
+                sum: 3,
+                count: std::num::NonZeroU64::new(2).unwrap(),
+            },
+        },
+        GraphBinding::Node {
+            name: "predicate".into(),
+            node: EnhancedNodeId::Empty {
+                boundary: 14,
+                subindex: 1,
+            },
+            attributes: Box::new([GraphNodeAttribute {
+                name: AttributeKey::new("lemma").unwrap(),
+                value: "have".into(),
+            }]),
+        },
+        GraphBinding::Edge {
+            name: "role".into(),
+            head: EnhancedNodeId::Empty {
+                boundary: 14,
+                subindex: 1,
+            },
+            dependent: EnhancedNodeId::Word { token_index: 7 },
+            relation: "obl".into(),
+        },
+    ];
     let html = HitDetailFragment {
         interpretations: &[],
         overlaps: Vec::new(),
@@ -387,32 +419,7 @@ fn hit_detail_renders_typed_graph_bindings() {
         tokens: Vec::new(),
         capture_lanes: Vec::new(),
         captures: Vec::new(),
-        graph_bindings: vec![
-            GraphBindingData {
-                name: "mean_distance".into(),
-                kind: "measure",
-                identity: "1.5".into(),
-                relation: None,
-                attributes: Vec::new(),
-            },
-            GraphBindingData {
-                name: "predicate".into(),
-                kind: "node",
-                identity: "14.1".into(),
-                relation: None,
-                attributes: vec![GraphBindingAttributeData {
-                    name: "lemma".into(),
-                    value: "have".into(),
-                }],
-            },
-            GraphBindingData {
-                name: "role".into(),
-                kind: "edge",
-                identity: "14.1 → 8".into(),
-                relation: Some("obl".into()),
-                attributes: Vec::new(),
-            },
-        ],
+        graph_bindings: bindings.iter().map(GraphBindingView).collect(),
         provenance: None,
         read: "0.0.1".into(),
         debug_href: "sample?sentence=0".into(),

@@ -128,10 +128,7 @@ pub struct PredicateDigest([u8; 32]);
 
 impl std::fmt::Display for PredicateDigest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for byte in self.0 {
-            write!(formatter, "{byte:02x}")?;
-        }
-        Ok(())
+        formatter.write_str(&crate::digest::encode_digest(&self.0))
     }
 }
 

@@ -34,6 +34,7 @@ pub(crate) mod source_text;
 mod static_checks;
 mod text_key;
 mod token_test;
+mod width;
 
 pub(crate) use sentence_filter::derive_sentence_filter;
 pub use sentence_filter::{SentenceFilter, SentenceFilterTerm};
@@ -67,22 +68,19 @@ pub use static_checks::{
     WitnessAttribute, WitnessToken, WitnessValue,
 };
 
-use crate::fsm::AttrValueType;
 use compact_str::CompactString;
-use indexmap::IndexMap;
+use model::ExprTree as _;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use analyze::analyze_program;
 use assertion::compile_assertions;
 use bind::bind;
-use lower::{lower_definition_with_stats, lower_document_at, lower_document_with_stats};
+use lower::{lower_definition_document, lower_document_at, lower_document_with_stats};
 use materialize::materialize_program;
 use model::{
     BoundDefinition, BoundDefinitionBody, BoundExpr, BoundProgram, DefinitionId,
-    DefinitionVisibility, ParsedAttr, ParsedAttrValue, ParsedDefinition, ParsedDefinitionBody,
-    ParsedExpr, ParsedGroupDecl, ParsedProgram, ParsedSet, ParsedTest, ParsedTestDecl, SourceId,
-    SourceRegistry,
+    DefinitionVisibility, ParsedDefinitionBody, ParsedProgram, SourceId, SourceRegistry,
 };
 use nfa::lower_to_nfa;
 
@@ -201,7 +199,6 @@ pub fn compile_catalog_selection(
     vectors: Option<&dyn WordVectors>,
 ) -> Result<CompileOutput, CompileError> {
     let lowered = lower_document_with_stats(&source, &limits)?;
-    let source_bytes = lowered.source_bytes;
     let mut program = lowered.program;
     if let Some(pattern) = pattern.filter(|_| program.policy.is_none()) {
         let mut found = false;
@@ -234,121 +231,44 @@ pub fn compile_catalog_selection(
             ));
         }
     }
-    let mut stats = measure_program(&program, source_bytes, lowered.metadata_bytes)?;
-    compile_program(program, &limits, &mut stats, lowered.warnings, vectors)
+    compile_program(program, &limits, lowered.stats, lowered.warnings, vectors)
 }
 
-/// Parsed typed definitions accumulated by [`crate::fsm::FsmBuilder`].
+/// Lowered documents accumulated by [`crate::fsm::FsmBuilder`].
 pub(crate) struct DefinitionAccumulator {
-    definitions: Vec<ParsedDefinition>,
-    /// Every `set` declaration contributed so far, in registration order.
-    ///
-    /// Beside `definitions` rather than inside it because a set is not a
-    /// definition: it names literals, emits nothing, and is legal only after
-    /// `in`. It accumulates the same way for the same reason — the scope a
-    /// reference resolves against is the catalog, not the document.
-    sets: Vec<ParsedSet>,
-    /// Every `test` declaration contributed so far, in registration order.
-    ///
-    /// Beside `sets` and for the identical reason: a test is a value, not a
-    /// definition, and the scope a `[@X]` resolves against is the catalog.
-    tests: Vec<ParsedTestDecl>,
-    /// Every `group` declaration contributed so far, in registration order.
-    ///
-    /// Beside `sets` and `tests` and for the same scoping reason: derived
-    /// membership is a predicate over the accumulated catalog's definitions,
-    /// so a declaration in one document selects patterns from another.
-    groups: Vec<ParsedGroupDecl>,
-    analyzers: Vec<model::ParsedAnalyzerConstraint>,
-    vectors: Vec<model::CatalogVectors>,
-    near: IndexMap<NearQuery, model::NearResolution>,
-    labels: Vec<model::ParsedLabelDeclaration>,
-    sources: SourceRegistry,
+    /// Each registered document, lowered against the [`SourceId`] its
+    /// position assigns, in registration order.
+    programs: Vec<ParsedProgram>,
     stats: CompilerStats,
     bundle_copy_bytes: usize,
-    /// Every non-fatal lowering diagnostic contributed so far.
-    ///
-    /// Accumulated like the definitions and for the same reason: the catalog is
-    /// the accumulation, and a warning about the third registered document has
-    /// to survive to the one `build` that reports. Each already holds its own
-    /// document's label, line and column, so nothing here is remapped.
+    /// Every non-fatal lowering diagnostic contributed so far, each holding
+    /// its own document's label, line and column.
     lowering_warnings: Vec<Diagnostic>,
-    /// Every `policy` block contributed so far, with the source it arrived
-    /// from.
-    ///
-    /// A `Vec` rather than an `Option` because the conflict is reported at
-    /// [`Self::build`], and a diagnostic naming both locations needs both. One
-    /// per **accumulated catalog**, not per file — which is why "one block per
-    /// file" does not state the invariant: the catalog is the accumulation.
-    ///
-    /// Operations never concatenate across blocks. Rejecting the second is
-    /// what makes that moot, and that is the point: registration order is a
-    /// property of the caller, while operation order is semantic.
-    policies: Vec<(crate::fsm::policy_program::Program, SourceId)>,
 }
 
 impl DefinitionAccumulator {
     pub(crate) fn new() -> Self {
         Self {
-            definitions: Vec::new(),
-            sets: Vec::new(),
-            tests: Vec::new(),
-            groups: Vec::new(),
-            analyzers: Vec::new(),
-            vectors: Vec::new(),
-            near: IndexMap::new(),
-            labels: Vec::new(),
-            sources: SourceRegistry::default(),
+            programs: Vec::new(),
             stats: CompilerStats::default(),
             bundle_copy_bytes: 0,
             lowering_warnings: Vec::new(),
-            policies: Vec::new(),
         }
     }
 
+    /// Registers a document holding exactly one definition and no catalog
+    /// declarations.
     pub(crate) fn add(
         &mut self,
         source: PatternSource<'_>,
         limits: &CompileLimits,
     ) -> Result<(), CompileError> {
-        let lowered = lower_definition_with_stats(
+        let lowered = lower_definition_document(
             &source,
             &limits.after_bundle_copies(self.bundle_copy_bytes),
-            self.sources.next_id(),
+            self.next_source(),
         )?;
-        let definition = lowered.definition;
-        let source_label = lowered.sources.source_label(SourceId::new(0));
-        let single = ParsedProgram {
-            definitions: vec![definition.clone()],
-            sources: lowered.sources.clone(),
-            // `add` registers one definition; catalog declarations arrive
-            // through `add_document`.
-            policy: None,
-            analyzers: Vec::new(),
-            vectors: Vec::new(),
-            near: lowered.near.clone(),
-            labels: Vec::new(),
-            sets: Vec::new(),
-            tests: Vec::new(),
-            groups: Vec::new(),
-        };
-        let increment = measure_program(&single, lowered.source_bytes, lowered.metadata_bytes)?;
-        let next_stats = checked_stats_add(self.stats, increment, &source_label)?;
-        enforce_accumulated_limits(next_stats, limits, &source_label)?;
-
-        self.sources.append_single(lowered.sources).map_err(|_| {
-            limit_error(
-                Arc::clone(&source_label),
-                "lingrep patterns source identity exceeds the supported range",
-            )
-        })?;
-
-        self.definitions.push(definition);
-        self.near.extend(lowered.near);
-        self.lowering_warnings.extend(lowered.warnings);
-        self.stats = next_stats;
-        self.bundle_copy_bytes += lowered.bundle_copy_bytes;
-        Ok(())
+        self.register(lowered, limits)
     }
 
     pub(crate) fn add_document(
@@ -359,33 +279,32 @@ impl DefinitionAccumulator {
         let lowered = lower_document_at(
             &source,
             &limits.after_bundle_copies(self.bundle_copy_bytes),
-            self.sources.next_id(),
+            self.next_source(),
         )?;
-        let mut program = lowered.program;
-        let source_label = program.sources.source_label(SourceId::new(0));
-        let increment = measure_program(&program, lowered.source_bytes, lowered.metadata_bytes)?;
-        let next_stats = checked_stats_add(self.stats, increment, &source_label)?;
-        enforce_accumulated_limits(next_stats, limits, &source_label)?;
+        self.register(lowered, limits)
+    }
 
-        let source_id = self.sources.append_single(program.sources).map_err(|_| {
-            limit_error(
-                Arc::clone(&source_label),
+    fn next_source(&self) -> SourceId {
+        SourceId::new(u32::try_from(self.programs.len()).unwrap_or(u32::MAX))
+    }
+
+    fn register(
+        &mut self,
+        lowered: lower::LoweredProgram,
+        limits: &CompileLimits,
+    ) -> Result<(), CompileError> {
+        let source_label = lowered.program.sources.source_label(SourceId::new(0));
+        let stats = checked_stats_add(self.stats, lowered.stats, &source_label)?;
+        enforce_accumulated_limits(stats, limits, &source_label)?;
+        if u32::try_from(self.programs.len()).is_err() {
+            return Err(limit_error(
+                source_label,
                 "lingrep patterns source identity exceeds the supported range",
-            )
-        })?;
-        if let Some(declared) = program.policy.take() {
-            self.policies.push((declared, source_id));
+            ));
         }
-        self.definitions.extend(program.definitions);
-        self.sets.extend(program.sets);
-        self.tests.extend(program.tests);
-        self.groups.extend(program.groups);
-        self.analyzers.extend(program.analyzers);
-        self.vectors.extend(program.vectors);
-        self.near.extend(program.near);
-        self.labels.extend(program.labels);
+        self.programs.push(lowered.program);
         self.lowering_warnings.extend(lowered.warnings);
-        self.stats = next_stats;
+        self.stats = stats;
         self.bundle_copy_bytes += lowered.bundle_copy_bytes;
         Ok(())
     }
@@ -395,36 +314,62 @@ impl DefinitionAccumulator {
         limits: &CompileLimits,
         vectors: Option<&dyn WordVectors>,
     ) -> Result<CompileOutput, CompileError> {
-        let mut stats = self.stats;
-        let policy = match self.policies.as_slice() {
-            [] => None,
-            [(declared, _)] => Some(declared.clone()),
-            // Reported against the later and naming the earlier, which is the
-            // provenance convention's fourth row: the author fixes the block
-            // they just added, and needs to be told where the other one is.
-            [(_, first), .., (_, second)] => {
-                return Err(second_policy_block(&self.sources, *first, *second));
-            }
-        };
         compile_program(
-            ParsedProgram {
-                definitions: self.definitions,
-                sources: self.sources,
-                policy,
-                analyzers: self.analyzers,
-                vectors: self.vectors,
-                near: self.near,
-                labels: self.labels,
-                sets: self.sets,
-                tests: self.tests,
-                groups: self.groups,
-            },
+            merge(self.programs)?,
             limits,
-            &mut stats,
+            self.stats,
             self.lowering_warnings,
             vectors,
         )
     }
+}
+
+/// The catalog the documents declare together, in registration order, over
+/// one source registry.
+///
+/// Fails when two documents declare a `policy` block: operations never
+/// concatenate across blocks, since registration order is a property of the
+/// caller and operation order is semantic.
+fn merge(programs: Vec<ParsedProgram>) -> Result<ParsedProgram, CompileError> {
+    let mut merged = ParsedProgram::default();
+    let mut policies = Vec::new();
+    for program in programs {
+        let ParsedProgram {
+            definitions,
+            sources,
+            policy,
+            analyzers,
+            vectors,
+            near,
+            labels,
+            sets,
+            tests,
+            groups,
+        } = program;
+        let source_label = sources.source_label(SourceId::new(0));
+        let source = merged.sources.append_single(sources).map_err(|_| {
+            limit_error(
+                source_label,
+                "lingrep patterns source identity exceeds the supported range",
+            )
+        })?;
+        policies.extend(policy.map(|policy| (policy, source)));
+        merged.definitions.extend(definitions);
+        merged.analyzers.extend(analyzers);
+        merged.vectors.extend(vectors);
+        merged.near.extend(near);
+        merged.labels.extend(labels);
+        merged.sets.extend(sets);
+        merged.tests.extend(tests);
+        merged.groups.extend(groups);
+    }
+    // Reported against the last block and naming the first: the author fixes
+    // the block they added, and the message says where the other one is.
+    if let [(_, first), .., (_, last)] = policies.as_slice() {
+        return Err(second_policy_block(&merged.sources, *first, *last));
+    }
+    merged.policy = policies.pop().map(|(policy, _)| policy);
+    Ok(merged)
 }
 
 pub(super) fn resolve_near(program: &mut ParsedProgram, vectors: Option<&dyn WordVectors>) {
@@ -456,7 +401,7 @@ pub(super) fn resolve_near(program: &mut ParsedProgram, vectors: Option<&dyn Wor
 fn compile_program(
     mut program: ParsedProgram,
     limits: &CompileLimits,
-    stats: &mut CompilerStats,
+    lowered_stats: CompilerStats,
     mut lowering_warnings: Vec<Diagnostic>,
     vectors: Option<&dyn WordVectors>,
 ) -> Result<CompileOutput, CompileError> {
@@ -660,11 +605,15 @@ fn compile_program(
             ),
         ]));
     }
-    stats.expansion_work = lowered.expansion_work + assertions.cost.expansion_work;
-    stats.generated_owned_bytes =
-        lowered.generated_owned_bytes + assertions.cost.generated_owned_bytes + lexicon_owned_bytes;
-    stats.nfa_states = lowered.states + assertions.cost.states;
-    stats.transitions = lowered.transitions + assertions.cost.transitions;
+    let stats = CompilerStats {
+        expansion_work: lowered.expansion_work + assertions.cost.expansion_work,
+        generated_owned_bytes: lowered.generated_owned_bytes
+            + assertions.cost.generated_owned_bytes
+            + lexicon_owned_bytes,
+        nfa_states: lowered.states + assertions.cost.states,
+        transitions: lowered.transitions + assertions.cost.transitions,
+        ..lowered_stats
+    };
 
     diagnostics.extend(unverifiable_examples_warnings(&bound));
     diagnostics.append(&mut policy_warnings);
@@ -690,7 +639,7 @@ fn compile_program(
         capture_key_edits,
         matcher,
         diagnostics,
-        stats: *stats,
+        stats,
         analysis,
         no_match: NoMatchExplainer::new(bound),
     })
@@ -778,19 +727,14 @@ fn unused_fragment_warnings(
                 && !reachable.contains(&definition.id)
         })
         .map(|definition| {
-            let (line, column) = bound.sources.line_column(definition.span);
-            let range = definition.span.byte_range();
-            Diagnostic::warning_with_source_label(
+            bound.sources.diagnostic(
+                definition.span,
                 DiagnosticCode::UnusedFragment,
-                bound.sources.source_label(definition.span.source()),
-                usize::try_from(range.start).expect("source offsets originated as usize")
-                    ..usize::try_from(range.end).expect("source offsets originated as usize"),
                 format!(
                     "fragment `{}` is never referenced, so it can never match",
                     definition.name
                 ),
-                line,
-                column,
+                DiagnosticSeverity::Warning,
             )
         })
         .collect();
@@ -828,16 +772,11 @@ fn unused_fragment_warnings(
             .iter()
             .filter(|set| !used.contains(&set.name))
             .map(|set| {
-                let (line, column) = bound.sources.line_column(set.span);
-                let range = set.span.byte_range();
-                Diagnostic::warning_with_source_label(
+                bound.sources.diagnostic(
+                    set.span,
                     DiagnosticCode::UnusedSet,
-                    bound.sources.source_label(set.span.source()),
-                    usize::try_from(range.start).expect("source offsets originated as usize")
-                        ..usize::try_from(range.end).expect("source offsets originated as usize"),
                     format!("set `{}` is never referenced", set.name),
-                    line,
-                    column,
+                    DiagnosticSeverity::Warning,
                 )
             }),
     );
@@ -861,16 +800,11 @@ fn unused_fragment_warnings(
             .iter()
             .filter(|test| !used_tests.contains(&test.name))
             .map(|test| {
-                let (line, column) = bound.sources.line_column(test.span);
-                let range = test.span.byte_range();
-                Diagnostic::warning_with_source_label(
+                bound.sources.diagnostic(
+                    test.span,
                     DiagnosticCode::UnusedTest,
-                    bound.sources.source_label(test.span.source()),
-                    usize::try_from(range.start).expect("source offsets originated as usize")
-                        ..usize::try_from(range.end).expect("source offsets originated as usize"),
                     format!("test `{}` is never referenced", test.name),
-                    line,
-                    column,
+                    DiagnosticSeverity::Warning,
                 )
             }),
     );
@@ -949,16 +883,11 @@ fn unverifiable_examples_warnings(bound: &BoundProgram) -> Vec<Diagnostic> {
                 .metadata
                 .get(*key)
                 .map_or(definition.span, |entry| entry.span);
-            let (line, column) = bound.sources.line_column(span);
-            let range = span.byte_range();
-            diagnostics.push(Diagnostic::warning_with_source_label(
+            diagnostics.push(bound.sources.diagnostic(
+                span,
                 DiagnosticCode::UnverifiableExamples,
-                bound.sources.source_label(span.source()),
-                usize::try_from(range.start).expect("source offsets originated as usize")
-                    ..usize::try_from(range.end).expect("source offsets originated as usize"),
                 complaint,
-                line,
-                column,
+                DiagnosticSeverity::Warning,
             ));
         }
     }
@@ -970,30 +899,10 @@ fn unverifiable_examples_warnings(bound: &BoundProgram) -> Vec<Diagnostic> {
 /// is the caller's job — see `unused_fragment_warnings`, which needs it seeded
 /// from emitting definitions only.
 fn collect_references(expr: &BoundExpr, out: &mut BTreeSet<DefinitionId>) {
-    match expr {
-        BoundExpr::Definition { id, .. } => {
-            out.insert(*id);
-        }
-        BoundExpr::Sequence(children)
-        | BoundExpr::Alternation(children)
-        | BoundExpr::AnyOrder {
-            operands: children, ..
-        } => {
-            for child in children {
-                collect_references(child, out);
-            }
-        }
-        BoundExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect_references(operand, out);
-            }
-        }
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            collect_references(expr, out)
-        }
-        BoundExpr::Lookaround(lookaround) => collect_references(&lookaround.body, out),
-        BoundExpr::Token(_) | BoundExpr::Assertion(_) | BoundExpr::SameAs { .. } => {}
-    }
+    out.extend(expr.descendants().filter_map(|node| match node {
+        BoundExpr::Definition { id, .. } => Some(*id),
+        _ => None,
+    }));
 }
 
 /// A catalog declaring two `policy` blocks.
@@ -1021,185 +930,6 @@ fn second_policy_block(
         1,
         1,
     )])
-}
-
-fn measure_program(
-    program: &ParsedProgram,
-    source_bytes: usize,
-    metadata_bytes: usize,
-) -> Result<CompilerStats, CompileError> {
-    let mut stats = CompilerStats {
-        source_bytes,
-        definitions: program.definitions.len(),
-        lexicon_members: program
-            .definitions
-            .iter()
-            .map(|definition| match &definition.body {
-                model::ParsedDefinitionBody::Lexicon { members, .. } => members.len(),
-                model::ParsedDefinitionBody::Pattern { .. } => 0,
-            })
-            .sum(),
-        metadata_bytes,
-        ..CompilerStats::default()
-    };
-
-    for definition in &program.definitions {
-        if let Some(expr) = definition.expr() {
-            measure_expr(expr, 1, &mut stats)?;
-        }
-        for measure in &definition.measures {
-            if let Some(test) = measure.source.test() {
-                charge_test_regex_bytes(test, &mut stats)?;
-            }
-        }
-        if let model::ParsedDefinitionBody::Pattern { relations, .. } = &definition.body {
-            for relation in relations {
-                if let model::ParsedRelationTarget::Predicate { test, .. } = &relation.target {
-                    charge_test_regex_bytes(test, &mut stats)?;
-                }
-            }
-        }
-    }
-    // A `test` body's regexes are charged once, here, rather than at each
-    // reference. It contributes no expression node and no depth: a test is a
-    // value, and the expression graph a definition builds is unchanged by
-    // whether its predicate was named or written inline.
-    for test in &program.tests {
-        charge_test_regex_bytes(&test.body, &mut stats)?;
-    }
-    Ok(stats)
-}
-
-/// Charges a predicate's regex pattern bytes against the compile budget.
-///
-/// Every regex-carrying variant must be charged. This was twice-duplicated
-/// `if let AttrValueType::Regex(..)`, which the compiler does not make
-/// non-exhaustive: a new regex variant would have been omitted silently and
-/// the deterministic limit would have stopped being truthful.
-fn charge_regex_bytes(
-    predicate: &[crate::fsm::SymbolicAttrValue],
-    stats: &mut CompilerStats,
-) -> Result<(), CompileError> {
-    for attribute in predicate {
-        charge_regex_bytes_of(&attribute.value, stats)?;
-    }
-    Ok(())
-}
-
-/// The parsed-layer counterpart of [`charge_regex_bytes`].
-///
-/// A `Set` operand never carries a regex — its members are set-declaration
-/// literals — so it charges nothing rather than needing resolution here.
-fn charge_parsed_regex_bytes(
-    attribute: &ParsedAttr,
-    stats: &mut CompilerStats,
-) -> Result<(), CompileError> {
-    if let ParsedAttrValue::Resolved(value) = &attribute.value {
-        charge_regex_bytes_of(value, stats)?;
-    }
-    Ok(())
-}
-
-/// Charges every regex a token test holds, wherever `&`, `|` and `!` put it.
-///
-/// A `Reference` charges nothing here: its body is charged once at the `test`
-/// declaration, which is where the researcher wrote the regex, so a test
-/// referenced five times does not spend the budget five times.
-fn charge_test_regex_bytes(
-    test: &ParsedTest,
-    stats: &mut CompilerStats,
-) -> Result<(), CompileError> {
-    match test {
-        ParsedTest::Attr(attribute) => charge_parsed_regex_bytes(attribute, stats),
-        ParsedTest::Reference { .. } => Ok(()),
-        ParsedTest::And(operands) | ParsedTest::Or(operands) => {
-            for operand in operands {
-                charge_test_regex_bytes(operand, stats)?;
-            }
-            Ok(())
-        }
-        ParsedTest::Not(inner) => charge_test_regex_bytes(inner, stats),
-    }
-}
-
-fn charge_regex_bytes_of(
-    value: &AttrValueType,
-    stats: &mut CompilerStats,
-) -> Result<(), CompileError> {
-    let regex = match value {
-        AttrValueType::Regex(regex) | AttrValueType::NotRegex(regex) => regex,
-        AttrValueType::Single(_)
-        | AttrValueType::OneOf(_)
-        | AttrValueType::NotIn(_)
-        | AttrValueType::SetHas(_)
-        | AttrValueType::SetHasAny(_)
-        | AttrValueType::SetNotHas(_)
-        | AttrValueType::SetNotHasAny(_)
-        | AttrValueType::Contains(_)
-        | AttrValueType::NotContains(_) => return Ok(()),
-    };
-    stats.regex_bytes = stats
-        .regex_bytes
-        .checked_add(regex.as_str().len())
-        .ok_or_else(|| limit_error("<pattern>", "lingrep patterns regex byte count overflowed"))?;
-    Ok(())
-}
-
-fn measure_expr(
-    expr: &ParsedExpr,
-    depth: usize,
-    stats: &mut CompilerStats,
-) -> Result<(), CompileError> {
-    stats.expression_nodes = stats.expression_nodes.checked_add(1).ok_or_else(|| {
-        limit_error(
-            "<pattern>",
-            "lingrep patterns expression-node count overflowed",
-        )
-    })?;
-    stats.max_depth = stats.max_depth.max(depth);
-
-    match expr {
-        ParsedExpr::Token(test, _) => charge_test_regex_bytes(test, stats)?,
-        ParsedExpr::Assertion(assertion) => {
-            if let crate::fsm::PositionAssertion::PreviousToken(predicate) = assertion {
-                charge_regex_bytes(predicate, stats)?;
-            }
-        }
-        ParsedExpr::Sequence(expressions) | ParsedExpr::Alternation(expressions) => {
-            for expression in expressions {
-                measure_expr(expression, depth.saturating_add(1), stats)?;
-            }
-        }
-        ParsedExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                measure_expr(operand, depth.saturating_add(1), stats)?;
-            }
-        }
-        ParsedExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                measure_expr(operand, depth.saturating_add(1), stats)?;
-            }
-        }
-        ParsedExpr::Repeat { expr, .. } | ParsedExpr::Group(expr) => {
-            measure_expr(expr, depth.saturating_add(1), stats)?;
-        }
-        ParsedExpr::Lookaround(lookaround) => {
-            measure_expr(&lookaround.body, depth.saturating_add(1), stats)?;
-        }
-        ParsedExpr::NamedGroup { expr, .. } => {
-            measure_expr(expr, depth.saturating_add(1), stats)?;
-        }
-        ParsedExpr::SameAs { .. } => {}
-        ParsedExpr::Reference { .. } => {
-            stats.reference_edges = stats.reference_edges.checked_add(1).ok_or_else(|| {
-                limit_error(
-                    "<pattern>",
-                    "lingrep patterns reference-edge count overflowed",
-                )
-            })?;
-        }
-    }
-    Ok(())
 }
 
 fn checked_stats_add(

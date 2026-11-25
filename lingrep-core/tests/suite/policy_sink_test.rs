@@ -81,11 +81,6 @@ fn anchor_free() -> AnchorEvaluator<'static> {
 /// The decorated catalog: one renamed, sentence-final-admitted definition and
 /// one synthesized evidence emitter.
 ///
-/// Compiled rather than hand-built, because admission is a bound `admit`
-/// statement now and a test cannot install a program on a
-/// `CatalogPolicyBuilder` — `install_program` is crate-private, so a policy's
-/// program is always produced by its own compilation.
-///
 /// The bodies are arbitrary: every test here pushes hand-built records, so what
 /// the definitions match never runs. `carrier` exists only to give the `detach`
 /// a subject, which is what synthesizes `__policy__copula`; no pushed record

@@ -14,12 +14,10 @@ use crate::revision::{RevisionId, WorkbenchId};
 use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey};
 use crate::state::RequestStore;
 use crate::templates::{
-    CaptureInspectionFragment, GraphBindingAttributeData, GraphBindingData, HitDetailFragment,
-    KwicCaptureData, KwicCaptureLaneData, KwicTokenData, PatternDefinitionView,
-    PatternDetailFragment, format_count,
+    CaptureInspectionFragment, HitDetailFragment, KwicCaptureData, KwicCaptureLaneData,
+    KwicTokenData, PatternDefinitionView, PatternDetailFragment, format_count,
 };
 use lingrep_core::corpus::SentenceId;
-use lingrep_core::fsm::GraphBinding;
 
 use super::EndpointInspectionError;
 
@@ -186,63 +184,13 @@ fn render_hit_detail(
         graph_bindings: reference
             .graph_bindings
             .iter()
-            .map(graph_binding_data)
+            .map(crate::graph_binding_view::GraphBindingView)
             .collect(),
         provenance,
         read,
         debug_href,
     };
     super::render_or_500(fragment)
-}
-
-fn graph_binding_data(binding: &GraphBinding) -> GraphBindingData {
-    match binding {
-        GraphBinding::Node {
-            name,
-            node,
-            attributes,
-        } => GraphBindingData {
-            name: name.to_string(),
-            kind: "node",
-            identity: node.spelling(),
-            relation: None,
-            attributes: attributes
-                .iter()
-                .map(|attribute| GraphBindingAttributeData {
-                    name: attribute.name.as_str().to_owned(),
-                    value: attribute.value.to_string(),
-                })
-                .collect(),
-        },
-        GraphBinding::Measure { name, value } => GraphBindingData {
-            name: name.to_string(),
-            kind: "measure",
-            identity: value
-                .number()
-                .map_or_else(|| value.status().to_owned(), |n| n.to_string()),
-            relation: None,
-            attributes: Vec::new(),
-        },
-        GraphBinding::Count { name, value } => GraphBindingData {
-            name: name.to_string(),
-            kind: "count",
-            identity: value.map_or_else(|| "—".to_owned(), |count| count.to_string()),
-            relation: None,
-            attributes: Vec::new(),
-        },
-        GraphBinding::Edge {
-            name,
-            head,
-            dependent,
-            relation,
-        } => GraphBindingData {
-            name: name.to_string(),
-            kind: "edge",
-            identity: format!("{} → {}", head.spelling(), dependent.spelling()),
-            relation: Some(relation.to_string()),
-            attributes: Vec::new(),
-        },
-    }
 }
 
 fn token_data(token: &crate::inspection::InspectedToken) -> KwicTokenData {

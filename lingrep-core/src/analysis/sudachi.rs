@@ -15,11 +15,11 @@ use sudachi::{
 
 use crate::token_match::{BoundProjection, BoundTokenSentence, SentenceSpan, TokenSchema};
 
+use super::batch::{TokenizedSentence, analyze_inputs};
 use super::{
-    AnalysisError, AnalyzedInput, AnalyzedSentence, AnalyzerDescriptor, AnalyzerFamily,
-    AnalyzerPlan, AnalyzerSession, ExtractionProfile, JapaneseSegmentationPolicy,
-    NormalizationPolicy, SegmentationMode, SemanticAnalysisIdentity, SourceBoundaries,
-    SurfaceToken, TEXT_KEY_REVISION, TextUnit, TextUnitKind, ValidatedAnalysisBatch, ViewFold,
+    AnalysisError, AnalyzerDescriptor, AnalyzerFamily, AnalyzerPlan, AnalyzerSession,
+    ExtractionProfile, NormalizationPolicy, SegmentationMode, SemanticAnalysisIdentity,
+    SourceBoundaries, TEXT_KEY_REVISION, TextUnit, ValidatedAnalysisBatch, ViewFold,
     analyzer::sealed, declared_token_schema, text_key,
 };
 
@@ -444,139 +444,101 @@ impl AnalyzerSession for SudachiSession {
             return Err(AnalysisError::UnsupportedProjection);
         }
         let fields = bind_fields(projection)?;
-        let needs_pos = fields.iter().any(|field| field.needs_pos());
-        let mut analyzed_inputs = Vec::with_capacity(inputs.len());
-        for input in inputs {
-            if input.normalization() != self.normalization {
-                return Err(AnalysisError::InvalidAlignment);
-            }
-            let expected_kind = match self.segmentation {
-                SegmentationMode::Input => TextUnitKind::Sentence,
-                SegmentationMode::Analyzer => TextUnitKind::Segment,
-            };
-            if input.kind() != expected_kind {
-                return Err(AnalysisError::WrongInputKind);
-            }
-            let ranges = match self.segmentation {
-                SegmentationMode::Input => vec![
-                    input
-                        .source_range(0, input.len())
-                        .map_err(|_| AnalysisError::InvalidSourceRange)?,
-                ]
-                .into_boxed_slice(),
-                SegmentationMode::Analyzer => {
-                    JapaneseSegmentationPolicy::V1.sentence_ranges(&input)?
-                }
-            };
-            let mut sentences = Vec::with_capacity(ranges.len());
-            for (ordinal, sentence_range) in ranges.into_vec().into_iter().enumerate() {
-                let sentence_text = input
-                    .slice(sentence_range)
-                    .map_err(|_| AnalysisError::InvalidSourceRange)?;
-                let view = self.fold.fold(sentence_text);
-                let mut boundaries = SourceBoundaries::new(sentence_text, &view);
-                let view_text = view.text();
-                let mut values = Vec::new();
-                let mut surfaces = Vec::new();
-                let mut spans = Vec::new();
-                let mut chunk_start = 0;
-                while chunk_start < view_text.len() {
-                    let remaining = view_text
-                        .get(chunk_start..)
-                        .ok_or(AnalysisError::InvalidSourceRange)?;
-                    let length = chunk_end(remaining);
-                    let chunk = remaining
-                        .get(..length)
-                        .ok_or(AnalysisError::InvalidSourceRange)?;
-                    self.tokenizer.reset().push_str(chunk);
-                    self.tokenizer
-                        .do_tokenize()
-                        .map_err(AnalysisError::provider)?;
-                    self.results
-                        .collect_results(&mut self.tokenizer)
-                        .map_err(AnalysisError::provider)?;
+        analyze_inputs(inputs, self.segmentation, self.normalization, |text| {
+            self.tokenize_sentence(text, &fields, projection)
+        })
+    }
+}
 
-                    let token_count = self.results.len();
-                    surfaces.reserve(token_count);
-                    values.reserve(
-                        token_count
-                            .checked_mul(fields.len())
-                            .ok_or(AnalysisError::ResourceAccounting)?,
-                    );
-                    let mut fine = self.results.empty_clone();
-                    let mut middle = self.results.empty_clone();
-                    for coarse in self.results.iter() {
-                        fine.clear();
-                        coarse
-                            .split_into(self.split.mode(), &mut fine)
-                            .map_err(AnalysisError::provider)?;
-                        let start_word = surfaces.len();
-                        let count = fine.len().max(1);
-                        for index in 0..count {
-                            let morpheme = if count == 1 {
-                                &coarse
-                            } else {
-                                &fine.get(index)
-                            };
-                            let view_start = chunk_start + morpheme.begin();
-                            let view_end = chunk_start + morpheme.end();
-                            if view_text.get(view_start..view_end)
-                                != Some(morpheme.surface().as_ref())
-                            {
-                                return Err(AnalysisError::InvalidAlignment);
-                            }
-                            let start = boundaries.source_byte(view_start);
-                            let end = boundaries.source_byte(view_end);
-                            let surface = sentence_text
-                                .get(start..end)
-                                .ok_or(AnalysisError::InvalidAlignment)?;
-                            let sentence_start = sentence_range.start() as usize;
-                            let source_range = input
-                                .source_range(sentence_start + start, sentence_start + end)
-                                .map_err(|_| AnalysisError::InvalidSourceRange)?;
-                            let word_start = u32::try_from(surfaces.len())
-                                .map_err(|_| AnalysisError::ResourceAccounting)?;
-                            surfaces.push(SurfaceToken::new(
-                                source_range,
-                                word_start,
-                                word_start
-                                    .checked_add(1)
-                                    .ok_or(AnalysisError::ResourceAccounting)?,
-                            ));
-                            let pos = needs_pos.then(|| morpheme.part_of_speech());
-                            values.extend(fields.iter().map(|field| {
-                                Some(field.value(morpheme, pos.unwrap_or(&[]), surface))
-                            }));
-                        }
-                        if self.split != SudachiSplit::C {
-                            spans.push(split_span("sudachi.c", start_word, surfaces.len()));
-                        }
-                        if self.split == SudachiSplit::A {
-                            middle.clear();
-                            coarse
-                                .split_into(Mode::B, &mut middle)
-                                .map_err(AnalysisError::provider)?;
-                            append_b_spans(&mut spans, start_word, &fine, &middle);
-                        }
+impl SudachiSession {
+    fn tokenize_sentence(
+        &mut self,
+        sentence_text: &str,
+        fields: &[Field],
+        projection: &BoundProjection,
+    ) -> Result<TokenizedSentence, AnalysisError> {
+        let needs_pos = fields.iter().any(|field| field.needs_pos());
+        let view = self.fold.fold(sentence_text);
+        let mut boundaries = SourceBoundaries::new(sentence_text, &view);
+        let view_text = view.text();
+        let mut values = Vec::new();
+        let mut ranges = Vec::new();
+        let mut spans = Vec::new();
+        let mut chunk_start = 0;
+        while chunk_start < view_text.len() {
+            let remaining = view_text
+                .get(chunk_start..)
+                .ok_or(AnalysisError::InvalidSourceRange)?;
+            let length = chunk_end(remaining);
+            let chunk = remaining
+                .get(..length)
+                .ok_or(AnalysisError::InvalidSourceRange)?;
+            self.tokenizer.reset().push_str(chunk);
+            self.tokenizer
+                .do_tokenize()
+                .map_err(AnalysisError::provider)?;
+            self.results
+                .collect_results(&mut self.tokenizer)
+                .map_err(AnalysisError::provider)?;
+
+            let token_count = self.results.len();
+            ranges.reserve(token_count);
+            values.reserve(
+                token_count
+                    .checked_mul(fields.len())
+                    .ok_or(AnalysisError::ResourceAccounting)?,
+            );
+            let mut fine = self.results.empty_clone();
+            let mut middle = self.results.empty_clone();
+            for coarse in self.results.iter() {
+                fine.clear();
+                coarse
+                    .split_into(self.split.mode(), &mut fine)
+                    .map_err(AnalysisError::provider)?;
+                let start_word = ranges.len();
+                let count = fine.len().max(1);
+                for index in 0..count {
+                    let morpheme = if count == 1 {
+                        &coarse
+                    } else {
+                        &fine.get(index)
+                    };
+                    let view_start = chunk_start + morpheme.begin();
+                    let view_end = chunk_start + morpheme.end();
+                    if view_text.get(view_start..view_end) != Some(morpheme.surface().as_ref()) {
+                        return Err(AnalysisError::InvalidAlignment);
                     }
-                    chunk_start += length;
+                    let start = boundaries.source_byte(view_start);
+                    let end = boundaries.source_byte(view_end);
+                    let surface = sentence_text
+                        .get(start..end)
+                        .ok_or(AnalysisError::InvalidAlignment)?;
+                    ranges.push(start..end);
+                    let pos = needs_pos.then(|| morpheme.part_of_speech());
+                    values.extend(
+                        fields
+                            .iter()
+                            .map(|field| Some(field.value(morpheme, pos.unwrap_or(&[]), surface))),
+                    );
                 }
-                let token_count = surfaces.len();
-                let words =
-                    BoundTokenSentence::from_projected_values(projection, token_count, values)
-                        .map_err(|_| AnalysisError::ResourceAccounting)?;
-                sentences.push(AnalyzedSentence::new(
-                    u32::try_from(ordinal).map_err(|_| AnalysisError::ResourceAccounting)?,
-                    sentence_range,
-                    surfaces.into_boxed_slice(),
-                    words
-                        .with_spans(spans)
-                        .map_err(AnalysisError::ProviderFailure)?,
-                )?);
+                if self.split != SudachiSplit::C {
+                    spans.push(split_span("sudachi.c", start_word, ranges.len()));
+                }
+                if self.split == SudachiSplit::A {
+                    middle.clear();
+                    coarse
+                        .split_into(Mode::B, &mut middle)
+                        .map_err(AnalysisError::provider)?;
+                    append_b_spans(&mut spans, start_word, &fine, &middle);
+                }
             }
-            analyzed_inputs.push(AnalyzedInput::new(input, sentences, self.segmentation)?);
+            chunk_start += length;
         }
-        ValidatedAnalysisBatch::new(analyzed_inputs)
+        let words = BoundTokenSentence::from_projected_values(projection, ranges.len(), values)
+            .map_err(|_| AnalysisError::ResourceAccounting)?
+            .with_spans(spans)
+            .map_err(AnalysisError::ProviderFailure)?;
+        Ok((ranges, words))
     }
 }
 

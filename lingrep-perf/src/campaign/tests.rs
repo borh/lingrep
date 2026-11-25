@@ -119,7 +119,7 @@ fn manifest() -> Manifest {
 /// One run at an explicit position, for tests that drive the state machine.
 pub(crate) fn run_at(
     catalog: &str,
-    arm: &str,
+    arm: ArmId,
     block: usize,
     order: usize,
     wall: f64,
@@ -132,14 +132,14 @@ pub(crate) fn run_at(
 }
 
 /// One run, healthy by default.
-fn run(catalog: &str, arm: &str, block: usize, order: usize, wall: f64) -> Observation {
+fn run(catalog: &str, arm: ArmId, block: usize, order: usize, wall: f64) -> Observation {
     Observation {
         manifest_digest: String::new(),
         exec_fingerprint: format!("{catalog}:{arm}"),
         input_fingerprint: format!("{catalog}:input"),
         output_digest: format!("{catalog}-output"),
         catalog: catalog.to_owned(),
-        arm: arm.to_owned(),
+        arm,
         block,
         order,
         mode: None,
@@ -158,10 +158,10 @@ fn blocks(catalog: &str, count: usize, ratio: f64) -> Vec<Observation> {
         // A tiny per-block level shift, so the estimator sees real variation
         // rather than a degenerate zero-variance sample.
         let base = 10.0 + f64::from(u32::try_from(index).expect("small")) * 0.1;
-        observations.push(run(catalog, "a", index, 0, base));
-        observations.push(run(catalog, "b", index, 1, base * ratio));
-        observations.push(run(catalog, "b", index, 2, base * ratio));
-        observations.push(run(catalog, "a", index, 3, base));
+        observations.push(run(catalog, ArmId::A, index, 0, base));
+        observations.push(run(catalog, ArmId::B, index, 1, base * ratio));
+        observations.push(run(catalog, ArmId::B, index, 2, base * ratio));
+        observations.push(run(catalog, ArmId::A, index, 3, base));
     }
     observations
 }
@@ -173,10 +173,10 @@ fn noisy_blocks(catalog: &str, count: usize, ratios: &[f64]) -> Vec<Observation>
     for index in 0..count {
         let base = 10.0;
         let ratio = ratios[index % ratios.len()];
-        observations.push(run(catalog, "a", index, 0, base));
-        observations.push(run(catalog, "b", index, 1, base * ratio));
-        observations.push(run(catalog, "b", index, 2, base * ratio));
-        observations.push(run(catalog, "a", index, 3, base));
+        observations.push(run(catalog, ArmId::A, index, 0, base));
+        observations.push(run(catalog, ArmId::B, index, 1, base * ratio));
+        observations.push(run(catalog, ArmId::B, index, 2, base * ratio));
+        observations.push(run(catalog, ArmId::A, index, 3, base));
     }
     observations
 }
@@ -187,10 +187,10 @@ fn blocks_with_ratios(catalog: &str, ratios: &[f64]) -> Vec<Observation> {
     let mut observations = Vec::new();
     for (index, ratio) in ratios.iter().enumerate() {
         let base = 10.0;
-        observations.push(run(catalog, "a", index, 0, base));
-        observations.push(run(catalog, "b", index, 1, base * ratio));
-        observations.push(run(catalog, "b", index, 2, base * ratio));
-        observations.push(run(catalog, "a", index, 3, base));
+        observations.push(run(catalog, ArmId::A, index, 0, base));
+        observations.push(run(catalog, ArmId::B, index, 1, base * ratio));
+        observations.push(run(catalog, ArmId::B, index, 2, base * ratio));
+        observations.push(run(catalog, ArmId::A, index, 3, base));
     }
     observations
 }
@@ -198,8 +198,8 @@ fn blocks_with_ratios(catalog: &str, ratios: &[f64]) -> Vec<Observation> {
 /// One A/B screen pair.
 fn screen(catalog: &str, ratio: f64) -> Vec<Observation> {
     vec![
-        run(catalog, "a", 0, 0, 10.0),
-        run(catalog, "b", 0, 1, 10.0 * ratio),
+        run(catalog, ArmId::A, 0, 0, 10.0),
+        run(catalog, ArmId::B, 0, 1, 10.0 * ratio),
     ]
 }
 
@@ -441,7 +441,7 @@ fn an_unbalanced_block_is_refused() {
     // Three A runs and one B, rather than ABBA. The fingerprint moves with the
     // arm so that the balance check is what this exercises rather than the
     // execution-identity check, which would otherwise fire first.
-    campaign.observations[1].arm = "a".to_owned();
+    campaign.observations[1].arm = ArmId::A;
     campaign.observations[1].exec_fingerprint = "patterns/primary.lx:a".to_owned();
     assert!(matches!(
         adjudicate(&campaign),
@@ -927,15 +927,13 @@ fn the_target_is_the_candidate_arms_mean_not_its_worst_run() {
         below: 10.0,
     });
     for observation in &mut campaign.observations {
-        if observation.catalog == "patterns/primary.lx" && observation.arm == "b" {
+        if observation.catalog == "patterns/primary.lx" && observation.arm == ArmId::B {
             observation.wall_s = 8.0;
         }
     }
-    if let Some(outlier) = campaign
-        .observations
-        .iter_mut()
-        .find(|observation| observation.catalog == "patterns/primary.lx" && observation.arm == "b")
-    {
+    if let Some(outlier) = campaign.observations.iter_mut().find(|observation| {
+        observation.catalog == "patterns/primary.lx" && observation.arm == ArmId::B
+    }) {
         outlier.wall_s = 12.0;
     }
     assert_eq!(adjudicated(&seal(campaign)).target_met, Some(true));
@@ -957,7 +955,7 @@ fn a_guardrail_on_the_primary_catalog_also_gates_a_pending_win() {
             1 => 1.02,
             _ => 1.0,
         };
-        if observation.arm == "b" {
+        if observation.arm == ArmId::B {
             observation.peak_rss_kb = 100_000.0 * spread;
         }
     }
@@ -1267,8 +1265,8 @@ fn paced_blocks(catalog: &str, count: usize, wall_ratio: f64, user_ratio: f64) -
     let mut observations = Vec::new();
     for index in 0..count {
         let base = 10.0 + f64::from(u32::try_from(index).expect("small")) * 0.1;
-        for (arm, order) in [("a", 0), ("b", 1), ("b", 2), ("a", 3)] {
-            let candidate = arm == "b";
+        for (arm, order) in [(ArmId::A, 0), (ArmId::B, 1), (ArmId::B, 2), (ArmId::A, 3)] {
+            let candidate = arm == ArmId::B;
             let wall = base * if candidate { wall_ratio } else { 1.0 };
             let mut observation = run(catalog, arm, index, order, wall);
             observation.user_s = base * 3.0 * if candidate { user_ratio } else { 1.0 };
@@ -1393,4 +1391,31 @@ fn calibration_rejects_changed_seals_and_extended_or_incomplete_samples() {
             .filter(|observation| observation.block == 3),
     );
     assert!(calibration_effect(&changed).is_err());
+}
+
+#[test]
+fn every_command_line_spelling_is_the_campaign_file_spelling() {
+    fn spellings<T: clap::ValueEnum + Serialize>() -> Vec<(String, serde_json::Value)> {
+        T::value_variants()
+            .iter()
+            .map(|variant| {
+                let typed = variant
+                    .to_possible_value()
+                    .expect("no variant is skipped")
+                    .get_name()
+                    .to_owned();
+                (typed, serde_json::to_value(variant).expect("encodes"))
+            })
+            .collect()
+    }
+    for (typed, stored) in [
+        spellings::<ArmId>(),
+        spellings::<Metric>(),
+        spellings::<Bound>(),
+        spellings::<LadderRung>(),
+    ]
+    .concat()
+    {
+        assert_eq!(serde_json::Value::String(typed), stored);
+    }
 }

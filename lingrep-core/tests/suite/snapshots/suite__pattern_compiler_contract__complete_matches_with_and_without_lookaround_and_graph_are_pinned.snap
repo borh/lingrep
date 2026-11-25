@@ -1,0 +1,308 @@
+---
+source: lingrep-core/tests/suite/pattern_compiler_contract.rs
+expression: results
+---
+[
+    (
+        "with-lookaround.lx",
+        "graph",
+        [
+            Match {
+                pattern: "after_pron",
+                start: 1,
+                end: 2,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "after_pron/v",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "repeat",
+                start: 1,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "w",
+                        path: "repeat/w",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "object",
+                start: 2,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "object/v",
+                        start: 2,
+                        end: 3,
+                    },
+                ],
+                graph_bindings: [
+                    Node {
+                        name: "o",
+                        node: Word {
+                            token_index: 3,
+                        },
+                        attributes: [
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "node.kind",
+                                ),
+                                value: "word",
+                            },
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "node.id",
+                                ),
+                                value: "4",
+                            },
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "text",
+                                ),
+                                value: "it",
+                            },
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "upos",
+                                ),
+                                value: "PRON",
+                            },
+                        ],
+                    },
+                    Edge {
+                        name: "edge",
+                        head: Word {
+                            token_index: 2,
+                        },
+                        dependent: Word {
+                            token_index: 3,
+                        },
+                        relation: "obj",
+                    },
+                ],
+                interpretations: [],
+                lexical: None,
+            },
+        ],
+    ),
+    (
+        "with-lookaround.lx",
+        "unavailable",
+        [
+            Match {
+                pattern: "after_pron",
+                start: 1,
+                end: 2,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "after_pron/v",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "repeat",
+                start: 1,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "w",
+                        path: "repeat/w",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+        ],
+    ),
+    (
+        "without-lookaround.lx",
+        "graph",
+        [
+            Match {
+                pattern: "verb",
+                start: 1,
+                end: 2,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "verb/v",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "repeat",
+                start: 1,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "w",
+                        path: "repeat/w",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "object",
+                start: 2,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "object/v",
+                        start: 2,
+                        end: 3,
+                    },
+                ],
+                graph_bindings: [
+                    Node {
+                        name: "o",
+                        node: Word {
+                            token_index: 3,
+                        },
+                        attributes: [
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "node.kind",
+                                ),
+                                value: "word",
+                            },
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "node.id",
+                                ),
+                                value: "4",
+                            },
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "text",
+                                ),
+                                value: "it",
+                            },
+                            GraphNodeAttribute {
+                                name: AttributeKey(
+                                    "upos",
+                                ),
+                                value: "PRON",
+                            },
+                        ],
+                    },
+                    Edge {
+                        name: "edge",
+                        head: Word {
+                            token_index: 2,
+                        },
+                        dependent: Word {
+                            token_index: 3,
+                        },
+                        relation: "obj",
+                    },
+                ],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "verb",
+                start: 2,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "verb/v",
+                        start: 2,
+                        end: 3,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+        ],
+    ),
+    (
+        "without-lookaround.lx",
+        "unavailable",
+        [
+            Match {
+                pattern: "verb",
+                start: 1,
+                end: 2,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "verb/v",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "repeat",
+                start: 1,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "w",
+                        path: "repeat/w",
+                        start: 1,
+                        end: 2,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+            Match {
+                pattern: "verb",
+                start: 2,
+                end: 3,
+                captures: [
+                    Capture {
+                        name: "v",
+                        path: "verb/v",
+                        start: 2,
+                        end: 3,
+                    },
+                ],
+                graph_bindings: [],
+                interpretations: [],
+                lexical: None,
+            },
+        ],
+    ),
+]

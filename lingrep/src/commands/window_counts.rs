@@ -8,19 +8,23 @@ use lingrep_core::execution::{
 };
 use lingrep_core::fsm::{CompileOutput, Match, PublishedRecord};
 use lingrep_core::token_match::TokenSequence;
+use lingrep_corpus::PreparedTokenReader;
 
 use super::CommandOutcome;
+use super::query_completion::FilesystemCompletion;
 use super::query_resolution::{
     MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection,
 };
-use super::query_support::{execution_output_error, execution_output_io};
+use super::query_support::{
+    Finished, execution_output_error, execution_output_io, finish_run, with_run_id,
+};
 use crate::cli::{ExecutionCliConfig, SummarizeArgs};
 use crate::error::CliError;
 use crate::presentation::{OutputMode, ResultDelivery};
 use crate::protocol::query::{QueryMode, RunCorpus};
 use crate::protocol::window_counts::{
     WindowCountsComplete, WindowCountsData, WindowCountsEnvelope, WindowCountsEvent,
-    WindowCountsRun,
+    WindowCountsRun, WindowPositionBasis,
 };
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
 use crate::terminal::{PresentationProgress, TerminalArbiter};
@@ -52,7 +56,9 @@ pub(super) fn run(
             "--by-window requires a prepared corpus".into(),
         ));
     };
-    let session = MatchingQuerySession::open(
+    let count_skipped_tokens = args.window_position_basis == Some(WindowPositionBasis::AllTokens)
+        && args.exclude_sentences.is_some();
+    let (session, token_reader) = MatchingQuerySession::open_with_token_reader(
         MatchingQuerySpec {
             input: &args.input,
             selected_corpus: Some(path),
@@ -73,6 +79,7 @@ pub(super) fn run(
         },
         config,
         terminal,
+        count_skipped_tokens,
     )?;
     let RunCorpus::Prepared {
         source_identity,
@@ -91,62 +98,75 @@ pub(super) fn run(
         by_token_width: args.by_token_width,
         current: None,
         document_tokens: 0,
+        original_positions: token_reader.map(|reader| OriginalPositions {
+            reader,
+            next_sentence: 0,
+        }),
         windows_emitted: 0,
     };
     sink.write(WindowCountsEvent::Run(WindowCountsRun {
-        run_id,
+        run_id: run_id.clone(),
         source_identity,
         analysis_identity,
         catalog_fingerprint,
         window_size: size.get(),
+        position_basis: args.window_position_basis,
         patterns,
         sentence_exclusions: session.run.sentence_exclusions.clone(),
     }))?;
-    let presentation = PresentationProgress::stderr(
-        &config.stderr,
-        config.progress,
-        OutputMode::Jsonl,
-        ResultDelivery::Streaming,
-    );
-    let mut progress = |progress: ExecutionProgress, _sink: &WindowSink<_>| {
-        let sentences = progress.sentences_matched;
-        presentation.snapshot(move || format!("matched {sentences} sentences"));
-    };
-    let outcome = session.execute(
-        None,
-        Publication::from(PolicySelection::Apply),
-        config,
-        terminal,
-        &mut sink,
-        &mut progress,
-    )?;
-    presentation.finish();
-    let MatchingRunOutcome::Completed(completed) = outcome else {
-        return Ok(CommandOutcome::Cancelled);
-    };
-    if completed
-        .metrics
-        .source_stats
-        .oversized_sentence_omissions()
-        .is_some()
-    {
-        return Err(ExecutionError::Sink(
-            "window counts require every prepared sentence to fit the execution limits".into(),
-        )
-        .into());
-    }
-    completed
-        .metrics
-        .write_post_run_notices(compiled, config, false, None, false)?;
-    if !terminal.try_claim_completion() {
-        return Ok(CommandOutcome::Cancelled);
-    }
-    sink.publish_window()?;
-    sink.write(WindowCountsEvent::Complete(WindowCountsComplete {
-        windows: sink.windows_emitted,
-    }))?;
-    sink.writer.flush().map_err(execution_output_io)?;
-    Ok(CommandOutcome::Success)
+    with_run_id(run_id, || {
+        let presentation = PresentationProgress::stderr(
+            &config.stderr,
+            config.progress,
+            OutputMode::Jsonl,
+            ResultDelivery::Streaming,
+        );
+        let mut progress = |progress: ExecutionProgress, _sink: &WindowSink<_>| {
+            let sentences = progress.sentences_matched;
+            presentation.snapshot(move || format!("matched {sentences} sentences"));
+        };
+        let outcome = session.execute(
+            None,
+            Publication::from(PolicySelection::Apply),
+            config,
+            terminal,
+            &mut sink,
+            &mut progress,
+        )?;
+        presentation.finish();
+        let completed = match outcome {
+            MatchingRunOutcome::Completed(completed) => *completed,
+            MatchingRunOutcome::Cancelled => return Ok(CommandOutcome::Cancelled),
+        };
+        completed
+            .metrics
+            .write_post_run_notices(compiled, config, false, None, false)?;
+        let finished = finish_run(
+            terminal,
+            || {
+                completed.lifecycle.complete(
+                    FilesystemCompletion::Full,
+                    completed.metrics.source_stats.filesystem_observation(),
+                )
+            },
+            |_| Ok(Some(())),
+            || {
+                completed
+                    .metrics
+                    .source_stats
+                    .oversized_sentence_omissions()
+            },
+        )?;
+        if finished == Finished::Cancelled {
+            return Ok(CommandOutcome::Cancelled);
+        }
+        sink.publish_window()?;
+        sink.write(WindowCountsEvent::Complete(WindowCountsComplete {
+            windows: sink.windows_emitted,
+        }))?;
+        sink.writer.flush().map_err(execution_output_io)?;
+        Ok(CommandOutcome::Success)
+    })
 }
 
 struct WindowSink<W> {
@@ -156,7 +176,39 @@ struct WindowSink<W> {
     by_token_width: bool,
     current: Option<WindowCountsData>,
     document_tokens: u64,
+    original_positions: Option<OriginalPositions>,
     windows_emitted: u64,
+}
+
+struct OriginalPositions {
+    reader: PreparedTokenReader,
+    next_sentence: u64,
+}
+
+impl OriginalPositions {
+    fn skipped_tokens(
+        &mut self,
+        location: &SentenceLocation,
+        same_document: bool,
+    ) -> Result<u64, ExecutionError> {
+        let ordinal = location.corpus_sentence_ordinal;
+        let first = if same_document {
+            self.next_sentence
+        } else {
+            ordinal
+                .checked_sub(location.document_sentence_ordinal)
+                .ok_or(ExecutionError::ResourceAccounting)?
+        };
+        let skipped = self
+            .reader
+            .count_tokens_in_sentences(first..ordinal)
+            .map_err(|error| ExecutionError::Source {
+                ordinal: first,
+                message: error.to_string(),
+            })?;
+        self.next_sentence = add(ordinal, 1)?;
+        Ok(skipped)
+    }
 }
 
 impl<W: Write> WindowSink<W> {
@@ -180,17 +232,24 @@ impl<W: Write> WindowSink<W> {
 
     fn count<'a>(
         &mut self,
-        document_ordinal: u64,
+        location: &SentenceLocation,
         words: usize,
         records: impl ExactSizeIterator<Item = (&'a str, usize)>,
     ) -> Result<SinkControl, ExecutionError> {
-        if self
+        let document_ordinal = location.document_ordinal;
+        let same_document = self
             .current
             .as_ref()
-            .is_some_and(|window| window.document_ordinal != document_ordinal)
-        {
+            .is_some_and(|window| window.document_ordinal == document_ordinal);
+        if !same_document {
             self.publish_window()?;
             self.document_tokens = 0;
+        }
+        if let Some(positions) = &mut self.original_positions {
+            self.document_tokens = add(
+                self.document_tokens,
+                positions.skipped_tokens(location, same_document)?,
+            )?;
         }
         let window_ordinal = self.document_tokens / self.size.get();
         if self
@@ -237,7 +296,7 @@ impl<W: Write> MatchSink for WindowSink<W> {
         matches: &[Match],
     ) -> Result<SinkControl, ExecutionError> {
         self.count(
-            location.document_ordinal,
+            location,
             sentence.len(),
             matches
                 .iter()
@@ -252,7 +311,7 @@ impl<W: Write> MatchSink for WindowSink<W> {
         records: Vec<PublishedRecord>,
     ) -> Result<SinkControl, ExecutionError> {
         self.count(
-            location.document_ordinal,
+            location,
             sentence.len(),
             records
                 .iter()

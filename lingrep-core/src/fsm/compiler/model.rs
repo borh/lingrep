@@ -1,4 +1,4 @@
-use super::diagnostic::Diagnostic;
+use super::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticLocation, DiagnosticSeverity};
 use crate::fsm::{AttrValueType, KeyProjection, PositionAssertion, SymbolicAttrValue};
 use crate::token_match::AttributeKey;
 use compact_str::CompactString;
@@ -231,11 +231,6 @@ pub(crate) enum GroupOperator {
 }
 
 /// One metadata value and the span of the key that carried it.
-///
-/// The value and its span live in one entry rather than in parallel maps: a
-/// second map keyed by the same names is an invariant a later mutator can
-/// break silently, which is the shape `CatalogPolicyBuilder` was introduced to
-/// remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MetadataEntry {
     pub(crate) value: Value,
@@ -374,6 +369,30 @@ impl SourceRegistry {
         )
     }
 
+    /// Where `span` lies in its registered source.
+    pub(crate) fn location(&self, span: SourceSpan) -> DiagnosticLocation {
+        let (line, column) = self.line_column(span);
+        let range = span.byte_range();
+        DiagnosticLocation::with_source_label(
+            self.source_label(span.source),
+            usize::try_from(range.start).expect("source offsets originated as usize")
+                ..usize::try_from(range.end).expect("source offsets originated as usize"),
+            line,
+            column,
+        )
+    }
+
+    /// A diagnostic of `severity` at `span`.
+    pub(crate) fn diagnostic(
+        &self,
+        span: SourceSpan,
+        code: DiagnosticCode,
+        message: impl Into<String>,
+        severity: DiagnosticSeverity,
+    ) -> Diagnostic {
+        Diagnostic::new(code, severity, self.location(span), message)
+    }
+
     pub(crate) fn next_id(&self) -> SourceId {
         SourceId::new(u32::try_from(self.sources.len()).unwrap_or(u32::MAX))
     }
@@ -399,7 +418,7 @@ impl SourceId {
 }
 
 /// Typed lingrep patterns document meaning before document-wide reference binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ParsedProgram {
     pub(crate) definitions: Vec<ParsedDefinition>,
     pub(crate) sources: SourceRegistry,
@@ -437,6 +456,31 @@ pub(crate) struct ParsedProgram {
     /// is derived over the accumulated catalog's definitions, so a predicate
     /// declared in one document selects patterns from another.
     pub(crate) groups: Vec<ParsedGroupDecl>,
+}
+
+impl ParsedProgram {
+    /// Whether the program holds a declaration other than a definition.
+    pub(crate) fn declares_catalog(&self) -> bool {
+        let Self {
+            definitions: _,
+            sources: _,
+            near: _,
+            policy,
+            analyzers,
+            vectors,
+            labels,
+            sets,
+            tests,
+            groups,
+        } = self;
+        policy.is_some()
+            || !analyzers.is_empty()
+            || !vectors.is_empty()
+            || !labels.is_empty()
+            || !sets.is_empty()
+            || !tests.is_empty()
+            || !groups.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1058,6 +1102,127 @@ pub(crate) enum ParsedExpr {
     },
 }
 
+/// An expression whose operands are expressions of the same kind.
+pub(crate) trait ExprTree: Sized {
+    /// The expressions nested directly inside this one, in source order.
+    fn children(&self) -> &[Self];
+
+    /// This expression and every expression nested in it, in preorder.
+    fn descendants(&self) -> Descendants<'_, Self> {
+        Descendants { stack: vec![self] }
+    }
+
+    /// [`Self::descendants`], each paired with a context inherited along its
+    /// path: this expression carries `root`, and each child of `parent`
+    /// carries `step(parent, context of parent)`.
+    fn descendants_with<C: Clone, F: Fn(&Self, &C) -> C>(
+        &self,
+        root: C,
+        step: F,
+    ) -> DescendantsWith<'_, Self, C, F> {
+        DescendantsWith {
+            stack: vec![(self, root)],
+            step,
+        }
+    }
+}
+
+/// The preorder walk of [`ExprTree::descendants_with`].
+pub(crate) struct DescendantsWith<'e, E, C, F> {
+    stack: Vec<(&'e E, C)>,
+    step: F,
+}
+
+impl<'e, E: ExprTree, C: Clone, F: Fn(&E, &C) -> C> Iterator for DescendantsWith<'e, E, C, F> {
+    type Item = (&'e E, C);
+
+    fn next(&mut self) -> Option<(&'e E, C)> {
+        let (next, context) = self.stack.pop()?;
+        let inherited = (self.step)(next, &context);
+        self.stack.extend(
+            next.children()
+                .iter()
+                .rev()
+                .map(|child| (child, inherited.clone())),
+        );
+        Some((next, context))
+    }
+}
+
+/// The preorder walk of [`ExprTree::descendants`].
+pub(crate) struct Descendants<'e, E> {
+    stack: Vec<&'e E>,
+}
+
+impl<'e, E: ExprTree> Iterator for Descendants<'e, E> {
+    type Item = &'e E;
+
+    fn next(&mut self) -> Option<&'e E> {
+        let next = self.stack.pop()?;
+        self.stack.extend(next.children().iter().rev());
+        Some(next)
+    }
+}
+
+impl ExprTree for ParsedExpr {
+    fn children(&self) -> &[Self] {
+        match self {
+            Self::Sequence(parts)
+            | Self::Alternation(parts)
+            | Self::Intersection {
+                operands: parts, ..
+            }
+            | Self::AnyOrder {
+                operands: parts, ..
+            } => parts,
+            Self::Repeat { expr, .. } | Self::Group(expr) | Self::NamedGroup { expr, .. } => {
+                std::slice::from_ref(expr)
+            }
+            Self::Lookaround(lookaround) => std::slice::from_ref(&lookaround.body),
+            Self::Token(..) | Self::Assertion(_) | Self::SameAs { .. } | Self::Reference { .. } => {
+                &[]
+            }
+        }
+    }
+}
+
+impl ExprTree for BoundExpr {
+    fn children(&self) -> &[Self] {
+        match self {
+            Self::Sequence(parts)
+            | Self::Alternation(parts)
+            | Self::Intersection {
+                operands: parts, ..
+            }
+            | Self::AnyOrder {
+                operands: parts, ..
+            } => parts,
+            Self::Repeat { expr, .. } | Self::Capture { expr, .. } => std::slice::from_ref(expr),
+            Self::Lookaround(lookaround) => std::slice::from_ref(&lookaround.body),
+            Self::Token(_) | Self::Assertion(_) | Self::SameAs { .. } | Self::Definition { .. } => {
+                &[]
+            }
+        }
+    }
+}
+
+impl ExprTree for ExecutionExpr {
+    fn children(&self) -> &[Self] {
+        match self {
+            Self::Sequence(parts)
+            | Self::Alternation(parts)
+            | Self::Intersection {
+                operands: parts, ..
+            }
+            | Self::AnyOrder {
+                operands: parts, ..
+            } => parts,
+            Self::Repeat { expr, .. } | Self::Capture { expr, .. } => std::slice::from_ref(expr),
+            Self::Token(_) | Self::Assertion(_) | Self::SameAs { .. } => &[],
+        }
+    }
+}
+
 /// Stable source-order identity for a validated definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct DefinitionId(u32);
@@ -1315,23 +1480,15 @@ impl ExecutionExpr {
     /// no session at all. Nor is one reachable only from a fragment — an
     /// anchor's `exclude`, say — since materialization never expands it.
     ///
-    /// Exhaustive, with no `_` arm, so that a new [`ExecutionExpr`] variant
-    /// carrying a body is a compile error here rather than a silently unsearched
-    /// one. Under-reporting is not a slow path: a plan built as assertion-free
+    /// Under-reporting is not a slow path: a plan built as assertion-free
     /// reaches `NoAssertions::holds`, which is `unreachable!`.
     pub(crate) fn queries_lookaround(&self) -> bool {
-        match self {
-            Self::Assertion(assertion) => {
-                matches!(assertion, crate::fsm::PositionAssertion::Lookaround(_))
-            }
-            Self::Token(_) | Self::SameAs { .. } => false,
-            Self::Sequence(children) | Self::Alternation(children) => {
-                children.iter().any(Self::queries_lookaround)
-            }
-            Self::Intersection { operands, .. } => operands.iter().any(Self::queries_lookaround),
-            Self::AnyOrder { operands, .. } => operands.iter().any(Self::queries_lookaround),
-            Self::Repeat { expr, .. } | Self::Capture { expr, .. } => expr.queries_lookaround(),
-        }
+        self.descendants().any(|expr| {
+            matches!(
+                expr,
+                Self::Assertion(crate::fsm::PositionAssertion::Lookaround(_))
+            )
+        })
     }
 }
 
@@ -1339,16 +1496,8 @@ impl ExecutionExpr {
     /// Whether the consumed body contains an `any_order` group. A lookaround
     /// body consumes nothing and is not searched.
     pub(crate) fn contains_any_order(&self) -> bool {
-        match self {
-            Self::AnyOrder { .. } => true,
-            Self::Sequence(children)
-            | Self::Alternation(children)
-            | Self::Intersection {
-                operands: children, ..
-            } => children.iter().any(Self::contains_any_order),
-            Self::Repeat { expr, .. } | Self::Capture { expr, .. } => expr.contains_any_order(),
-            Self::Token(_) | Self::Assertion(_) | Self::SameAs { .. } => false,
-        }
+        self.descendants()
+            .any(|expr| matches!(expr, Self::AnyOrder { .. }))
     }
 }
 

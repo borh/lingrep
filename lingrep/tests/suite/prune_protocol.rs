@@ -403,7 +403,13 @@ fn the_removal_primitives_reject_entries_that_differ_from_the_classification() {
     assert!(remove_realization(&fixture.symlink, "source.md", &other).is_err());
     assert!(remove_realization(current, "other.md", &identity).is_err());
     assert!(remove_realization(current, "source.md", &other).is_err());
-    assert!(CountTable::remove(&fixture.current_table, &"ab".repeat(32)).is_err());
+    assert!(
+        CountTable::remove(
+            &fixture.current_table,
+            &AnalysisIdentity::from_bytes([0xab; 32])
+        )
+        .is_err()
+    );
     for kept in [current, &fixture.misnamed, &fixture.current_table] {
         assert!(kept.exists(), "{}", kept.display());
     }

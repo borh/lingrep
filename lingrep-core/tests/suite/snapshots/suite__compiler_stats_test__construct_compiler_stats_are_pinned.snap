@@ -1,0 +1,16 @@
+---
+source: lingrep-core/tests/suite/compiler_stats_test.rs
+expression: report
+---
+enhanced binding endpoint regex
+  catalog  definitions=1 lexicon-members=0 expressions=2 references=0 depth=2 regex-bytes=3 metadata-bytes=0 expansion-work=0 nfa-states=0 transitions=0 source-bytes=84
+  document definitions=1 lexicon-members=0 expressions=2 references=0 depth=2 regex-bytes=3 metadata-bytes=0 expansion-work=0 nfa-states=0 transitions=0 source-bytes=84
+enhanced reference endpoints
+  catalog  definitions=1 lexicon-members=0 expressions=5 references=0 depth=3 regex-bytes=3 metadata-bytes=0 expansion-work=0 nfa-states=0 transitions=0 source-bytes=87
+  document definitions=1 lexicon-members=0 expressions=5 references=0 depth=3 regex-bytes=3 metadata-bytes=0 expansion-work=0 nfa-states=0 transitions=0 source-bytes=87
+skip
+  catalog  definitions=1 lexicon-members=0 expressions=5 references=0 depth=3 regex-bytes=6 metadata-bytes=14 expansion-work=5 nfa-states=5 transitions=6 source-bytes=92
+  document definitions=1 lexicon-members=0 expressions=5 references=0 depth=3 regex-bytes=6 metadata-bytes=14 expansion-work=5 nfa-states=5 transitions=6 source-bytes=92
+test referenced twice
+  catalog  definitions=1 lexicon-members=0 expressions=3 references=0 depth=2 regex-bytes=2 metadata-bytes=0 expansion-work=3 nfa-states=3 transitions=3 source-bytes=51
+  document definitions=1 lexicon-members=0 expressions=3 references=0 depth=2 regex-bytes=2 metadata-bytes=0 expansion-work=3 nfa-states=3 transitions=3 source-bytes=51

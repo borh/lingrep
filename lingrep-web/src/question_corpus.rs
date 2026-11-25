@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus};
+use crate::handlers::ApiError;
 use crate::state::RequestStore;
 
 const MAX_VALUES: usize = 100;
@@ -140,23 +141,22 @@ async fn config(State(store): State<RequestStore>) -> Response {
     .into_response()
 }
 
-fn error(status: StatusCode, message: &str) -> Response {
-    (status, Json(serde_json::json!({"error":message}))).into_response()
-}
-
 async fn selected(
     store: &RequestStore,
     corpus: &str,
-) -> Result<(Arc<CorpusRuntime>, ReadyCorpus), (StatusCode, &'static str)> {
+) -> Result<(Arc<CorpusRuntime>, ReadyCorpus), ApiError> {
     let Some(slot) = store.corpora.resolve(Some(corpus)) else {
-        return Err((StatusCode::NOT_FOUND, "Unknown corpus."));
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Unknown corpus.".into(),
+        ));
     };
     let runtime = Arc::clone(&slot.runtime);
     runtime.start_or_observe().await;
     let Some(ready) = runtime.ready().await else {
-        return Err((
+        return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The corpus is not ready. Try again shortly.",
+            "The corpus is not ready. Try again shortly.".into(),
         ));
     };
     Ok((runtime, ready))
@@ -164,10 +164,12 @@ async fn selected(
 
 async fn corrupt(runtime: &CorpusRuntime, ready: &ReadyCorpus) -> Response {
     runtime.invalidator().invalidate_corrupt(ready).await;
-    error(
+    ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        "Corpus data could not be read. Try again or ask the server operator to check this corpus.",
+        "Corpus data could not be read. Try again or ask the server operator to check this corpus."
+            .into(),
     )
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -230,14 +232,18 @@ async fn tokens(
     query: Result<Query<TokenQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Ok(Query(query)) = query else {
-        return error(StatusCode::BAD_REQUEST, "Choose a valid sentence number.");
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Choose a valid sentence number.".into(),
+        )
+        .into_response();
     };
     let (runtime, ready) = match selected(&store, &corpus).await {
         Ok(value) => value,
-        Err((status, message)) => return error(status, message),
+        Err(error) => return error.into_response(),
     };
     if query.sentence >= ready.artifact.sentence_count() {
-        return error(StatusCode::NOT_FOUND, "Sentence not found.");
+        return ApiError::new(StatusCode::NOT_FOUND, "Sentence not found.".into()).into_response();
     }
     let permit = store.coordinators.acquire_reading_permit().await;
     let Some(reader) = ready
@@ -273,20 +279,23 @@ async fn tokens(
                 bytes,
             )
                 .into_response(),
-            _ => error(
+            _ => ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "This sentence is too large to inspect. Choose another example.",
-            ),
+                "This sentence is too large to inspect. Choose another example.".into(),
+            )
+            .into_response(),
         },
-        Ok(Ok(None)) => error(
+        Ok(Ok(None)) => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "This sentence is too large to inspect. Choose another example.",
-        ),
+            "This sentence is too large to inspect. Choose another example.".into(),
+        )
+        .into_response(),
         Ok(Err(_)) => corrupt(&runtime, &ready).await,
-        Err(_) => error(
+        Err(_) => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Sentence inspection is unavailable. Try again.",
-        ),
+            "Sentence inspection is unavailable. Try again.".into(),
+        )
+        .into_response(),
     }
 }
 
@@ -642,14 +651,18 @@ async fn metadata(
     query: Result<Query<MetadataQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Ok(Query(query)) = query else {
-        return error(StatusCode::BAD_REQUEST, "Choose a valid metadata query.");
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Choose a valid metadata query.".into(),
+        )
+        .into_response();
     };
     if let Err(message) = query.validate() {
-        return error(StatusCode::BAD_REQUEST, message);
+        return ApiError::new(StatusCode::BAD_REQUEST, message.into()).into_response();
     }
     let (runtime, ready) = match selected(&store, &corpus).await {
         Ok(value) => value,
-        Err((status, message)) => return error(status, message),
+        Err(error) => return error.into_response(),
     };
     let provenance = match ready.provenance().await {
         Ok(view) => view,
@@ -657,16 +670,19 @@ async fn metadata(
     };
     let cached = match load_metadata_summary(&store, &ready, Arc::clone(&provenance)).await {
         Ok(Ok(summary)) => summary,
-        Ok(Err(message)) => return error(StatusCode::UNPROCESSABLE_ENTITY, message),
+        Ok(Err(message)) => {
+            return ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message.into()).into_response();
+        }
         Err(_) => return corrupt(&runtime, &ready).await,
     };
     if let Some(field) = query.field.as_deref()
         && cached.oversized_fields.contains(field)
     {
-        return error(
+        return ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "A metadata value exceeds the display limit.",
-        );
+            "A metadata value exceeds the display limit.".into(),
+        )
+        .into_response();
     }
     let mut result = MetadataResult {
         fields: cached.fields.to_vec(),
@@ -688,23 +704,26 @@ async fn metadata(
                 result.next = next;
             }
             Err(DistributionError::InvalidCursor) => {
-                return error(
+                return ApiError::new(
                     StatusCode::BAD_REQUEST,
-                    "This metadata page is no longer valid. Start from the first page.",
-                );
+                    "This metadata page is no longer valid. Start from the first page.".into(),
+                )
+                .into_response();
             }
             Err(DistributionError::OversizedValue) => {
-                return error(
+                return ApiError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "A metadata value exceeds the display limit.",
-                );
+                    "A metadata value exceeds the display limit.".into(),
+                )
+                .into_response();
             }
             Err(DistributionError::Corpus(cause)) => {
                 tracing::warn!(%cause,"metadata distribution could not be read");
-                return error(
+                return ApiError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "Metadata values could not be loaded. Try again.",
-                );
+                    "Metadata values could not be loaded. Try again.".into(),
+                )
+                .into_response();
             }
         }
     }
@@ -1424,7 +1443,7 @@ mod tests {
                 metadata: metadata.into_boxed_slice(),
             })
             .unwrap();
-        let loc = builder
+        let pending = builder
             .push_corpus_event(&AdmittedCorpusEvent::Sentence(AdmittedSentence {
                 annotations: Box::new([]),
                 structure: Default::default(),
@@ -1439,8 +1458,8 @@ mod tests {
             }))
             .unwrap()
             .unwrap();
-        builder
-            .push_tokenized_sentence(&loc, &[TokenInfo::default().with_orth("猫")])
+        pending
+            .push_tokenized_sentence(&[TokenInfo::default().with_orth("猫")])
             .unwrap();
         builder
             .push_corpus_event(&AdmittedCorpusEvent::DocumentEnd {

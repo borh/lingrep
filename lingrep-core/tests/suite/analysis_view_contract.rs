@@ -6,7 +6,8 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use lingrep_core::analysis::{
-    AnalyzerPlan, AnalyzerSession, InputUnitId, NormalizationPolicy, TextUnit, VibratoPlan,
+    AnalyzerPlan, AnalyzerSession, ExtractionProfile, InputUnitId, NormalizationPolicy,
+    SegmentationMode, TextUnit, VibratoPlan,
 };
 use lingrep_core::fsm::{CompileLimits, Match, PatternSource, compile_catalog};
 
@@ -44,12 +45,18 @@ fn unit(text: &str, normalization: NormalizationPolicy) -> TextUnit {
 }
 
 fn analyze_with(text: &str, normalization: NormalizationPolicy) -> Vec<Token> {
-    let schema = PLAN.schema();
+    let plan = PLAN.reconfigured(
+        [0; 32],
+        ExtractionProfile::Morphology,
+        SegmentationMode::Input,
+        normalization,
+    );
+    let schema = plan.schema();
     let projection = schema
         .bind_projection(schema.keys().iter().cloned())
         .unwrap();
     let input = unit(text, normalization);
-    let batch = PLAN
+    let batch = plan
         .create_session()
         .analyze_bounded_batch(vec![input], &projection)
         .unwrap();

@@ -1,5 +1,6 @@
 //! Checks a catalog's attribute literals against its `labels:` declarations.
 
+use super::model::ExprTree as _;
 use std::collections::BTreeSet;
 
 use compact_str::CompactString;
@@ -87,7 +88,7 @@ pub(super) fn literal_errors(
                 }
             }
         }
-        let location = super::bind::location(&bound.sources, definition.span);
+        let location = bound.sources.location(definition.span);
         for (attribute, literal, authored) in literals {
             let Some(declaration) = in_file
                 .iter()
@@ -159,22 +160,9 @@ fn collect_relation_labels(labels: &RelationLabels<RelationLabel>, into: &mut BT
 /// Walks one definition's own body; a referenced definition is checked
 /// against its own file's declaration.
 fn collect_expr(expr: &BoundExpr, into: &mut BTreeSet<Literal>) {
-    match expr {
-        BoundExpr::Token(predicate) => collect_predicate(predicate, into),
-        BoundExpr::Lookaround(lookaround) => collect_expr(&lookaround.body, into),
-        BoundExpr::Sequence(children) | BoundExpr::Alternation(children) => {
-            for child in children {
-                collect_expr(child, into);
-            }
+    for node in expr.descendants() {
+        if let BoundExpr::Token(predicate) = node {
+            collect_predicate(predicate, into);
         }
-        BoundExpr::Intersection { operands, .. } | BoundExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_expr(operand, into);
-            }
-        }
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            collect_expr(expr, into);
-        }
-        BoundExpr::SameAs { .. } | BoundExpr::Assertion(_) | BoundExpr::Definition { .. } => {}
     }
 }

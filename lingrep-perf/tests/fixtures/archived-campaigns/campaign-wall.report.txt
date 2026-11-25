@@ -1,0 +1,103 @@
+# lookaround-union
+
+## Verdict
+
+**Unresolved.** `patterns/double-wo.sgx`'s peak_rss interval admits a regression beyond its ceiling. Its mean passing is not enough. Escalate that catalog — escalation is per catalog, not per campaign — or reject the candidate.
+
+## The bound, named before the change
+
+- **Bound:** `Work`
+- **Runner-up:** `MemoryLatency` — usually what the next campaign hits
+- **Profile that named it:** release perf on the campaign workload: AssertionSession::consume 23.77% + close 13.38% = 37.15% of a 5.05s run; counted screen row_materializations 90 and edge_inspections 6364 on double-wo examples
+- **Leverage rung:** `EliminateWork`
+- **Primary:** `patterns/double-wo.sgx` on wall
+
+## Setup
+
+Tier Two. Ladder [3, 8, 20], at look 1 of 3. Minimum useful effect 5.00%.
+Build: profile `release`, lto `fat`, codegen-units 1.
+Manifest digest `blake3:2e6031cd7afcf719aa9b1ffc11e1b0b7ad4cb5943a797c080cd0b1cc5f8a45b9`.
+Calibration: missing (unqualified).
+Machine: AMD Ryzen 9 7950X3D 16-Core Processor, kernel 7.1.7, rustc 1.99.0-nightly (375b1431b 2026-07-10).
+
+| arm | label | commit | binary |
+|---|---|---|---|
+| A | baseline | `72cdf6a9` | `blake3:755dea62ea0424e87c88329527afb77f25c3848cda48f48b1ff5d457870fac76` |
+| B | candidate | `72cdf6a9+worktree` | `blake3:7105bb3dd9a064fd688f35e96d59f736eb146da074aae5c3e8867bc3eab5814a` |
+
+Alpha is split by the union bound across 3 looks x 3 verdict-bearing metrics = 9 simultaneous decisions, so each uses a 99.44% interval rather than 95%. The metric family is priced because every one of them is computed and printed below, whatever the campaign declared.
+
+## Results
+
+`r = B/A`; `r < 1` is an improvement.
+
+| catalog | metric | r | interval | blocks | outcome |
+|---|---|---:|---|---:|---|
+| `patterns/alternation.sgx` | wall | 1.0000 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/alternation.sgx` | user | 0.9989 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/alternation.sgx` | peak_rss | 1.0292 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/collexeme.sgx` | wall | 0.9902 | 0.9829 – 0.9975 | 8 | within ceiling |
+| `patterns/collexeme.sgx` | user | 0.9968 | 0.9796 – 1.0144 | 8 | within ceiling |
+| `patterns/collexeme.sgx` | peak_rss | 1.0008 | 0.9880 – 1.0137 | 8 | within ceiling |
+| `patterns/concord.sgx` | wall | 0.9829 | 0.9583 – 1.0082 | 8 | within ceiling |
+| `patterns/concord.sgx` | user | 0.9869 | 0.9654 – 1.0090 | 8 | within ceiling |
+| `patterns/concord.sgx` | peak_rss | 1.0047 | 0.9741 – 1.0362 | 8 | within ceiling |
+| `patterns/counting.sgx` | wall | 0.9790 | 0.9652 – 0.9930 | 8 | within ceiling |
+| `patterns/counting.sgx` | user | 0.9852 | 0.9701 – 1.0005 | 8 | within ceiling |
+| `patterns/counting.sgx` | peak_rss | 1.0021 | 0.9813 – 1.0233 | 8 | within ceiling |
+| `patterns/distributions.sgx` | wall | 0.9728 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/distributions.sgx` | user | 0.9704 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/distributions.sgx` | peak_rss | 0.9848 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/double-wo.sgx` | wall | 0.9775 | 0.9575 – 0.9980 | 3 | within ceiling |
+| `patterns/double-wo.sgx` | user | 0.8637 | 0.8517 – 0.8759 | 3 | within ceiling |
+| `patterns/double-wo.sgx` | peak_rss | 0.9821 | 0.8928 – 1.0803 | 3 | interval admits a regression past ceiling |
+| `patterns/new-list.sgx` | wall | 0.9913 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/new-list.sgx` | user | 0.9936 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/new-list.sgx` | peak_rss | 0.9864 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/reduplication.sgx` | wall | 1.0099 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/reduplication.sgx` | user | 1.0144 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/reduplication.sgx` | peak_rss | 0.9539 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/sf-experimental.sgx` | wall | 0.9914 | 0.9869 – 0.9960 | 8 | within ceiling |
+| `patterns/sf-experimental.sgx` | user | 0.9908 | 0.9811 – 1.0005 | 8 | within ceiling |
+| `patterns/sf-experimental.sgx` | peak_rss | 1.0004 | 0.9651 – 1.0370 | 8 | within ceiling |
+| `patterns/sfe.sgx` | wall | 0.9917 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/sfe.sgx` | user | 1.0000 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/sfe.sgx` | peak_rss | 0.9938 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/sketch-grammar.sgx` | wall | 0.9856 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/sketch-grammar.sgx` | user | 1.0043 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/sketch-grammar.sgx` | peak_rss | 1.0143 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/test-simple.sgx` | wall | 1.0042 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/test-simple.sgx` | user | 0.9939 | — (screen pair) | 1 | screened (point estimate, no interval) |
+| `patterns/test-simple.sgx` | peak_rss | 0.9552 | — (screen pair) | 1 | screened (point estimate, no interval) |
+
+**Equal-weight geometric mean over substantive catalogs on wall: 0.9883 (-1.17%).**
+
+This aggregate mixes block estimates with screen pairs, so it is as strong as its weakest component. It describes broad effectiveness and never overrides a per-catalog guardrail.
+
+## Saturation
+
+This campaign seals no worker count, so occupancy has no denominator and is not reported.
+
+Reported and excluded from the aggregate by their `Floor` role: `patterns/test-simple.sgx`.
+
+## Escalation owed
+
+Escalation is per catalog, not per campaign. `just perf-campaign suite --dir <campaign>` does this; the block counts are what it will run.
+
+- `patterns/double-wo.sgx` on peak_rss — interval admits a regression past ceiling — 8 blocks owed, 3 complete
+
+## Correctness
+
+Output parity holds on every catalog: each carries one output digest across both arms, with the `lingrep.query/v2` run-variant fields neutralized and nothing else.
+
+## Where the bound went
+
+_Re-profile and record which bound now dominates. The bound usually moves after a change, and the runner-up above is the first place to look._
+
+## What was ruled out, and why
+
+_Candidates identified and not taken, with the reason. This is the most reused part of a results document: it stops the next campaign re-deriving a dead end._
+
+## Retention guard
+
+_A kept win owes a regression guard. Name it: `counted-work-pin` when one of the counted-work counters captures the eliminated work, `benchmark`, `scheduled-timing`, or `none-available` — which is legitimate here, and then requires the committed reproduction harness and a stated trigger for re-measurement._

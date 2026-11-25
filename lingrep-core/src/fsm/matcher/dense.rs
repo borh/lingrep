@@ -2,18 +2,35 @@
 
 use super::predicate::{CompiledPositionAssertion, PredicateCatalog, PredicateId};
 use super::spawn::{SpawnDecline, SpawnTable};
-use crate::fsm::types::{FinalState, TransitionLabel};
+use crate::fsm::state_machine::StateMachineData;
+use crate::fsm::types::TransitionLabel;
 use crate::token_match::AttributeKey;
 use compact_str::CompactString;
-use std::collections::{HashMap, HashSet};
+
+/// A definition's position in [`DenseMachine::pattern_name`]'s table.
+///
+/// The table is sorted by name, so index order is name order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PatternIndex(u32);
+
+impl PatternIndex {
+    pub(crate) fn new(index: usize) -> Self {
+        Self(u32::try_from(index).expect("a catalog has fewer than 2^32 definitions"))
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(self) -> usize {
+        self.0 as usize
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct DenseMachine {
     /// Contiguous CSR transition table indexed by
     /// `transition_base[state]..transition_base[state + 1]`.
     transitions: Vec<(TransitionLabel, usize)>,
-    final_pattern: Vec<Option<CompactString>>,
-    state_patterns: Vec<Vec<CompactString>>,
+    pattern_names: Box<[CompactString]>,
+    final_pattern: Vec<Option<PatternIndex>>,
     /// Global id of a state's first transition, with a trailing sentinel equal
     /// to `transitions.len()`; `transition_base[state] + i` identifies
     /// transition `i` of `state` for per-sentence memo tables.
@@ -36,41 +53,38 @@ pub(crate) struct DenseMachine {
 }
 
 impl DenseMachine {
-    pub(crate) fn build(
-        state_machine: &HashMap<usize, Vec<(TransitionLabel, usize)>>,
-        final_states: &HashSet<FinalState>,
-        state_patterns: &HashMap<usize, Vec<CompactString>>,
+    /// Builds the machine, indexing every final state's name together with
+    /// `other_names`.
+    pub(crate) fn build<'a>(
+        machine: StateMachineData,
+        other_names: impl IntoIterator<Item = &'a CompactString>,
         predicates: &mut PredicateCatalog,
     ) -> Self {
-        let state_count = state_machine
+        let StateMachineData {
+            transitions: state_transitions,
+            final_pattern,
+        } = machine;
+        let pattern_names = final_pattern
             .iter()
-            .flat_map(|(from, transitions)| {
-                std::iter::once(*from).chain(transitions.iter().map(|(_, to)| *to))
+            .flatten()
+            .cloned()
+            .chain(other_names.into_iter().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Box<[_]>>();
+        let final_pattern = final_pattern
+            .into_iter()
+            .map(|name| {
+                name.map(|name| {
+                    PatternIndex::new(
+                        pattern_names
+                            .binary_search(&name)
+                            .expect("every final name is indexed"),
+                    )
+                })
             })
-            .chain(final_states.iter().map(|fs| fs.state_id))
-            .chain(state_patterns.keys().copied())
-            .max()
-            .map_or(0, |max_id| max_id + 1);
-
-        let mut state_transitions = vec![Vec::new(); state_count];
-        for (state, outgoing) in state_machine {
-            state_transitions[*state] = outgoing.clone();
-        }
-
-        // Deterministic assignment: lowest pattern name wins when a state id
-        // carries several FinalState entries. The previous per-call map kept
-        // whichever HashSet iteration order produced first.
-        let mut final_pattern = vec![None::<CompactString>; state_count];
-        let mut ordered_finals: Vec<&FinalState> = final_states.iter().collect();
-        ordered_finals.sort();
-        for fs in ordered_finals {
-            final_pattern[fs.state_id].get_or_insert_with(|| fs.pattern_name.clone());
-        }
-
-        let mut patterns = vec![Vec::new(); state_count];
-        for (state, names) in state_patterns {
-            patterns[*state] = names.clone();
-        }
+            .collect();
+        let state_count = state_transitions.len();
 
         let mut transition_base = Vec::with_capacity(state_count + 1);
         let mut total_transitions = 0usize;
@@ -106,8 +120,8 @@ impl DenseMachine {
 
         Self {
             transitions,
+            pattern_names,
             final_pattern,
-            state_patterns: patterns,
             transition_base,
             predicate_id,
             compiled_assertion,
@@ -151,13 +165,24 @@ impl DenseMachine {
     }
 
     #[inline(always)]
-    pub(crate) fn final_pattern(&self, state: usize) -> Option<&CompactString> {
-        self.final_pattern.get(state).and_then(Option::as_ref)
+    pub(crate) fn final_pattern(&self, state: usize) -> Option<PatternIndex> {
+        self.final_pattern.get(state).copied().flatten()
     }
 
-    #[inline(always)]
-    pub(crate) fn patterns(&self, state: usize) -> &[CompactString] {
-        self.state_patterns.get(state).map_or(&[], Vec::as_slice)
+    /// The number of indexed definitions; every [`PatternIndex`] is below it.
+    pub(crate) fn pattern_count(&self) -> usize {
+        self.pattern_names.len()
+    }
+
+    pub(crate) fn pattern_index(&self, name: &CompactString) -> Option<PatternIndex> {
+        self.pattern_names
+            .binary_search(name)
+            .ok()
+            .map(PatternIndex::new)
+    }
+
+    pub(crate) fn pattern_name(&self, pattern: PatternIndex) -> &CompactString {
+        &self.pattern_names[pattern.get()]
     }
 
     pub(crate) fn assertion(

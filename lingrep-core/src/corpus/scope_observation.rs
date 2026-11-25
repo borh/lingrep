@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::scope::{ExclusionReason, Verdict};
+use crate::scope::{ScopeOverflow, ScopeUniverse, Verdict};
 
 /// A scoped direct run's admission counts, at both grains.
 ///
@@ -11,48 +11,20 @@ use crate::scope::{ExclusionReason, Verdict};
 /// completion and never published as a running fraction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScopeCounts {
-    pub documents_admitted: u64,
-    pub documents_excluded_by_predicate: u64,
-    pub documents_excluded_missing_field: u64,
-    pub documents_excluded_shape_mismatch: u64,
-    pub sentences_admitted: u64,
-    pub sentences_excluded_by_predicate: u64,
-    pub sentences_excluded_missing_field: u64,
-    pub sentences_excluded_shape_mismatch: u64,
+    pub documents: ScopeUniverse,
+    pub sentences: ScopeUniverse,
 }
 
 impl ScopeCounts {
     pub(crate) fn record_document(&mut self, verdict: Verdict) -> io::Result<()> {
-        increment(match verdict {
-            Verdict::Admitted => &mut self.documents_admitted,
-            Verdict::Excluded(ExclusionReason::Predicate) => {
-                &mut self.documents_excluded_by_predicate
-            }
-            Verdict::Excluded(ExclusionReason::MissingField) => {
-                &mut self.documents_excluded_missing_field
-            }
-            Verdict::Excluded(ExclusionReason::ShapeMismatch) => {
-                &mut self.documents_excluded_shape_mismatch
-            }
-        })
+        self.documents.record(verdict, 1).map_err(overflow)
     }
 
-    pub(crate) fn record_admitted_sentence(&mut self) -> io::Result<()> {
-        increment(&mut self.sentences_admitted)
-    }
-
-    pub(crate) fn record_excluded_sentence(&mut self, reason: ExclusionReason) -> io::Result<()> {
-        increment(match reason {
-            ExclusionReason::Predicate => &mut self.sentences_excluded_by_predicate,
-            ExclusionReason::MissingField => &mut self.sentences_excluded_missing_field,
-            ExclusionReason::ShapeMismatch => &mut self.sentences_excluded_shape_mismatch,
-        })
+    pub(crate) fn record_sentence(&mut self, verdict: Verdict) -> io::Result<()> {
+        self.sentences.record(verdict, 1).map_err(overflow)
     }
 }
 
-fn increment(bucket: &mut u64) -> io::Result<()> {
-    *bucket = bucket
-        .checked_add(1)
-        .ok_or_else(|| io::Error::other("scope accounting overflowed"))?;
-    Ok(())
+fn overflow(_: ScopeOverflow) -> io::Error {
+    io::Error::other("scope accounting overflowed")
 }

@@ -1,6 +1,7 @@
 //! Planning, on synthetic campaigns.
 
 use super::*;
+use crate::campaign::ArmId;
 use crate::campaign::tests::{
     campaign_with, campaign_with_a_stuck_catalog_beside_a_blocking_one,
     campaign_with_escalating_screen, campaign_with_unresolved_guardrail,
@@ -107,12 +108,12 @@ fn a_promoted_catalog_can_be_driven_to_completion() {
         if !row.outstanding() {
             break;
         }
-        let arms: &[&str] = if row.next_width == 2 {
-            &["a", "b"]
+        let arms: &[ArmId] = if row.next_width == 2 {
+            &[ArmId::A, ArmId::B]
         } else if row.next_block.is_multiple_of(2) {
-            &["a", "b", "b", "a"]
+            &[ArmId::A, ArmId::B, ArmId::B, ArmId::A]
         } else {
-            &["b", "a", "a", "b"]
+            &[ArmId::B, ArmId::A, ArmId::A, ArmId::B]
         };
         for (order, arm) in arms.iter().enumerate().skip(row.next_order) {
             let expected = crate::campaign::progress(&campaign, catalog).next;
@@ -123,7 +124,7 @@ fn a_promoted_catalog_can_be_driven_to_completion() {
             );
             campaign.observations.push(crate::campaign::tests::run_at(
                 catalog,
-                arm,
+                *arm,
                 row.next_block,
                 order,
                 10.0,

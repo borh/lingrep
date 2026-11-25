@@ -165,7 +165,7 @@ pub(crate) struct RealizationEntry {
 pub(crate) struct TableEntry {
     pub path: PathBuf,
     pub bytes: Option<u64>,
-    pub analysis_identity: Option<String>,
+    pub analysis_identity: Option<AnalysisIdentity>,
     pub binding: TableBinding,
     pub artifacts: Vec<PathBuf>,
     /// For a `superseded` table, why `corpus prune` keeps it.
@@ -707,7 +707,7 @@ fn tables(
         };
         let artifacts = bindable
             .iter()
-            .filter(|(_, identity)| encode_digest(identity.as_bytes()) == key.analysis_identity)
+            .filter(|(_, identity)| *identity == key.analysis_identity)
             .map(|(path, _)| path.clone())
             .collect::<Vec<_>>();
         let statuses = artifacts
@@ -799,7 +799,7 @@ fn leftovers(
         scope.source.is_none()
             || CountTable::read_key(path).is_ok_and(|key| {
                 bindable.iter().any(|(artifact, identity)| {
-                    encode_digest(identity.as_bytes()) == key.analysis_identity
+                    *identity == key.analysis_identity
                         && reported.iter().any(|entry| entry.path == *artifact)
                 })
             })
@@ -931,7 +931,7 @@ pub(crate) fn run_to<W: Write>(
             path: display(&table.path),
             apparent_bytes: table.bytes,
             modified_unix_seconds: modified(&table.path),
-            analysis_identity: table.analysis_identity.clone(),
+            analysis_identity: table.analysis_identity.map(|identity| identity.to_string()),
             binding: table.binding,
             artifacts: table.artifacts.iter().map(|path| display(path)).collect(),
             kept_by_prune: table.kept_by_prune,

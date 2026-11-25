@@ -229,7 +229,7 @@ mod tests {
     use crate::coordinator::CoordinatorView;
     use crate::revision::{
         AttemptFailure, CacheReadinessView, CoordinatorEvent, ErrorCategory,
-        RevisionCoordinatorState, RevisionId, WorkbenchId,
+        RevisionCoordinatorState, RevisionId,
     };
     use lingrep_core::execution::ExecutionProgress;
     use std::sync::Arc;
@@ -260,9 +260,7 @@ mod tests {
             revision: RevisionId(1),
             corpus_identity: CorpusIdentity::new("fixture"),
             source: std::sync::Arc::from(""),
-            derive_compounds: false,
-            overlaps: Default::default(),
-            compound_category: crate::snapshot::CompoundCategory::Compound,
+            run_options: Default::default(),
             patterns: vec![PatternDescriptor {
                 key: PatternKey::new(0).unwrap(),
                 name: "p".into(),
@@ -308,8 +306,7 @@ mod tests {
     }
 
     fn running_view(sentences: u64, tokens: u64) -> CoordinatorView {
-        let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench);
+        let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [upos=NOUN].".into(),
@@ -418,8 +415,7 @@ mod tests {
 
     #[test]
     fn failed_phase_renders_an_error_event_with_the_failure_message() {
-        let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
+        let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [upos=NOUN].".into(),
@@ -427,7 +423,6 @@ mod tests {
             Default::default()
         ));
         assert!(state.apply_terminal(CoordinatorEvent::Failed {
-            workbench,
             revision: RevisionId(1),
             failure: AttemptFailure {
                 category: ErrorCategory::Execution,
@@ -459,8 +454,7 @@ mod tests {
     fn completed_phase_renders_a_result_event_with_the_oob_wrapper() {
         use crate::corpus_runtime::CorpusIdentity;
         use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey, PatternOrigin};
-        let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
+        let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [upos=NOUN].".into(),
@@ -481,9 +475,7 @@ mod tests {
             revision: RevisionId(1),
             corpus_identity: CorpusIdentity::new("fixture"),
             source: std::sync::Arc::from(""),
-            derive_compounds: false,
-            overlaps: Default::default(),
-            compound_category: crate::snapshot::CompoundCategory::Compound,
+            run_options: Default::default(),
             patterns: vec![PatternDescriptor {
                 key: PatternKey::new(0).unwrap(),
                 name: "p".into(),
@@ -501,7 +493,6 @@ mod tests {
             vectors_binding: None,
         });
         assert!(state.apply_terminal(CoordinatorEvent::Completed {
-            workbench,
             revision: RevisionId(1),
             snapshot,
         }));
@@ -533,7 +524,6 @@ mod tests {
         ] {
             let mut view = running_view(3, 7);
             assert!(view.state.apply_terminal(CoordinatorEvent::Cancelled {
-                workbench: WorkbenchId::new("wb"),
                 revision: RevisionId(1),
                 reason,
             }));

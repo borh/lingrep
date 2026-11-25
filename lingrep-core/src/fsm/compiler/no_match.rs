@@ -192,13 +192,12 @@ impl NoMatchExplainer {
     }
 
     pub(super) fn location(&self, span: SourceSpan) -> ElementLocation {
-        let (line, column) = self.program.sources.line_column(span);
-        let range = span.byte_range();
+        let location = self.program.sources.location(span);
         ElementLocation {
             source: self.program.sources.source_label(span.source()),
-            byte_range: range.start as usize..range.end as usize,
-            line,
-            column,
+            byte_range: location.byte_range(),
+            line: location.line(),
+            column: location.column(),
         }
     }
 }

@@ -22,6 +22,7 @@ devenv.local.nix
 vgcore.*
 lingrep-core/cache/
 *.jsonl
+!lingrep-web/tests/fixtures/**/*.jsonl
 *.columnar.bin*
 .aider*
 *.rlib

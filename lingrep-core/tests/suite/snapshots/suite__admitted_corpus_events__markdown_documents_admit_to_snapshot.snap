@@ -1,0 +1,1516 @@
+---
+source: lingrep-core/tests/suite/admitted_corpus_events.rs
+expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chain(markdown(\"二番目。\\n\", \"second.md\"))))"
+---
+[
+    Ok(
+        DocumentStart {
+            id: DocumentId(
+                0,
+            ),
+            source_name: "first.md",
+            metadata: [
+                (
+                    "keywords",
+                    Scalars(
+                        [
+                            String(
+                                "社会学",
+                            ),
+                            String(
+                                "農学",
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    "year",
+                    Scalar(
+                        String(
+                            "2013",
+                        ),
+                    ),
+                ),
+            ],
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                0,
+            ),
+            kind: "paragraph",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                0,
+            ),
+            kind: "section",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                0,
+            ),
+            kind: "region",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    0,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "section",
+                parent_id: None,
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [
+                                String(
+                                    "title",
+                                ),
+                            ],
+                        ),
+                    ),
+                    (
+                        "level",
+                        Scalar(
+                            Number(
+                                "1",
+                            ),
+                        ),
+                    ),
+                    (
+                        "title",
+                        Scalar(
+                            String(
+                                "題",
+                            ),
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    1,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "paragraph",
+                parent_id: None,
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "title",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "題",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                1,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    0,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 0,
+                text: "序文。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    2,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "section",
+                parent_id: Some(
+                    DivisionId(
+                        0,
+                    ),
+                ),
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [
+                                String(
+                                    "methods",
+                                ),
+                            ],
+                        ),
+                    ),
+                    (
+                        "level",
+                        Scalar(
+                            Number(
+                                "2",
+                            ),
+                        ),
+                    ),
+                    (
+                        "title",
+                        Scalar(
+                            String(
+                                "方法",
+                            ),
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "title",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "題",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                1,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                2,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    0,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "methods",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "2",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "方法",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    1,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 1,
+                text: "第一文。第二文。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [
+                    "methods",
+                ],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                1,
+            ),
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    3,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "section",
+                parent_id: Some(
+                    DivisionId(
+                        2,
+                    ),
+                ),
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [],
+                        ),
+                    ),
+                    (
+                        "level",
+                        Scalar(
+                            Number(
+                                "3",
+                            ),
+                        ),
+                    ),
+                    (
+                        "title",
+                        Scalar(
+                            String(
+                                "小見出し",
+                            ),
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    4,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "paragraph",
+                parent_id: None,
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "title",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "題",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                2,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    0,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "methods",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "2",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "方法",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                3,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    2,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "3",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "小見出し",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                4,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    2,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 2,
+                text: "第三文。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [
+                    "methods",
+                ],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    5,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "region",
+                parent_id: None,
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [
+                                String(
+                                    "caption",
+                                ),
+                            ],
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "title",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "題",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                2,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    0,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "methods",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "2",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "方法",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                3,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    2,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "3",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "小見出し",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                4,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                5,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "region",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "caption",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    3,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 3,
+                text: "図の説明。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [
+                    "caption",
+                    "methods",
+                ],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    6,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "region",
+                parent_id: Some(
+                    DivisionId(
+                        5,
+                    ),
+                ),
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [
+                                String(
+                                    "note",
+                                ),
+                            ],
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "title",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "題",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                2,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    0,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "methods",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "2",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "方法",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                3,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    2,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "3",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "小見出し",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                4,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                5,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "region",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "caption",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                6,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "region",
+                            parent_id: Some(
+                                DivisionId(
+                                    5,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "note",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    4,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 4,
+                text: "入れ子。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [
+                    "caption",
+                    "methods",
+                    "note",
+                ],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                6,
+            ),
+        },
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                5,
+            ),
+        },
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                3,
+            ),
+        },
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                2,
+            ),
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    7,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "section",
+                parent_id: Some(
+                    DivisionId(
+                        0,
+                    ),
+                ),
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [
+                                String(
+                                    "results",
+                                ),
+                            ],
+                        ),
+                    ),
+                    (
+                        "level",
+                        Scalar(
+                            Number(
+                                "2",
+                            ),
+                        ),
+                    ),
+                    (
+                        "title",
+                        Scalar(
+                            String(
+                                "結果",
+                            ),
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                0,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "title",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "題",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                4,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                7,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: Some(
+                                DivisionId(
+                                    0,
+                                ),
+                            ),
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [
+                                            String(
+                                                "results",
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "2",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "結果",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    5,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 5,
+                text: "第四文。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [
+                    "results",
+                ],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                7,
+            ),
+        },
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                0,
+            ),
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    8,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                kind: "section",
+                parent_id: None,
+                metadata: [
+                    (
+                        "classes",
+                        Scalars(
+                            [],
+                        ),
+                    ),
+                    (
+                        "level",
+                        Scalar(
+                            Number(
+                                "1",
+                            ),
+                        ),
+                    ),
+                    (
+                        "title",
+                        Scalar(
+                            String(
+                                "付録",
+                            ),
+                        ),
+                    ),
+                ],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                4,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                8,
+                            ),
+                            document_id: DocumentId(
+                                0,
+                            ),
+                            kind: "section",
+                            parent_id: None,
+                            metadata: [
+                                (
+                                    "classes",
+                                    Scalars(
+                                        [],
+                                    ),
+                                ),
+                                (
+                                    "level",
+                                    Scalar(
+                                        Number(
+                                            "1",
+                                        ),
+                                    ),
+                                ),
+                                (
+                                    "title",
+                                    Scalar(
+                                        String(
+                                            "付録",
+                                        ),
+                                    ),
+                                ),
+                            ],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    6,
+                ),
+                document_id: DocumentId(
+                    0,
+                ),
+                document_sentence_ordinal: 6,
+                text: "末尾。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                4,
+            ),
+        },
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                8,
+            ),
+        },
+    ),
+    Ok(
+        DocumentEnd {
+            id: DocumentId(
+                0,
+            ),
+        },
+    ),
+    Ok(
+        DocumentStart {
+            id: DocumentId(
+                1,
+            ),
+            source_name: "second.md",
+            metadata: [],
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                1,
+            ),
+            kind: "paragraph",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                1,
+            ),
+            kind: "section",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionObservation {
+            document_id: DocumentId(
+                1,
+            ),
+            kind: "region",
+            observation: Observed,
+        },
+    ),
+    Ok(
+        DivisionStart(
+            Division {
+                source_id: None,
+                id: DivisionId(
+                    9,
+                ),
+                document_id: DocumentId(
+                    1,
+                ),
+                kind: "paragraph",
+                parent_id: None,
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        Sentence(
+            AdmittedSentence {
+                structure: StructuralContext {
+                    observations: {
+                        "paragraph": Observed,
+                        "region": Observed,
+                        "section": Observed,
+                    },
+                    divisions: [
+                        Division {
+                            source_id: None,
+                            id: DivisionId(
+                                9,
+                            ),
+                            document_id: DocumentId(
+                                1,
+                            ),
+                            kind: "paragraph",
+                            parent_id: None,
+                            metadata: [],
+                        },
+                    ],
+                },
+                id: SentenceId(
+                    7,
+                ),
+                document_id: DocumentId(
+                    1,
+                ),
+                document_sentence_ordinal: 0,
+                text: "二番目。",
+                annotations: [],
+                words: None,
+                enhanced_graph: None,
+                active_labels: [],
+                metadata: [],
+            },
+        ),
+    ),
+    Ok(
+        DivisionEnd {
+            id: DivisionId(
+                9,
+            ),
+        },
+    ),
+    Ok(
+        DocumentEnd {
+            id: DocumentId(
+                1,
+            ),
+        },
+    ),
+]

@@ -146,10 +146,4 @@ pub(crate) fn identity_io_error(error: IdentityError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-pub fn encode_digest(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub use lingrep_core::digest::encode_digest;

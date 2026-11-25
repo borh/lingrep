@@ -397,7 +397,7 @@ fn hidden_names(output: &CompileOutput) -> Vec<&str> {
     output
         .matcher
         .catalog_policy()
-        .hidden
+        .hidden()
         .keys()
         .map(compact_str::CompactString::as_str)
         .collect()
@@ -562,6 +562,43 @@ fn two_detaches_on_one_edge_do_not_accumulate() {
          detach @a with: @TAIL, relation: at_end, evidence: raw.\nend\n",
     );
     assert_eq!(output.matcher.catalog_policy().program().ops.len(), 3);
+}
+
+#[test]
+fn an_operand_using_same_as_counts_the_repeated_tokens() {
+    let message = refusal(
+        "a := [text=あ] [text=い] [text=う].\n\
+         fragment TWICE := (?<x> []) same_as($x).\nfragment TAIL := [text=う].\n\
+         policy\n  \
+         detach @a with: @TWICE, relation: at_start, evidence: raw.\n  \
+         detach @a with: @TAIL, relation: at_end, evidence: raw.\nend\n",
+    );
+    assert!(message.contains("empty"), "{message}");
+}
+
+#[test]
+fn an_operand_whose_width_overflows_is_unbounded() {
+    let message = refusal(
+        "a := [text=あ] [text=い].\n\
+         fragment HUGE := ([]{9223372036854775808}){2}.\nfragment TAIL := [text=い].\n\
+         policy\n  \
+         detach @a with: @HUGE, relation: at_start, evidence: raw.\n  \
+         detach @a with: @TAIL, relation: at_end, evidence: raw.\nend\n",
+    );
+    assert!(message.contains("unbounded width"), "{message}");
+}
+
+/// A lexicon member spans as many tokens as the analyzer segments it into.
+#[test]
+fn a_lexicon_operand_is_unbounded() {
+    let message = refusal(
+        "a := [text=あ] [text=い].\n\
+         lexicon L by [text] := {\"あ\"}.\nfragment TAIL := [text=い].\n\
+         policy\n  \
+         detach @a with: @L, relation: at_start, evidence: raw.\n  \
+         detach @a with: @TAIL, relation: at_end, evidence: raw.\nend\n",
+    );
+    assert!(message.contains("unbounded width"), "{message}");
 }
 
 #[test]

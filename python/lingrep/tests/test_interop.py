@@ -61,6 +61,71 @@ class InteropTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 list(prepared_token_batches(root / "missing.lingcorpus"))
 
+    @unittest.skipUnless(available("pyarrow") and (os.environ.get("LINGREP_BIN") or shutil.which("ling")),
+                         "requires PyArrow and the ling executable")
+    def test_prepared_arrow_exclusions_match_cli_admission(self):
+        from lingrep import prepared_token_batches
+
+        ling = os.environ.get("LINGREP_BIN") or "ling"
+
+        def run(*args):
+            return subprocess.run([ling, *args], text=True, capture_output=True, check=True).stdout
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "sentences.conllu"
+            source.write_text(
+                "1\tfirst\tfirst\tNOUN\t_\t_\t0\troot\t_\t_\n\n"
+                "1\texcluded\texcluded\tNOUN\t_\t_\t0\troot\t_\t_\n"
+                "2\ttoo\ttoo\tNOUN\t_\t_\t1\tdep\t_\t_\n\n"
+                "1\tlast\tlast\tNOUN\t_\t_\t0\troot\t_\t_\n",
+                encoding="utf-8",
+            )
+            artifact = root / "sentences.lingcorpus"
+            run("corpus", "build", "--output", artifact, source)
+            manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+            exclusions = root / "exclude.json"
+
+            def write_exclusions(ordinals, identity=manifest["analysis_identity"]):
+                exclusions.write_text(json.dumps({
+                    "analysis_identity": identity, "sentence_ordinals": ordinals,
+                }), encoding="utf-8")
+
+            def tokens(**options):
+                return [
+                    row for batch in prepared_token_batches(
+                        artifact, attributes=["lemma"], exclude_sentences=exclusions, **options,
+                    ) for row in batch.to_pylist()
+                ]
+
+            write_exclusions([1, 1])
+            dropped = tokens()
+            flagged = tokens(exclusion_mode="flag")
+            self.assertEqual([row["corpus_sentence_ordinal"] for row in dropped], [0, 2])
+            self.assertEqual([row["corpus_sentence_ordinal"] for row in flagged], [0, 1, 1, 2])
+            self.assertEqual([row["sentence_excluded"] for row in flagged], [False, True, True, False])
+            self.assertEqual(dropped, [
+                {key: value for key, value in row.items() if key != "sentence_excluded"}
+                for row in flagged if not row["sentence_excluded"]
+            ])
+
+            events = map(json.loads, run(
+                "--json", "summarize", "--corpus", artifact, "--exclude-sentences", exclusions,
+                "--by-window", "10", "--pattern", "pattern noun := [upos=NOUN].",
+            ).splitlines())
+            [window] = [event["data"] for event in events if event["type"] == "window"]
+            self.assertEqual(window["tokens"], len(dropped))
+            self.assertEqual(window["counts"]["noun"], len(dropped))
+
+            write_exclusions([0, 1, 2])
+            self.assertEqual(tokens(), [])
+            write_exclusions([3])
+            with self.assertRaisesRegex(ValueError, "sentence ordinal 3 is out of range"):
+                tokens()
+            write_exclusions([1], "wrong")
+            with self.assertRaisesRegex(ValueError, "analysis identity does not match"):
+                tokens(exclusion_mode="flag")
+
     @unittest.skipUnless(available("polars"), "requires Polars")
     def test_lazy_expressions_preserve_native_results_and_row_alignment(self):
         import polars as pl

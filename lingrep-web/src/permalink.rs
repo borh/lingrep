@@ -83,7 +83,7 @@ pub(crate) fn push_run_options(
     overlaps: Overlaps,
     scope: Option<&crate::search_scope::SearchScope>,
 ) {
-    if let Some(value) = crate::templates::overlaps_value(overlaps) {
+    if let Some(value) = crate::snapshot::overlaps_value(overlaps) {
         path.push_str("&o=");
         path.push_str(value);
     }

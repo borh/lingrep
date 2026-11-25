@@ -109,28 +109,32 @@ impl fmt::Display for AttributeKeyError {
 
 impl std::error::Error for AttributeKeyError {}
 
+const PORTABLE_KEYS: [&str; 6] = ["text", "surface", "lemma", "norm", "upos", "xpos"];
+
+/// A provider segment or a feature layer: a lowercase letter, then lowercase
+/// letters and digits.
+fn is_lowercase_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
 fn validate_canonical_key(value: &str) -> Result<(), AttributeKeyError> {
-    if matches!(
-        value,
-        "text" | "surface" | "lemma" | "norm" | "upos" | "xpos"
-    ) {
+    if PORTABLE_KEYS.contains(&value) {
         return Ok(());
     }
     if let Some(feature) = value.strip_prefix("feat.") {
         return validate_feature(feature);
     }
     let segments = value.split('.').collect::<Vec<_>>();
-    if segments.len() < 2 {
+    if segments.len() < 2 || PORTABLE_KEYS.contains(&segments[0]) || segments[0] == "feat" {
         return Err(AttributeKeyError::InvalidNamespace);
     }
     for segment in segments {
         if segment.is_empty() {
             return Err(AttributeKeyError::EmptySegment);
         }
-        if !segment
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        {
+        if !is_lowercase_name(segment) {
             return Err(AttributeKeyError::InvalidCharacter);
         }
     }
@@ -138,30 +142,23 @@ fn validate_canonical_key(value: &str) -> Result<(), AttributeKeyError> {
 }
 
 fn validate_feature(feature: &str) -> Result<(), AttributeKeyError> {
-    let (name, layer) = match feature.split_once('[') {
+    let name = match feature.split_once('[') {
         Some((name, suffix)) => {
             let layer = suffix
                 .strip_suffix(']')
                 .ok_or(AttributeKeyError::InvalidCharacter)?;
-            if layer.is_empty()
-                || layer
-                    .bytes()
-                    .any(|byte| !byte.is_ascii_lowercase() && !byte.is_ascii_digit())
-                || layer.contains(['[', ']'])
-            {
+            if !is_lowercase_name(layer) {
                 return Err(AttributeKeyError::InvalidCharacter);
             }
-            (name, Some(layer))
+            name
         }
-        None => (feature, None),
+        None => feature,
     };
     let mut bytes = name.bytes();
     if !bytes.next().is_some_and(|byte| byte.is_ascii_uppercase())
         || bytes.any(|byte| !byte.is_ascii_alphabetic() && !byte.is_ascii_digit())
-        || name.contains(['[', ']'])
     {
         return Err(AttributeKeyError::InvalidNamespace);
     }
-    let _ = layer;
     Ok(())
 }

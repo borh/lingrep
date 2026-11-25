@@ -54,11 +54,10 @@ export function element(selector, root = document) {
     return node;
 }
 export function runningSnapshot(id, question) {
-    return { ...question, id, phase: 'running', counts: {}, rows: {}, definitions: [], bodies: {}, elapsed: 0, received: 0, version: 0, started: 0, error: null, counters: null, contract_run: null };
+    return { ...question, id, phase: 'running', counts: {}, rows: {}, definitions: [], received: 0, version: 0, error: null, error_code: null, diagnostics: [], notices: [], contract_run: null };
 }
 const objectValue = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const finiteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
-const stringMap = (value) => objectValue(value) && Object.values(value).every(value => typeof value === 'string');
 const tokenValue = (value) => objectValue(value) && Number.isSafeInteger(value.index) && Number(value.index) >= 0 && objectValue(value.attributes) && typeof value.attributes.text === 'string' && (value.space_before === undefined || typeof value.space_before === 'boolean') && Object.values(value.attributes).every(v => typeof v === 'string' || Array.isArray(v) && v.every(member => typeof member === 'string'));
 function diagnosticValue(value) {
     if (!objectValue(value) || value.schema !== 'lingrep.diagnostic/v1' || value.type !== 'diagnostic' || !objectValue(value.data))
@@ -90,25 +89,26 @@ function matchValue(value) {
     return ['tokens', 'left_context', 'right_context'].every(key => value[key] === undefined && key !== 'tokens' || Array.isArray(value[key]) && value[key].every(tokenValue));
 }
 export const validVectorDigest = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const snapshotChecks = {
+    id: v => typeof v === 'string', source: v => typeof v === 'string', dataset: v => typeof v === 'string', where: v => typeof v === 'string',
+    phase: v => typeof v === 'string' && ['running', 'complete', 'failed', 'cancelled'].includes(v),
+    received: finiteNumber, version: finiteNumber,
+    diagnostics: v => Array.isArray(v) && v.every(diagnosticValue),
+    notices: v => Array.isArray(v) && v.every(value => typeof value === 'string'),
+    error: v => v === null || typeof v === 'string', error_code: v => v === null || v === 'analysis_changed' || v === 'vectors_changed' || v === 'result_limit', definitions: v => Array.isArray(v) && v.every(x => typeof x === 'string'),
+    counts: v => objectValue(v) && Object.values(v).every(finiteNumber),
+    contract_run: v => v === null || objectValue(v) && typeof v.analysis_identity === 'string' && (v.vectors_blake3 === undefined || validVectorDigest(v.vectors_blake3)),
+};
+/** Every field of a run snapshot except `rows`, which an update carries as `append`. */
+export const SNAPSHOT_FIELDS = Object.keys(snapshotChecks);
 export function parseUpdate(text) {
     const value = JSON.parse(text);
     if (!objectValue(value) || typeof value.id !== 'string' || typeof value.reset !== 'boolean' || !objectValue(value.patch) || !objectValue(value.append))
         throw new Error('Invalid search update envelope.');
     if (value.patch.id !== undefined && value.patch.id !== value.id)
         throw new Error('Search update identity mismatch.');
-    const checks = {
-        id: v => typeof v === 'string', source: v => typeof v === 'string', dataset: v => typeof v === 'string', where: v => typeof v === 'string',
-        phase: v => typeof v === 'string' && ['running', 'complete', 'failed', 'cancelled'].includes(v),
-        elapsed: finiteNumber, received: finiteNumber, version: finiteNumber, started: finiteNumber,
-        diagnostics: v => Array.isArray(v) && v.every(diagnosticValue),
-        notices: v => Array.isArray(v) && v.every(value => typeof value === 'string'),
-        error: v => v === null || typeof v === 'string', search_complete: v => typeof v === 'boolean', exportable: v => typeof v === 'boolean', error_code: v => v === null || v === 'analysis_changed' || v === 'vectors_changed' || v === 'result_limit', definitions: v => Array.isArray(v) && v.every(x => typeof x === 'string'),
-        bodies: stringMap, counts: v => objectValue(v) && Object.values(v).every(finiteNumber),
-        contract_run: v => v === null || objectValue(v) && typeof v.analysis_identity === 'string' && (v.vectors_blake3 === undefined || validVectorDigest(v.vectors_blake3)),
-        counters: v => v === null || objectValue(v) && objectValue(v.counters) && finiteNumber(v.counters.documents_admitted),
-    };
     for (const [key, field] of Object.entries(value.patch))
-        if (checks[key] && !checks[key](field))
+        if (!Object.hasOwn(snapshotChecks, key) || !snapshotChecks[key](field))
             throw new Error(`Invalid search update field: ${key}.`);
     for (const rows of Object.values(value.append))
         if (!Array.isArray(rows) || !rows.every(matchValue))
@@ -118,7 +118,7 @@ export function parseUpdate(text) {
     return value;
 }
 export function parseSnapshot(value) {
-    if (!objectValue(value) || typeof value.id !== 'string' || !['source', 'dataset', 'where', 'phase'].every(key => typeof value[key] === 'string') || !objectValue(value.rows) || !objectValue(value.counts) || !Array.isArray(value.definitions))
+    if (!objectValue(value) || !objectValue(value.rows) || !SNAPSHOT_FIELDS.every(key => Object.hasOwn(value, key)))
         throw new Error('The saved search could not be read. Run the question again.');
     parseUpdate(JSON.stringify({ id: value.id, reset: true, patch: Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'rows')), append: value.rows }));
     return value;

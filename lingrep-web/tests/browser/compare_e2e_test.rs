@@ -64,7 +64,7 @@ fn metadata() -> Vec<Metadata> {
 fn write_table(artifact: &std::path::Path, destination: &std::path::Path) {
     let opened = lingrep_corpus::CorpusArtifact::open(artifact).unwrap();
     let key = CountTableKey {
-        analysis_identity: lingrep_corpus::format_identity(opened.analysis_identity().as_bytes()),
+        analysis_identity: *opened.analysis_identity(),
         catalog_fingerprint: lingrep_core::fsm::catalog_fingerprint(CATALOG),
         matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
     };

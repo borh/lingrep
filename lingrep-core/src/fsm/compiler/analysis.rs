@@ -5,6 +5,7 @@
 //! provenance at all. This records where an author *wrote* something, so it
 //! belongs to the compile output rather than to the matcher.
 
+use super::model::ExprTree as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
@@ -144,23 +145,10 @@ fn collect_predicate(predicate: &TokenPredicate, into: &mut BTreeMap<AttributeKe
 /// declares it, and following it would report a fragment's operator once per
 /// referrer.
 fn collect_exclusions(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>) {
-    match expr {
-        BoundExpr::Token(predicate) => collect_predicate(predicate, into),
-        BoundExpr::Lookaround(lookaround) => collect_exclusions(&lookaround.body, into),
-        BoundExpr::Sequence(children) | BoundExpr::Alternation(children) => {
-            for child in children {
-                collect_exclusions(child, into);
-            }
+    for node in expr.descendants() {
+        if let BoundExpr::Token(predicate) = node {
+            collect_predicate(predicate, into);
         }
-        BoundExpr::Intersection { operands, .. } | BoundExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_exclusions(operand, into);
-            }
-        }
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            collect_exclusions(expr, into);
-        }
-        BoundExpr::Assertion(_) | BoundExpr::SameAs { .. } | BoundExpr::Definition { .. } => {}
     }
 }
 
@@ -168,30 +156,18 @@ fn collect_exclusions(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>
 /// operator or polarity. Shares [`collect_exclusions`]'s referrer rule: a
 /// reference belongs to the definition that declares it.
 fn collect_references(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>) {
-    match expr {
-        BoundExpr::Token(predicate) => {
-            for atom in predicate {
-                *into.entry(atom.attr.clone()).or_default() += 1;
+    for node in expr.descendants() {
+        match node {
+            BoundExpr::Token(predicate) => {
+                for atom in predicate {
+                    *into.entry(atom.attr.clone()).or_default() += 1;
+                }
             }
-        }
-        BoundExpr::Lookaround(lookaround) => collect_references(&lookaround.body, into),
-        BoundExpr::Sequence(children) | BoundExpr::Alternation(children) => {
-            for child in children {
-                collect_references(child, into);
+            BoundExpr::SameAs { projection, .. } => {
+                *into.entry(projection.attribute().clone()).or_default() += 1;
             }
+            _ => {}
         }
-        BoundExpr::Intersection { operands, .. } | BoundExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_references(operand, into);
-            }
-        }
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            collect_references(expr, into);
-        }
-        BoundExpr::SameAs { projection, .. } => {
-            *into.entry(projection.attribute().clone()).or_default() += 1;
-        }
-        BoundExpr::Assertion(_) | BoundExpr::Definition { .. } => {}
     }
 }
 

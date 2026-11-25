@@ -26,6 +26,7 @@ pub use index::index_page;
 pub use search::search;
 pub use stream::routes as stream_routes;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -198,24 +199,65 @@ const SERVER_ERROR_MESSAGE: &str = "Could not complete this request. Try again. 
 
 pub(crate) fn pattern_task_error(error: crate::coordinator::PatternTaskError) -> Response {
     match error {
-        crate::coordinator::PatternTaskError::Busy => (
+        crate::coordinator::PatternTaskError::Busy => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({"status": "server_error", "error": "Pattern workers are busy. Try again."})),
-        ).into_response(),
+            "Pattern workers are busy. Try again.".into(),
+        )
+        .into_response(),
         crate::coordinator::PatternTaskError::Worker(error) => server_error(error),
     }
 }
 
 pub(super) fn server_error(error: impl std::fmt::Debug) -> Response {
-    tracing::error!(?error, "request failed");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        axum::Json(serde_json::json!({
-            "error": SERVER_ERROR_MESSAGE,
-            "code": "server_error"
-        })),
-    )
-        .into_response()
+    ApiError::server(error).into_response()
+}
+
+/// The JSON error reply of both front ends: `{"error": message}`, with a
+/// `"code"` the page translates when set.
+pub(crate) struct ApiError {
+    status: StatusCode,
+    message: Cow<'static, str>,
+    code: Option<&'static str>,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, message: Cow<'static, str>) -> Self {
+        Self {
+            status,
+            message,
+            code: None,
+        }
+    }
+
+    /// Logs `error` and replies with the generic `server_error` message.
+    pub(crate) fn server(error: impl std::fmt::Debug) -> Self {
+        tracing::error!(?error, "request failed");
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: SERVER_ERROR_MESSAGE.into(),
+            code: Some("server_error"),
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        #[derive(serde::Serialize)]
+        struct Body<'a> {
+            error: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            code: Option<&'static str>,
+        }
+        let body = Body {
+            error: &self.message,
+            code: self.code,
+        };
+        (self.status, axum::Json(body)).into_response()
+    }
 }
 
 pub(crate) fn sanitized(status: StatusCode, key: &'static str, message: &'static str) -> Response {
@@ -366,6 +408,40 @@ pub(crate) fn invalid_provenance_response() -> Response {
 
 #[cfg(test)]
 mod tests {
+    async fn reply(response: super::Response) -> (axum::http::StatusCode, serde_json::Value) {
+        use http_body_util::BodyExt;
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn json_errors_carry_their_message_and_a_code_only_when_set() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        assert_eq!(
+            reply(super::ApiError::new(StatusCode::GONE, "Gone.".into()).into_response()).await,
+            (StatusCode::GONE, serde_json::json!({"error": "Gone."}))
+        );
+        assert_eq!(
+            reply(super::server_error("cause")).await,
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"error": super::SERVER_ERROR_MESSAGE, "code": "server_error"})
+            )
+        );
+        assert_eq!(
+            reply(super::pattern_task_error(
+                crate::coordinator::PatternTaskError::Busy
+            ))
+            .await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({"error": "Pattern workers are busy. Try again."})
+            )
+        );
+    }
+
     #[test]
     fn invalid_provenance_aborts_the_whole_detail_request() {
         assert_eq!(

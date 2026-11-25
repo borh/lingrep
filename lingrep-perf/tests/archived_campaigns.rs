@@ -51,6 +51,38 @@ fn an_archived_campaign_still_adjudicates() {
 }
 
 #[test]
+fn an_archived_campaign_reserializes_to_its_archived_json() {
+    for (name, path) in archived() {
+        let archived: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let reserialized = serde_json::to_value(read(&path)).unwrap();
+        assert_eq!(reserialized, archived, "{name}");
+    }
+}
+
+#[test]
+fn an_archived_campaign_renders_its_archived_report() {
+    for (name, path) in archived() {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_lingrep-perf"))
+            .args(["adjudicate", "--campaign"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = path.with_extension("report.txt");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            std::fs::read_to_string(&report).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn fixed_block_estimate_rejects_short_samples_and_reports_known_ratio() {
     let path = std::env::temp_dir().join(format!("ling-estimate-{}.json", std::process::id()));
     for (input, valid) in [

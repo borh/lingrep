@@ -242,7 +242,7 @@ pub(crate) fn write_unobserved_span_kind_notices(
     config: &ExecutionCliConfig,
     run_id: &str,
 ) -> Result<(), CliError> {
-    if report.sentences_admitted == 0 {
+    if report.counts.sentences_admitted == 0 {
         return Ok(());
     }
     let constrained = catalog

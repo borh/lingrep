@@ -2693,8 +2693,11 @@ version = "0.10.0"
 dependencies = [
  "blake3",
  "clap",
+ "compact_str",
  "lingrep-core",
+ "lingrep-corpus",
  "reqwest 0.13.5",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -2732,6 +2735,7 @@ dependencies = [
  "roaring",
  "roxmltree",
  "rustc-hash",
+ "schemars",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -5373,7 +5377,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5907,7 +5911,7 @@ checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
 [[package]]
 name = "tree-sitter-lingrep"
 version = "0.1.0"
-source = "git+https://github.com/borh/tree-sitter-lingrep.git?rev=6be893ecc0ff410c02732a5dc71ff15b903b0559#6be893ecc0ff410c02732a5dc71ff15b903b0559"
+source = "git+https://github.com/borh/tree-sitter-lingrep.git?rev=690669fd219dfbea4a054f39be4144c452289e58#690669fd219dfbea4a054f39be4144c452289e58"
 dependencies = [
  "cc",
  "tree-sitter-language",

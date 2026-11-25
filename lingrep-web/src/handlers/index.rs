@@ -15,7 +15,7 @@ use crate::{
     revision::WorkbenchId,
     snapshot::CompoundCategory,
     state::RequestStore,
-    templates::{CorpusOption, IndexPage, LinkBanner, LinkNotice, RunOptions},
+    templates::{CorpusOption, IndexPage, LinkBanner, LinkNotice, RunControls},
 };
 
 const NOTICE_UNREADABLE: LinkNotice = LinkNotice {
@@ -72,7 +72,7 @@ pub struct WireParams<'a> {
     /// server's offers at landing.
     pub retained: Option<usize>,
     /// Absent `d`, `g` and `n` link keys retain the page's run-option defaults.
-    pub run_options: RunOptions,
+    pub run_controls: RunControls,
 }
 
 /// `r` is at most this many decimal digits, so it parses without overflow and
@@ -142,7 +142,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
         None => Some(false),
         Some(value) => (value == emitted).then_some(true),
     };
-    let run_options = RunOptions {
+    let run_controls = RunControls {
         derive_compounds: !changed(derive_compounds, "0")?,
         compound_category: if changed(compound_category, "source")? {
             CompoundCategory::SourceCategories
@@ -153,7 +153,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
         overlaps: match overlaps {
             None => Overlaps::Catalog,
             Some(value) => {
-                let overlaps = crate::templates::overlaps_of_form(Some(value));
+                let overlaps = crate::snapshot::overlaps_of_form(Some(value));
                 if overlaps == Overlaps::Catalog {
                     return None;
                 }
@@ -172,7 +172,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
         corpus_key: corpus_key?,
         corpus,
         retained,
-        run_options,
+        run_controls,
     };
     if params.version != WIRE_VERSION {
         return None;
@@ -239,7 +239,7 @@ struct Landing {
     link_notice: Option<LinkNotice>,
     /// The link's retention, when it carried one.
     retained: Option<usize>,
-    run_options: RunOptions,
+    run_controls: RunControls,
 }
 
 /// What the selected corpus can currently say about itself.
@@ -288,7 +288,7 @@ fn interpret(target: &Target<'_>, default_pattern: &str, readiness: &Readiness<'
         link_banner: None,
         link_notice,
         retained: None,
-        run_options: RunOptions::default(),
+        run_controls: RunControls::default(),
     };
 
     let params = match target {
@@ -307,7 +307,7 @@ fn interpret(target: &Target<'_>, default_pattern: &str, readiness: &Readiness<'
         link_banner: None,
         link_notice: None,
         retained: params.retained,
-        run_options: params.run_options,
+        run_controls: params.run_controls,
     };
     if let Some(pin) = params.vectors
         && crate::patterns::word_vectors().map(VectorTable::digest) != Some(pin)
@@ -361,9 +361,9 @@ async fn question_page(
             .search_scope
             .as_ref()
             .is_none_or(crate::search_scope::SearchScope::selects_every_section);
-        if !params.run_options.document_reach
-            || params.run_options.compound_category != CompoundCategory::Compound
-            || params.run_options.overlaps != Overlaps::Catalog
+        if !params.run_controls.document_reach
+            || params.run_controls.compound_category != CompoundCategory::Compound
+            || params.run_controls.overlaps != Overlaps::Catalog
             || !scope_supported
         {
             return Ok(index_page(State(store), RawQuery(raw)).await);
@@ -469,16 +469,16 @@ pub async fn index_page(
 /// guessed key reveals nothing about the server's configuration — least of all a
 /// filesystem path.
 fn unknown_corpus_page(store: &RequestStore, target: &Target<'_>) -> Html<String> {
-    let (decoded, retained, run_options) = match target {
+    let (decoded, retained, run_controls) = match target {
         Target::Link(params) => (
             permalink::decode(params.query).ok(),
             params.retained,
-            params.run_options,
+            params.run_controls,
         ),
         // Unreachable for a validated configuration — a target naming no corpus
         // resolves to the default slot — but the default pattern is the honest
         // answer if it ever is reached.
-        Target::Bare | Target::Unreadable => (None, None, RunOptions::default()),
+        Target::Bare | Target::Unreadable => (None, None, RunControls::default()),
     };
     let (seed_pattern, link_notice) = decoded.map_or_else(
         || (store.default_pattern.to_string(), NOTICE_UNREADABLE),
@@ -495,7 +495,7 @@ fn unknown_corpus_page(store: &RequestStore, target: &Target<'_>) -> Html<String
         link_banner: None,
         link_notice: Some(link_notice),
         retained,
-        run_options,
+        run_controls,
     };
     render_index(
         store,
@@ -529,7 +529,7 @@ fn render_index(
         catalog_keys: store.catalogs.keys().map(str::to_owned).collect(),
         retained_default: crate::state::link_retention(&retained_options, landing.retained),
         retained_options,
-        run_options: landing.run_options,
+        run_controls: landing.run_controls,
     }
     .render().map_or_else(|_| {
         Html(
@@ -771,10 +771,10 @@ mod tests {
 
     #[test]
     fn run_option_keys_are_accepted_only_with_their_emitted_values() {
-        use crate::templates::RunOptions;
+        use crate::templates::RunControls;
         assert_eq!(
-            parse_wire("v=1&q=AAAA&k=sci").unwrap().run_options,
-            RunOptions {
+            parse_wire("v=1&q=AAAA&k=sci").unwrap().run_controls,
+            RunControls {
                 derive_compounds: true,
                 compound_category: CompoundCategory::Compound,
                 document_reach: true,
@@ -784,8 +784,8 @@ mod tests {
         assert_eq!(
             parse_wire("v=1&q=AAAA&k=sci&d=0&g=source&n=0&o=keep")
                 .unwrap()
-                .run_options,
-            RunOptions {
+                .run_controls,
+            RunControls {
                 derive_compounds: false,
                 compound_category: CompoundCategory::SourceCategories,
                 document_reach: false,

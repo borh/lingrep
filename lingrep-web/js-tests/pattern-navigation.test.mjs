@@ -170,7 +170,7 @@ test("a set declaration is indexed and its references resolve", async () => {
 
 test("a lexicon declaration is indexed without reserving the name lexicon", async () => {
   const { index } = await navigateSource(
-    'lexicon words by [orth, norm] := {"大学院"}.\npattern lexicon := lexicon.\n',
+    'lexicon words by [text, norm] := {"大学院"}.\npattern lexicon := lexicon.\n',
   );
   assert.equal(index.definitions.get("words").kind, "lexicon");
   assert.equal(index.definitions.get("lexicon").kind, "pattern");

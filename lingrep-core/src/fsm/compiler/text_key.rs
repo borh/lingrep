@@ -6,6 +6,7 @@
 //! is reported once every reference has been read.
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode, DiagnosticSeverity};
+use super::model::ExprTree as _;
 use super::model::{
     ParsedAttrValue, ParsedDefinitionBody, ParsedEnhancedEndpoint, ParsedExpr, ParsedProgram,
     ParsedRelationTarget, ParsedSet, ParsedTest, SourceRegistry, SourceSpan,
@@ -100,24 +101,10 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn expr(&mut self, expr: &ParsedExpr) -> Result<(), CompileError> {
-        match expr {
-            ParsedExpr::Token(test, _) => self.test(test)?,
-            ParsedExpr::Lookaround(lookaround) => self.expr(&lookaround.body)?,
-            ParsedExpr::Sequence(operands)
-            | ParsedExpr::Alternation(operands)
-            | ParsedExpr::Intersection { operands, .. }
-            | ParsedExpr::AnyOrder { operands, .. } => {
-                for operand in operands {
-                    self.expr(operand)?;
-                }
-            }
-            ParsedExpr::Repeat { expr, .. }
-            | ParsedExpr::Group(expr)
-            | ParsedExpr::NamedGroup { expr, .. } => self.expr(expr)?,
-            ParsedExpr::Assertion(_) | ParsedExpr::SameAs { .. } | ParsedExpr::Reference { .. } => {
-            }
-        }
-        Ok(())
+        expr.descendants().try_for_each(|node| match node {
+            ParsedExpr::Token(test, _) => self.test(test),
+            _ => Ok(()),
+        })
     }
 
     fn test(&mut self, test: &ParsedTest) -> Result<(), CompileError> {
@@ -191,16 +178,11 @@ impl Scan<'_> {
             self.label,
             changes.join(", "),
         );
-        let (line, column) = self.sources.line_column(span);
-        let range = span.byte_range();
-        self.warnings.push(Diagnostic::warning_with_source_label(
+        self.warnings.push(self.sources.diagnostic(
+            span,
             DiagnosticCode::FoldedLiteral,
-            self.sources.source_label(span.source()),
-            usize::try_from(range.start).expect("source offsets fit usize")
-                ..usize::try_from(range.end).expect("source offsets fit usize"),
             message,
-            line,
-            column,
+            DiagnosticSeverity::Warning,
         ));
     }
 }

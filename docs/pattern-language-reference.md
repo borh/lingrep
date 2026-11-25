@@ -92,12 +92,22 @@ Rebuild count tables for matcher revision `lingrep-core-matcher/v3`. Through
 
 ## Reserved names
 
-`pattern`, `fragment`, `lexicon`, `set`, `test`, `group`, `defaults`, `schema`,
-`analyzer`, and `labels` cannot be used as bare definition names: `schema := …`
-parses as the block keyword and is a syntax error. An explicit declaration avoids
-the collision: `pattern schema := …` is legal. `set`, `test`, `group`, `analyzer`,
-and `labels` also cannot be metadata keys. `metadata` and `begin` are not
-keywords and are legal names.
+Keywords are contextual: a word is reserved only where it begins a construct.
+Every word is a legal bare definition name, so `schema := [].` and
+`group := [].` compile, and a legal bracketed value, such as `[text=where]`.
+A keyword is reserved in these positions:
+
+- In an expression, `preceded_by`, `not_preceded_by`, `followed_by`,
+  `not_followed_by`, `any_order`, and `same_as` begin their construct, so
+  `p := same_as.` is a syntax error. Reference a definition with one of these
+  names as `@same_as`.
+- After an expression, `where` and `measure` begin a clause, so
+  `p := [] measure.` is a syntax error.
+- A metadata key cannot be `key`, `skip`, `analyzer`, `vectors`, or `labels`,
+  because each of these begins its own `KEY: value` entry.
+- Inside a `defaults`, `bundle`, `schema`, or `policy` block, `end` closes the
+  block.
+- In a dependency constraint, `not` and `_` are keywords.
 
 ## Sets
 
@@ -194,6 +204,20 @@ With the UniDic CWJ 202512 dictionary, `[unidic.lemmaid=28806]` matches
 can be used as a `summarize` key. Unknown words and entries that lack an ID
 have no `unidic.lemmaid`. Rebuild a prepared corpus to add the field to an
 artifact created before this attribute was available.
+
+### Attribute keys
+
+A key is one of three spellings, with no white space or comment inside it:
+
+- a portable key: `text`, `surface`, `lemma`, `norm`, `upos`, or `xpos`;
+- a UD feature: `feat.Name` or `feat.Name[layer]`, where `Name` starts with an
+  uppercase letter and continues with letters and digits, and `layer` is
+  lowercase letters and digits starting with a letter;
+- a provider key: two or more `.`-separated segments, each a lowercase letter
+  followed by lowercase letters and digits, such as `unidic.pos1`. The first
+  segment cannot be a portable key or `feat`, so `text.x` is a syntax error. In
+  a `key:` capture projection the first segment also cannot be `first`,
+  `last`, or `span`, which `$c.first.norm` reads as the capture component.
 
 ### Attribute modes
 
@@ -696,6 +720,16 @@ The clause's own diagnostics:
 
 - `DuplicateRelationLabel` reports a term repeated in one bracket, after set
   expansion.
+- `InvalidRelationEndpoint` reports an endpoint the relation does not take:
+  `_` or a token test as a head, as the dependent of a `+` path or an enhanced
+  edge, or after a graph-node binder; `basic_head(…)` in a basic relation; and
+  binders at both ends of a basic edge.
+- `InvalidRelationModifier` reports `as $edge` outside a positive enhanced
+  edge, `first` or `last` without `+`, and `+` on an enhanced edge.
+- `InvalidQuantifier` reports a count or `as $n` on a relation whose dependent
+  is not a token test, a count after `not`, and `as $n` after `not`.
+- `EnhancedGraphBindingUndefined` reports a graph-node binder in a negative
+  relation.
 - `InvalidRelationLabel` reports a `set` member that is not a well-formed label.
   A set holds arbitrary literals, so `set S := {動詞}.` is legal and `-[@S]->` is
   not.
@@ -1030,6 +1064,9 @@ key: [$head.span.norm, $collocate.norm]
 pattern relation := (?<head> []+) (?<collocate> []).
 ```
 
+`$head.first.norm` reads the first token of a multi-token capture and
+`$head.last.norm` its last token.
+
 Authored field order is preserved. Projection is all-or-nothing: a missing
 capture or attribute makes the record unkeyable rather than publishing a partial
 tuple. A `defaults` block may supply `key:`; local `key: none` removes that
@@ -1131,6 +1168,31 @@ variable-length `matched_by` list; `summarize --tsv` carries terms and typed
 segment lists. `resolve` and `detach` may not
 select one, and lexicons may not declare `transform:` or `render:`. The policy
 subject `patterns` selects ordinary patterns and excludes lexicons.
+
+## Analyzer declarations
+
+An `analyzer:` entry names an analyzer configuration the catalog was written
+for. Entries precede every annotation and definition, and repeated entries are
+alternatives:
+
+```pattern
+analyzer: { family: "vibrato", resource: "unidic-cwj", segmentation: ["input", "analyzer"] }
+analyzer: { family: "sudachi", resource: "core", split: "C" }
+
+pattern noun := [upos=NOUN].
+```
+
+| Field | Value |
+|---|---|
+| `family` | required; the analyzer engine, such as `"vibrato"`, `"sudachi"`, `"spacy"`, or `"stanza"` |
+| `resource` | the dictionary or model, such as `"unidic-cwj"`; a Vibrato dictionary compares by its name without the release suffix |
+| `split` | the Sudachi split mode, `"A"`, `"B"`, or `"C"` |
+| `segmentation` | a list of `"input"` and `"analyzer"`, the `--segmentation` values the catalog admits |
+
+An omitted field admits every value, and each field appears at most once in an
+entry. A run whose loaded Vibrato dictionary no entry admits prints
+`warning[dictionary_binding_mismatch]`; the declaration never changes matching
+or the exit status.
 
 ## Label sets
 

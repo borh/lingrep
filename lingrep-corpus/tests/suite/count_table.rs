@@ -7,14 +7,14 @@ use hegel::generators;
 use lingrep_core::execution::CancellationFlag;
 use lingrep_core::spill::{SpillPolicy, TempBudget};
 use lingrep_corpus::{
-    CountTable, CountTableError, CountTableKey, CountTableWriter, DocumentMask, DocumentTotals,
-    FieldValue, Group, GroupKind, GroupSchema, KeyEquals, KeyFieldError, KeySubset, PatternTotal,
-    TopRow, ValueSlots,
+    AnalysisIdentity, CountTable, CountTableError, CountTableKey, CountTableWriter, DocumentMask,
+    DocumentTotals, FieldValue, Group, GroupKind, GroupSchema, KeyEquals, KeyFieldError, KeySubset,
+    PatternTotal, TopRow, ValueSlots,
 };
 
 fn key() -> CountTableKey {
     CountTableKey {
-        analysis_identity: "analysis".into(),
+        analysis_identity: AnalysisIdentity::from_bytes([0x0a; 32]),
         catalog_fingerprint: "catalog".into(),
         matcher_revision: "matcher".into(),
     }
@@ -601,7 +601,9 @@ fn open_rejects_a_table_whose_key_differs_in_any_field() {
     let path = directory.path().join("t.lingtable");
     one_entry_table(&path);
     let cases: [(&str, fn(&mut CountTableKey)); 3] = [
-        ("analysis identity", |key| key.analysis_identity.push('x')),
+        ("analysis identity", |key| {
+            key.analysis_identity = AnalysisIdentity::from_bytes([0x0b; 32]);
+        }),
         ("catalog fingerprint", |key| {
             key.catalog_fingerprint.push('x')
         }),
@@ -651,6 +653,49 @@ fn open_rejects_a_table_under_a_prune_leftover_name() {
         CountTable::open(&path, &key()),
         Err(CountTableError::PruneLeftover(rejected)) if rejected == path
     ));
+}
+
+#[test]
+fn a_one_entry_table_header_has_a_fixed_json_spelling() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("t.lingtable");
+    one_entry_table(&path);
+    let header = std::fs::read_to_string(path.join("header.json")).expect("header");
+    assert_eq!(
+        header,
+        r#"{
+  "format": "lingrep.count-table",
+  "version": 4,
+  "key": {
+    "analysis_identity": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    "catalog_fingerprint": "catalog",
+    "matcher_revision": "matcher"
+  },
+  "patterns": [
+    {
+      "name": "p0",
+      "entries": [
+        0,
+        1
+      ]
+    }
+  ],
+  "schemas": [
+    {
+      "kind": "surface",
+      "names": []
+    }
+  ],
+  "values": 1,
+  "value_bytes": 7,
+  "entries": 1,
+  "key_words": 2,
+  "pairs": 1,
+  "sentences": 1,
+  "documents": 1,
+  "document_patterns": 1
+}"#
+    );
 }
 
 #[test]

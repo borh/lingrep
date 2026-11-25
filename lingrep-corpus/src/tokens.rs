@@ -1,5 +1,6 @@
 //! Typed, block-compressed V1 prepared morphology storage.
 
+use crate::sentence_walk::{OrdinalError, OrdinalWalk, Packed, admits, pack, retain_candidates};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -7,6 +8,7 @@ use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     io::{Seek, SeekFrom, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -22,7 +24,7 @@ use lingrep_core::{
     execution::{
         BoundSentenceInput, CancellationFlag, EnhancedGraphInput, ExecutionBatch, ExecutionError,
         ExecutionLimits, ExecutionSentence, OversizedSentenceOmissions, SentenceAdmission,
-        SentenceBatchSource, TokenizedAdmission, estimate_token_info_bytes,
+        SentenceBatchSource, TokenizedAdmission,
     },
     spill::TempBudget,
     token_match::{
@@ -892,11 +894,57 @@ impl TokenReader {
 /// Immutable random-access reader over a prepared artifact's compressed V1 token blocks.
 pub struct PreparedTokenReader {
     reader: TokenReader,
+    sentence_ranges: Option<(u64, Vec<Range<usize>>)>,
 }
 
 impl PreparedTokenReader {
     pub(crate) fn new(reader: TokenReader) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            sentence_ranges: None,
+        }
+    }
+
+    /// Counts stored tokens over a half-open range of corpus sentence ordinals.
+    pub fn count_tokens_in_sentences(
+        &mut self,
+        mut sentences: Range<u64>,
+    ) -> Result<u64, CorpusError> {
+        if sentences.start > sentences.end || sentences.end > self.sentence_count() {
+            return Err(invalid("sentence range is outside the V1 component"));
+        }
+        let mut total = 0_u64;
+        while sentences.start < sentences.end {
+            let (_, entry) = self.reader.block_for_sentence(sentences.start)?;
+            let block_end = entry.first_sentence + entry.sentence_count;
+            let end = sentences.end.min(block_end);
+            let count = if sentences.start == entry.first_sentence && end == block_end {
+                entry.token_count
+            } else {
+                if self
+                    .sentence_ranges
+                    .as_ref()
+                    .is_none_or(|(first, _)| *first != entry.first_sentence)
+                {
+                    let raw = self.reader.load_block(entry)?;
+                    let tables = block_tables(&raw, entry, &self.reader.schema)?;
+                    self.sentence_ranges =
+                        Some((entry.first_sentence, sentence_token_ranges(&tables, entry)?));
+                }
+                let (_, ranges) = self
+                    .sentence_ranges
+                    .as_ref()
+                    .expect("loaded sentence ranges");
+                let first = (sentences.start - entry.first_sentence) as usize;
+                let last = (end - entry.first_sentence - 1) as usize;
+                (ranges[last].end - ranges[first].start) as u64
+            };
+            total = total
+                .checked_add(count)
+                .ok_or_else(|| invalid("token count exceeds u64"))?;
+            sentences.start = end;
+        }
+        Ok(total)
     }
 
     pub fn sentence_count(&self) -> u64 {
@@ -1040,13 +1088,10 @@ impl PreparedTokenReader {
     }
 }
 
-enum SourceProjection {
-    Physical(BoundProjection),
-    Bound {
-        logical: BoundProjection,
-        physical: Box<BoundProjection>,
-        graph_requested: bool,
-    },
+struct SourceProjection {
+    logical: BoundProjection,
+    physical: BoundProjection,
+    graph_requested: bool,
 }
 
 /// One decompressed, checksum-verified and fully scanned block, the corpus
@@ -1066,22 +1111,17 @@ pub struct PreparedSentenceSource {
     enhanced: Option<Arc<EnhancedReader>>,
     locations: MappedLocations,
     projection: SourceProjection,
-    next_ordinal: u64,
-    end_ordinal: u64,
-    /// Ascending ordinals the walk is limited to, with the index of the first
-    /// one not yet passed.
-    listed: Option<(Vec<u64>, usize)>,
+    walk: OrdinalWalk,
     terminal_failure: Option<String>,
     admission: SentenceAdmission,
     excluded_sentences: Option<Arc<roaring::RoaringTreemap>>,
     cancel: Option<CancellationFlag>,
     tokenized_admission: TokenizedAdmission,
-    oversized_omissions: OversizedSentenceOmissions,
+    oversized_omissions: Option<OversizedSentenceOmissions>,
     source_metadata: Option<lingrep_core::corpus::SourceMetadataProjection>,
     provenance: Option<Arc<crate::BlockingProvenance>>,
     lookaround_divisions: Option<(Box<[compact_str::CompactString]>, DivisionLookup)>,
     char_offsets: bool,
-    block_sample: Option<lingrep_core::execution::CorpusSample>,
     pub(crate) candidates: Option<crate::postings::Candidates>,
     sentences_proven_absent: u64,
     admitted_documents: u64,
@@ -1098,20 +1138,6 @@ pub(crate) enum DivisionLookup {
 }
 
 impl PreparedSentenceSource {
-    pub(crate) fn new(
-        reader: TokenReader,
-        locations: MappedLocations,
-        attributes: Vec<TokenAttributeIndex>,
-    ) -> Result<Self, CorpusError> {
-        let projection = reader.projection_for_physical(&attributes)?;
-        Self::finish_new(
-            reader,
-            None,
-            locations,
-            SourceProjection::Physical(projection),
-        )
-    }
-
     pub(crate) fn new_bound_deferred(
         reader: TokenReader,
         enhanced: Option<Arc<EnhancedReader>>,
@@ -1147,9 +1173,9 @@ impl PreparedSentenceSource {
             reader,
             enhanced,
             locations,
-            SourceProjection::Bound {
+            SourceProjection {
                 logical,
-                physical: Box::new(physical),
+                physical,
                 graph_requested,
             },
         )
@@ -1166,7 +1192,7 @@ impl PreparedSentenceSource {
                 component: COMPONENT,
             });
         }
-        let end_ordinal = reader.sentence_count();
+        let walk = OrdinalWalk::new(reader.sentence_count());
         Ok(Self {
             reader,
             decode_pool: None,
@@ -1174,20 +1200,17 @@ impl PreparedSentenceSource {
             enhanced,
             locations,
             projection,
-            next_ordinal: 0,
-            end_ordinal,
-            listed: None,
+            walk,
             terminal_failure: None,
             admission: SentenceAdmission::All,
             excluded_sentences: None,
             cancel: None,
             tokenized_admission: TokenizedAdmission::Fail,
-            oversized_omissions: OversizedSentenceOmissions::default(),
+            oversized_omissions: None,
             source_metadata: None,
             provenance: None,
             lookaround_divisions: None,
             char_offsets: true,
-            block_sample: None,
             candidates: None,
             sentences_proven_absent: 0,
             admitted_documents: 0,
@@ -1206,7 +1229,7 @@ impl PreparedSentenceSource {
     }
 
     pub fn oversized_omissions(&self) -> Option<OversizedSentenceOmissions> {
-        self.oversized_omissions.summary()
+        self.oversized_omissions.clone()
     }
 
     fn count_batch_documents(&mut self, batch: &ExecutionBatch) {
@@ -1259,8 +1282,9 @@ impl PreparedSentenceSource {
         mut self,
         sample: Option<lingrep_core::execution::CorpusSample>,
     ) -> Self {
-        self.block_sample =
-            sample.filter(|sample| sample.rate_per_million() < lingrep_core::execution::RATE_SCALE);
+        self.walk = self.walk.with_sample(
+            sample.filter(|sample| sample.rate_per_million() < lingrep_core::execution::RATE_SCALE),
+        );
         self
     }
 
@@ -1309,8 +1333,7 @@ impl PreparedSentenceSource {
     /// Reads only the sentences whose corpus ordinals are in `range`.
     #[must_use]
     pub fn with_ordinal_range(mut self, range: std::ops::Range<u64>) -> Self {
-        self.end_ordinal = range.end.min(self.reader.sentence_count());
-        self.next_ordinal = range.start.min(self.end_ordinal);
+        self.walk = self.walk.with_range(range, self.reader.sentence_count());
         self
     }
     /// Reads only the sentences whose corpus ordinals are in `ordinals`. A
@@ -1324,7 +1347,7 @@ impl PreparedSentenceSource {
         if !ordinals.is_sorted() {
             return Err(CorpusError::UnsortedOrdinals);
         }
-        self.listed = Some((ordinals, 0));
+        self.walk = self.walk.with_listed(ordinals);
         Ok(self)
     }
     #[must_use]
@@ -1352,20 +1375,6 @@ impl PreparedSentenceSource {
         self.reader.sentence_count()
     }
 
-    fn admitted(&self, ordinal: u64) -> Result<bool, CorpusError> {
-        if self
-            .excluded_sentences
-            .as_ref()
-            .is_some_and(|set| set.contains(ordinal))
-        {
-            return Ok(false);
-        }
-        if self.admission.is_unrestricted() {
-            return Ok(true);
-        }
-        Ok(self.admission.admits(&self.locations.sentence(ordinal)?))
-    }
-
     fn fail(&mut self, ordinal: u64, error: CorpusError) -> ExecutionError {
         let message = error.to_string();
         self.terminal_failure = Some(message.clone());
@@ -1380,12 +1389,12 @@ impl PreparedSentenceSource {
     ) -> Result<Option<ExecutionBatch>, ExecutionError> {
         if let Some(message) = &self.terminal_failure {
             return Err(ExecutionError::Source {
-                ordinal: self.next_ordinal,
+                ordinal: self.walk.position(),
                 message: format!("previous V1 token decode failure: {message}"),
             });
         }
         limits.validate()?;
-        while self.next_ordinal < self.end_ordinal {
+        while !self.walk.is_finished() {
             if self
                 .cancel
                 .as_ref()
@@ -1393,104 +1402,15 @@ impl PreparedSentenceSource {
             {
                 return Ok(None);
             }
-            let mut ordinals = Vec::new();
-            let mut indexed_bytes = 0_usize;
-            let start = self.next_ordinal;
-            // Bound a graph-bearing pull to the native token/enhanced block
-            // granularity. This avoids retaining several decoded graph blocks
-            // in one source batch while still amortizing ordinary dense runs.
-            let source_batch_sentences = if matches!(
-                &self.projection,
-                SourceProjection::Bound {
-                    graph_requested: true,
-                    ..
-                }
-            ) {
-                limits.max_stage_sentences.min(BLOCK_SENTENCE_LIMIT)
-            } else {
-                limits.max_stage_sentences
-            };
-            while self.next_ordinal < self.end_ordinal && ordinals.len() < source_batch_sentences {
-                if let Some((listed, at)) = &mut self.listed {
-                    while listed
-                        .get(*at)
-                        .is_some_and(|next| *next < self.next_ordinal)
-                    {
-                        *at += 1;
-                    }
-                    match listed.get(*at) {
-                        Some(next) if *next < self.end_ordinal => self.next_ordinal = *next,
-                        _ => {
-                            self.next_ordinal = self.end_ordinal;
-                            break;
-                        }
-                    }
-                }
-                let ordinal = self.next_ordinal;
-                if let Some(sample) = self.block_sample {
-                    let (_, block) = self
-                        .reader
-                        .block_for_sentence(ordinal)
-                        .map_err(|error| self.fail(ordinal, error))?;
-                    if !sample.admits(block.first_sentence) {
-                        self.next_ordinal = block.first_sentence + block.sentence_count;
-                        continue;
-                    }
-                }
-                self.next_ordinal += 1;
-                let admitted = self
-                    .admitted(ordinal)
-                    .map_err(|error| self.fail(ordinal, error))?;
-                if !admitted {
-                    continue;
-                }
-                let resident = self
-                    .reader
-                    .resident_size(ordinal)
-                    .map_err(|error| self.fail(ordinal, error))?;
-                if resident > limits.max_tokenized_bytes
-                    && matches!(&self.projection, SourceProjection::Physical(_))
-                {
-                    match &self.tokenized_admission {
-                        TokenizedAdmission::Fail => {
-                            return Err(ExecutionError::TokenizedSentenceTooLarge {
-                                ordinal,
-                                actual: resident,
-                                limit: limits.max_tokenized_bytes,
-                                source_name: self
-                                    .locations
-                                    .sentence(ordinal)
-                                    .ok()
-                                    .map(|row| row.source_name.to_string()),
-                            });
-                        }
-                        TokenizedAdmission::Omit => {
-                            self.oversized_omissions.record(
-                                ordinal,
-                                self.locations
-                                    .sentence(ordinal)
-                                    .ok()
-                                    .map(|row| row.source_name),
-                                resident,
-                                limits.max_tokenized_bytes,
-                            );
-                            continue;
-                        }
-                    }
-                }
-                if !ordinals.is_empty()
-                    && indexed_bytes
-                        .checked_add(resident)
-                        .is_none_or(|total| total > limits.max_tokenized_bytes)
-                {
-                    self.next_ordinal = ordinal;
-                    break;
-                }
-                indexed_bytes += resident;
-                ordinals.push(ordinal);
+            let start = self.walk.position();
+            let packed = self
+                .pack_next(limits)
+                .map_err(|(ordinal, error)| self.fail(ordinal, error))?;
+            if let Some(ordinal) = packed.deferred {
+                self.walk.rewind(ordinal);
             }
-            if ordinals.is_empty() {
-                if self.next_ordinal == start {
+            if packed.ordinals.is_empty() {
+                if self.walk.position() == start {
                     return Err(ExecutionError::Source {
                         ordinal: start,
                         message: "V1 source made no progress".into(),
@@ -1498,264 +1418,286 @@ impl PreparedSentenceSource {
                 }
                 continue;
             }
-            if self.candidates.is_some() {
-                let mut retained = Vec::with_capacity(ordinals.len());
-                let mut absent = Vec::new();
-                for ordinal in ordinals {
-                    let resident = self
-                        .reader
-                        .resident_size(ordinal)
-                        .map_err(|error| self.fail(ordinal, error))?;
-                    if resident > limits.max_tokenized_bytes {
-                        retained.push(ordinal);
-                        continue;
-                    }
-                    let result = self
-                        .candidates
-                        .as_mut()
-                        .expect("candidate source")
-                        .contains(ordinal);
-                    if result.map_err(|error| self.fail(ordinal, error))? {
-                        retained.push(ordinal);
-                    } else {
-                        self.sentences_proven_absent += 1;
-                        absent.push(ordinal);
-                    }
-                }
-                let mut runs = absent.chunk_by(|left, right| left + 1 == *right);
-                while let Some(&[first, .., last] | &[first @ last]) = runs.next() {
-                    push_run_documents(
-                        &self.locations,
-                        first,
-                        last,
-                        &mut self.proven_absent_documents,
-                    )
-                    .map_err(|error| self.fail(first, error))?;
-                }
-                ordinals = retained;
-                if ordinals.is_empty() {
-                    continue;
-                }
+            let ordinals = self.drop_proven_absent(packed.ordinals, limits)?;
+            if ordinals.is_empty() {
+                continue;
             }
-            let (projection, logical_projection, graph_requested) = match &self.projection {
-                SourceProjection::Physical(projection) => (projection.clone(), None, false),
-                SourceProjection::Bound {
-                    logical,
-                    physical,
-                    graph_requested,
-                } => (
-                    (**physical).clone(),
-                    Some(logical.clone()),
-                    *graph_requested,
-                ),
-            };
-            let mut decoded = self
-                .reader
-                .decode_bound_ordinals_reusing(
-                    &ordinals,
-                    &projection,
-                    self.char_offsets,
-                    self.decode_pool.as_deref(),
-                    &mut self.last_block,
-                )
+            if let Some(batch) = self.decode_batch(ordinals, limits)? {
+                return Ok(Some(batch));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Selects and packs the next batch of ordinals from the walk.
+    fn pack_next(&mut self, limits: &ExecutionLimits) -> Result<Packed, OrdinalError> {
+        // Bound a graph-bearing pull to the native token/enhanced block
+        // granularity. This avoids retaining several decoded graph blocks
+        // in one source batch while still amortizing ordinary dense runs.
+        let max_sentences = if self.projection.graph_requested {
+            limits.max_stage_sentences.min(BLOCK_SENTENCE_LIMIT)
+        } else {
+            limits.max_stage_sentences
+        };
+        let reader = &self.reader;
+        let locations = &self.locations;
+        let excluded = self.excluded_sentences.as_deref();
+        let admission = &self.admission;
+        let walk = &mut self.walk;
+        let selected = std::iter::from_fn(|| {
+            walk.next_sampled(|ordinal| {
+                reader
+                    .block_for_sentence(ordinal)
+                    .map(|(_, block)| (block.first_sentence, block.sentence_count))
+            })
+            .transpose()
+        })
+        .filter_map(|selected| {
+            selected
+                .and_then(|ordinal| {
+                    admits(ordinal, excluded, admission, |ordinal| {
+                        locations.sentence(ordinal)
+                    })
+                    .map(|admitted| admitted.then_some(ordinal))
+                    .map_err(|error| (ordinal, error))
+                })
+                .transpose()
+        });
+        pack(
+            selected,
+            |ordinal| reader.resident_size(ordinal),
+            max_sentences,
+            limits.max_tokenized_bytes,
+        )
+    }
+
+    /// Drops the ordinals the postings prove absent and counts them.
+    fn drop_proven_absent(
+        &mut self,
+        ordinals: Vec<u64>,
+        limits: &ExecutionLimits,
+    ) -> Result<Vec<u64>, ExecutionError> {
+        let Some(candidates) = self.candidates.as_mut() else {
+            return Ok(ordinals);
+        };
+        let reader = &self.reader;
+        let mut absent = Vec::new();
+        let retained = retain_candidates(
+            ordinals,
+            |ordinal| reader.resident_size(ordinal),
+            |ordinal| candidates.contains(ordinal),
+            limits.max_tokenized_bytes,
+            &mut absent,
+        );
+        self.sentences_proven_absent += absent.len() as u64;
+        let retained = retained.map_err(|(ordinal, error)| self.fail(ordinal, error))?;
+        let mut runs = absent.chunk_by(|left, right| left + 1 == *right);
+        while let Some(&[first, .., last] | &[first @ last]) = runs.next() {
+            push_run_documents(
+                &self.locations,
+                first,
+                last,
+                &mut self.proven_absent_documents,
+            )
+            .map_err(|error| self.fail(first, error))?;
+        }
+        Ok(retained)
+    }
+
+    /// Decodes `ordinals` and composes their batch; `None` when the oversize
+    /// policy omits every sentence.
+    fn decode_batch(
+        &mut self,
+        ordinals: Vec<u64>,
+        limits: &ExecutionLimits,
+    ) -> Result<Option<ExecutionBatch>, ExecutionError> {
+        let projection = self.projection.physical.clone();
+        let logical = self.projection.logical.clone();
+        let graph_requested = self.projection.graph_requested;
+        let mut decoded = self
+            .reader
+            .decode_bound_ordinals_reusing(
+                &ordinals,
+                &projection,
+                self.char_offsets,
+                self.decode_pool.as_deref(),
+                &mut self.last_block,
+            )
+            .map_err(|error| self.fail(ordinals[0], error))?;
+        let mut graph_observations = None;
+        if graph_requested {
+            let observations = self
+                .enhanced
+                .as_ref()
+                .expect("graph-bound source construction required a component")
+                .observations(&ordinals)
                 .map_err(|error| self.fail(ordinals[0], error))?;
-            let mut graph_observations = None;
-            if let Some(logical) = &logical_projection {
-                if graph_requested {
-                    let observations = self
-                        .enhanced
-                        .as_ref()
-                        .expect("graph-bound source construction required a component")
-                        .observations(&ordinals)
-                        .map_err(|error| self.fail(ordinals[0], error))?;
-                    decoded = decoded
-                        .into_iter()
-                        .zip(&observations)
-                        .map(|(physical, observation)| {
-                            merge_graph_projection(&physical, logical, observation)
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|error| self.fail(ordinals[0], error))?;
-                    graph_observations = Some(observations);
-                } else if logical.schema_digest() != projection.schema_digest() {
-                    decoded = decoded
-                        .iter()
-                        .map(|sentence| sentence.project_onto_schema(self.reader.schema(), logical))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|_| {
-                            self.fail(
-                                ordinals[0],
-                                invalid("logical projection reconstruction failed"),
-                            )
-                        })?;
-                }
-            }
-            let mut locations = ordinals
-                .iter()
-                .map(|ordinal| self.locations.sentence(*ordinal))
+            decoded = decoded
+                .into_iter()
+                .zip(&observations)
+                .map(|(physical, observation)| {
+                    merge_graph_projection(&physical, &logical, observation)
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| self.fail(ordinals[0], error))?;
-            if let Some(metadata) = &self.source_metadata {
-                let reader = self
-                    .provenance
-                    .as_ref()
-                    .expect("metadata source has provenance");
-                for page in locations.chunks_mut(crate::MAX_PROVENANCE_PAGE_SIZE) {
-                    let values = reader
-                        .block_on(reader.view().projected_source_metadata(page, metadata))
-                        .map_err(|error| ExecutionError::Source {
-                            ordinal: page[0].corpus_sentence_ordinal,
-                            message: error.to_string(),
-                        })?;
-                    for (location, value) in page.iter_mut().zip(values) {
-                        location.source_metadata = Some(value);
-                    }
-                }
-            }
-            if let Some((kinds, lookup)) = &self.lookaround_divisions {
-                for page in locations.chunks_mut(crate::MAX_PROVENANCE_PAGE_SIZE) {
-                    let values = match lookup {
-                        DivisionLookup::Blocking(reader) => {
-                            reader.block_on(reader.view().lookaround_divisions(page, kinds))
-                        }
-                        DivisionLookup::Shared { view, runtime } => {
-                            runtime.block_on(view.lookaround_divisions(page, kinds))
-                        }
-                    }
+            graph_observations = Some(observations);
+        } else if logical.schema_digest() != projection.schema_digest() {
+            decoded = decoded
+                .iter()
+                .map(|sentence| sentence.project_onto_schema(self.reader.schema(), &logical))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| {
+                    self.fail(
+                        ordinals[0],
+                        invalid("logical projection reconstruction failed"),
+                    )
+                })?;
+        }
+        let mut locations = ordinals
+            .iter()
+            .map(|ordinal| self.locations.sentence(*ordinal))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| self.fail(ordinals[0], error))?;
+        if let Some(metadata) = &self.source_metadata {
+            let reader = self
+                .provenance
+                .as_ref()
+                .expect("metadata source has provenance");
+            for page in locations.chunks_mut(crate::MAX_PROVENANCE_PAGE_SIZE) {
+                let values = reader
+                    .block_on(reader.view().projected_source_metadata(page, metadata))
                     .map_err(|error| ExecutionError::Source {
                         ordinal: page[0].corpus_sentence_ordinal,
                         message: error.to_string(),
                     })?;
-                    for (location, value) in page.iter_mut().zip(values) {
-                        location.lookaround_divisions = Some(value);
-                    }
+                for (location, value) in page.iter_mut().zip(values) {
+                    location.source_metadata = Some(value);
                 }
             }
-            return if logical_projection.is_some() {
-                let mut charges = decoded
-                    .iter()
-                    .enumerate()
-                    .map(|(index, words)| {
-                        let words = words.resident_bytes().map_err(|_| ())?;
-                        let graph = graph_observations
-                            .as_ref()
-                            .map_or(Some(0), |observations| observations[index].resident_bytes())
-                            .ok_or(())?;
-                        words.checked_add(graph).ok_or(())
-                    })
-                    .collect::<Result<Vec<_>, ()>>()
-                    .map_err(|_| ExecutionError::Source {
-                        ordinal: ordinals[0],
-                        message: "V1 projected residency overflow".into(),
-                    })?;
-                let oversized = charges
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, charge)| {
-                        (*charge > limits.max_tokenized_bytes).then_some((index, *charge))
-                    })
-                    .collect::<Vec<_>>();
-                if let Some(&(index, actual)) = oversized.first() {
-                    match self.tokenized_admission {
-                        TokenizedAdmission::Fail => {
-                            return Err(ExecutionError::TokenizedSentenceTooLarge {
-                                ordinal: ordinals[index],
-                                actual,
-                                limit: limits.max_tokenized_bytes,
-                                source_name: self
-                                    .locations
-                                    .sentence(ordinals[index])
-                                    .ok()
-                                    .map(|row| row.source_name.to_string()),
-                            });
-                        }
-                        TokenizedAdmission::Omit => {}
+        }
+        if let Some((kinds, lookup)) = &self.lookaround_divisions {
+            for page in locations.chunks_mut(crate::MAX_PROVENANCE_PAGE_SIZE) {
+                let values = match lookup {
+                    DivisionLookup::Blocking(reader) => {
+                        reader.block_on(reader.view().lookaround_divisions(page, kinds))
                     }
-                    for &(index, actual) in &oversized {
-                        let ordinal = ordinals[index];
-                        self.oversized_omissions.record(
-                            ordinal,
-                            self.locations
-                                .sentence(ordinal)
-                                .ok()
-                                .map(|row| row.source_name),
-                            actual,
-                            limits.max_tokenized_bytes,
-                        );
-                    }
-
-                    let keep = charges
-                        .iter()
-                        .map(|charge| *charge <= limits.max_tokenized_bytes)
-                        .collect::<Vec<_>>();
-                    locations = locations
-                        .into_iter()
-                        .zip(&keep)
-                        .filter_map(|(location, keep)| keep.then_some(location))
-                        .collect();
-                    decoded = decoded
-                        .into_iter()
-                        .zip(&keep)
-                        .filter_map(|(sentence, keep)| keep.then_some(sentence))
-                        .collect();
-                    if let Some(observations) = graph_observations.take() {
-                        graph_observations = Some(
-                            observations
-                                .into_iter()
-                                .zip(&keep)
-                                .filter_map(|(observation, keep)| keep.then_some(observation))
-                                .collect(),
-                        );
-                    }
-                    charges = charges
-                        .into_iter()
-                        .zip(&keep)
-                        .filter_map(|(charge, keep)| keep.then_some(charge))
-                        .collect();
-                    if charges.is_empty() {
-                        continue;
+                    DivisionLookup::Shared { view, runtime } => {
+                        runtime.block_on(view.lookaround_divisions(page, kinds))
                     }
                 }
-                Ok(Some(ExecutionBatch::bound_tokenized_with_charges(
-                    locations
-                        .into_iter()
-                        .zip(decoded.into_iter().enumerate())
-                        .map(|(location, (index, words))| ExecutionSentence {
-                            location,
-                            value: BoundSentenceInput::new(
-                                words,
-                                graph_observations.as_ref().map_or(
-                                    EnhancedGraphInput::NotRequested,
-                                    |observations| {
-                                        EnhancedGraphInput::Observation(observations[index].clone())
-                                    },
-                                ),
-                            ),
-                        })
-                        .collect(),
-                    charges,
-                )))
-            } else {
-                let tokens = decoded
-                    .iter()
-                    .map(|sentence| bound_to_physical(sentence, &projection))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| ExecutionError::ResourceAccounting)?;
-                let charges = tokens
-                    .iter()
-                    .map(|sentence| estimate_token_info_bytes(sentence))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Some(ExecutionBatch::tokenized_with_charges(
-                    locations
-                        .into_iter()
-                        .zip(tokens)
-                        .map(|(location, value)| ExecutionSentence { location, value })
-                        .collect(),
-                    charges,
-                )))
-            };
+                .map_err(|error| ExecutionError::Source {
+                    ordinal: page[0].corpus_sentence_ordinal,
+                    message: error.to_string(),
+                })?;
+                for (location, value) in page.iter_mut().zip(values) {
+                    location.lookaround_divisions = Some(value);
+                }
+            }
         }
-        Ok(None)
+        let mut charges = decoded
+            .iter()
+            .enumerate()
+            .map(|(index, words)| {
+                let words = words.resident_bytes().map_err(|_| ())?;
+                let graph = graph_observations
+                    .as_ref()
+                    .map_or(Some(0), |observations| observations[index].resident_bytes())
+                    .ok_or(())?;
+                words.checked_add(graph).ok_or(())
+            })
+            .collect::<Result<Vec<_>, ()>>()
+            .map_err(|_| ExecutionError::Source {
+                ordinal: ordinals[0],
+                message: "V1 projected residency overflow".into(),
+            })?;
+        let oversized = charges
+            .iter()
+            .enumerate()
+            .filter_map(|(index, charge)| {
+                (*charge > limits.max_tokenized_bytes).then_some((index, *charge))
+            })
+            .collect::<Vec<_>>();
+        if let Some(&(index, actual)) = oversized.first() {
+            match self.tokenized_admission {
+                TokenizedAdmission::Fail => {
+                    return Err(ExecutionError::TokenizedSentenceTooLarge {
+                        ordinal: ordinals[index],
+                        actual,
+                        limit: limits.max_tokenized_bytes,
+                        source_name: self
+                            .locations
+                            .sentence(ordinals[index])
+                            .ok()
+                            .map(|row| row.source_name.to_string()),
+                    });
+                }
+                TokenizedAdmission::Omit => {}
+            }
+            for &(index, actual) in &oversized {
+                let ordinal = ordinals[index];
+                OversizedSentenceOmissions::record(
+                    &mut self.oversized_omissions,
+                    ordinal,
+                    self.locations
+                        .sentence(ordinal)
+                        .ok()
+                        .map(|row| row.source_name),
+                    actual,
+                    limits.max_tokenized_bytes,
+                );
+            }
+
+            let keep = charges
+                .iter()
+                .map(|charge| *charge <= limits.max_tokenized_bytes)
+                .collect::<Vec<_>>();
+            locations = locations
+                .into_iter()
+                .zip(&keep)
+                .filter_map(|(location, keep)| keep.then_some(location))
+                .collect();
+            decoded = decoded
+                .into_iter()
+                .zip(&keep)
+                .filter_map(|(sentence, keep)| keep.then_some(sentence))
+                .collect();
+            if let Some(observations) = graph_observations.take() {
+                graph_observations = Some(
+                    observations
+                        .into_iter()
+                        .zip(&keep)
+                        .filter_map(|(observation, keep)| keep.then_some(observation))
+                        .collect(),
+                );
+            }
+            charges = charges
+                .into_iter()
+                .zip(&keep)
+                .filter_map(|(charge, keep)| keep.then_some(charge))
+                .collect();
+            if charges.is_empty() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(ExecutionBatch::bound_tokenized_with_charges(
+            locations
+                .into_iter()
+                .zip(decoded.into_iter().enumerate())
+                .map(|(location, (index, words))| ExecutionSentence {
+                    location,
+                    value: BoundSentenceInput::new(
+                        words,
+                        graph_observations.as_ref().map_or(
+                            EnhancedGraphInput::NotRequested,
+                            |observations| {
+                                EnhancedGraphInput::Observation(observations[index].clone())
+                            },
+                        ),
+                    ),
+                })
+                .collect(),
+            charges,
+        )))
     }
 }
 
@@ -2140,6 +2082,69 @@ pub(crate) struct BlockIndex {
     cells: Vec<usize>,
 }
 
+struct BlockTables<'a> {
+    supports_spans: bool,
+    strings: &'a [u8],
+    sentences: &'a [u8],
+    annotations_offset: usize,
+}
+
+fn block_tables<'a>(
+    raw: &'a [u8],
+    entry: DirectoryEntry,
+    schema: &TokenSchema,
+) -> Result<BlockTables<'a>, CorpusError> {
+    let supports_spans = match slice(raw, 0, 8)? {
+        magic if magic == BLOCK_MAGIC => false,
+        magic if magic == SPAN_BLOCK_MAGIC => true,
+        _ => return Err(invalid("wrong V1 block magic")),
+    };
+    let width = read_u32(raw, 8)? as usize;
+    let sentences = u64::from(read_u32(raw, 12)?);
+    let tokens = read_u64(raw, 16)?;
+    let strings_len = read_u64(raw, 24)?;
+    if width != schema.attributes().len()
+        || sentences != entry.sentence_count
+        || tokens != entry.token_count
+        || usize::try_from(tokens).is_err()
+    {
+        return Err(invalid("V1 block shape differs from its directory/schema"));
+    }
+    let strings = slice(raw, BLOCK_HEADER_LEN, strings_len)?;
+    let sentence_offset = BLOCK_HEADER_LEN + strings_len;
+    let sentence_len = sentences * SENTENCE_ENTRY_LEN;
+    let sentences = slice(raw, sentence_offset, sentence_len)?;
+    Ok(BlockTables {
+        supports_spans,
+        strings,
+        sentences,
+        annotations_offset: (sentence_offset + sentence_len) as usize,
+    })
+}
+
+fn sentence_token_ranges(
+    tables: &BlockTables<'_>,
+    entry: DirectoryEntry,
+) -> Result<Vec<Range<usize>>, CorpusError> {
+    let mut ranges = Vec::with_capacity(entry.sentence_count as usize);
+    let mut next = 0_u64;
+    for index in 0..entry.sentence_count {
+        let offset = index * SENTENCE_ENTRY_LEN;
+        let start = read_u64(tables.sentences, offset)?;
+        let count = read_u64(tables.sentences, offset + 8)?;
+        let end = start
+            .checked_add(count)
+            .filter(|end| start == next && *end <= entry.token_count)
+            .ok_or_else(|| invalid("non-canonical sentence table"))?;
+        ranges.push(start as usize..end as usize);
+        next = end;
+    }
+    if next != entry.token_count {
+        return Err(invalid("invalid sentence selection"));
+    }
+    Ok(ranges)
+}
+
 /// Decodes the `locals` of a block. Without `index`, every record of the block
 /// is read and validated and the index of that scan is returned; with the
 /// index of an earlier scan of the same bytes, only the selected sentences'
@@ -2155,42 +2160,13 @@ fn decode_block_indexed(
     max_selected_bytes: Option<usize>,
     index: Option<&BlockIndex>,
 ) -> Result<(Vec<BoundTokenSentence>, Option<BlockIndex>), CorpusError> {
-    let supports_spans = match slice(raw, 0, 8)? {
-        magic if magic == BLOCK_MAGIC => false,
-        magic if magic == SPAN_BLOCK_MAGIC => true,
-        _ => return Err(invalid("wrong V1 block magic")),
-    };
-    let width = read_u32(raw, 8)? as usize;
-    let sentence_count = read_u32(raw, 12)? as usize;
-    let token_count = read_u64(raw, 16)? as usize;
-    let strings_len = read_u64(raw, 24)?;
-    if width != schema.attributes().len()
-        || sentence_count as u64 != entry.sentence_count
-        || token_count as u64 != entry.token_count
-    {
-        return Err(invalid("V1 block shape differs from its directory/schema"));
-    }
-    let strings_bytes = slice(raw, BLOCK_HEADER_LEN, strings_len)?;
-    let strings = decode_strings(strings_bytes)?;
-    let sentence_offset = BLOCK_HEADER_LEN + strings_len;
-    let sentence_bytes = slice(
-        raw,
-        sentence_offset,
-        entry.sentence_count * SENTENCE_ENTRY_LEN,
-    )?;
-    let cells_offset = sentence_offset + entry.sentence_count * SENTENCE_ENTRY_LEN;
-    let mut ranges = Vec::with_capacity(sentence_count);
-    let mut next = 0_u64;
-    for index in 0..sentence_count {
-        let start = read_u64(sentence_bytes, index as u64 * 16)?;
-        let count = read_u64(sentence_bytes, index as u64 * 16 + 8)?;
-        if start != next || start + count > entry.token_count {
-            return Err(invalid("non-canonical sentence table"));
-        }
-        ranges.push(start as usize..(start + count) as usize);
-        next = start + count;
-    }
-    if next != entry.token_count || locals.iter().any(|local| *local >= sentence_count) {
+    let tables = block_tables(raw, entry, schema)?;
+    let supports_spans = tables.supports_spans;
+    let strings = decode_strings(tables.strings)?;
+    let ranges = sentence_token_ranges(&tables, entry)?;
+    let sentence_count = ranges.len();
+    let token_count = entry.token_count as usize;
+    if locals.iter().any(|local| *local >= sentence_count) {
         return Err(invalid("invalid sentence selection"));
     }
     if locals.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -2247,7 +2223,7 @@ fn decode_block_indexed(
             }
         }
     }
-    let mut cursor = cells_offset as usize;
+    let mut cursor = tables.annotations_offset;
     let mut offsets = Vec::with_capacity(locals.len());
     let mut annotations = Vec::with_capacity(locals.len());
     let mut selected_sentence = 0;
@@ -2700,6 +2676,44 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn token_counts_span_whole_and_partial_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tokens");
+        let schema = TokenSchema::from_keys(["text"]).unwrap();
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let schema_id = TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes());
+        let identity = AnalysisIdentity::from_bytes([24; 32]);
+        let mut writer =
+            TokenWriter::create(&path, schema, Arc::new(TempBudget::new(1 << 20))).unwrap();
+        for lengths in [[2, 1], [4, 5], [6, 7]] {
+            for len in lengths {
+                writer
+                    .push_bound_sentence(
+                        BoundTokenSentence::from_projected_values(
+                            &projection,
+                            len,
+                            vec![Some("word".into()); len],
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            writer.flush_block().unwrap();
+        }
+        writer.finish(identity).unwrap();
+        let mut reader =
+            PreparedTokenReader::new(TokenReader::open(&path, &identity, &schema_id).unwrap());
+        assert_eq!(reader.count_tokens_in_sentences(1..5).unwrap(), 16);
+        assert_eq!(reader.count_tokens_in_sentences(5..6).unwrap(), 7);
+        assert_eq!(reader.count_tokens_in_sentences(0..6).unwrap(), 25);
+        assert_eq!(reader.count_tokens_in_sentences(3..3).unwrap(), 0);
+        assert_eq!(reader.decoded_block_count(), 2);
+        assert!(reader.count_tokens_in_sentences(6..7).is_err());
+    }
 
     #[test]
     fn postings_finalization_validates_checksums_and_unindexed_cells() {

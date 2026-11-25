@@ -15,6 +15,7 @@ test("every highlight class emitted by pattern-editor.js has a rule in pattern-e
     "pattern-property",
     "pattern-definition",
     "pattern-variable",
+    "pattern-constant",
     "pattern-punctuation",
     "pattern-diagnostic-excerpt",
     "pattern-diagnostic-caret",
@@ -260,5 +261,35 @@ test("annotation bundles and analytical roles highlight their names and keywords
     const start = source.indexOf(word, offset);
     offset = start + word.length;
     assert.ok(ranges.some(range => range.start === start && range.end === offset && range.cls === cls), word);
+  }
+});
+
+test("constants, numbers, booleans and metadata types are highlighted", async () => {
+  const vendor = `${process.cwd()}/lingrep-web/assets/editor/vendor`;
+  const { Parser, Language, Query } = await import(`${vendor}/web-tree-sitter.js`);
+  await Parser.init({ locateFile: (name) => `${vendor}/${name}` });
+  const parser = new Parser();
+  const language = await Language.load(`${vendor}/tree-sitter-lingrep.wasm`);
+  parser.setLanguage(language);
+  const query = new Query(language, readFileSync(`${vendor}/highlights.scm`, "utf8"));
+  const source = [
+    "defaults\n  skip: none\n  done: true\nend",
+    "schema\n  pattern layer: string\nend",
+    "policy\n  resolve all by: longest.\nend",
+    "rank: 3",
+    "p := (?<v> []) where not $v -[*]-> _ measure tree(word).depth($v) as $d.",
+  ].join("\n");
+  const tree = parser.parse(source);
+  assert.equal(tree.rootNode.hasError, false);
+  const ranges = highlightRangesFromCaptures(query.captures(tree.rootNode).map(({ name, node }) => ({
+    name, start: node.startIndex, end: node.endIndex,
+  })));
+  for (const [text, cls] of [
+    ["none", "pattern-constant"], ["true", "pattern-constant"], ["string", "pattern-keyword"],
+    ["longest", "pattern-constant"], ["3", "pattern-constant"], ["*", "pattern-constant"],
+    ["_", "pattern-constant"], ["word", "pattern-constant"],
+  ]) {
+    const start = source.indexOf(text);
+    assert.ok(ranges.some((range) => range.start === start && range.end === start + text.length && range.cls === cls), text);
   }
 });

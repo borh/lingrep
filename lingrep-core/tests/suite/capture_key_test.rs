@@ -515,6 +515,34 @@ fn a_match_projection_requires_an_exactly_one_token_definition() {
 }
 
 #[test]
+fn a_match_projection_counts_the_tokens_same_as_consumes() {
+    let error = compile_err(
+        "key: [unidic.pos1]\npattern p := (?<x> []) same_as($x).\n",
+        "a one-token capture and its repetition cover two tokens",
+    );
+    assert_code(&error, DiagnosticCode::MultiTokenMatchProjection);
+}
+
+#[test]
+fn a_capture_projection_measures_same_as_by_its_capture() {
+    compile("key: [$y.unidic.pos1]\npattern p := (?<x> []) (?<y> same_as($x)).\n")
+        .expect("`$y` repeats a one-token capture, so it covers one token");
+    let error = compile_err(
+        "key: [$y.unidic.pos1]\npattern p := (?<x> [] []) (?<y> same_as($x)).\n",
+        "`$y` repeats a two-token capture",
+    );
+    assert_code(&error, DiagnosticCode::MultiTokenCaptureProjection);
+}
+
+#[test]
+fn an_intersection_is_as_wide_as_its_narrowest_bounded_operand() {
+    compile("key: [unidic.pos1]\npattern p := [] & []{1,3}.\n")
+        .expect("the match covers exactly one token");
+    compile("key: [$y.unidic.pos1]\npattern p := (?<y> []+ & []).\n")
+        .expect("`$y` covers exactly one token");
+}
+
+#[test]
 fn nullable_binding_failures_precede_whole_match_width_errors() {
     let error = compile_err(
         "key: [unidic.pos1]\npattern p := []?.\n",

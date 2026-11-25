@@ -26,10 +26,8 @@
 //! `sentence`, not shared with it: that function lives in the integration-test
 //! crate and cannot be called from `src`.
 
-use std::str::FromStr;
-
 use crate::fsm::CompiledCatalog;
-use crate::token_match::{TokenAttributeIndex, TokenInfo};
+use crate::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
 
 /// A committed sentence and the label a diff should name it by.
 pub type LabelledSentence = (String, Vec<TokenInfo>);
@@ -213,21 +211,17 @@ fn token_from_json(token: &serde_json::Value) -> TokenInfo {
     info
 }
 
-/// The storage slot a **published** attribute name loads into.
-///
-/// The transcript writes the names a run publishes — portable `text`, `upos`,
-/// `xpos`, and provider-prefixed `unidic.*` — while [`TokenAttributeIndex`]
-/// still spells the physical UniDic columns. Reading a transcript with
-/// `from_str` alone therefore drops every provider-prefixed column and, worse,
-/// loads `text` into the physical `Text` slot, which the schema does not
-/// publish and no predicate reads: `[text=…]` reads `Orth`. A fixture
-/// regenerated after the `orth` → `text` rename silently lost its surface and
-/// its part of speech.
+/// The storage slot a published attribute name loads into: a canonical key
+/// (`text`, `upos`, `unidic.pos1`), or a physical UniDic name, optionally
+/// `unidic.`-prefixed, as `r7_aspect_tokens.jsonl` writes them (`orth`, `pos`).
 pub fn published_attribute_index(key: &str) -> Option<TokenAttributeIndex> {
-    match key {
-        "text" => Some(TokenAttributeIndex::Orth),
-        "upos" => Some(TokenAttributeIndex::Pos),
-        "xpos" => Some(TokenAttributeIndex::Tag),
-        other => TokenAttributeIndex::from_str(other.strip_prefix("unidic.").unwrap_or(other)).ok(),
-    }
+    AttributeKey::new(key)
+        .ok()
+        .and_then(|key| TokenAttributeIndex::from_attribute_key(&key))
+        .or_else(|| {
+            let physical = key.strip_prefix("unidic.").unwrap_or(key);
+            TokenAttributeIndex::ALL
+                .into_iter()
+                .find(|attribute| attribute.pattern_key() == physical)
+        })
 }

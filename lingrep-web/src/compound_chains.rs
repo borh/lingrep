@@ -49,7 +49,7 @@ pub struct ChainShare {
 /// `None` when the run derived no compounds, when `key` is a compound, or
 /// when the pattern has no occurrences.
 pub fn chain_share(snapshot: &CompletedSnapshot, key: PatternKey) -> Option<ChainShare> {
-    if !snapshot.derive_compounds {
+    if !snapshot.run_options.compounds.derived() {
         return None;
     }
     let pattern = snapshot.pattern(key)?;
@@ -74,7 +74,7 @@ pub fn chain_share(snapshot: &CompletedSnapshot, key: PatternKey) -> Option<Chai
 /// `None` when the run derived no compounds, when `key` is itself a compound,
 /// or when no compound contains it.
 pub fn chain_panel(snapshot: &CompletedSnapshot, key: PatternKey) -> Option<ChainPanel> {
-    if !snapshot.derive_compounds || snapshot.pattern(key)?.components().is_some() {
+    if !snapshot.run_options.compounds.derived() || snapshot.pattern(key)?.components().is_some() {
         return None;
     }
     let mut panel = ChainPanel::default();
@@ -137,7 +137,7 @@ mod tests {
     use crate::corpus_runtime::CorpusIdentity;
     use crate::revision::RevisionId;
     use crate::section_tally::{SectionAvailability, SectionRefusal};
-    use crate::snapshot::{CompoundCategory, PatternDescriptor};
+    use crate::snapshot::{CompoundCategory, Compounds, PatternDescriptor, RunOptions};
 
     fn key(index: usize) -> PatternKey {
         PatternKey::new(index).unwrap()
@@ -170,7 +170,14 @@ mod tests {
 
     fn snapshot(derive_compounds: bool, patterns: Vec<PatternDescriptor>) -> CompletedSnapshot {
         CompletedSnapshot {
-            overlaps: Default::default(),
+            run_options: RunOptions {
+                compounds: if derive_compounds {
+                    Compounds::Derive(CompoundCategory::Compound)
+                } else {
+                    Compounds::Off
+                },
+                ..Default::default()
+            },
             search_scope: Default::default(),
             excluded_sentences: 0,
             admission: Default::default(),
@@ -178,8 +185,6 @@ mod tests {
             revision: RevisionId(1),
             corpus_identity: CorpusIdentity::new(""),
             source: "".into(),
-            derive_compounds,
-            compound_category: CompoundCategory::Compound,
             patterns: patterns.into_boxed_slice(),
             match_refs: Box::default(),
             result_index: None,
@@ -280,7 +285,7 @@ mod tests {
         assert!(chain_share(&fixture, key(5)).is_none(), "a compound");
         fixture.patterns[0].exact_total = 0;
         assert!(chain_share(&fixture, key(0)).is_none(), "no occurrences");
-        fixture.derive_compounds = false;
+        fixture.run_options.compounds = Compounds::Off;
         assert!(chain_share(&fixture, key(1)).is_none());
     }
 
@@ -293,7 +298,7 @@ mod tests {
             "no compound contains A"
         );
         let mut off = nested_fixture();
-        off.derive_compounds = false;
+        off.run_options.compounds = Compounds::Off;
         assert!(chain_panel(&off, key(1)).is_none());
         assert!(chain_panel(&fixture, key(9)).is_none(), "unknown key");
     }

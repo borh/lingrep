@@ -88,7 +88,7 @@ fn run_export_scan(
         artifact,
         pool,
         cancel,
-        false,
+        Default::default(),
         Default::default(),
         Default::default(),
     )
@@ -100,7 +100,7 @@ fn run_export_scan_with_compounds(
     artifact: &lingrep_corpus::CorpusArtifact,
     pool: &Arc<rayon::ThreadPool>,
     cancel: &CancellationFlag,
-    derive_compounds: bool,
+    compounds: crate::snapshot::Compounds,
     overlaps: lingrep_core::fsm::policy_program::Overlaps,
     scope: crate::search_scope::BoundScope,
 ) -> Result<(ExportScanData, Option<OversizedSentenceOmissions>), ExportScanError> {
@@ -123,7 +123,7 @@ fn run_export_scan_with_compounds(
         MAX_EXPORT_ROWS,
         MAX_EXPORT_ROWS_PER_PATTERN,
         EXPORT_KWIC_CHAR_CAP,
-        derive_compounds,
+        compounds,
     );
     let bound_scan =
         BoundScan::prepare(&output.matcher, artifact, pool, scope, cancel).map_err(|error| {
@@ -281,8 +281,8 @@ async fn export(
     };
 
     let source = Arc::clone(&snapshot.source);
-    let derive_compounds = snapshot.derive_compounds;
-    let overlaps = snapshot.overlaps;
+    let compounds = snapshot.run_options.compounds;
+    let overlaps = snapshot.run_options.overlaps;
     let artifact = Arc::clone(&ready.artifact);
     let pool = Arc::clone(&ready.pool);
     let scan_cancel = cancel.clone();
@@ -300,7 +300,7 @@ async fn export(
             &artifact,
             &pool,
             &scan_cancel,
-            derive_compounds,
+            compounds,
             overlaps,
             scope,
         )
@@ -380,7 +380,8 @@ async fn export(
         .into(),
         skipped_sentences: options.locale.omission_notice(omissions.as_ref()),
         filters: serde_json::to_string(&snapshot.search_scope).unwrap_or_default(),
-        overlaps: crate::templates::overlaps_value(snapshot.overlaps).unwrap_or("catalog"),
+        overlaps: crate::snapshot::overlaps_value(snapshot.run_options.overlaps)
+            .unwrap_or("catalog"),
         corpus: corpus_name,
         corpus_id: identity_digest(&snapshot.corpus_identity),
         dictionary: store
@@ -472,7 +473,11 @@ mod tests {
             MAX_EXPORT_ROWS_PER_PATTERN,
             EXPORT_KWIC_CHAR_CAP,
         );
-        let execution_source = ready.artifact.sentence_source().unwrap();
+        let schema = ready.artifact.token_schema().unwrap();
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let execution_source = ready.artifact.bound_sentence_source(&projection).unwrap();
         let mut progress = |_, _: &ExportSink| {};
         let mut observer = |_: lingrep_core::execution::TokenizedBatchObservation| Ok(());
         let outcome = execute_fixture(

@@ -11,7 +11,9 @@
     clippy::unwrap_used
 )]
 use hegel::generators;
-use lingrep_core::fsm::{CompileLimits, DiagnosticCode, PatternSource, compile_catalog};
+use lingrep_core::fsm::{
+    Capture, CompileLimits, DiagnosticCode, Match, PatternSource, compile_catalog,
+};
 use lingrep_core::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
 
 fn token(orth: &str, lemma: Option<&str>, kana: Option<&str>, pron: Option<&str>) -> TokenInfo {
@@ -123,8 +125,26 @@ fn rejects_nullable_unbounded_and_too_wide_referenced_captures() {
     }
 }
 
+/// The single `p` match over `start..end` capturing `u` at `0..1`.
+fn unit_match(end: usize) -> Match {
+    Match {
+        pattern: "p".into(),
+        start: 0,
+        end,
+        captures: Box::new([Capture {
+            name: "u".into(),
+            path: "p/u".into(),
+            start: 0,
+            end: 1,
+        }]),
+        graph_bindings: Box::default(),
+        interpretations: Box::default(),
+        lexical: None,
+    }
+}
+
 #[test]
-fn required_attributes_and_trace_cover_the_history_plan() {
+fn required_attributes_cover_the_history_plan() {
     let matcher = matcher("pattern p := (?<u> [lemma=x]) same_as($u, by=unidic.kana).");
     assert_eq!(
         matcher.required_attributes(),
@@ -137,45 +157,18 @@ fn required_attributes_and_trace_cover_the_history_plan() {
         token("a", Some("x"), Some("same"), Some("A")),
         token("b", Some("y"), Some("same"), Some("B")),
     ];
-    let trace = matcher.find_matches_with_trace(&tokens);
-    assert_eq!(trace.matches, matcher.find_matches(&tokens));
-    assert!(
-        trace
-            .events
-            .iter()
-            .any(|event| matches!(event, lingrep_core::fsm::TraceEvent::CaptureClose { .. }))
-    );
+    assert_eq!(matcher.find_matches(&tokens), vec![unit_match(2)]);
 }
 
 #[test]
-fn repeated_same_as_occurrences_have_one_capture_derived_trace_comparison() {
+fn repeated_same_as_occurrences_compare_one_capture() {
     let matcher = matcher("pattern p := (?<u> a) same_as($u) same_as($u).");
     let tokens = [
         token("a", Some("a"), Some("a"), Some("a")),
         token("a", Some("a"), Some("a"), Some("a")),
         token("a", Some("a"), Some("a"), Some("a")),
     ];
-
-    let trace = matcher.find_matches_with_trace(&tokens);
-    assert_eq!(trace.matches, matcher.find_matches(&tokens));
-    let comparisons = trace
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            lingrep_core::fsm::TraceEvent::SpanComparison {
-                path,
-                projection,
-                start,
-                end,
-                matched,
-            } => Some((path.as_str(), projection.clone(), *start, *end, *matched)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        comparisons,
-        [("p/u", AttributeKey::new("text").unwrap(), 0, 1, true)]
-    );
+    assert_eq!(matcher.find_matches(&tokens), vec![unit_match(3)]);
 }
 
 #[hegel::test(test_cases = 500, derandomize = true)]

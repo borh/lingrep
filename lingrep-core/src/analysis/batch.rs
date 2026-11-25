@@ -1,6 +1,9 @@
 use crate::token_match::{BoundTokenSentence, TokenSequence};
 
-use super::{AnalysisError, SegmentationMode, SourceRange, TextUnit, TextUnitKind};
+use super::{
+    AnalysisError, JapaneseSegmentationPolicy, NormalizationPolicy, SegmentationMode, SourceRange,
+    TextUnit, TextUnitKind,
+};
 
 /// One exact source token and the ordered match words it covers.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -245,6 +248,93 @@ impl ValidatedAnalysisBatch {
     pub fn into_inputs(self) -> Box<[AnalyzedInput]> {
         self.inputs
     }
+}
+
+/// Each token's byte range within its sentence's text, in word order, and the
+/// sentence's projected words, one word per token.
+pub(super) type TokenizedSentence = (Vec<std::ops::Range<usize>>, BoundTokenSentence);
+
+/// Splits each input into sentences under `segmentation`, tokenizes each
+/// sentence's text with `tokenize`, and assembles the validated batch.
+///
+/// Rejects an input admitted under a normalization other than
+/// `normalization` with [`AnalysisError::InvalidAlignment`], and an input of
+/// the wrong kind for `segmentation` with [`AnalysisError::WrongInputKind`].
+pub(super) fn analyze_inputs(
+    inputs: Vec<TextUnit>,
+    segmentation: SegmentationMode,
+    normalization: NormalizationPolicy,
+    mut tokenize: impl FnMut(&str) -> Result<TokenizedSentence, AnalysisError>,
+) -> Result<ValidatedAnalysisBatch, AnalysisError> {
+    let analyzed = inputs
+        .into_iter()
+        .map(|input| {
+            if input.normalization() != normalization {
+                return Err(AnalysisError::InvalidAlignment);
+            }
+            if input.kind() != segmentation.input_kind() {
+                return Err(AnalysisError::WrongInputKind);
+            }
+            let sentences = sentence_ranges(&input, segmentation)?
+                .iter()
+                .enumerate()
+                .map(|(ordinal, range)| analyze_sentence(&input, ordinal, *range, &mut tokenize))
+                .collect::<Result<Vec<_>, _>>()?;
+            AnalyzedInput::new(input, sentences, segmentation)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ValidatedAnalysisBatch::new(analyzed)
+}
+
+fn sentence_ranges(
+    input: &TextUnit,
+    segmentation: SegmentationMode,
+) -> Result<Box<[SourceRange]>, AnalysisError> {
+    match segmentation {
+        SegmentationMode::Input => Ok(Box::new([input
+            .source_range(0, input.len())
+            .map_err(|_| AnalysisError::InvalidSourceRange)?])),
+        SegmentationMode::Analyzer => JapaneseSegmentationPolicy::V1.sentence_ranges(input),
+    }
+}
+
+fn analyze_sentence(
+    input: &TextUnit,
+    ordinal: usize,
+    sentence_range: SourceRange,
+    tokenize: &mut impl FnMut(&str) -> Result<TokenizedSentence, AnalysisError>,
+) -> Result<AnalyzedSentence, AnalysisError> {
+    let text = input
+        .slice(sentence_range)
+        .map_err(|_| AnalysisError::InvalidSourceRange)?;
+    let (token_ranges, words) = tokenize(text)?;
+    let sentence_start = sentence_range.start() as usize;
+    let surface_tokens = token_ranges
+        .into_iter()
+        .enumerate()
+        .map(|(index, range)| {
+            let start = sentence_start
+                .checked_add(range.start)
+                .ok_or(AnalysisError::ResourceAccounting)?;
+            let end = sentence_start
+                .checked_add(range.end)
+                .ok_or(AnalysisError::ResourceAccounting)?;
+            let source_range = input
+                .source_range(start, end)
+                .map_err(|_| AnalysisError::InvalidSourceRange)?;
+            let word_start = u32::try_from(index).map_err(|_| AnalysisError::ResourceAccounting)?;
+            let word_end = word_start
+                .checked_add(1)
+                .ok_or(AnalysisError::ResourceAccounting)?;
+            Ok(SurfaceToken::new(source_range, word_start, word_end))
+        })
+        .collect::<Result<Box<[_]>, AnalysisError>>()?;
+    AnalyzedSentence::new(
+        u32::try_from(ordinal).map_err(|_| AnalysisError::ResourceAccounting)?,
+        sentence_range,
+        surface_tokens,
+        words,
+    )
 }
 
 #[cfg(test)]

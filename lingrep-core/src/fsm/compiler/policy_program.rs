@@ -27,11 +27,9 @@ use tree_sitter::Node;
 use super::PatternSource;
 use super::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticSeverity};
 use super::lower::diagnostic_at;
-use super::model::{
-    BoundDefinition, BoundExpr, DefinitionVisibility, ParsedDefinition, SourceId, SourceRegistry,
-    SourceSpan,
-};
+use super::model::{DefinitionVisibility, ParsedDefinition, SourceId, SourceRegistry, SourceSpan};
 use super::policy::quoted_list;
+use super::width::Width;
 use crate::fsm::policy::{Terminal, levenshtein_at_most_one};
 use crate::fsm::policy_program::{
     BoundOp, BoundProgram, BoundSubject, Criterion, DefId, DefinitionDomain, Effect, Evidence,
@@ -603,7 +601,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
 
     /// The identifier a `@name` or `%name` reference carries.
     fn reference_name(&self, node: Node<'_>) -> Result<CompactString, Vec<Diagnostic>> {
-        let identifier = node.named_child(0).ok_or_else(|| {
+        let identifier = node.child_by_field_name("name").ok_or_else(|| {
             vec![self.error(node, DiagnosticCode::Syntax, "reference has no name")]
         })?;
         Ok(CompactString::from(self.text(identifier)?))
@@ -1108,7 +1106,7 @@ pub(super) fn check_detach_non_emptiness(
     program: &BoundProgram,
     groups: &GroupIndex,
     domain: &DefinitionDomain,
-    widths: &[(usize, Option<usize>)],
+    widths: &[Width],
     sources: &SourceRegistry,
     names: &dyn Fn(DefId) -> CompactString,
 ) -> Vec<Diagnostic> {
@@ -1145,7 +1143,7 @@ pub(super) fn check_detach_non_emptiness(
         // edge and this must bound whichever member fires.
         let mut widest = Some(0usize);
         for member in groups.expand_operand(*operand) {
-            match widths.get(member.index()).and_then(|(_, max)| *max) {
+            match widths.get(member.index()).and_then(|width| width.max) {
                 Some(max) => widest = widest.map(|held| held.max(max)),
                 None => widest = None,
             }
@@ -1170,7 +1168,7 @@ pub(super) fn check_detach_non_emptiness(
         let (Some(_), Some(span)) = (start.span, end.span) else {
             continue;
         };
-        let subject_min = widths.get(definition.index()).map_or(0, |(min, _)| *min);
+        let subject_min = widths.get(definition.index()).map_or(0, |width| width.min);
         let unbounded = start.unbounded || end.unbounded;
         let removed = start.widest.unwrap_or(0) + end.widest.unwrap_or(0);
         if !unbounded && removed < subject_min {
@@ -1196,121 +1194,4 @@ pub(super) fn check_detach_non_emptiness(
         ));
     }
     diagnostics
-}
-
-/// Each definition's `(minimum, maximum)` token width, by [`DefId`].
-///
-/// `None` is unbounded. Indexed by the definition's position in the bound
-/// program, which is the same index a [`DefId`] carries — `bind` numbers a
-/// [`DefinitionId`] from the position in the complete definition list this is
-/// built from.
-///
-/// Memoized rather than walked in dependency order, because the topological
-/// order `bind` computes is private to it and a second one would be a second
-/// thing to keep in step. A definition already in progress answers `(0, None)`:
-/// binding rejects reference cycles, so that is unreachable rather than a
-/// silent approximation, and it keeps this total if that ever changes.
-///
-/// [`DefinitionId`]: super::model::DefinitionId
-pub(super) fn definition_widths(definitions: &[BoundDefinition]) -> Vec<(usize, Option<usize>)> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Slot {
-        Unvisited,
-        InProgress,
-        Done((usize, Option<usize>)),
-    }
-
-    fn width(
-        index: usize,
-        definitions: &[BoundDefinition],
-        table: &mut [Slot],
-    ) -> (usize, Option<usize>) {
-        match table[index] {
-            Slot::Done(width) => return width,
-            Slot::InProgress => return (0, None),
-            Slot::Unvisited => {}
-        }
-        table[index] = Slot::InProgress;
-        let computed = definitions[index]
-            .expr()
-            .map_or((0, Some(0)), |expr| expr_width(expr, definitions, table));
-        table[index] = Slot::Done(computed);
-        computed
-    }
-
-    fn expr_width(
-        expr: &BoundExpr,
-        definitions: &[BoundDefinition],
-        table: &mut [Slot],
-    ) -> (usize, Option<usize>) {
-        match expr {
-            BoundExpr::Token(_) => (1, Some(1)),
-            // Zero-width by construction: an assertion consumes nothing, a
-            // lookaround consumes nothing outside itself, and `same_as`
-            // constrains a span some other element already consumed.
-            BoundExpr::Assertion(_) | BoundExpr::Lookaround(_) | BoundExpr::SameAs { .. } => {
-                (0, Some(0))
-            }
-            BoundExpr::Sequence(parts) => parts.iter().fold((0, Some(0)), |total, part| {
-                let (min, max) = expr_width(part, definitions, table);
-                (
-                    total.0 + min,
-                    total.1.zip(max).map(|(held, add)| held + add),
-                )
-            }),
-            BoundExpr::Alternation(parts) => parts
-                .iter()
-                .map(|part| expr_width(part, definitions, table))
-                .reduce(|held, next| {
-                    (
-                        held.0.min(next.0),
-                        held.1.zip(next.1).map(|(left, right)| left.max(right)),
-                    )
-                })
-                // An alternation with no branches matches nothing, so it
-                // consumes nothing.
-                .unwrap_or((0, Some(0))),
-            // Every operand consumes its exact-width node, while implicit
-            // gaps make the complete span unbounded above.
-            BoundExpr::AnyOrder { operands, .. } => (
-                operands.iter().fold(0usize, |total, operand| {
-                    total.saturating_add(expr_width(operand, definitions, table).0)
-                }),
-                None,
-            ),
-            // The tightest interval both operands admit: `max` of the minima,
-            // `min` of the maxima. An unbounded operand constrains nothing
-            // above, so it contributes no maximum rather than erasing the
-            // other's.
-            BoundExpr::Intersection { operands, .. } => operands
-                .iter()
-                .map(|operand| expr_width(operand, definitions, table))
-                .reduce(|held, next| {
-                    (
-                        held.0.max(next.0),
-                        match (held.1, next.1) {
-                            (Some(left), Some(right)) => Some(left.min(right)),
-                            (Some(only), None) | (None, Some(only)) => Some(only),
-                            (None, None) => None,
-                        },
-                    )
-                })
-                .unwrap_or((0, Some(0))),
-            BoundExpr::Repeat { expr, min, max } => {
-                let (inner_min, inner_max) = expr_width(expr, definitions, table);
-                (
-                    inner_min * min,
-                    max.zip(inner_max)
-                        .and_then(|(times, each)| each.checked_mul(times)),
-                )
-            }
-            BoundExpr::Capture { expr, .. } => expr_width(expr, definitions, table),
-            BoundExpr::Definition { id, .. } => width(id.index(), definitions, table),
-        }
-    }
-
-    let mut table = vec![Slot::Unvisited; definitions.len()];
-    (0..definitions.len())
-        .map(|index| width(index, definitions, &mut table))
-        .collect()
 }

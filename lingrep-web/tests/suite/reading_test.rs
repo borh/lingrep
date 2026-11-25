@@ -151,7 +151,7 @@ async fn fixture(words: Vec<String>, paragraphs: Vec<Range<usize>>) -> Fixture {
                     2,
                     2 + word.chars().count() as u32,
                 )])));
-            let location = builder
+            let pending = builder
                 .push_corpus_event(&Event::Sentence(AdmittedSentence {
                     annotations: Box::new([]),
                     id: SentenceId::new(ordinal),
@@ -172,9 +172,7 @@ async fn fixture(words: Vec<String>, paragraphs: Vec<Range<usize>>) -> Fixture {
                 }))
                 .unwrap()
                 .unwrap();
-            builder
-                .push_bound_sentence(&location, bound, &projection)
-                .unwrap();
+            pending.push_bound_sentence(bound, &projection).unwrap();
             ordinal += 1;
             if source.ordinal == 0 {
                 for (id, _) in paragraphs

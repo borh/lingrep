@@ -141,17 +141,49 @@ pub struct Model {
     pub scroll: ScrollState,
     pub request_seq: u64,
     pub(crate) page_request_seq: u64,
-    pub pattern_names: HashMap<String, PatternId>,
-    pub pattern_ids: HashMap<PatternId, String>,
+    pub patterns: PatternNames,
     pub sort_mode: SortMode,
     pub selected_kwic_line: usize,
     pub show_detail_panel: bool,
     pub playground: PlaygroundInput,
-    pub playground_request_id: Option<RequestId>,
-    pub playground_matches: Vec<PlaygroundMatch>,
-    pub playground_error: Option<String>,
+    pub playground_result: PlaygroundResult,
     pub pattern_file: Option<PathBuf>,
     pub reload_status: Option<String>,
+}
+
+/// Assigns each distinct pattern name a `PatternId`, in first-seen order.
+#[derive(Debug, Clone, Default)]
+pub struct PatternNames {
+    names: Vec<String>,
+    ids: HashMap<String, PatternId>,
+}
+
+impl PatternNames {
+    pub fn intern(&mut self, name: &str) -> PatternId {
+        if let Some(&id) = self.ids.get(name) {
+            return id;
+        }
+        let id = PatternId(self.names.len() as u32);
+        self.names.push(name.to_owned());
+        self.ids.insert(name.to_owned(), id);
+        id
+    }
+
+    pub fn id(&self, name: &str) -> Option<PatternId> {
+        self.ids.get(name).copied()
+    }
+
+    pub fn name(&self, id: PatternId) -> Option<&str> {
+        self.names.get(id.0 as usize).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,6 +207,34 @@ pub struct PlaygroundMatch {
     pub end_token: usize,
     pub matched_text: String,
     pub pattern_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PlaygroundResult {
+    #[default]
+    Idle,
+    Pending(RequestId),
+    Matched(Vec<PlaygroundMatch>),
+    Failed(String),
+}
+
+impl PlaygroundResult {
+    /// `request_id`'s outcome when `request_id` is the pending request;
+    /// otherwise `self` unchanged.
+    #[must_use]
+    pub fn settled(
+        self,
+        request_id: RequestId,
+        outcome: Result<Vec<PlaygroundMatch>, String>,
+    ) -> Self {
+        match self {
+            Self::Pending(pending) if pending == request_id => match outcome {
+                Ok(matches) => Self::Matched(matches),
+                Err(error) => Self::Failed(error),
+            },
+            unchanged => unchanged,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -257,17 +317,6 @@ impl Model {
         id
     }
 
-    pub fn get_or_create_pattern_id(&mut self, name: &str) -> PatternId {
-        if let Some(&id) = self.pattern_names.get(name) {
-            return id;
-        }
-
-        let id = PatternId(self.pattern_names.len() as u32);
-        self.pattern_names.insert(name.to_string(), id);
-        self.pattern_ids.insert(id, name.to_string());
-        id
-    }
-
     pub fn ordered_patterns(&self) -> Vec<(PatternId, &str, u64)> {
         let Some(req_id) = self.tasks.pattern.active_request_id() else {
             return Vec::new();
@@ -277,11 +326,7 @@ impl Model {
         };
         let mut patterns: Vec<(PatternId, &str, u64)> = freqs
             .iter()
-            .filter_map(|(pid, count)| {
-                self.pattern_ids
-                    .get(pid)
-                    .map(|name| (*pid, name.as_str(), *count))
-            })
+            .filter_map(|(pid, count)| self.patterns.name(*pid).map(|name| (*pid, name, *count)))
             .collect();
         match self.sort_mode {
             SortMode::CountDesc => {
@@ -405,20 +450,19 @@ mod tests {
     }
 
     #[test]
-    fn test_get_or_create_pattern_id() {
+    fn interning_assigns_ids_in_first_seen_order() {
         let mut model = Model::default();
 
-        let id1 = model.get_or_create_pattern_id("pattern_a");
+        let id1 = model.patterns.intern("pattern_a");
         assert_eq!(id1, PatternId(0));
 
-        let id2 = model.get_or_create_pattern_id("pattern_b");
+        let id2 = model.patterns.intern("pattern_b");
         assert_eq!(id2, PatternId(1));
 
-        let id1_again = model.get_or_create_pattern_id("pattern_a");
+        let id1_again = model.patterns.intern("pattern_a");
         assert_eq!(id1_again, PatternId(0));
 
-        assert_eq!(model.pattern_names.len(), 2);
-        assert_eq!(model.pattern_ids.len(), 2);
+        assert_eq!(model.patterns.len(), 2);
     }
 
     #[test]
@@ -427,15 +471,15 @@ mod tests {
         use std::collections::HashMap as StdHashMap;
 
         let mut model = Model::default();
-        let _ = model.get_or_create_pattern_id("zebra");
-        let _ = model.get_or_create_pattern_id("alpha");
+        let _ = model.patterns.intern("zebra");
+        let _ = model.patterns.intern("alpha");
 
         let req_id = RequestId(0);
         model.tasks.pattern.displayed_request_id = Some(req_id);
         model.cache.frequencies.put(req_id, StdHashMap::new());
         if let Some(freqs) = model.cache.frequencies.get_mut(&req_id) {
-            let pid_zebra = *model.pattern_names.get("zebra").unwrap();
-            let pid_alpha = *model.pattern_names.get("alpha").unwrap();
+            let pid_zebra = model.patterns.id("zebra").unwrap();
+            let pid_alpha = model.patterns.id("alpha").unwrap();
             freqs.insert(pid_zebra, 100);
             freqs.insert(pid_alpha, 200);
         }
@@ -450,7 +494,7 @@ mod tests {
     fn test_viewmodel_derives_surface_entries() {
         use crate::tui::cache::SurfaceEntry;
         let mut model = Model::default();
-        let pid = model.get_or_create_pattern_id("test_pattern");
+        let pid = model.patterns.intern("test_pattern");
         model.selected_pattern = Some(pid);
 
         let req_id = RequestId(0);
@@ -480,7 +524,7 @@ mod tests {
         use crate::tui::cache::{KwicLine, PagedResult, SurfaceEntry};
 
         let mut model = Model::default();
-        let pid = model.get_or_create_pattern_id("ordered");
+        let pid = model.patterns.intern("ordered");
         model.selected_pattern = Some(pid);
         let key = (RequestId(11), pid);
         model.tasks.surface.displayed_request_id = Some(RequestId(11));
@@ -543,7 +587,7 @@ mod tests {
     fn test_viewmodel_bounds_kwic_selection() {
         use crate::tui::cache::{KwicLine, PagedResult};
         let mut model = Model::default();
-        let pid = model.get_or_create_pattern_id("test");
+        let pid = model.patterns.intern("test");
         model.selected_pattern = Some(pid);
         model.selected_kwic_line = 100; // Out of bounds
 
@@ -585,7 +629,7 @@ mod tests {
         use crate::tui::paged_store::DEFAULT_PAGE_ROWS;
 
         let mut model = Model::default();
-        let pid = model.get_or_create_pattern_id("paged");
+        let pid = model.patterns.intern("paged");
         model.selected_pattern = Some(pid);
         let key = (RequestId(88), pid);
         model.tasks.surface.displayed_request_id = Some(RequestId(88));

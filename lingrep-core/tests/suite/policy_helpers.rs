@@ -225,6 +225,6 @@ pub(crate) fn record(pattern: &str, start: usize, end: usize) -> Match {
 /// What `source` publishes over `words`, after policy.
 pub(crate) fn published_records(source: &str, words: &[&str]) -> Vec<Match> {
     matcher_for(source)
-        .find_published_matches(&tokens_with_orth(words))
+        .try_find_published_matches(&tokens_with_orth(words))
         .expect("the fixture declares no anchor, so nothing can fail to resolve")
 }

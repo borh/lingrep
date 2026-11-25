@@ -18,7 +18,9 @@ use memmap2::{Mmap, MmapMut, MmapOptions};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::AnalysisIdentity;
 use crate::publication::StagingDirectory;
+use crate::sidecar::{self, EnvelopeError, HEADER, KeyFields};
 use crate::value_slots::DocumentSlots;
 
 mod contrast;
@@ -41,7 +43,6 @@ const DOCUMENT_MAJOR_WINDOW_BYTES: usize = 256 * 1024 * 1024;
 const TRANSPOSE_WINDOWS_PER_PASS: usize = 14;
 const TRANSPOSE_BUCKET_BUFFER_ROWS: usize = 4096;
 
-const HEADER: &str = "header.json";
 const VALUE_OFFSETS: &str = "value_offsets.u64";
 const VALUES: &str = "values.utf8";
 const ENTRY_KEY_OFFSETS: &str = "entry_key_offsets.u64";
@@ -106,9 +107,19 @@ const CANCELLATION_INTERVAL: usize = 1 << 20;
 /// three equal the current artifact, catalog and matcher.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountTableKey {
-    pub analysis_identity: String,
+    pub analysis_identity: AnalysisIdentity,
     pub catalog_fingerprint: String,
     pub matcher_revision: String,
+}
+
+impl CountTableKey {
+    fn fields(&self) -> KeyFields<3> {
+        [
+            ("analysis identity", self.analysis_identity.to_string()),
+            ("catalog fingerprint", self.catalog_fingerprint.clone()),
+            ("matcher revision", self.matcher_revision.clone()),
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +205,37 @@ pub enum CountTableError {
     PruneLeftover(PathBuf),
 }
 
+impl From<EnvelopeError> for CountTableError {
+    fn from(error: EnvelopeError) -> Self {
+        match error {
+            EnvelopeError::Io(error) => Self::Io(error),
+            EnvelopeError::Header(error) => Self::Header(error),
+            EnvelopeError::UnsupportedFormat {
+                path,
+                found,
+                version,
+            } => Self::UnsupportedFormat {
+                path,
+                found,
+                version,
+            },
+            EnvelopeError::KeyMismatch {
+                path,
+                field,
+                expected,
+                found,
+            } => Self::KeyMismatch {
+                path,
+                field,
+                expected,
+                found,
+            },
+            EnvelopeError::DestinationExists(path) => Self::DestinationExists(path),
+            EnvelopeError::Publication(error) => Self::Publication(error),
+        }
+    }
+}
+
 fn corrupt(message: impl Into<String>) -> CountTableError {
     CountTableError::Corrupt(message.into())
 }
@@ -259,12 +301,6 @@ struct Header {
     sentences: u64,
     documents: u64,
     document_patterns: u64,
-}
-
-#[derive(Deserialize)]
-struct HeaderVersion {
-    format: String,
-    version: u32,
 }
 
 fn key_payload_len(schema: &GroupSchema, words: &[u32], values: u64) -> Option<usize> {
@@ -1126,15 +1162,7 @@ pub struct StagedCountTable {
 impl StagedCountTable {
     /// Publishes the staged table using [`crate::rename_noreplace`]'s destination checks and filesystem fallback.
     pub fn publish(mut self) -> Result<CountTableStats, CountTableError> {
-        self.stats.bytes =
-            self.staging
-                .publish(&self.destination)
-                .map_err(|error| match error {
-                    crate::PublicationError::DestinationExists { path } => {
-                        CountTableError::DestinationExists(path)
-                    }
-                    error => CountTableError::Publication(error),
-                })?;
+        self.stats.bytes = sidecar::publish(&mut self.staging, &self.destination)?;
         Ok(self.stats)
     }
 }
@@ -1378,32 +1406,7 @@ impl CountTable {
             return Err(CountTableError::PruneLeftover(path.to_path_buf()));
         }
         let header = read_header(path)?;
-        for (field, expected, found) in [
-            (
-                "analysis identity",
-                &expected.analysis_identity,
-                &header.key.analysis_identity,
-            ),
-            (
-                "catalog fingerprint",
-                &expected.catalog_fingerprint,
-                &header.key.catalog_fingerprint,
-            ),
-            (
-                "matcher revision",
-                &expected.matcher_revision,
-                &header.key.matcher_revision,
-            ),
-        ] {
-            if expected != found {
-                return Err(CountTableError::KeyMismatch {
-                    path: path.to_path_buf(),
-                    field,
-                    expected: expected.clone(),
-                    found: found.clone(),
-                });
-            }
-        }
+        sidecar::check_key(path, expected.fields(), header.key.fields())?;
         for (name, count, maximum) in [
             ("values", header.values, u64::from(u32::MAX)),
             ("entries", header.entries, u64::from(u32::MAX) + 1),
@@ -1551,7 +1554,10 @@ impl CountTable {
     /// deletion follows [`crate::remove_realization`]'s two steps, and an
     /// interrupted one leaves a [`crate::PruneLeftover`] of kind
     /// [`crate::PruneLeftoverKind::CountTable`].
-    pub fn remove(path: &Path, analysis_identity: &str) -> Result<u64, crate::CorpusError> {
+    pub fn remove(
+        path: &Path,
+        analysis_identity: &AnalysisIdentity,
+    ) -> Result<u64, crate::CorpusError> {
         use crate::siblings::cannot_delete;
         crate::siblings::remove_in_two_steps(path, TABLE_LAYOUT, |at| {
             let metadata = fs::symlink_metadata(at)?;
@@ -1562,7 +1568,7 @@ impl CountTable {
             let key = read_header(at)
                 .map_err(|error| cannot_delete(at, &error.to_string()))?
                 .key;
-            if key.analysis_identity != analysis_identity {
+            if key.analysis_identity != *analysis_identity {
                 return Err(cannot_delete(
                     at,
                     "the table binds another analysis identity",
@@ -2683,16 +2689,11 @@ impl CountTable {
 }
 
 fn read_header(path: &Path) -> Result<Header, CountTableError> {
-    let header_bytes = fs::read(path.join(HEADER))?;
-    let version: HeaderVersion = serde_json::from_slice(&header_bytes)?;
-    if version.format != COUNT_TABLE_FORMAT || version.version != COUNT_TABLE_VERSION {
-        return Err(CountTableError::UnsupportedFormat {
-            path: path.to_path_buf(),
-            found: version.format,
-            version: version.version,
-        });
-    }
-    Ok(serde_json::from_slice(&header_bytes)?)
+    Ok(sidecar::read_header(
+        path,
+        COUNT_TABLE_FORMAT,
+        COUNT_TABLE_VERSION,
+    )?)
 }
 
 fn ranked(mut rows: Vec<TopRow>, limit: usize) -> Vec<TopRow> {
@@ -2725,7 +2726,7 @@ mod transpose_tests {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("table");
         let key = CountTableKey {
-            analysis_identity: "analysis".into(),
+            analysis_identity: AnalysisIdentity::from_bytes([0x0a; 32]),
             catalog_fingerprint: "catalog".into(),
             matcher_revision: "matcher".into(),
         };

@@ -684,7 +684,7 @@ fn a_run_whose_command_contradicts_the_seal_is_refused() {
 
     let measurement = |order: usize| Measurement {
         catalog: catalog.clone(),
-        arm: "a".to_owned(),
+        arm: ArmId::A,
         block: 0,
         order,
         mode: None,
@@ -768,7 +768,7 @@ fn a_run_at_a_pool_width_the_campaign_does_not_seal_is_refused() {
             &path,
             Measurement {
                 catalog: catalog.clone(),
-                arm: "a".to_owned(),
+                arm: ArmId::A,
                 block: 0,
                 order: 0,
                 mode: None,
@@ -801,13 +801,13 @@ fn a_run_at_a_pool_width_the_campaign_does_not_seal_is_refused() {
 fn occupancy_is_the_mean_ratio_against_the_sealed_pool() {
     use crate::campaign::{Campaign, Observation, worker_normalized_cpu_occupancy};
 
-    let observation = |arm: &str, wall: f64, user: f64| Observation {
+    let observation = |arm: ArmId, wall: f64, user: f64| Observation {
         manifest_digest: "blake3:m".to_owned(),
         exec_fingerprint: "blake3:e".to_owned(),
         input_fingerprint: "blake3:i".to_owned(),
         output_digest: "blake3:o".to_owned(),
         catalog: "patterns/double-wo.lx".to_owned(),
-        arm: arm.to_owned(),
+        arm,
         block: 0,
         order: 0,
         mode: None,
@@ -823,9 +823,9 @@ fn occupancy_is_the_mean_ratio_against_the_sealed_pool() {
         manifest_digest: "blake3:m".to_owned(),
         manifest,
         observations: vec![
-            observation("a", 3.0, 12.0),
-            observation("a", 3.0, 12.0),
-            observation("b", 1.0, 1.0),
+            observation(ArmId::A, 3.0, 12.0),
+            observation(ArmId::A, 3.0, 12.0),
+            observation(ArmId::B, 1.0, 1.0),
         ],
         selections: Vec::new(),
     };

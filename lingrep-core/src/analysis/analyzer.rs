@@ -106,13 +106,17 @@ impl<T: AnalyzerSession + ?Sized> AnalyzerSession for Box<T> {
 #[cfg(test)]
 mod tests {
     use super::AnalysisError;
-    use crate::analysis::ExternalProtocolError;
+    use crate::analysis::{ExternalErrorCategory, ExternalProtocolError};
     use crate::execution::ExternalProcessError;
     use std::error::Error;
 
     #[test]
     fn provider_error_chain_preserves_protocol_metadata() {
-        let protocol = ExternalProtocolError::new_for_execution("alignment", "bad span", Some(42));
+        let protocol = ExternalProtocolError::new_for_execution(
+            ExternalErrorCategory::Alignment,
+            "bad span",
+            Some(42),
+        );
         let error = AnalysisError::provider(ExternalProcessError::Protocol(protocol));
         let process = error
             .source()
@@ -124,7 +128,7 @@ mod tests {
             .unwrap()
             .downcast_ref::<ExternalProtocolError>()
             .unwrap();
-        assert_eq!(protocol.category(), "alignment");
+        assert_eq!(protocol.category(), ExternalErrorCategory::Alignment);
         assert_eq!(protocol.batch_id(), Some(42));
     }
 }

@@ -1,3 +1,4 @@
+use super::model::ExprTree as _;
 use crate::analysis::{NormalizationPolicy, text_key};
 use crate::fsm::{AttrValue, AttrValueType, KeyComponent, KeyProjection, PositionAssertion};
 use crate::token_match::{AttributeKey, TokenAttributeIndex};
@@ -16,7 +17,7 @@ use super::diagnostic::{
     CompileError, Diagnostic, DiagnosticCode, DiagnosticLocation, FullWidthCharacter,
     RelatedDiagnosticLocation,
 };
-use super::limits::CompileLimits;
+use super::limits::{CompileLimits, CompilerStats};
 use super::model::{
     CaptureProjection, CatalogVectors, DefinitionVisibility, GroupOperator, LookDirection,
     LookPolarity, LookaroundExpr, Metadata, MetadataEntry, NearQuery, NearResolution,
@@ -40,8 +41,8 @@ pub(super) fn lower_document(
 
 pub(super) struct LoweredProgram {
     pub(super) program: ParsedProgram,
-    pub(super) source_bytes: usize,
-    pub(super) metadata_bytes: usize,
+    /// Every count except the NFA ones, which compilation adds.
+    pub(super) stats: CompilerStats,
     pub(super) bundle_copy_bytes: usize,
     /// Non-fatal diagnostics raised while reading the syntax tree.
     ///
@@ -58,16 +59,6 @@ struct WhereClause {
     enhanced_relations: Box<[super::model::ParsedEnhancedRelation]>,
     node_constraints: Box<[super::model::ParsedNodeConstraint]>,
     span_paths: Box<[super::model::ParsedSpanPath]>,
-}
-
-pub(super) struct LoweredDefinition {
-    pub(super) definition: ParsedDefinition,
-    pub(super) sources: SourceRegistry,
-    pub(super) source_bytes: usize,
-    pub(super) metadata_bytes: usize,
-    pub(super) bundle_copy_bytes: usize,
-    pub(super) warnings: Vec<Diagnostic>,
-    pub(super) near: IndexMap<NearQuery, NearResolution>,
 }
 
 /// Lowers one complete lingrep patterns document as written: a pattern with
@@ -163,50 +154,45 @@ pub(super) fn lower_definition(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
 ) -> Result<ParsedDefinition, CompileError> {
-    lower_definition_with_stats(source, limits, SourceId::new(0)).map(|output| output.definition)
+    lower_definition_document(source, limits, SourceId::new(0))
+        .map(|mut output| output.program.definitions.remove(0))
 }
 
-pub(super) fn lower_definition_with_stats(
+/// Lowers a document holding exactly one definition and no catalog
+/// declarations.
+pub(super) fn lower_definition_document(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
     source_id: SourceId,
-) -> Result<LoweredDefinition, CompileError> {
+) -> Result<LoweredProgram, CompileError> {
     let lowered = lower_document_at(source, limits, source_id)?;
-    let ParsedProgram {
-        mut definitions,
-        sources,
-        // Catalog-level declarations are admitted only by `add_document`.
-        policy: _,
-        analyzers: _,
-        vectors: _,
-        near,
-        labels: _,
-        sets: _,
-        tests: _,
-        groups: _,
-    } = lowered.program;
-    if definitions.len() != 1 {
-        let source_label = sources.source_label(SourceId::new(0));
-        return Err(CompileError::from_diagnostics(vec![
-            Diagnostic::error_with_source_label(
-                DiagnosticCode::Syntax,
-                source_label,
-                0..source.text.len(),
-                "expected exactly one lingrep patterns definition",
-                1,
-                1,
-            ),
-        ]));
+    if lowered.program.definitions.len() == 1 && !lowered.program.declares_catalog() {
+        return Ok(lowered);
     }
-    Ok(LoweredDefinition {
-        definition: definitions.remove(0),
-        sources,
-        source_bytes: lowered.source_bytes,
-        metadata_bytes: lowered.metadata_bytes,
-        bundle_copy_bytes: lowered.bundle_copy_bytes,
-        warnings: lowered.warnings,
-        near,
-    })
+    Err(CompileError::from_diagnostics(vec![
+        Diagnostic::error_with_source_label(
+            DiagnosticCode::Syntax,
+            lowered.program.sources.source_label(SourceId::new(0)),
+            0..source.text.len(),
+            "expected exactly one lingrep patterns definition and no catalog declarations",
+            1,
+            1,
+        ),
+    ]))
+}
+
+/// The node count of `expr`, and the depth of its deepest node, counting
+/// `expr` as depth one.
+fn extent(expr: &ParsedExpr) -> (usize, usize) {
+    expr.children()
+        .iter()
+        .map(extent)
+        .fold((1, 1), |(nodes, depth), (child_nodes, child_depth)| {
+            (
+                nodes.saturating_add(child_nodes),
+                depth.max(child_depth + 1),
+            )
+        })
 }
 
 fn source_byte_limit_error(source_text_bytes: usize) -> CompileError {
@@ -236,20 +222,22 @@ struct Lowerer<'a, 'src> {
     limits: &'a CompileLimits,
     sources: SourceRegistry,
     source_label: Arc<str>,
-    source_bytes: usize,
     source_id: SourceId,
-    definitions: usize,
-    expression_nodes: usize,
-    metadata_bytes: usize,
+    stats: CompilerStats,
     bundle_copy_bytes: usize,
-    regex_bytes: usize,
     warnings: Vec<Diagnostic>,
+    /// Literal warnings of the top-level node being lowered.
+    literal_notes: Vec<LiteralNote>,
     rewrite_skip: bool,
     near: IndexMap<NearQuery, NearResolution>,
-    /// The definition being lowered, named in normalization warnings.
-    definition: CompactString,
-    /// The attribute the literal being lowered is compared with.
-    literal_key: LiteralKey,
+}
+
+/// A literal warning whose message names the enclosing definition.
+struct LiteralNote {
+    range: Range<usize>,
+    code: DiagnosticCode,
+    /// The message, given the enclosing definition's label.
+    message: Box<dyn FnOnce(&str) -> String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -540,18 +528,16 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             limits,
             sources,
             source_label,
-            source_bytes,
             source_id,
-            definitions: 0,
-            expression_nodes: 0,
-            metadata_bytes: 0,
+            stats: CompilerStats {
+                source_bytes,
+                ..CompilerStats::default()
+            },
             bundle_copy_bytes: 0,
-            regex_bytes: 0,
             warnings: Vec::new(),
+            literal_notes: Vec::new(),
             rewrite_skip: true,
             near: IndexMap::new(),
-            definition: CompactString::default(),
-            literal_key: LiteralKey::Other,
         }
     }
 
@@ -560,14 +546,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut draft = DocumentDraft::default();
         let mut cursor = root.walk();
         for child in root.named_children(&mut cursor) {
-            self.definition = child
-                .kind()
-                .ends_with("_definition")
-                .then(|| child.child_by_field_name("name"))
-                .flatten()
-                .and_then(|name| self.text(name).ok())
-                .unwrap_or_default()
-                .into();
             match child.kind() {
                 "comment" => {}
                 "bundle_block" => {
@@ -800,6 +778,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     ));
                 }
             }
+            let label = child
+                .kind()
+                .ends_with("_definition")
+                .then(|| child.child_by_field_name("name"))
+                .flatten()
+                .and_then(|name| self.text(name).ok())
+                .map_or_else(
+                    || "the catalog header".to_owned(),
+                    |name| format!("definition `{name}`"),
+                );
+            let warnings = self.literal_warnings(&label);
+            self.warnings.extend(warnings);
         }
 
         self.refuse_dangling_run(&draft)?;
@@ -836,8 +826,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         program.near = self.near;
         Ok(LoweredProgram {
             program,
-            source_bytes: self.source_bytes,
-            metadata_bytes: self.metadata_bytes,
+            stats: self.stats,
             bundle_copy_bytes: self.bundle_copy_bytes,
             warnings: self.warnings,
         })
@@ -1008,9 +997,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     }
                     crate::fsm::labels::LabelSet::Named(sets.into_boxed_slice())
                 }
-                "value_set" => {
-                    crate::fsm::labels::LabelSet::explicit(self.lower_finite_values(value, false)?)
-                }
+                "value_set" => crate::fsm::labels::LabelSet::explicit(self.lower_finite_values(
+                    value,
+                    false,
+                    LiteralKey::Other,
+                )?),
                 _ => {
                     return Err(self.error(
                         value,
@@ -1039,14 +1030,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         )?;
         let (mut resource, mut blake3) = (None, None);
         let mut cursor = map.walk();
-        for wrapper in map.named_children(&mut cursor) {
-            let field = wrapper.named_child(0).ok_or_else(|| {
-                self.error(
-                    wrapper,
-                    DiagnosticCode::Syntax,
-                    "vectors field is missing its value",
-                )
-            })?;
+        for field in map.named_children(&mut cursor) {
             let value = field.child_by_field_name("value").ok_or_else(|| {
                 self.error(
                     field,
@@ -1098,18 +1082,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut segmentation = Vec::new();
         let mut seen = HashSet::new();
         let mut cursor = map.walk();
-        for wrapper in map.named_children(&mut cursor) {
-            let field = if wrapper.kind() == "analyzer_field" {
-                wrapper.named_child(0).ok_or_else(|| {
-                    self.error(
-                        wrapper,
-                        DiagnosticCode::Syntax,
-                        "analyzer field is missing its value",
-                    )
-                })?
-            } else {
-                wrapper
-            };
+        for field in map.named_children(&mut cursor) {
             let key_node =
                 required_field(self.source, &self.source_label, field, "key", "identifier")?;
             let key = self.text(key_node)?;
@@ -1454,7 +1427,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         if value_node.kind() == "metadata_none" {
             return Ok(("skip".into(), LoweredEntry::Unset { span: key_span }));
         }
-        let name_node = value_node.named_child(0).ok_or_else(|| {
+        let name_node = value_node.child_by_field_name("name").ok_or_else(|| {
             self.error(
                 value_node,
                 DiagnosticCode::Syntax,
@@ -1547,23 +1520,19 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "key projection has no attribute",
                     )
                 })?;
-            if !matches!(attribute_node.kind(), "attribute_key" | "identifier") {
-                return Err(self.error(
-                    attribute_node,
-                    DiagnosticCode::UnknownNode,
-                    "key projection attribute has an unknown named node",
-                ));
-            }
+            let edge_relation_syntax = match attribute_node.kind() {
+                "attribute_key" => false,
+                "edge_relation" => true,
+                _ => {
+                    return Err(self.error(
+                        attribute_node,
+                        DiagnosticCode::UnknownNode,
+                        "key projection attribute has an unknown named node",
+                    ));
+                }
+            };
             let attribute_span = self.span_of(attribute_node)?;
             let attribute_name = self.text(attribute_node)?;
-            let edge_relation_syntax = attribute_node.kind() == "identifier";
-            if edge_relation_syntax && attribute_name != "rel" {
-                return Err(self.error(
-                    attribute_node,
-                    DiagnosticCode::InvalidPolicyValue,
-                    "the contextual graph-edge projection is `rel`",
-                ));
-            }
             let attribute = (!edge_relation_syntax)
                 .then(|| AttributeKey::new(attribute_name))
                 .transpose()
@@ -1685,7 +1654,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     /// Leading indentation is outside the node, and `metadata_entry` ends at
     /// its value, so its byte range contains no line terminator.
     fn charge_metadata_bytes(&mut self, node: Node<'_>) -> Result<(), CompileError> {
-        self.metadata_bytes = self
+        self.stats.metadata_bytes = self
+            .stats
             .metadata_bytes
             .checked_add(node.byte_range().len())
             .ok_or_else(|| {
@@ -1695,7 +1665,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "metadata byte count overflowed",
                 )
             })?;
-        if self.metadata_bytes > self.limits.max_metadata_bytes() {
+        if self.stats.metadata_bytes > self.limits.max_metadata_bytes() {
             return Err(self.error(
                 node,
                 DiagnosticCode::LimitExceeded,
@@ -1873,9 +1843,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             }
             // As `surface` reads it, then as every other attribute does.
             let exact = self.decode_literal_value(value_node, false)?;
-            let reported = self.warnings.len();
             let literal = self.nfc_literal(value_node, exact.clone());
-            normalized_literals.extend(self.warnings.drain(reported..));
+            normalized_literals.extend(self.literal_warnings(&format!("definition `{name}`")));
             if !seen.insert(exact.clone()) {
                 return Err(self.error(
                     value_node,
@@ -1931,9 +1900,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     /// Lowers `group NAME := key <op> value(s).` into a catalog-scoped
     /// membership predicate.
     ///
-    /// The operator is one named `group_operator` node — `not in` is a single
-    /// operator span, like `attribute_operator`'s — so the form is classified
-    /// by reading one node's text rather than scanning anonymous children.
     /// Values are `metadata_string`s: the predicate reads metadata, and
     /// strings there are always quoted, so they decode through the same
     /// function an annotation value uses.
@@ -1960,14 +1926,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "operator",
             "group_operator",
         )?;
-        let operator = match self.text(operator_node)? {
-            "=" => GroupOperator::Equals,
-            "!=" => GroupOperator::NotEquals,
-            "in" => GroupOperator::In,
-            // `not in` is one node whose text spans both words, so whatever
-            // whitespace separates them sits inside the span — the exact
-            // spelling cannot be matched, only its ends.
-            text if text.starts_with("not") && text.ends_with("in") => GroupOperator::NotIn,
+        let operator = match operator_words(operator_node).as_slice() {
+            ["="] => GroupOperator::Equals,
+            ["!="] => GroupOperator::NotEquals,
+            ["in"] => GroupOperator::In,
+            ["not", "in"] => GroupOperator::NotIn,
             _ => {
                 return Err(self.error(
                     operator_node,
@@ -2021,14 +1984,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         skip: Option<ParsedSkip>,
     ) -> Result<ParsedDefinition, CompileError> {
         self.check_recovery_node(node)?;
-        self.definitions = self.definitions.checked_add(1).ok_or_else(|| {
+        self.stats.definitions = self.stats.definitions.checked_add(1).ok_or_else(|| {
             self.error(
                 node,
                 DiagnosticCode::LimitExceeded,
                 "definition count overflowed",
             )
         })?;
-        if self.definitions > self.limits.max_definitions() {
+        if self.stats.definitions > self.limits.max_definitions() {
             return Err(self.error(
                 node,
                 DiagnosticCode::LimitExceeded,
@@ -2074,11 +2037,12 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     }
                     "metadata_string" => {
                         let decoded: CompactString = self.metadata_string_text(child)?.into();
-                        if by.iter().any(|key: &AttributeKey| key.as_str() == "text") {
-                            self.literal_key = LiteralKey::LexiconText;
-                        }
-                        let decoded = self.normalized_literal(child, decoded);
-                        self.literal_key = LiteralKey::Other;
+                        let key = if by.iter().any(|key: &AttributeKey| key.as_str() == "text") {
+                            LiteralKey::LexiconText
+                        } else {
+                            LiteralKey::Other
+                        };
+                        let decoded = self.normalized_literal(child, decoded, key);
                         if decoded.is_empty() {
                             return Err(self.error(
                                 child,
@@ -2105,6 +2069,17 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "a lexicon requires at least one `by` projection",
                 ));
             }
+            self.stats.lexicon_members = self
+                .stats
+                .lexicon_members
+                .checked_add(members.len())
+                .ok_or_else(|| {
+                    self.error(
+                        node,
+                        DiagnosticCode::LimitExceeded,
+                        "lexicon member count overflowed",
+                    )
+                })?;
             return Ok(ParsedDefinition {
                 measures: Box::default(),
                 interpretation: None,
@@ -2175,6 +2150,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             Some(clause) => self.lower_measures(clause)?,
             None => Box::default(),
         };
+        let before_expr = self.stats;
         let mut expr = self.lower_expr(pattern_node, 1)?;
         let mut skip_test = None;
         match (visibility, skip) {
@@ -2205,6 +2181,20 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                             };
                             self.error_at_span(span, DiagnosticCode::SkipUnsupported, message)
                         })?;
+                // The rewritten expression replaces the authored one in the
+                // counts.
+                let (nodes, depth) = extent(&expr);
+                self.stats.expression_nodes = before_expr
+                    .expression_nodes
+                    .checked_add(nodes)
+                    .ok_or_else(|| {
+                        self.error(
+                            node,
+                            DiagnosticCode::LimitExceeded,
+                            "expression node count overflowed",
+                        )
+                    })?;
+                self.stats.max_depth = before_expr.max_depth.max(depth);
             }
         }
 
@@ -2256,9 +2246,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     .named_children(&mut n.walk())
                     .find(|n| n.kind() == "tree_source")
                     .expect("tree source");
-                let layer = field(source, "layer")
-                    .named_child(0)
-                    .expect("tree layer name");
+                let layer = field(source, "layer");
                 let kind = this.lower_span_kind(layer)?;
                 Ok(match kind.as_str() {
                     "word" if layer.kind() != "metadata_string" => TreeLayer::Word,
@@ -2450,311 +2438,386 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 span_paths.push(self.lower_span_path(constraint)?);
                 continue;
             }
-            if matches!(
-                constraint.kind(),
-                "order_constraint" | "attribute_comparison"
-            ) {
+            if constraint.kind() == "order_constraint" {
                 let mut cursor = constraint.walk();
                 let operands = constraint
                     .children_by_field_name("operand", &mut cursor)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|operand| {
-                        let name = required_field(
-                            self.source,
-                            &self.source_label,
-                            operand,
-                            "name",
-                            "identifier",
-                        )?;
-                        Ok((
-                            CompactString::from(self.text(name)?),
-                            self.span_of(operand)?,
-                        ))
-                    })
+                    .map(|operand| self.lower_node_operand(operand))
                     .collect::<Result<_, CompileError>>()?;
-                let comparison = if constraint.kind() == "attribute_comparison" {
-                    let keys = constraint
-                        .children_by_field_name("attribute", &mut constraint.walk())
-                        .map(|node| {
-                            AttributeKey::new(self.text(node)?).map_err(|error| {
-                                self.error(node, DiagnosticCode::Syntax, error.to_string())
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
-                        .try_into()
-                        .map_err(|_| {
-                            self.error(
-                                constraint,
-                                DiagnosticCode::Syntax,
-                                "comparison requires two attributes",
-                            )
-                        })?;
-                    let op = constraint.child_by_field_name("operator").ok_or_else(|| {
-                        self.error(
-                            constraint,
-                            DiagnosticCode::Syntax,
-                            "missing comparison operator",
-                        )
-                    })?;
-                    super::model::NodeComparison::Attributes {
-                        keys,
-                        equal: self.text(op)? == "=",
-                    }
-                } else {
-                    super::model::NodeComparison::SourceOrder
-                };
                 node_constraints.push(super::model::ParsedNodeConstraint {
                     operands,
-                    comparison,
+                    comparison: super::model::NodeComparison::SourceOrder,
                 });
                 continue;
             }
-            if constraint.child_by_field_name("kind").is_some() {
-                let head_node = constraint.child_by_field_name("head").ok_or_else(|| {
-                    self.error(
+            if constraint.kind() == "attribute_comparison" {
+                let side = |this: &mut Self, name: &str| {
+                    let side = required_field(
+                        this.source,
+                        &this.source_label,
                         constraint,
-                        DiagnosticCode::Syntax,
-                        "enhanced relation is missing field head",
-                    )
-                })?;
-                let dependent_node =
-                    constraint.child_by_field_name("dependent").ok_or_else(|| {
-                        self.error(
-                            constraint,
-                            DiagnosticCode::Syntax,
-                            "enhanced relation is missing field dependent",
-                        )
+                        name,
+                        "capture_attribute",
+                    )?;
+                    let capture = required_field(
+                        this.source,
+                        &this.source_label,
+                        side,
+                        "capture",
+                        "capture_reference",
+                    )?;
+                    let attribute = required_field(
+                        this.source,
+                        &this.source_label,
+                        side,
+                        "attribute",
+                        "attribute_key",
+                    )?;
+                    let key = AttributeKey::new(this.text(attribute)?).map_err(|error| {
+                        this.error(attribute, DiagnosticCode::Syntax, error.to_string())
                     })?;
-                let label_node = required_field(
-                    self.source,
-                    &self.source_label,
-                    constraint,
-                    "label",
-                    "label_set",
-                )?;
-                let edge = constraint
-                    .child_by_field_name("edge")
-                    .map(|node| {
-                        let name = required_field(
-                            self.source,
-                            &self.source_label,
-                            node,
-                            "name",
-                            "identifier",
-                        )?;
-                        Ok((CompactString::from(self.text(name)?), self.span_of(node)?))
-                    })
-                    .transpose()?;
-                enhanced_relations.push(super::model::ParsedEnhancedRelation {
-                    extent: super::model::RelationExtent::Edge,
-                    layer: super::model::DependencyLayer::Enhanced,
-                    polarity: if constraint.child_by_field_name("polarity").is_some() {
-                        RelationPolarity::Negative
-                    } else {
-                        RelationPolarity::Positive
-                    },
-                    head: self.lower_enhanced_endpoint(head_node)?,
-                    labels: self.lower_relation_labels(label_node)?,
-                    label_span: self.span_of(label_node)?,
-                    edge,
-                    dependent: self.lower_enhanced_endpoint(dependent_node)?,
-                });
-                continue;
-            }
-            let binds_node = |field: &str| {
-                constraint
-                    .child_by_field_name(field)
-                    .is_some_and(|node| node.kind() == "graph_node_binding")
-            };
-            let is_path = constraint.child_by_field_name("path").is_some();
-            if is_path || binds_node("head") || binds_node("dependent") {
-                let endpoint = |this: &mut Self, field: &str| {
-                    let node = constraint.child_by_field_name(field).ok_or_else(|| {
-                        this.error(
-                            constraint,
-                            DiagnosticCode::Syntax,
-                            format!("relation_constraint is missing field {field}"),
-                        )
-                    })?;
-                    this.lower_enhanced_endpoint(node)
+                    Ok::<_, CompileError>((this.lower_node_operand(capture)?, key))
                 };
-                let label_node = required_field(
+                let (left, left_key) = side(self, "left")?;
+                let (right, right_key) = side(self, "right")?;
+                let operator = required_field(
                     self.source,
                     &self.source_label,
                     constraint,
-                    "label",
-                    "label_set",
+                    "operator",
+                    "attribute_operator",
                 )?;
-                enhanced_relations.push(super::model::ParsedEnhancedRelation {
-                    extent: match constraint.child_by_field_name("boundary_label") {
-                        Some(node) => {
-                            let labels = (self.lower_relation_labels(node)?, self.span_of(node)?);
-                            if constraint
-                                .child_by_field_name("boundary")
-                                .is_some_and(|n| n.kind() == "first")
-                            {
-                                super::model::RelationExtent::First(labels)
-                            } else {
-                                super::model::RelationExtent::Last(labels)
-                            }
-                        }
-                        None if is_path => super::model::RelationExtent::Path,
-                        None => super::model::RelationExtent::Edge,
+                let equal = match operator_words(operator).as_slice() {
+                    ["="] => true,
+                    ["!="] => false,
+                    _ => {
+                        return Err(self.error(
+                            operator,
+                            DiagnosticCode::Syntax,
+                            "a comparison operator is `=` or `!=`",
+                        ));
+                    }
+                };
+                node_constraints.push(super::model::ParsedNodeConstraint {
+                    operands: Box::new([left, right]),
+                    comparison: super::model::NodeComparison::Attributes {
+                        keys: [left_key, right_key],
+                        equal,
                     },
-                    layer: super::model::DependencyLayer::Basic,
-                    polarity: if constraint.child_by_field_name("polarity").is_some() {
-                        RelationPolarity::Negative
-                    } else {
-                        RelationPolarity::Positive
-                    },
-                    head: endpoint(self, "head")?,
-                    labels: self.lower_relation_labels(label_node)?,
-                    label_span: self.span_of(label_node)?,
-                    edge: None,
-                    dependent: endpoint(self, "dependent")?,
                 });
                 continue;
             }
-            let head_node = required_field(
-                self.source,
-                &self.source_label,
-                constraint,
-                "head",
-                "capture_reference",
-            )?;
-            let head_name = required_field(
-                self.source,
-                &self.source_label,
-                head_node,
-                "name",
-                "identifier",
-            )?;
-            let label_node = required_field(
-                self.source,
-                &self.source_label,
-                constraint,
-                "label",
-                "label_set",
-            )?;
-            let head: CompactString = self.text(head_name)?.into();
-            let dependent_node = constraint.child_by_field_name("dependent").ok_or_else(|| {
-                self.error(
-                    constraint,
-                    DiagnosticCode::Syntax,
-                    "relation_constraint is missing field dependent",
-                )
-            })?;
-            let count_binding = constraint
-                .child_by_field_name("count_binding")
-                .map(|binding| {
-                    let name = required_field(
-                        self.source,
-                        &self.source_label,
-                        binding,
-                        "name",
-                        "identifier",
-                    )?;
-                    if constraint.child_by_field_name("polarity").is_some() {
-                        return Err(self.error(
-                            binding,
-                            DiagnosticCode::InvalidQuantifier,
-                            "a named count requires a positive edge",
-                        ));
-                    }
-                    Ok(CompactString::from(self.text(name)?))
-                })
-                .transpose()?;
-            let target = match dependent_node.kind() {
-                "capture_reference" => {
-                    let dependent_name = required_field(
-                        self.source,
-                        &self.source_label,
-                        dependent_node,
-                        "name",
-                        "identifier",
-                    )?;
-                    let dependent: CompactString = self.text(dependent_name)?.into();
-                    if head == dependent {
-                        return Err(self.error(
-                            constraint,
-                            DiagnosticCode::WhereSelfEdge,
-                            format!(
-                                "a basic `where` constraint requires distinct capture \
-                                 operands; both endpoints name `${head}`"
-                            ),
-                        ));
-                    }
-                    ParsedRelationTarget::Captured {
-                        polarity: if constraint.child_by_field_name("polarity").is_some() {
-                            RelationPolarity::Negative
-                        } else {
-                            RelationPolarity::Positive
-                        },
-                        capture: dependent,
-                        span: self.span_of(dependent_node)?,
-                    }
-                }
-                "anonymous_dependency_node" => ParsedRelationTarget::Anonymous {
-                    polarity: if constraint.child_by_field_name("polarity").is_some() {
-                        RelationPolarity::Negative
-                    } else {
-                        RelationPolarity::Positive
-                    },
-                    span: self.span_of(dependent_node)?,
-                },
-                "node_pattern" => ParsedRelationTarget::Predicate {
-                    requirement: match (
-                        constraint.child_by_field_name("polarity"),
-                        constraint.child_by_field_name("count"),
-                    ) {
-                        (Some(_), Some(count)) => {
-                            return Err(self.error(
-                                count,
-                                DiagnosticCode::InvalidQuantifier,
-                                "use a count range without `not`",
-                            ));
-                        }
-                        (None, Some(count)) => {
-                            let (min, max) = self.lower_quantifier(count)?;
-                            super::model::DependentRequirement::Count {
-                                min,
-                                max,
-                                binding: count_binding,
-                            }
-                        }
-                        (Some(_), None) => super::model::DependentRequirement::Absent,
-                        (None, None) => count_binding.map_or(
-                            super::model::DependentRequirement::Exists,
-                            super::model::DependentRequirement::Measure,
-                        ),
-                    },
-                    test: self
-                        .lower_token_test(dependent_node, 0)
-                        .map_err(|diagnostic| CompileError::from_diagnostics(vec![diagnostic]))?,
-                    span: self.span_of(dependent_node)?,
-                },
-                _ => {
-                    return Err(self.error(
-                        dependent_node,
-                        DiagnosticCode::UnknownNode,
-                        "field dependent has an unknown named node",
-                    ));
-                }
-            };
-            relations.push(ParsedRelation {
-                head,
-                head_span: self.span_of(head_node)?,
-                labels: self.lower_relation_labels(label_node)?,
-                label_span: self.span_of(label_node)?,
-                target,
-            });
+            match self.lower_relation(constraint)? {
+                LoweredRelation::Basic(relation) => relations.push(relation),
+                LoweredRelation::Graph(relation) => enhanced_relations.push(relation),
+            }
         }
         Ok(WhereClause {
             relations: relations.into_boxed_slice(),
             enhanced_relations: enhanced_relations.into_boxed_slice(),
             node_constraints: node_constraints.into_boxed_slice(),
             span_paths: span_paths.into_boxed_slice(),
+        })
+    }
+
+    /// Lowers one `relation_constraint`, diagnosing the endpoint and modifier
+    /// combinations the relation model does not take.
+    fn lower_relation(&mut self, constraint: Node<'_>) -> Result<LoweredRelation, CompileError> {
+        use super::model::{DependencyLayer, ParsedEnhancedRelation, RelationExtent};
+        let syntax = RelationSyntax::read(self, constraint)?;
+        let polarity = if syntax.negated {
+            RelationPolarity::Negative
+        } else {
+            RelationPolarity::Positive
+        };
+        if let Endpoint::Anonymous(node) | Endpoint::Predicate(node) = syntax.head {
+            return Err(self.error(
+                node,
+                DiagnosticCode::InvalidRelationEndpoint,
+                "a relation head is a capture, a graph-node binder or `basic_head(…)`",
+            ));
+        }
+        if syntax.enhanced {
+            if let Some(path) = syntax.path {
+                return Err(self.error(
+                    path,
+                    DiagnosticCode::InvalidRelationModifier,
+                    "an enhanced relation is one edge; `+` paths are basic",
+                ));
+            }
+            if let Some((boundary, _)) = syntax.boundary {
+                return Err(self.error(
+                    boundary,
+                    DiagnosticCode::InvalidRelationModifier,
+                    "`first` and `last` select an edge of a basic `+` path",
+                ));
+            }
+            if let Endpoint::Anonymous(node) | Endpoint::Predicate(node) = syntax.dependent {
+                return Err(self.error(
+                    node,
+                    DiagnosticCode::InvalidRelationEndpoint,
+                    "an enhanced relation dependent is a capture, a graph-node binder or \
+                     `basic_head(…)`",
+                ));
+            }
+            self.reject_count(&syntax, "an enhanced relation")?;
+            if let (true, Some(edge)) = (syntax.negated, syntax.edge) {
+                return Err(self.error(
+                    edge,
+                    DiagnosticCode::InvalidRelationModifier,
+                    "a negative enhanced edge cannot bind an edge",
+                ));
+            }
+            let head = self.lower_enhanced_endpoint(syntax.head.node())?;
+            let labels = self.lower_relation_labels(syntax.label)?;
+            let label_span = self.span_of(syntax.label)?;
+            let edge = syntax
+                .edge
+                .map(|node| {
+                    let name = required_field(
+                        self.source,
+                        &self.source_label,
+                        node,
+                        "name",
+                        "identifier",
+                    )?;
+                    Ok((CompactString::from(self.text(name)?), self.span_of(node)?))
+                })
+                .transpose()?;
+            return Ok(LoweredRelation::Graph(ParsedEnhancedRelation {
+                extent: RelationExtent::Edge,
+                layer: DependencyLayer::Enhanced,
+                polarity,
+                head,
+                labels,
+                label_span,
+                edge,
+                dependent: self.lower_enhanced_endpoint(syntax.dependent.node())?,
+            }));
+        }
+        for endpoint in [syntax.head, syntax.dependent] {
+            if let Endpoint::BasicHead(node) = endpoint {
+                return Err(self.error(
+                    node,
+                    DiagnosticCode::InvalidRelationEndpoint,
+                    "`basic_head(…)` is an endpoint of an enhanced relation only",
+                ));
+            }
+        }
+        if let Some(edge) = syntax.edge {
+            return Err(self.error(
+                edge,
+                DiagnosticCode::InvalidRelationModifier,
+                "only a positive enhanced edge binds an edge",
+            ));
+        }
+        let graph_dependent = || {
+            Err(self.error(
+                syntax.dependent.node(),
+                DiagnosticCode::InvalidRelationEndpoint,
+                "a basic edge with a graph-node binder ends at a capture",
+            ))
+        };
+        let extent = match (syntax.path, syntax.boundary, syntax.head, syntax.dependent) {
+            (None, Some((boundary, _)), _, _) => {
+                return Err(self.error(
+                    boundary,
+                    DiagnosticCode::InvalidRelationModifier,
+                    "`first` and `last` select an edge of a basic `+` path",
+                ));
+            }
+            (Some(_), _, _, Endpoint::Anonymous(node) | Endpoint::Predicate(node)) => {
+                return Err(self.error(
+                    node,
+                    DiagnosticCode::InvalidRelationEndpoint,
+                    "a basic path ends at a capture or a graph-node binder",
+                ));
+            }
+            (Some(_), boundary, _, _) => Some(boundary),
+            (None, None, Endpoint::Binding(_), Endpoint::Binding(_)) => return graph_dependent(),
+            (None, None, Endpoint::Binding(_), Endpoint::Anonymous(_) | Endpoint::Predicate(_)) => {
+                return graph_dependent();
+            }
+            (None, None, Endpoint::Binding(_), _) | (None, None, _, Endpoint::Binding(_)) => {
+                Some(None)
+            }
+            (None, None, _, _) => None,
+        };
+        let Some(boundary) = extent else {
+            return self
+                .lower_basic_edge(&syntax, polarity)
+                .map(LoweredRelation::Basic);
+        };
+        self.reject_count(&syntax, "a graph-node binder or a basic path")?;
+        let label_node = syntax.label;
+        let extent = match boundary {
+            Some((boundary, labels_node)) => {
+                let labels = (
+                    self.lower_relation_labels(labels_node)?,
+                    self.span_of(labels_node)?,
+                );
+                if boundary.kind() == "first" {
+                    RelationExtent::First(labels)
+                } else {
+                    RelationExtent::Last(labels)
+                }
+            }
+            None if syntax.path.is_some() => RelationExtent::Path,
+            None => RelationExtent::Edge,
+        };
+        Ok(LoweredRelation::Graph(ParsedEnhancedRelation {
+            extent,
+            layer: DependencyLayer::Basic,
+            polarity,
+            head: self.lower_enhanced_endpoint(syntax.head.node())?,
+            labels: self.lower_relation_labels(label_node)?,
+            label_span: self.span_of(label_node)?,
+            edge: None,
+            dependent: self.lower_enhanced_endpoint(syntax.dependent.node())?,
+        }))
+    }
+
+    /// A count or a count binding outside a basic edge to a token test.
+    fn reject_count(
+        &self,
+        syntax: &RelationSyntax<'_>,
+        relation: &str,
+    ) -> Result<(), CompileError> {
+        match (syntax.count, syntax.count_binding) {
+            (Some(node), _) | (None, Some(node)) => Err(self.error(
+                node,
+                DiagnosticCode::InvalidQuantifier,
+                format!("{relation} takes no count; count the dependents a token test matches"),
+            )),
+            (None, None) => Ok(()),
+        }
+    }
+
+    /// Lowers a basic edge from a captured head to a capture, `_` or a token
+    /// test.
+    fn lower_basic_edge(
+        &mut self,
+        syntax: &RelationSyntax<'_>,
+        polarity: RelationPolarity,
+    ) -> Result<ParsedRelation, CompileError> {
+        let head_node = syntax.head.node();
+        let head_name = required_field(
+            self.source,
+            &self.source_label,
+            head_node,
+            "name",
+            "identifier",
+        )?;
+        let head: CompactString = self.text(head_name)?.into();
+        let count_binding = syntax
+            .count_binding
+            .map(|binding| {
+                let name = required_field(
+                    self.source,
+                    &self.source_label,
+                    binding,
+                    "name",
+                    "identifier",
+                )?;
+                if syntax.negated {
+                    return Err(self.error(
+                        binding,
+                        DiagnosticCode::InvalidQuantifier,
+                        "a named count requires a positive edge",
+                    ));
+                }
+                Ok(CompactString::from(self.text(name)?))
+            })
+            .transpose()?;
+        let target = match syntax.dependent {
+            Endpoint::Capture(dependent_node) => {
+                if let Some(count) = syntax.count.or(syntax.count_binding) {
+                    return Err(self.error(
+                        count,
+                        DiagnosticCode::InvalidQuantifier,
+                        "a basic edge to a capture takes no count; count the dependents a \
+                         token test matches",
+                    ));
+                }
+                let dependent_name = required_field(
+                    self.source,
+                    &self.source_label,
+                    dependent_node,
+                    "name",
+                    "identifier",
+                )?;
+                let dependent: CompactString = self.text(dependent_name)?.into();
+                if head == dependent {
+                    return Err(self.error(
+                        syntax.node,
+                        DiagnosticCode::WhereSelfEdge,
+                        format!(
+                            "a basic `where` constraint requires distinct capture \
+                             operands; both endpoints name `${head}`"
+                        ),
+                    ));
+                }
+                ParsedRelationTarget::Captured {
+                    polarity,
+                    capture: dependent,
+                    span: self.span_of(dependent_node)?,
+                }
+            }
+            Endpoint::Anonymous(dependent_node) => {
+                if let Some(count) = syntax.count.or(syntax.count_binding) {
+                    return Err(self.error(
+                        count,
+                        DiagnosticCode::InvalidQuantifier,
+                        "`_` takes no count; count the dependents a token test matches",
+                    ));
+                }
+                ParsedRelationTarget::Anonymous {
+                    polarity,
+                    span: self.span_of(dependent_node)?,
+                }
+            }
+            Endpoint::Predicate(dependent_node) => ParsedRelationTarget::Predicate {
+                requirement: match (syntax.negated, syntax.count) {
+                    (true, Some(count)) => {
+                        return Err(self.error(
+                            count,
+                            DiagnosticCode::InvalidQuantifier,
+                            "use a count range without `not`",
+                        ));
+                    }
+                    (false, Some(count)) => {
+                        let (min, max) = self.lower_quantifier(count)?;
+                        super::model::DependentRequirement::Count {
+                            min,
+                            max,
+                            binding: count_binding,
+                        }
+                    }
+                    (true, None) => super::model::DependentRequirement::Absent,
+                    (false, None) => count_binding.map_or(
+                        super::model::DependentRequirement::Exists,
+                        super::model::DependentRequirement::Measure,
+                    ),
+                },
+                test: self
+                    .lower_token_test(dependent_node, 0)
+                    .map_err(|diagnostic| CompileError::from_diagnostics(vec![diagnostic]))?,
+                span: self.span_of(dependent_node)?,
+            },
+            Endpoint::Binding(node) | Endpoint::BasicHead(node) => {
+                return Err(self.error(
+                    node,
+                    DiagnosticCode::UnknownNode,
+                    "field dependent has an unknown named node",
+                ));
+            }
+        };
+        Ok(ParsedRelation {
+            head,
+            head_span: self.span_of(head_node)?,
+            labels: self.lower_relation_labels(syntax.label)?,
+            label_span: self.span_of(syntax.label)?,
+            target,
         })
     }
 
@@ -2819,6 +2882,24 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
     }
 
+    /// The name and span of a `$name` operand of a `where` node constraint.
+    fn lower_node_operand(
+        &self,
+        operand: Node<'_>,
+    ) -> Result<(CompactString, SourceSpan), CompileError> {
+        let name = required_field(
+            self.source,
+            &self.source_label,
+            operand,
+            "name",
+            "identifier",
+        )?;
+        Ok((
+            CompactString::from(self.text(name)?),
+            self.span_of(operand)?,
+        ))
+    }
+
     fn lower_relation_labels(
         &mut self,
         node: Node<'_>,
@@ -2836,7 +2917,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         for term_node in term_nodes {
             self.check_recovery_node(term_node)?;
             let term = if term_node.kind() == "set_reference" {
-                let name_node = term_node.named_child(0).ok_or_else(|| {
+                let name_node = term_node.child_by_field_name("name").ok_or_else(|| {
                     self.error(
                         term_node,
                         DiagnosticCode::Syntax,
@@ -2891,10 +2972,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "quantified_pattern" => self.lower_quantified(node, depth),
             "bare_element" => {
                 self.enter_expr(node, depth)?;
-                let identifier =
-                    only_named_child(self.source, &self.source_label, node, "identifier")?;
                 Ok(ParsedExpr::Token(
-                    self.literal_test(identifier)?,
+                    self.literal_test(node)?,
                     self.span_of(node)?,
                 ))
             }
@@ -2953,15 +3032,15 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "name",
                     "identifier",
                 )?;
-                let projection = match node.child_by_field_name("projection") {
+                let projection = match node.child_by_field_name("attribute") {
                     None => CaptureProjection(
                         AttributeKey::new("text").expect("form is a canonical attribute key"),
                     ),
-                    Some(wrapper) => {
-                        let key = self.text(wrapper)?;
+                    Some(attribute) => {
+                        let key = self.text(attribute)?;
                         CaptureProjection(AttributeKey::new(key).map_err(|error| {
                             self.error(
-                                wrapper,
+                                attribute,
                                 DiagnosticCode::InvalidCaptureProjection,
                                 format!("invalid capture projection `{key}`: {error}"),
                             )
@@ -2982,8 +3061,16 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             }
             "pattern_reference" => {
                 self.enter_expr(node, depth)?;
+                self.stats.reference_edges =
+                    self.stats.reference_edges.checked_add(1).ok_or_else(|| {
+                        self.error(
+                            node,
+                            DiagnosticCode::LimitExceeded,
+                            "reference-edge count overflowed",
+                        )
+                    })?;
                 let identifier =
-                    only_named_child(self.source, &self.source_label, node, "identifier")?;
+                    required_field(self.source, &self.source_label, node, "name", "identifier")?;
                 Ok(ParsedExpr::Reference {
                     name: self.text(identifier)?.into(),
                     span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
@@ -3297,10 +3384,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 self.lower_test(inner, depth.saturating_add(1))
             }
             "test_reference" => {
-                // `seq('@', $.identifier)` with no field on the name, so take
-                // the sole named child rather than inventing a field the
-                // grammar does not declare.
-                let name_node = node.named_child(0).ok_or_else(|| {
+                let name_node = node.child_by_field_name("name").ok_or_else(|| {
                     diagnostic_at(
                         self.source,
                         Arc::clone(&self.source_label),
@@ -3370,7 +3454,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     /// [`ParsedAttrValue::Resolved`] here and is final.
     fn lower_attribute(&mut self, node: Node<'_>) -> Result<ParsedAttr, CompileError> {
         self.check_recovery_node(node)?;
-        let key_node = required_field(self.source, &self.source_label, node, "key", "key")?;
+        let key_node = required_field(
+            self.source,
+            &self.source_label,
+            node,
+            "attribute",
+            "attribute_key",
+        )?;
         self.check_recovery_node(key_node)?;
         let key = self.text(key_node)?;
         let attr = AttributeKey::new(key).map_err(|error| {
@@ -3389,55 +3479,43 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             )
         })?;
         self.check_recovery_node(operator_node)?;
-        let operator_text = self.text(operator_node)?;
-        let operator = if operator_text.trim_start().starts_with(':') {
-            ":".to_owned()
-        } else {
-            operator_text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
+        let operator = AttributeOperator::of(&operator_words(operator_node)).ok_or_else(|| {
+            self.error(
+                operator_node,
+                DiagnosticCode::Syntax,
+                "unsupported attribute operator",
+            )
+        })?;
 
-        // A `near` word is looked up in a word-vector table, not compared
-        // with the attribute.
-        if !operator.ends_with("near") {
-            self.literal_key = LiteralKey::of(&attr);
-        }
-        let value = self.lower_attribute_value(node, operator_node, &operator, attr);
-        self.literal_key = LiteralKey::Other;
-        value
+        self.lower_attribute_value(node, operator, attr)
     }
 
     fn lower_attribute_value(
         &mut self,
         node: Node<'_>,
-        operator_node: Node<'_>,
-        operator: &str,
+        AttributeOperator { mode, negated }: AttributeOperator,
         attr: AttributeKey,
     ) -> Result<ParsedAttr, CompileError> {
-        let value = match operator {
+        let key = LiteralKey::of(&attr);
+        let value = match mode {
             // Exact mode. Literals only: a regex operand here silently read as
             // an unanchored search, which is the defect `~` exists to fix.
-            "=" | ":" => {
+            AttributeMode::Exact => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
-                let literal = self.lower_literal_value(value_node, false)?;
-                AttrValueType::Single(literal)
-            }
-            "!=" => {
-                let value_node =
-                    required_field(self.source, &self.source_label, node, "value", "value")?;
-                let literal = self.lower_literal_value(value_node, true)?;
-                AttrValueType::NotIn(Arc::from(vec![literal]))
+                let literal = self.lower_literal_value(value_node, negated, key)?;
+                if negated {
+                    AttrValueType::NotIn(Arc::from(vec![literal]))
+                } else {
+                    AttrValueType::Single(literal)
+                }
             }
             // Search mode: literals use substring containment and regexes use
             // `is_match` semantics.
-            "~" | "!~" => {
+            AttributeMode::Search => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
-                let negated = operator == "!~";
-                match self.lower_scalar_value(value_node)? {
+                match self.lower_scalar_value(value_node, key)? {
                     AttrValueType::Single(literal) if negated => {
                         AttrValueType::NotContains(literal)
                     }
@@ -3461,10 +3539,12 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     }
                 }
             }
-            "near" | "not near" => {
+            AttributeMode::Near => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
-                let word = self.lower_literal_value(value_node, operator == "not near")?;
+                // A `near` word is looked up in a word-vector table, not
+                // compared with the attribute.
+                let word = self.lower_literal_value(value_node, negated, LiteralKey::Other)?;
                 let threshold_node = required_field(
                     self.source,
                     &self.source_label,
@@ -3494,25 +3574,25 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     value: ParsedAttrValue::Near {
                         word,
                         threshold,
-                        negated: operator == "not near",
+                        negated,
                         span: self.span_of(node)?,
                     },
                 });
             }
-            "has" | "not has" => {
+            AttributeMode::Has => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
-                let literal = self.lower_literal_value(value_node, operator == "not has")?;
-                if operator == "has" {
-                    AttrValueType::SetHas(literal)
-                } else {
+                let literal = self.lower_literal_value(value_node, negated, key)?;
+                if negated {
                     AttrValueType::SetNotHas(literal)
+                } else {
+                    AttrValueType::SetHas(literal)
                 }
             }
-            "has any" | "not has any" => {
+            AttributeMode::HasAny => {
                 if let Some(reference) = node.child_by_field_name("set") {
                     self.check_recovery_node(reference)?;
-                    let name_node = reference.named_child(0).ok_or_else(|| {
+                    let name_node = reference.child_by_field_name("name").ok_or_else(|| {
                         self.error(
                             reference,
                             DiagnosticCode::Syntax,
@@ -3523,30 +3603,29 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         attr,
                         value: ParsedAttrValue::SetAny {
                             name: self.text(name_node)?.into(),
-                            negated: operator == "not has any",
+                            negated,
                             span: self.span_of(reference)?,
                         },
                     });
                 }
                 let values_node =
                     required_field(self.source, &self.source_label, node, "values", "value_set")?;
-                let mut values =
-                    self.lower_finite_values(values_node, operator == "not has any")?;
+                let mut values = self.lower_finite_values(values_node, negated, key)?;
                 values.sort_unstable();
-                if operator == "has any" {
-                    AttrValueType::SetHasAny(Arc::from(values))
-                } else {
+                if negated {
                     AttrValueType::SetNotHasAny(Arc::from(values))
+                } else {
+                    AttrValueType::SetHasAny(Arc::from(values))
                 }
             }
-            "in" | "not in" => {
+            AttributeMode::Set => {
                 // `attribute` offers two operands here: an inline `value_set`
                 // and a `set_reference`. A reference cannot resolve at this
                 // point — the set may be declared in another accumulated
                 // document — so it is carried to `bind` instead.
                 if let Some(reference) = node.child_by_field_name("set") {
                     self.check_recovery_node(reference)?;
-                    let name_node = reference.named_child(0).ok_or_else(|| {
+                    let name_node = reference.child_by_field_name("name").ok_or_else(|| {
                         self.error(
                             reference,
                             DiagnosticCode::Syntax,
@@ -3557,26 +3636,19 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         attr,
                         value: ParsedAttrValue::Set {
                             name: self.text(name_node)?.into(),
-                            negated: operator == "not in",
+                            negated,
                             span: self.span_of(reference)?,
                         },
                     });
                 }
                 let values_node =
                     required_field(self.source, &self.source_label, node, "values", "value_set")?;
-                let values = self.lower_finite_values(values_node, operator == "not in")?;
-                if operator == "in" {
-                    AttrValueType::OneOf(Arc::from(values))
-                } else {
+                let values = self.lower_finite_values(values_node, negated, key)?;
+                if negated {
                     AttrValueType::NotIn(Arc::from(values))
+                } else {
+                    AttrValueType::OneOf(Arc::from(values))
                 }
-            }
-            _ => {
-                return Err(self.error(
-                    operator_node,
-                    DiagnosticCode::Syntax,
-                    "unsupported attribute operator",
-                ));
             }
         };
         Ok(ParsedAttr {
@@ -3589,6 +3661,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         &mut self,
         values_node: Node<'_>,
         negated: bool,
+        key: LiteralKey,
     ) -> Result<Vec<CompactString>, CompileError> {
         self.check_recovery_node(values_node)?;
         let mut values = Vec::new();
@@ -3604,7 +3677,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 ));
             }
             let exact = self.decode_literal_value(value_node, negated)?;
-            let literal = if self.literal_key == LiteralKey::Surface {
+            let literal = if key == LiteralKey::Surface {
                 exact
             } else {
                 self.nfc_literal(value_node, exact)
@@ -3616,8 +3689,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "finite-set members must be unique",
                 ));
             }
-            if self.literal_key == LiteralKey::Text {
-                let folded = self.fold_text_literal(value_node, literal);
+            if key == LiteralKey::Text {
+                let folded = self.fold_text_literal(value_node, literal, key);
                 if text_keys.insert(folded.clone()) {
                     values.push(folded);
                 }
@@ -3635,10 +3708,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(values)
     }
 
-    fn lower_scalar_value(&mut self, value_node: Node<'_>) -> Result<AttrValueType, CompileError> {
+    fn lower_scalar_value(
+        &mut self,
+        value_node: Node<'_>,
+        key: LiteralKey,
+    ) -> Result<AttrValueType, CompileError> {
         self.check_recovery_node(value_node)?;
         let value = match value_node.named_child_count() {
-            0 => self.lower_leaf_value(value_node)?,
+            0 => self.lower_leaf_value(value_node, key)?,
             1 => {
                 let child = value_node.named_child(0).ok_or_else(|| {
                     self.error(
@@ -3649,7 +3726,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 })?;
                 match child.kind() {
                     "identifier" => AttrValueType::Single(self.text(child)?.into()),
-                    "regex" => self.lower_regex(child)?,
+                    "regex" => self.lower_regex(child, key)?,
                     _ => {
                         return Err(self.error(
                             child,
@@ -3674,9 +3751,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         &mut self,
         value_node: Node<'_>,
         negated: bool,
+        key: LiteralKey,
     ) -> Result<CompactString, CompileError> {
         let exact = self.decode_literal_value(value_node, negated)?;
-        Ok(self.normalized_literal(value_node, exact))
+        Ok(self.normalized_literal(value_node, exact, key))
     }
 
     /// Lowers a value node that must be a literal.
@@ -3725,13 +3803,19 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         self.decode_literal_escapes(literal_node, text)
     }
 
-    fn lower_leaf_value(&mut self, node: Node<'_>) -> Result<AttrValueType, CompileError> {
+    fn lower_leaf_value(
+        &mut self,
+        node: Node<'_>,
+        key: LiteralKey,
+    ) -> Result<AttrValueType, CompileError> {
         let text = self.text(node)?;
         if text.len() >= 2 && text.starts_with('/') && text.ends_with('/') {
-            self.lower_regex(node)
+            self.lower_regex(node, key)
         } else {
             let exact = self.decode_literal_escapes(node, text)?;
-            Ok(AttrValueType::Single(self.normalized_literal(node, exact)))
+            Ok(AttrValueType::Single(
+                self.normalized_literal(node, exact, key),
+            ))
         }
     }
 
@@ -3799,13 +3883,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     /// The literal `value` as the attribute it is compared with reads it:
     /// a `text` literal as its folded key, a `surface` literal as written,
     /// and any other in NFC.
-    fn normalized_literal(&mut self, node: Node<'_>, value: CompactString) -> CompactString {
-        if self.literal_key == LiteralKey::Surface {
+    fn normalized_literal(
+        &mut self,
+        node: Node<'_>,
+        value: CompactString,
+        key: LiteralKey,
+    ) -> CompactString {
+        if key == LiteralKey::Surface {
             return value;
         }
         let normalized = self.nfc_literal(node, value);
-        if matches!(self.literal_key, LiteralKey::Text | LiteralKey::LexiconText) {
-            return self.fold_text_literal(node, normalized);
+        if matches!(key, LiteralKey::Text | LiteralKey::LexiconText) {
+            return self.fold_text_literal(node, normalized, key);
         }
         normalized
     }
@@ -3816,55 +3905,70 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         } else {
             let normalized: CompactString =
                 NormalizationPolicy::Nfc.apply(value.to_string()).into();
-            let message = format!(
-                "In {}, the literal `{value}` ({}) is normalized to `{normalized}` ({}) for matching",
-                self.definition_label(),
-                code_points(&value),
-                code_points(&normalized),
-            );
-            self.warn(node, DiagnosticCode::NormalizedLiteral, message);
+            let (shown, written) = (normalized.clone(), code_points(&normalized));
+            self.warn(node, DiagnosticCode::NormalizedLiteral, move |label| {
+                format!(
+                    "In {label}, the literal `{value}` ({}) is normalized to `{shown}` ({written}) for matching",
+                    code_points(&value),
+                )
+            });
             normalized
         }
     }
 
-    fn fold_text_literal(&mut self, node: Node<'_>, normalized: CompactString) -> CompactString {
+    fn fold_text_literal(
+        &mut self,
+        node: Node<'_>,
+        normalized: CompactString,
+        key: LiteralKey,
+    ) -> CompactString {
         let folded = text_key(&normalized);
         if folded != normalized.as_str() {
-            let message = format!(
-                "In {}, the `text` literal `{normalized}` ({}) matches as its folded key \
-                 `{folded}` ({}). Test `surface` to match the exact spelling",
-                self.definition_label(),
-                code_points(&normalized),
-                code_points(&folded),
-            );
-            self.warn(node, DiagnosticCode::FoldedLiteral, message);
-            if self.literal_key == LiteralKey::Text {
+            let (shown, written) = (normalized.clone(), folded.clone());
+            self.warn(node, DiagnosticCode::FoldedLiteral, move |label| {
+                format!(
+                    "In {label}, the `text` literal `{shown}` ({}) matches as its folded key \
+                     `{written}` ({}). Test `surface` to match the exact spelling",
+                    code_points(&shown),
+                    code_points(&written),
+                )
+            });
+            if key == LiteralKey::Text {
                 return folded.into();
             }
         }
         normalized
     }
 
-    /// `definition `name``, or `the catalog header` outside a definition.
-    fn definition_label(&self) -> String {
-        if self.definition.is_empty() {
-            "the catalog header".to_owned()
-        } else {
-            format!("definition `{}`", self.definition)
-        }
+    fn warn(
+        &mut self,
+        node: Node<'_>,
+        code: DiagnosticCode,
+        message: impl FnOnce(&str) -> String + 'static,
+    ) {
+        self.literal_notes.push(LiteralNote {
+            range: node.byte_range(),
+            code,
+            message: Box::new(message),
+        });
     }
 
-    fn warn(&mut self, node: Node<'_>, code: DiagnosticCode, message: String) {
-        let range = node.byte_range();
-        let (line, column) = source_line_column(self.source.text, range.start);
-        self.warnings.push(Diagnostic::warning_with_source_label(
-            code,
-            Arc::clone(&self.source_label),
-            range,
-            message,
-            line,
-            column,
-        ));
+    /// Drains the pending literal notes as warnings in the definition `label`.
+    fn literal_warnings(&mut self, label: &str) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.literal_notes)
+            .into_iter()
+            .map(|note| {
+                let (line, column) = source_line_column(self.source.text, note.range.start);
+                Diagnostic::warning_with_source_label(
+                    note.code,
+                    Arc::clone(&self.source_label),
+                    note.range,
+                    (note.message)(label),
+                    line,
+                    column,
+                )
+            })
+            .collect()
     }
 
     /// Reject an unquoted literal that contains a `|`.
@@ -3951,7 +4055,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         ))
     }
 
-    fn lower_regex(&mut self, node: Node<'_>) -> Result<AttrValueType, CompileError> {
+    fn lower_regex(
+        &mut self,
+        node: Node<'_>,
+        key: LiteralKey,
+    ) -> Result<AttrValueType, CompileError> {
         let text = self.text(node)?;
         let Some(inner) = text
             .strip_prefix('/')
@@ -3963,14 +4071,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 "regex value is missing delimiters",
             ));
         };
-        self.regex_bytes = self.regex_bytes.checked_add(inner.len()).ok_or_else(|| {
-            self.error(
-                node,
-                DiagnosticCode::LimitExceeded,
-                "regex byte count overflowed",
-            )
-        })?;
-        if self.regex_bytes > self.limits.max_regex_bytes() {
+        self.stats.regex_bytes =
+            self.stats
+                .regex_bytes
+                .checked_add(inner.len())
+                .ok_or_else(|| {
+                    self.error(
+                        node,
+                        DiagnosticCode::LimitExceeded,
+                        "regex byte count overflowed",
+                    )
+                })?;
+        if self.stats.regex_bytes > self.limits.max_regex_bytes() {
             return Err(self.error(
                 node,
                 DiagnosticCode::LimitExceeded,
@@ -3979,26 +4091,30 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
 
         if !unicode_normalization::is_nfc(inner) {
-            let message = format!(
-                "In {}, the regex `/{inner}/` is used as written and may miss NFC-normalized \
-                 text. Check whether the NFC spelling `/{}/` matches what you intended",
-                self.definition_label(),
+            let (written, nfc) = (
+                inner.to_owned(),
                 NormalizationPolicy::Nfc.apply(inner.to_owned()),
             );
-            self.warn(node, DiagnosticCode::RegexNotNfc, message);
+            self.warn(node, DiagnosticCode::RegexNotNfc, move |label| {
+                format!(
+                    "In {label}, the regex `/{written}/` is used as written and may miss NFC-normalized \
+                     text. Check whether the NFC spelling `/{nfc}/` matches what you intended",
+                )
+            });
         }
-        if self.literal_key == LiteralKey::Text {
+        if key == LiteralKey::Text {
             // NFC first: a character only NFC changes is `RegexNotNfc`'s.
             let normalized = NormalizationPolicy::Nfc.apply(inner.to_owned());
             let folded = text_key(&normalized);
             if folded != normalized {
-                let message = format!(
-                    "In {}, the regex `/{inner}/` is used as written, but `text` is the folded \
-                     key, which never contains a character the fold changes. Check whether the folded spelling `/{folded}/` matches what you \
-                     intended, or test `surface` for the exact spelling",
-                    self.definition_label(),
-                );
-                self.warn(node, DiagnosticCode::RegexNotFolded, message);
+                let written = inner.to_owned();
+                self.warn(node, DiagnosticCode::RegexNotFolded, move |label| {
+                    format!(
+                        "In {label}, the regex `/{written}/` is used as written, but `text` is the folded \
+                         key, which never contains a character the fold changes. Check whether the folded spelling `/{folded}/` matches what you \
+                         intended, or test `surface` for the exact spelling",
+                    )
+                });
             }
         }
         Regex::new(inner)
@@ -4008,9 +4124,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
 
     fn literal_test(&mut self, node: Node<'_>) -> Result<ParsedTest, CompileError> {
         let text: CompactString = self.text(node)?.into();
-        self.literal_key = LiteralKey::Text;
-        let value = self.normalized_literal(node, text);
-        self.literal_key = LiteralKey::Other;
+        let value = self.normalized_literal(node, text, LiteralKey::Text);
         Ok(ParsedTest::Attr(resolved_attr(AttrValue {
             attr: TokenAttributeIndex::Orth,
             value: AttrValueType::Single(value),
@@ -4020,14 +4134,16 @@ impl<'a, 'src> Lowerer<'a, 'src> {
 
     fn enter_expr(&mut self, node: Node<'_>, depth: usize) -> Result<(), CompileError> {
         self.check_depth(node, depth)?;
-        self.expression_nodes = self.expression_nodes.checked_add(1).ok_or_else(|| {
-            self.error(
-                node,
-                DiagnosticCode::LimitExceeded,
-                "expression node count overflowed",
-            )
-        })?;
-        if self.expression_nodes > self.limits.max_expression_nodes() {
+        self.stats.max_depth = self.stats.max_depth.max(depth);
+        self.stats.expression_nodes =
+            self.stats.expression_nodes.checked_add(1).ok_or_else(|| {
+                self.error(
+                    node,
+                    DiagnosticCode::LimitExceeded,
+                    "expression node count overflowed",
+                )
+            })?;
+        if self.stats.expression_nodes > self.limits.max_expression_nodes() {
             return Err(self.error(
                 node,
                 DiagnosticCode::LimitExceeded,
@@ -4347,35 +4463,145 @@ fn only_test_child<'tree>(
     })
 }
 
-fn only_named_child<'tree>(
-    source: &PatternSource<'_>,
-    source_label: &Arc<str>,
-    node: Node<'tree>,
-    expected_kind: &str,
-) -> Result<Node<'tree>, CompileError> {
-    let mut cursor = node.walk();
-    let mut children = node
-        .named_children(&mut cursor)
-        .filter(|child| child.kind() != "comment");
-    let child = children.next().ok_or_else(|| {
-        error_at(
-            source,
-            Arc::clone(source_label),
-            node,
-            DiagnosticCode::Syntax,
-            format!("{} is missing its named child", node.kind()),
-        )
-    })?;
-    if child.kind() != expected_kind || children.next().is_some() {
-        return Err(error_at(
-            source,
-            Arc::clone(source_label),
-            child,
-            DiagnosticCode::UnknownNode,
-            format!("{} has an unknown named child", node.kind()),
-        ));
+/// A `relation_constraint` endpoint by node kind.
+#[derive(Clone, Copy)]
+enum Endpoint<'tree> {
+    Capture(Node<'tree>),
+    Binding(Node<'tree>),
+    BasicHead(Node<'tree>),
+    Anonymous(Node<'tree>),
+    Predicate(Node<'tree>),
+}
+
+impl<'tree> Endpoint<'tree> {
+    fn node(self) -> Node<'tree> {
+        match self {
+            Self::Capture(node)
+            | Self::Binding(node)
+            | Self::BasicHead(node)
+            | Self::Anonymous(node)
+            | Self::Predicate(node) => node,
+        }
     }
-    Ok(child)
+}
+
+/// Every field of one `relation_constraint`, read once.
+struct RelationSyntax<'tree> {
+    node: Node<'tree>,
+    negated: bool,
+    head: Endpoint<'tree>,
+    enhanced: bool,
+    path: Option<Node<'tree>>,
+    label: Node<'tree>,
+    /// The `first`/`last` token and its label set.
+    boundary: Option<(Node<'tree>, Node<'tree>)>,
+    edge: Option<Node<'tree>>,
+    dependent: Endpoint<'tree>,
+    count: Option<Node<'tree>>,
+    count_binding: Option<Node<'tree>>,
+}
+
+impl<'tree> RelationSyntax<'tree> {
+    fn read(lowerer: &Lowerer<'_, '_>, node: Node<'tree>) -> Result<Self, CompileError> {
+        let field = |name: &str| node.child_by_field_name(name);
+        let endpoint = |name: &str| {
+            let endpoint = field(name).ok_or_else(|| {
+                lowerer.error(
+                    node,
+                    DiagnosticCode::Syntax,
+                    format!("relation_constraint is missing field {name}"),
+                )
+            })?;
+            Ok(match endpoint.kind() {
+                "capture_reference" => Endpoint::Capture(endpoint),
+                "graph_node_binding" => Endpoint::Binding(endpoint),
+                "basic_head_endpoint" => Endpoint::BasicHead(endpoint),
+                "anonymous_dependency_node" => Endpoint::Anonymous(endpoint),
+                "node_pattern" => Endpoint::Predicate(endpoint),
+                _ => {
+                    return Err(lowerer.error(
+                        endpoint,
+                        DiagnosticCode::UnknownNode,
+                        format!("field {name} has an unknown named node"),
+                    ));
+                }
+            })
+        };
+        Ok(Self {
+            node,
+            negated: field("polarity").is_some(),
+            head: endpoint("head")?,
+            enhanced: field("kind").is_some(),
+            path: field("path"),
+            label: required_field(
+                lowerer.source,
+                &lowerer.source_label,
+                node,
+                "label",
+                "label_set",
+            )?,
+            boundary: field("boundary").zip(field("boundary_label")),
+            edge: field("edge"),
+            dependent: endpoint("dependent")?,
+            count: field("count"),
+            count_binding: field("count_binding"),
+        })
+    }
+}
+
+enum LoweredRelation {
+    Basic(ParsedRelation),
+    Graph(super::model::ParsedEnhancedRelation),
+}
+
+/// The tokens of an operator node, comments excluded, as written: `not has any`
+/// is `["not", "has", "any"]`.
+fn operator_words(node: Node<'_>) -> Vec<&'static str> {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|child| !child.is_extra())
+        .map(|child| child.kind())
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttributeMode {
+    /// `=` and `!=`.
+    Exact,
+    /// `~` and `!~`.
+    Search,
+    /// `in` and `not in`.
+    Set,
+    Near,
+    Has,
+    HasAny,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AttributeOperator {
+    mode: AttributeMode,
+    negated: bool,
+}
+
+impl AttributeOperator {
+    fn of(words: &[&str]) -> Option<Self> {
+        let (mode, negated) = match words {
+            ["="] => (AttributeMode::Exact, false),
+            ["!="] => (AttributeMode::Exact, true),
+            ["~"] => (AttributeMode::Search, false),
+            ["!~"] => (AttributeMode::Search, true),
+            ["in"] => (AttributeMode::Set, false),
+            ["not", "in"] => (AttributeMode::Set, true),
+            ["near"] => (AttributeMode::Near, false),
+            ["not", "near"] => (AttributeMode::Near, true),
+            ["has"] => (AttributeMode::Has, false),
+            ["not", "has"] => (AttributeMode::Has, true),
+            ["has", "any"] => (AttributeMode::HasAny, false),
+            ["not", "has", "any"] => (AttributeMode::HasAny, true),
+            _ => return None,
+        };
+        Some(Self { mode, negated })
+    }
 }
 
 fn required_field<'tree>(

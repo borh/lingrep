@@ -690,33 +690,3 @@ fn a_test_referenced_by_an_always_reachable_pattern_is_not_reported_unused() {
         "a test reachable from an always-reachable pattern must not be unused: {warnings:?}"
     );
 }
-
-/// `test` joins the keywords a *bare* definition cannot be named. The
-/// collision is lexical, so an explicit declaration escapes it.
-///
-/// Both refusals turn out to be `Syntax`, not a semantic duplicate-name or
-/// reserved-name code: the grammar itself has no rule that parses a bare
-/// `test := …` definition, since `test` there opens a `test` declaration
-/// instead, so the parser reports a parse failure rather than the compiler
-/// reporting a name collision.
-#[test]
-fn test_is_reserved_for_a_bare_definition_only() {
-    let error = compile_single_err("test := [text=a].");
-    assert!(
-        refuses_with(&error, DiagnosticCode::Syntax),
-        "a bare `test := …` must fail lexically as a syntax error, got {error}"
-    );
-    compile_single("pattern test := [text=a].");
-}
-
-/// A metadata key cannot be `test:`, for the same lexical reason: `test` opens
-/// a `test` declaration, not a metadata annotation, so this is also `Syntax`
-/// rather than a semantic schema violation.
-#[test]
-fn test_is_not_available_as_a_metadata_key() {
-    let error = compile_single_err("test: \"x\"\npattern p := [text=a].");
-    assert!(
-        refuses_with(&error, DiagnosticCode::Syntax),
-        "a `test:` metadata key must fail lexically as a syntax error, got {error}"
-    );
-}

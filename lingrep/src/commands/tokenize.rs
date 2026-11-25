@@ -10,9 +10,9 @@ use lingrep_core::execution::{
 use super::CommandOutcome;
 use super::conllu_export::{self, ConlluExport};
 use super::query_completion::FilesystemCompletion;
-use super::query_resolution::{CorpusSourceSpec, OpenedCorpus};
+use super::query_resolution::{CorpusSourceSpec, OpenedCorpus, SourceProfile};
 use super::query_support::{
-    execution_output_error, execution_output_io, random_id, token_evidence,
+    execution_output_error, execution_output_io, random_id, token_evidence, with_run_id,
 };
 use crate::cli::{ExecutionCliConfig, TokenizeArgs};
 use crate::error::CliError;
@@ -169,10 +169,9 @@ pub fn run(
         .into_source(
             CorpusSourceSpec {
                 metadata_projection: metadata,
-                ..CorpusSourceSpec::token_stream(bound_projection.clone())
+                ..CorpusSourceSpec::new(SourceProfile::TokenStream, bound_projection.clone())
             },
             config,
-            terminal,
         )?
         .into_bound_stream(bound_projection);
 
@@ -231,7 +230,7 @@ pub fn run(
         "native tokenization source returned non-bound data"
     };
     let prepared = stream.is_prepared;
-    let post_run = (|| -> Result<CommandOutcome, CliError> {
+    with_run_id(run_id.clone(), || {
         let stdout = io::stdout();
         let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
         if !conllu {
@@ -321,8 +320,7 @@ pub fn run(
         )?;
         writer.flush().map_err(execution_output_io)?;
         Ok(CommandOutcome::Success)
-    })();
-    post_run.map_err(|error| error.with_run_id(run_id, None))
+    })
 }
 
 fn publish_jsonl<W: Write>(writer: &mut W, event: &TokenizeEnvelope) -> Result<(), ExecutionError> {

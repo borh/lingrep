@@ -20,8 +20,8 @@ use std::os::unix::process::CommandExt;
 use super::ExecutionLimits;
 use crate::analysis::{
     AnalyzerDescriptor, ExecutionProvenance, ExternalBatchAssembler, ExternalBatchBounds,
-    ExternalBatchUsage, ExternalComponent, ExternalProtocolError, ExternalRunConfig,
-    ExternalValidatedBatch, SegmentationMode, TextUnit, TextUnitKind,
+    ExternalBatchUsage, ExternalComponent, ExternalErrorCategory, ExternalProtocolError,
+    ExternalRunConfig, ExternalValidatedBatch, TextUnit, TextUnitKind,
 };
 use crate::token_match::{BoundProjection, TokenSchema};
 
@@ -35,6 +35,9 @@ const SPACY_ADAPTER_SEMANTICS_REVISION: &str = "lingrep.spacy-adapter/v2";
 /// The Stanza counterpart of [`SPACY_ADAPTER_SEMANTICS_REVISION`].
 const STANZA_ADAPTER_SEMANTICS_REVISION: &str = "lingrep.stanza-adapter/v1";
 
+/// Receives the adapter's stderr one line per call, without the LF. A line
+/// longer than `max_stderr_tail_bytes` arrives in pieces of that length, and
+/// an unterminated last line arrives when stderr closes.
 pub type DiagnosticCallback = Arc<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync + 'static>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1068,7 +1071,11 @@ impl SpawnedProcess {
         }
         if let Some(message) = self.unexpected_stdout.take() {
             return Err(ExternalProcessError::Protocol(
-                ExternalProtocolError::new_for_execution("state", message, None),
+                ExternalProtocolError::new_for_execution(
+                    ExternalErrorCategory::State,
+                    message,
+                    None,
+                ),
             ));
         }
         let diagnostic_failure = self
@@ -1372,7 +1379,7 @@ impl ExternalAdapterProcess {
         let batch_id = self.next_batch_id;
         limits.validate().map_err(|error| {
             ExternalProcessError::Protocol(ExternalProtocolError::new_for_execution(
-                "limit",
+                ExternalErrorCategory::Limit,
                 error.to_string(),
                 Some(batch_id),
             ))
@@ -1380,7 +1387,7 @@ impl ExternalAdapterProcess {
         if inputs.is_empty() {
             return Err(ExternalProcessError::Protocol(
                 ExternalProtocolError::new_for_execution(
-                    "state",
+                    ExternalErrorCategory::State,
                     "live external batches must be nonempty",
                     Some(batch_id),
                 ),
@@ -1388,7 +1395,7 @@ impl ExternalAdapterProcess {
         }
         if inputs.len() > limits.max_stage_sentences {
             return Err(ExternalProtocolError::new_for_execution(
-                "limit",
+                ExternalErrorCategory::Limit,
                 "live document count exceeds max_stage_sentences",
                 Some(batch_id),
             )
@@ -1396,13 +1403,9 @@ impl ExternalAdapterProcess {
         }
         let mut stage_input_bytes = 0_usize;
         for input in &inputs {
-            let expected_kind = match self.config.segmentation() {
-                SegmentationMode::Input => TextUnitKind::Sentence,
-                SegmentationMode::Analyzer => TextUnitKind::Segment,
-            };
-            if input.kind() != expected_kind {
+            if input.kind() != self.config.segmentation().input_kind() {
                 return Err(ExternalProtocolError::new_for_execution(
-                    "document",
+                    ExternalErrorCategory::Document,
                     "live input kind differs from configured segmentation",
                     Some(batch_id),
                 )
@@ -1410,7 +1413,7 @@ impl ExternalAdapterProcess {
             }
             if input.kind() == TextUnitKind::Sentence && input.len() > limits.max_sentence_bytes {
                 return Err(ExternalProtocolError::new_for_execution(
-                    "limit",
+                    ExternalErrorCategory::Limit,
                     "live input exceeds max_sentence_bytes",
                     Some(batch_id),
                 )
@@ -1418,7 +1421,7 @@ impl ExternalAdapterProcess {
             }
             stage_input_bytes = stage_input_bytes.checked_add(input.len()).ok_or_else(|| {
                 ExternalProcessError::Protocol(ExternalProtocolError::new_for_execution(
-                    "limit",
+                    ExternalErrorCategory::Limit,
                     "live stage input byte count overflow",
                     Some(batch_id),
                 ))
@@ -1434,7 +1437,7 @@ impl ExternalAdapterProcess {
             })
         {
             return Err(ExternalProtocolError::new_for_execution(
-                "limit",
+                ExternalErrorCategory::Limit,
                 "live inputs exceed max_stage_input_bytes",
                 Some(batch_id),
             )
@@ -1445,7 +1448,7 @@ impl ExternalAdapterProcess {
             if prior.is_some_and(|prior| input.id().get() <= prior) {
                 return Err(ExternalProcessError::Protocol(
                     ExternalProtocolError::new_for_execution(
-                        "order",
+                        ExternalErrorCategory::Order,
                         "live input identities must be globally increasing",
                         Some(batch_id),
                     ),
@@ -1636,7 +1639,7 @@ fn read_bounded_line(
 }
 
 fn spawn_stderr_worker(
-    mut stderr: std::process::ChildStderr,
+    mut stderr: impl Read + Send + 'static,
     diagnostic: DiagnosticCallback,
     tail: Arc<Mutex<VecDeque<u8>>>,
     tail_limit: usize,
@@ -1645,13 +1648,8 @@ fn spawn_stderr_worker(
     thread::Builder::new()
         .name("lingrep-external-stderr".to_owned())
         .spawn(move || {
-            let mut buffer = [0_u8; 8 * 1024];
-            loop {
-                let read = match stderr.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => read,
-                };
-                if let Err(error) = diagnostic(&buffer[..read]) {
+            let deliver = |line: &[u8]| {
+                if let Err(error) = diagnostic(line) {
                     let mut failure = callback_failure
                         .lock()
                         .expect("diagnostic failure mutex poisoned");
@@ -1659,11 +1657,34 @@ fn spawn_stderr_worker(
                         *failure = Some(error);
                     }
                 }
+            };
+            let mut buffer = [0_u8; 8 * 1024];
+            let mut line = Vec::new();
+            loop {
+                let read = match stderr.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => read,
+                };
+                for byte in &buffer[..read] {
+                    if *byte == b'\n' {
+                        deliver(&line);
+                        line.clear();
+                    } else {
+                        line.push(*byte);
+                        if line.len() == tail_limit {
+                            deliver(&line);
+                            line.clear();
+                        }
+                    }
+                }
                 let mut retained = tail.lock().expect("stderr tail mutex poisoned");
                 retained.extend(&buffer[..read]);
                 while retained.len() > tail_limit {
                     retained.pop_front();
                 }
+            }
+            if !line.is_empty() {
+                deliver(&line);
             }
         })
         .map_err(ExternalProcessError::Io)
@@ -1679,4 +1700,59 @@ fn join_writer(
         .join()
         .map_err(|_| ExternalProcessError::Worker("stdin worker panicked".to_owned()))?
         .map_err(ExternalProcessError::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Chunks(VecDeque<&'static [u8]>);
+
+    impl Read for Chunks {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let Some(chunk) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            buffer[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    #[test]
+    fn stderr_diagnostics_are_delivered_one_line_per_call_whatever_the_read_boundaries() {
+        let reader = Chunks(VecDeque::from([
+            b"one\ntwo\n".as_slice(),
+            b"thr",
+            b"ee\nfour",
+            b"\n",
+            b"0123456789",
+            b"tail",
+        ]));
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        spawn_stderr_worker(
+            reader,
+            Arc::new(move |bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+                Ok(())
+            }),
+            Arc::new(Mutex::new(VecDeque::new())),
+            8,
+            Arc::new(Mutex::new(None)),
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [
+                b"one".to_vec(),
+                b"two".to_vec(),
+                b"three".to_vec(),
+                b"four".to_vec(),
+                b"01234567".to_vec(),
+                b"89tail".to_vec(),
+            ]
+        );
+    }
 }

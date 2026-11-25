@@ -56,7 +56,7 @@ pub fn run(cli: &Cli, config: &ExecutionCliConfig) -> Result<CommandOutcome, Cli
         dictionary_path,
         dictionary_source,
         input_kind,
-        output_mode: match (&cli.command, cli.output_mode()) {
+        output_mode: match (&cli.command, cli.output) {
             (Command::Tokenize(args), _) if args.output_format.is_some() => "conllu",
             (_, OutputMode::Human) => "human",
             (_, OutputMode::Jsonl) => "json",
@@ -70,7 +70,7 @@ pub fn run(cli: &Cli, config: &ExecutionCliConfig) -> Result<CommandOutcome, Cli
     };
     let stdout = io::stdout();
     let mut writer = stdout.lock();
-    match cli.output_mode() {
+    match cli.output {
         OutputMode::Jsonl => {
             write_jsonl(&mut writer, &InvocationEnvelope::new(data)).map_err(CliError::from)?
         }
@@ -339,7 +339,7 @@ fn resolve_dictionary(
 }
 
 fn schemas(cli: &Cli) -> Vec<String> {
-    if cli.output_mode() != OutputMode::Jsonl {
+    if cli.output != OutputMode::Jsonl {
         return Vec::new();
     }
     let schema = match &cli.command {

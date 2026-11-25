@@ -363,9 +363,7 @@ mod tests {
     use crate::section_contrast::{ContrastOrder, ContrastSelection};
     use crate::section_dendrogram::{ClusterOptions, DistanceMetric};
     use crate::section_tally::{SectionAvailability, SpanEvent, SpanEvents, build};
-    use crate::snapshot::{
-        CompletedSnapshot, CompoundCategory, PatternDescriptor, PatternKey, PatternOrigin,
-    };
+    use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey, PatternOrigin};
 
     fn no_contrast() -> ContrastSelection {
         ContrastSelection::default()
@@ -404,9 +402,7 @@ mod tests {
             revision: RevisionId(1),
             corpus_identity: CorpusIdentity::new("fixture"),
             source: std::sync::Arc::from("fixture := []."),
-            derive_compounds: false,
-            overlaps: Default::default(),
-            compound_category: CompoundCategory::Compound,
+            run_options: Default::default(),
             patterns: (0..3)
                 .map(|index| PatternDescriptor {
                     key: PatternKey::new(index).unwrap(),

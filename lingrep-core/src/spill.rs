@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -420,6 +421,7 @@ pub struct TempBudget {
     limit: u64,
     used: AtomicU64,
     peak_used: AtomicU64,
+    spill_directory: Option<PathBuf>,
 }
 
 impl TempBudget {
@@ -428,7 +430,15 @@ impl TempBudget {
             limit,
             used: AtomicU64::new(0),
             peak_used: AtomicU64::new(0),
+            spill_directory: None,
         }
+    }
+
+    /// Places sorted runs under `directory`, which must already exist.
+    #[must_use]
+    pub fn with_spill_directory(mut self, directory: PathBuf) -> Self {
+        self.spill_directory = Some(directory);
+        self
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -978,7 +988,12 @@ where
             pending: BTreeMap::new(),
             pending_bytes: 0,
             runs: Vec::new(),
-            directory: TempDir::new()?,
+            directory: match &budget.spill_directory {
+                Some(directory) => tempfile::Builder::new()
+                    .prefix(".lingrep-spill-")
+                    .tempdir_in(directory)?,
+                None => TempDir::new()?,
+            },
             budget,
             policy,
             metrics: SpillMetrics::default(),

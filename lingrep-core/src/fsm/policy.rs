@@ -791,10 +791,6 @@ pub struct NestingClaim {
 pub struct CatalogPolicy {
     /// Keyed by definition name, in declaration order. A definition carrying
     /// no policy key is absent — see [`PatternPolicy::is_empty`].
-    ///
-    /// Write-once: set by [`CatalogPolicyBuilder::build`] and unreachable for
-    /// mutation afterwards. Read it with [`Self::entries`]; edit it by way of
-    /// [`Self::into_builder`], which rebuilds.
     entries: IndexMap<CompactString, PatternPolicy>,
     /// Derived sentence anchors this catalog declares: anchor name to
     /// the name of the `exclude` fragment recognizing the trailing material
@@ -803,18 +799,18 @@ pub struct CatalogPolicy {
     /// A `BTreeMap` for the same reason [`Self::hidden`]'s producer sorts: the
     /// stored shape must be a property of the catalog, not of which definition
     /// happened to carry the declaration.
-    pub anchors: BTreeMap<CompactString, CompactString>,
+    anchors: BTreeMap<CompactString, CompactString>,
     /// Structural identity of [`Self::anchors`]. See [`AnchorSetDigest`].
-    pub anchor_digest: AnchorSetDigest,
+    anchor_digest: AnchorSetDigest,
     /// Claims keyed by anchor name, with the same keys as [`Self::anchors`]; witness edits do not change [`Self::anchor_digest`].
-    pub nesting_claims: BTreeMap<CompactString, NestingClaim>,
+    nesting_claims: BTreeMap<CompactString, NestingClaim>,
     /// Emitters synthesized to observe a fragment named as a policy statement's
     /// operand, mapping `__policy__<fragment>` to the fragment's own name.
     ///
     /// These are evidence, never output: they are absent from
     /// `CompiledCatalog::patterns()` and stripped unconditionally at the
     /// publication seam, `--raw-matches` included.
-    pub hidden: IndexMap<CompactString, CompactString>,
+    hidden: IndexMap<CompactString, CompactString>,
     /// Group membership over the catalog's **complete** definition list.
     ///
     /// Built over the post-synthesis definition list because [`DefId`] indexes
@@ -838,20 +834,30 @@ pub struct CatalogPolicy {
 }
 
 /// Complete inputs for constructing an immutable [`CatalogPolicy`] in one step.
-pub(crate) struct CatalogPolicyParts {
-    pub(crate) entries: IndexMap<CompactString, PatternPolicy>,
-    pub(crate) anchors: BTreeMap<CompactString, CompactString>,
-    pub(crate) anchor_digest: AnchorSetDigest,
-    pub(crate) nesting_claims: BTreeMap<CompactString, NestingClaim>,
-    pub(crate) hidden: IndexMap<CompactString, CompactString>,
-    pub(crate) group_index: crate::fsm::policy_program::GroupIndex,
-    pub(crate) definitions: crate::fsm::policy_program::DefinitionDomain,
-    pub(crate) program: crate::fsm::policy_program::BoundProgram,
+#[derive(Default)]
+pub struct CatalogPolicyParts {
+    /// See [`CatalogPolicy::entries`].
+    pub entries: IndexMap<CompactString, PatternPolicy>,
+    /// See [`CatalogPolicy::anchors`].
+    pub anchors: BTreeMap<CompactString, CompactString>,
+    /// See [`CatalogPolicy::anchor_digest`].
+    pub anchor_digest: AnchorSetDigest,
+    /// See [`CatalogPolicy::nesting_claims`].
+    pub nesting_claims: BTreeMap<CompactString, NestingClaim>,
+    /// See [`CatalogPolicy::hidden`].
+    pub hidden: IndexMap<CompactString, CompactString>,
+    /// See [`CatalogPolicy::group_index`].
+    pub group_index: crate::fsm::policy_program::GroupIndex,
+    /// See [`CatalogPolicy::definitions`].
+    pub definitions: crate::fsm::policy_program::DefinitionDomain,
+    /// See [`CatalogPolicy::program`].
+    pub program: crate::fsm::policy_program::BoundProgram,
 }
 
 impl CatalogPolicy {
-    /// Constructs a complete, immutable [`CatalogPolicy`] from its validated parts.
-    pub(crate) fn from_parts(parts: CatalogPolicyParts) -> Self {
+    /// Assembles a [`CatalogPolicy`] from its parts.
+    #[must_use]
+    pub fn from_parts(parts: CatalogPolicyParts) -> Self {
         Self {
             entries: parts.entries,
             anchors: parts.anchors,
@@ -895,6 +901,30 @@ impl CatalogPolicy {
     pub fn definitions(&self) -> &crate::fsm::policy_program::DefinitionDomain {
         &self.definitions
     }
+
+    /// Derived sentence anchors: anchor name to the `exclude` fragment's name.
+    #[must_use]
+    pub fn anchors(&self) -> &BTreeMap<CompactString, CompactString> {
+        &self.anchors
+    }
+
+    /// Structural identity of [`Self::anchors`].
+    #[must_use]
+    pub fn anchor_digest(&self) -> &AnchorSetDigest {
+        &self.anchor_digest
+    }
+
+    /// Nesting claims keyed by anchor name.
+    #[must_use]
+    pub fn nesting_claims(&self) -> &BTreeMap<CompactString, NestingClaim> {
+        &self.nesting_claims
+    }
+
+    /// Synthesized emitters: `__policy__<fragment>` to the fragment's name.
+    #[must_use]
+    pub fn hidden(&self) -> &IndexMap<CompactString, CompactString> {
+        &self.hidden
+    }
 }
 
 impl CatalogPolicy {
@@ -903,10 +933,10 @@ impl CatalogPolicy {
     /// Hidden emitters alone do not count: they exist only to serve a declared
     /// operation, so they cannot be present without one. A **program** does
     /// count — reading `entries` alone sent a policy-only catalog down
-    /// [`CompiledCatalog::find_published_matches`]'s raw fast path, publishing
+    /// [`CompiledCatalog::try_find_published_matches`]'s raw fast path, publishing
     /// nothing the program decided.
     ///
-    /// [`CompiledCatalog::find_published_matches`]: crate::fsm::CompiledCatalog::find_published_matches
+    /// [`CompiledCatalog::try_find_published_matches`]: crate::fsm::CompiledCatalog::try_find_published_matches
     #[must_use]
     pub fn declared(&self) -> bool {
         !self.entries.is_empty() || !self.program.ops.is_empty()
@@ -934,32 +964,12 @@ impl CatalogPolicy {
     /// that loop is what reports `Unknown`/`CatalogMismatch` **before** any
     /// statistic moves. Skipping it while an `Admit` names an anchor would
     /// decide records against an unresolved anchor.
-    ///
-    /// Computed at read time rather than stored, because the program is
-    /// installed after [`CatalogPolicyBuilder::build`] runs — a stored flag
-    /// would be derived before the thing it describes exists.
     #[must_use]
     pub fn program_names_an_anchor(&self) -> bool {
         self.program
             .ops
             .iter()
             .any(|op| matches!(op, crate::fsm::policy_program::BoundOp::Admit { .. }))
-    }
-
-    /// Reopens this policy for editing, discarding the derived flag.
-    ///
-    /// The only way to change a built policy's entries, and it cannot leave the
-    /// flag stale because it does not carry the flag: [`CatalogPolicyBuilder`]
-    /// has no field for it, and `build` recomputes.
-    #[must_use]
-    pub fn into_builder(self) -> CatalogPolicyBuilder {
-        CatalogPolicyBuilder {
-            entries: self.entries,
-            anchors: self.anchors,
-            anchor_digest: self.anchor_digest,
-            nesting_claims: self.nesting_claims,
-            hidden: self.hidden,
-        }
     }
 
     /// Every token attribute this catalog's policy reads, sorted and deduped.
@@ -1122,91 +1132,6 @@ impl CatalogPolicy {
             .into_iter()
             .map(move |(definition, entry)| (self.published_name(definition), entry))
             .filter(move |(name, _)| seen.insert(*name))
-    }
-}
-
-/// A [`CatalogPolicy`] under construction.
-///
-/// It exists so a built policy's entries cannot be reached for mutation:
-/// editing one means [`CatalogPolicy::into_builder`] and building again.
-///
-/// Only `anchors` is written during construction; the compiler installs
-/// `anchor_digest` and `nesting_claims` on the built policy, and
-/// `synthesize_hidden_emitters` installs `hidden`. The builder carries all four
-/// anyway, because `into_builder` must return everything it took — a digest
-/// dropped on a rebuild would fail an `AnchorPositions` check far from here.
-#[derive(Clone, Debug, Default)]
-pub struct CatalogPolicyBuilder {
-    entries: IndexMap<CompactString, PatternPolicy>,
-    /// See [`CatalogPolicy::anchors`].
-    pub anchors: BTreeMap<CompactString, CompactString>,
-    /// See [`CatalogPolicy::anchor_digest`].
-    pub anchor_digest: AnchorSetDigest,
-    /// See [`CatalogPolicy::nesting_claims`].
-    pub nesting_claims: BTreeMap<CompactString, NestingClaim>,
-    /// See [`CatalogPolicy::hidden`].
-    pub hidden: IndexMap<CompactString, CompactString>,
-}
-
-impl CatalogPolicyBuilder {
-    /// Declares `entry` for `name`, replacing any earlier one.
-    pub fn insert_entry(&mut self, name: CompactString, entry: PatternPolicy) {
-        self.entries.insert(name, entry);
-    }
-
-    /// Edits the entry for `name`, reporting whether one was there.
-    pub fn modify_entry(&mut self, name: &str, edit: impl FnOnce(&mut PatternPolicy)) -> bool {
-        let Some(entry) = self.entries.get_mut(name) else {
-            return false;
-        };
-        edit(entry);
-        true
-    }
-
-    /// Every entry declared so far, by definition name, in declaration order.
-    #[must_use]
-    pub fn entries(&self) -> &IndexMap<CompactString, PatternPolicy> {
-        &self.entries
-    }
-
-    pub(crate) fn entries_mut(&mut self) -> &mut IndexMap<CompactString, PatternPolicy> {
-        &mut self.entries
-    }
-
-    pub(crate) fn build_complete(
-        self,
-        hidden: IndexMap<CompactString, CompactString>,
-        group_index: crate::fsm::policy_program::GroupIndex,
-        definitions: crate::fsm::policy_program::DefinitionDomain,
-        program: crate::fsm::policy_program::BoundProgram,
-        anchor_digest: AnchorSetDigest,
-        nesting_claims: BTreeMap<CompactString, NestingClaim>,
-    ) -> CatalogPolicy {
-        CatalogPolicy::from_parts(CatalogPolicyParts {
-            entries: self.entries,
-            anchors: self.anchors,
-            anchor_digest,
-            nesting_claims,
-            hidden,
-            group_index,
-            definitions,
-            program,
-        })
-    }
-
-    /// Freezes this into a [`CatalogPolicy`].
-    #[must_use]
-    pub fn build(self) -> CatalogPolicy {
-        CatalogPolicy::from_parts(CatalogPolicyParts {
-            entries: self.entries,
-            anchors: self.anchors,
-            anchor_digest: self.anchor_digest,
-            nesting_claims: self.nesting_claims,
-            hidden: self.hidden,
-            group_index: crate::fsm::policy_program::GroupIndex::empty(),
-            definitions: crate::fsm::policy_program::DefinitionDomain::empty(),
-            program: crate::fsm::policy_program::BoundProgram::default(),
-        })
     }
 }
 
@@ -2374,17 +2299,18 @@ mod tests {
 
     #[test]
     fn a_record_groups_by_its_declared_key_else_unit_else_term_else_surface() {
-        let mut builder = CatalogPolicyBuilder::default();
-        builder.insert_entry(
-            CompactString::new("keyed"),
-            PatternPolicy {
-                key: vec![KeyProjection::match_attribute(
-                    AttributeKey::new("lemma").expect("key"),
-                )],
-                ..PatternPolicy::default()
-            },
-        );
-        let policy = builder.build();
+        let policy = CatalogPolicy::from_parts(CatalogPolicyParts {
+            entries: IndexMap::from([(
+                CompactString::new("keyed"),
+                PatternPolicy {
+                    key: vec![KeyProjection::match_attribute(
+                        AttributeKey::new("lemma").expect("key"),
+                    )],
+                    ..PatternPolicy::default()
+                },
+            )]),
+            ..CatalogPolicyParts::default()
+        });
         let key = [ProjectedKeyField {
             name: CompactString::new("lemma"),
             value: "x".into(),
@@ -2616,68 +2542,5 @@ mod tests {
     #[test]
     fn a_catalog_with_no_entries_declares_nothing() {
         assert!(!CatalogPolicy::default().declared());
-    }
-
-    /// `modify_entry` reports whether it found anything, and edits nothing when
-    /// it did not.
-    ///
-    /// The return value is the whole contract: a caller that ignored it would
-    /// silently accept an edit naming a definition the catalog does not declare.
-    ///
-    /// Every edit here goes through `into_builder`, because that is the only
-    /// route a built policy has back to its entries.
-    #[test]
-    fn editing_an_absent_entry_reports_it_and_changes_nothing() {
-        let mut builder = CatalogPolicyBuilder::default();
-        builder.insert_entry(
-            CompactString::new("plain"),
-            PatternPolicy {
-                priority_order: Some(1),
-                ..PatternPolicy::default()
-            },
-        );
-        let policy = builder.build();
-
-        let mut builder = policy.into_builder();
-        assert!(builder.modify_entry("plain", |entry| entry.priority_order = Some(2)));
-        let policy = builder.build();
-        assert_eq!(
-            policy.get("plain").and_then(|entry| entry.priority_order),
-            Some(2)
-        );
-
-        let mut builder = policy.into_builder();
-        let mut edited = false;
-        assert!(!builder.modify_entry("absent", |_| edited = true));
-        assert!(!edited, "an absent entry leaves the edit unrun");
-    }
-
-    /// `into_builder` carries every field it is not there to change.
-    ///
-    /// The digest most of all: a rebuild that dropped it would leave a policy
-    /// whose `admit` measures against an anchor set it no longer names, and
-    /// the `AnchorPositions` check would report a mismatch far from the edit.
-    #[test]
-    fn reopening_a_policy_preserves_what_it_does_not_edit() {
-        let mut builder = CatalogPolicyBuilder::default();
-        builder.insert_entry(CompactString::new("p"), PatternPolicy::default());
-        builder
-            .anchors
-            .insert(CompactString::new("end"), CompactString::new("TRAILING"));
-        builder
-            .hidden
-            .insert(CompactString::new("__policy__f"), CompactString::new("f"));
-        builder.nesting_claims.insert(
-            CompactString::new("end"),
-            NestingClaim {
-                depth: 0,
-                witness: vec![NestingEntry::parse("あ|。").expect("one sentinel")],
-                divergence: vec![NestingEntry::parse("あ|（い）。").expect("one sentinel")],
-            },
-        );
-        let mut policy = builder.build();
-        policy.anchor_digest = AnchorSetDigest::from_bytes([7; 32]);
-
-        assert_eq!(policy.clone().into_builder().build(), policy);
     }
 }

@@ -698,3 +698,53 @@ fn sudachi_tokens_carry_the_exact_surface_and_its_folded_key() {
         );
     }
 }
+
+fn sudachi_batch(
+    split: SudachiSplit,
+    segmentation: SegmentationMode,
+    kind: TextUnitKind,
+    texts: &[&str],
+) -> lingrep_core::analysis::ValidatedAnalysisBatch {
+    let plan = load_plan(
+        SudachiEdition::Core,
+        split,
+        ExtractionProfile::Morphology,
+        segmentation,
+    );
+    let projection = plan
+        .schema()
+        .bind_projection(plan.schema().keys().iter().cloned())
+        .unwrap();
+    let inputs = texts
+        .iter()
+        .zip(80..)
+        .map(|(text, id)| {
+            TextUnit::admit(InputUnitId::new(id), kind, *text, NormalizationPolicy::None).unwrap()
+        })
+        .collect();
+    plan.create_session()
+        .analyze_bounded_batch(inputs, &projection)
+        .unwrap()
+}
+
+#[test]
+#[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
+fn sudachi_input_segmentation_batch_matches_snapshot() {
+    insta::assert_debug_snapshot!(sudachi_batch(
+        SudachiSplit::A,
+        SegmentationMode::Input,
+        TextUnitKind::Sentence,
+        &["国家公務員がＡＢＣを読んだ。", "ｶﾀｶﾅ"],
+    ));
+}
+
+#[test]
+#[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
+fn sudachi_analyzer_segmentation_batch_matches_snapshot() {
+    insta::assert_debug_snapshot!(sudachi_batch(
+        SudachiSplit::C,
+        SegmentationMode::Analyzer,
+        TextUnitKind::Segment,
+        &["国家公務員。猫！末尾", ""],
+    ));
+}

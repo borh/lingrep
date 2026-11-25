@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 macro_rules! contract_ids {
-    ($($variant:ident => $wire:literal),+ $(,)?) => {
+    ($($variant:ident => $wire:expr),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum ContractId {
             $($variant),+
@@ -47,8 +47,8 @@ contract_ids! {
     Completions => "lingrep.completions/v1",
     Conllu => "lingrep.conllu/v1",
     Contrast => "lingrep.contrast/v1",
-    Diagnostic => "lingrep.diagnostic/v1",
-    Diff => "lingrep.diff/v1",
+    Diagnostic => super::diagnostic::SCHEMA,
+    Diff => super::diff::SCHEMA,
     Disk => "lingrep.disk/v1",
     Dictionary => "lingrep.dictionary/v1",
     Doctor => "lingrep.doctor/v1",
@@ -60,7 +60,7 @@ contract_ids! {
     Neighbors => "lingrep.neighbors/v1",
     ProtocolContract => "lingrep.protocol-contract/v1",
     Prune => "lingrep.prune/v1",
-    Query => "lingrep.query/v2",
+    Query => super::query::SCHEMA,
     Sources => "lingrep.sources/v1",
     SourcesTsv => "lingrep.sources-tsv/v1",
     Status => "lingrep.status/v1",

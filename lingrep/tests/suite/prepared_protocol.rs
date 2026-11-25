@@ -35,7 +35,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::support::{
-    build_single_sentence_artifact, lingrep, lingrep_without_dictionary,
+    build_single_sentence_artifact, full_sentence_source, lingrep, lingrep_without_dictionary,
     missing_attribute_location, parse_jsonl,
 };
 
@@ -1171,10 +1171,7 @@ fn prepared_match_rejects_a_token_without_surface_or_text() {
     )
     .unwrap_err();
     let prepared_error = execute_surface(
-        CorpusArtifact::open(&artifact)
-            .unwrap()
-            .sentence_source()
-            .unwrap(),
+        full_sentence_source(&CorpusArtifact::open(&artifact).unwrap()),
         |_| panic!("prepared execution must not tokenize raw text"),
         &matcher,
     )
@@ -1231,10 +1228,7 @@ fn direct_and_v6_queries_keep_distinct_tag_norm_and_lextype_columns() {
     )
     .unwrap();
     let prepared = execute_recorded(
-        CorpusArtifact::open(&artifact)
-            .unwrap()
-            .sentence_source()
-            .unwrap(),
+        full_sentence_source(&CorpusArtifact::open(&artifact).unwrap()),
         |_| panic!("prepared execution must not tokenize raw text"),
         &matcher,
     )
@@ -1591,7 +1585,7 @@ fn extra_published_attributes_require_json_output() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("require --json"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires --json"));
     }
 }
 

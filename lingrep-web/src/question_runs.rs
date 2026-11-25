@@ -11,24 +11,31 @@ use axum::{
     routing::{get, post},
 };
 use futures::StreamExt;
-use lingrep_core::corpus::{DivisionId, MetadataScalar, MetadataValue};
-use lingrep_core::execution::{
-    ExecutionBatch, ExecutionLimits, SentenceAdmission, SentenceBatchSource, TokenizedAdmission,
+use lingrep_cli_common::protocol::diagnostic::{
+    DiagnosticData, DiagnosticEnvelope, DiagnosticEvent,
 };
-use lingrep_core::fsm::{GraphBinding, LexicalProjectedKeyValue};
 use lingrep_core::token_match::BoundTokenSentence;
-use lingrep_corpus::SentenceProvenance;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod projection;
+mod run_update;
+
+use projection::{
+    OccurrenceOutput, decode_projected_sentences, document_field, document_labels,
+    document_metadata, project_occurrences, project_occurrences_with_provenance, provenance,
+};
+
+use run_update::RunUpdate;
+
 use crate::coordinator::{CoordinatorView, RevisionRequest};
 use crate::corpus_runtime::ReadyCorpus;
-use crate::question_corpus::{TokenRow, token_rows_for_keys};
+use crate::handlers::ApiError;
 use crate::result_index::{
     ConcordanceOrder, ResultIndex, ResultIndexError, ResultOccurrence, SortScope, SortedIndex,
 };
 use crate::revision::{AttemptPhase, ErrorCategory, RevisionId, WorkbenchId};
-use crate::snapshot::{CaptureDescriptor, CompletedSnapshot, PatternKey};
+use crate::snapshot::{CompletedSnapshot, PatternKey};
 use crate::state::RequestStore;
 
 /// Every row of a document page is decoded before the response size is checked.
@@ -40,24 +47,18 @@ static VERSION: AtomicU64 = AtomicU64::new(1);
 
 type Result<T> = std::result::Result<T, ApiError>;
 
-struct ApiError(StatusCode, String);
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        (self.0, Json(json!({"error":self.1}))).into_response()
-    }
-}
 fn expired() -> ApiError {
-    ApiError(
+    ApiError::new(
         StatusCode::GONE,
         "This search has expired. Run the saved query again.".into(),
     )
 }
 fn invalid(message: impl Into<String>) -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, message.into())
+    ApiError::new(StatusCode::BAD_REQUEST, message.into().into())
 }
 fn unavailable(error: impl std::fmt::Display) -> ApiError {
     tracing::warn!(cause=%error,"question result access failed");
-    ApiError(
+    ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "The results could not be read. Try again or rerun this search.".into(),
     )
@@ -131,22 +132,24 @@ async fn submit(
             WorkbenchId::new(&id),
             slot,
             RevisionRequest {
-                source: body.source,
+                source: body.source.into(),
                 pattern: body.pattern.filter(|pattern| !pattern.is_empty()),
                 retained: Some(30),
-                document_reach: true,
+                run_options: crate::snapshot::RunOptions {
+                    document_reach: true,
+                    ..Default::default()
+                },
                 search_scope: scope,
                 index_results: true,
                 expected_vectors_blake3,
                 expected_analysis_identity: body
                     .expected_analysis_identity
                     .filter(|s| !s.is_empty()),
-                ..Default::default()
             },
         )
         .await
         .map_err(|error| {
-            ApiError(
+            ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 match error {
                     crate::coordinator::AdmitError::RegistryFull => {
@@ -161,27 +164,53 @@ async fn submit(
     Ok(Json(json!({"id":id})))
 }
 
+/// The `phase` of a question run as the question page reads it.
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum RunPhase {
+    Running,
+    Complete,
+    Failed,
+    Cancelled,
+}
+
+impl From<&AttemptPhase> for RunPhase {
+    fn from(phase: &AttemptPhase) -> Self {
+        match phase {
+            AttemptPhase::Completed => Self::Complete,
+            AttemptPhase::Cancelled(_) => Self::Cancelled,
+            AttemptPhase::Failed(_) => Self::Failed,
+            _ => Self::Running,
+        }
+    }
+}
+
+/// One preview row, serialized as `row`.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+struct PreviewRow {
+    #[serde(skip)]
+    sequence: u64,
+    row: Value,
+}
+
 #[derive(Serialize)]
 struct RunSnapshot {
     id: String,
-    phase: &'static str,
+    phase: RunPhase,
     source: String,
     dataset: String,
     #[serde(rename = "where")]
     condition: String,
     counts: BTreeMap<String, u64>,
-    rows: BTreeMap<String, Vec<Value>>,
+    rows: BTreeMap<String, Vec<PreviewRow>>,
     definitions: Vec<String>,
-    bodies: BTreeMap<String, String>,
     received: u64,
-    started: u64,
-    elapsed: f64,
     version: u64,
     error: Option<String>,
     error_code: Option<&'static str>,
-    diagnostics: Vec<Value>,
+    diagnostics: Vec<DiagnosticEnvelope>,
     notices: Vec<String>,
-    counters: Option<Value>,
     contract_run: Option<Value>,
 }
 
@@ -197,7 +226,7 @@ async fn view(store: &RequestStore, id: &str) -> Result<(WorkbenchId, Coordinato
         .current_attempt()
         .is_none_or(|a| a.revision != REVISION)
     {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "This search was replaced. Run the saved query again.".into(),
         ));
@@ -211,7 +240,7 @@ async fn ready(store: &RequestStore, workbench: &WorkbenchId) -> Result<(String,
         .await
         .ok_or_else(expired)?;
     let ready = runtime.ready().await.ok_or_else(|| {
-        ApiError(
+        ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "The corpus is still preparing. Try again shortly.".into(),
         )
@@ -227,7 +256,7 @@ async fn completed(
         view.state.current_attempt().map(|a| &a.phase),
         Some(AttemptPhase::Completed)
     ) {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "Complete this search before browsing or exporting all its results.".into(),
         ));
@@ -239,13 +268,13 @@ async fn completed(
         .map_err(unavailable)?;
     let (_, ready) = ready(store, &workbench).await?;
     if snapshot.corpus_identity != ready.identity {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "The corpus for this search has changed. Run the query again.".into(),
         ));
     }
     let index = snapshot.result_index.clone().ok_or_else(|| {
-        ApiError(
+        ApiError::new(
             StatusCode::CONFLICT,
             "Complete results are unavailable for this search. Run it again.".into(),
         )
@@ -279,24 +308,17 @@ async fn project_run_with_cache(
         .ok_or_else(expired)?;
     let attempt = view.state.current_attempt().ok_or_else(expired)?;
     if attempt.revision != REVISION {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "This search was replaced. Run the saved query again.".into(),
         ));
     }
-    let phase = match &attempt.phase {
-        AttemptPhase::Completed => "complete",
-        AttemptPhase::Cancelled(_) => "cancelled",
-        AttemptPhase::Failed(_) => "failed",
-        _ => "running",
-    };
     let snapshot = view.state.displayed_snapshot();
     let mut counts = BTreeMap::new();
     let mut rows = BTreeMap::new();
     let mut preview_bytes = 0usize;
     let mut definitions = Vec::new();
     let mut contract_run = None;
-    let mut counters = None;
     let current_ready = runtime.ready().await;
     let mut condition = attempt.search_scope.clause().unwrap_or_default().to_owned();
     if let Some(snapshot) = snapshot.filter(|snapshot| snapshot.revision == attempt.revision) {
@@ -315,16 +337,26 @@ async fn project_run_with_cache(
                     .page(pattern.key, None, -1, 30)
                     .await
                     .map_err(unavailable)?;
-                let group = project_occurrences(
-                    ready,
-                    &page.rows,
-                    &snapshot.capture_catalog,
-                    &definitions,
-                    index.publication_attributes(),
-                    INSPECTION_BYTES,
-                    OccurrenceOutput::Matches,
-                )
-                .await?;
+                let group: Vec<PreviewRow> = page
+                    .rows
+                    .iter()
+                    .zip(
+                        project_occurrences(
+                            ready,
+                            &page.rows,
+                            &snapshot.capture_catalog,
+                            &definitions,
+                            index.publication_attributes(),
+                            INSPECTION_BYTES,
+                            OccurrenceOutput::Matches,
+                        )
+                        .await?,
+                    )
+                    .map(|(occurrence, row)| PreviewRow {
+                        sequence: occurrence.sequence,
+                        row,
+                    })
+                    .collect();
                 preview_bytes = preview_bytes
                     .saturating_add(serde_json::to_vec(&group).map_err(unavailable)?.len());
                 if preview_bytes > PREVIEW_BYTES {
@@ -333,16 +365,6 @@ async fn project_run_with_cache(
                 rows.insert(pattern.name.clone(), group);
             }
         }
-        let documents = snapshot.documents.as_ref().map_or_else(
-            || match &snapshot.admission {
-                SentenceAdmission::Documents(set) => set.len(),
-                _ => 0,
-            },
-            |d| d.documents_scanned,
-        );
-        counters = Some(
-            json!({"counters":{"documents_admitted":documents,"matches_found":counts.values().sum::<u64>()}}),
-        );
     } else if let Some(summary) = &view.live_summary {
         for pattern in summary.rows.iter() {
             definitions.push(pattern.name.to_string());
@@ -406,7 +428,10 @@ async fn project_run_with_cache(
                 if preview_bytes > PREVIEW_BYTES {
                     break;
                 }
-                rows.entry(name).or_insert_with(Vec::new).push(row);
+                rows.entry(name).or_insert_with(Vec::new).push(PreviewRow {
+                    sequence: occurrence.sequence,
+                    row,
+                });
             }
         }
     }
@@ -426,11 +451,16 @@ async fn project_run_with_cache(
         .is_some_and(|failure| failure.category == ErrorCategory::Compile)
     {
         let source = attempt.source.clone();
-        store.coordinators.pattern_task(move||crate::patterns::compile_web_pattern(&source).err().map(|error|error.diagnostics.into_iter().map(|diagnostic|{
-            let location=diagnostic.location();let span=location.byte_range();
-            let related=diagnostic.related_locations().iter().map(|related|{let location=related.location();let span=location.byte_range();json!({"message":related.message(),"location":{"source_name":location.source_name(),"source_span":{"start":span.start,"end":span.end},"line":location.line(),"column":location.column()}})}).collect::<Vec<_>>();
-            json!({"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"stage":"catalog","severity":"error","message":diagnostic.message,"location":{"source_name":location.source_name(),"source_span":{"start":span.start,"end":span.end},"line":location.line(),"column":location.column()},"related_locations":related}})
-        }).collect::<Vec<_>>()).unwrap_or_default()).await.map_err(unavailable)?
+        store
+            .coordinators
+            .pattern_task(move || {
+                crate::patterns::compile_web_pattern(&source)
+                    .err()
+                    .map(|error| error.diagnostics.iter().map(diagnostic_record).collect())
+                    .unwrap_or_default()
+            })
+            .await
+            .map_err(unavailable)?
     } else {
         Vec::new()
     };
@@ -448,7 +478,7 @@ async fn project_run_with_cache(
     }
     Ok(RunSnapshot {
         id: id.into(),
-        phase,
+        phase: RunPhase::from(&attempt.phase),
         source: attempt.source.to_string(),
         dataset: key.as_str().to_owned(),
         condition,
@@ -456,9 +486,6 @@ async fn project_run_with_cache(
         counts,
         rows,
         definitions,
-        bodies: BTreeMap::new(),
-        started: 0,
-        elapsed: 0.0,
         version,
         error: attempt.failure().map(|e| e.message.clone()),
         error_code: attempt.failure().and_then(|e| match e.category {
@@ -473,9 +500,14 @@ async fn project_run_with_cache(
             .into_iter()
             .map(|notice| notice.text)
             .collect(),
-        counters,
         contract_run,
     })
+}
+
+fn diagnostic_record(diagnostic: &lingrep_core::fsm::Diagnostic) -> DiagnosticEnvelope {
+    DiagnosticEnvelope::new(DiagnosticEvent::Diagnostic(DiagnosticData::catalog(
+        diagnostic,
+    )))
 }
 
 async fn snapshot(
@@ -502,96 +534,98 @@ async fn events(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
         .subscribe(&workbench)
         .await
         .ok_or_else(expired)?;
-    let stream = futures::stream::unfold(
-        (
-            store,
-            id,
-            receiver,
-            None::<Value>,
-            LivePreviewCache::new(),
-            false,
-            false,
-        ),
-        |(store, id, mut receiver, prior, mut live_cache, wait, finished)| async move {
-            if finished || wait && receiver.changed().await.is_err() {
-                return None;
-            }
-            let view = receiver.borrow_and_update().clone();
-            let projected =
-                match project_run_with_cache(&store, &id, &view, Some(&mut live_cache)).await {
-                    Ok(projected) => projected,
-                    Err(error) => {
-                        let counts = run_counts(&view);
-                        let received = counts.values().sum::<u64>();
-                        let version = VERSION.fetch_add(1, Ordering::Relaxed);
-                        let continues = search_continues(&view);
-                        let patch = if continues {
-                            json!({"counts":counts,"received":received,"version":version})
-                        } else {
-                            live_cache.clear();
-                            json!({"phase":"failed","error":error.1,"version":version})
-                        };
-                        let event = Event::default().event("update").data(
-                            json!({"id":id,"reset":false,"patch":patch,"append":{}}).to_string(),
-                        );
-                        return Some((
-                            Ok::<_, Infallible>(event),
-                            (store, id, receiver, prior, live_cache, true, !continues),
-                        ));
-                    }
-                };
-            let finished = projected.phase != "running";
-            if finished {
-                live_cache.clear();
-            }
-            let value = serde_json::to_value(projected).expect("question snapshots serialize");
-            let mut patch = value.as_object().expect("snapshot object").clone();
-            let all_rows = patch.remove("rows").unwrap_or_else(|| json!({}));
-            let reset = prior.is_none();
-            let mut append = serde_json::Map::new();
-            for (pattern, rows) in all_rows.as_object().expect("rows object") {
-                let old = prior
-                    .as_ref()
-                    .and_then(|p| p.get("rows"))
-                    .and_then(|rows| rows.get(pattern))
-                    .and_then(Value::as_array);
-                let seen = old
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| r.get("sequence").and_then(Value::as_u64))
-                    .collect::<HashSet<_>>();
-                let added = rows
-                    .as_array()
-                    .expect("row array")
-                    .iter()
-                    .filter(|row| {
-                        reset
-                            || !row
-                                .get("sequence")
-                                .and_then(Value::as_u64)
-                                .is_some_and(|s| seen.contains(&s))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if !added.is_empty() {
-                    append.insert(pattern.clone(), Value::Array(added));
-                }
-            }
-            if let Some(old) = prior.as_ref() {
-                patch.retain(|key, value| key == "version" || old.get(key) != Some(value));
-            }
-            let event = Event::default()
-                .event("update")
-                .data(json!({"id":id,"reset":reset,"patch":patch,"append":append}).to_string());
-            Some((
-                Ok::<_, Infallible>(event),
-                (store, id, receiver, Some(value), live_cache, true, finished),
-            ))
-        },
-    );
+    let initial = EventLoop::Initial(Subscription {
+        store,
+        id,
+        receiver,
+        cache: LivePreviewCache::new(),
+    });
+    let stream = futures::stream::unfold(initial, |state| async move {
+        let (update, next) = state.next().await?;
+        let event = Event::default()
+            .event("update")
+            .data(serde_json::to_string(&update).expect("question updates serialize"));
+        Some((Ok::<_, Infallible>(event), next))
+    });
     Ok(Sse::new(stream)
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response())
+}
+
+struct Subscription {
+    store: RequestStore,
+    id: String,
+    receiver: tokio::sync::watch::Receiver<CoordinatorView>,
+    cache: LivePreviewCache,
+}
+
+/// The state between two `update` events of a question-run stream.
+enum EventLoop {
+    /// Projects the current view without waiting for it to change.
+    Initial(Subscription),
+    /// Projects the next changed view as a patch against `prior`, or as a
+    /// reset when no snapshot was projected yet.
+    Streaming {
+        subscription: Subscription,
+        prior: Option<Box<RunSnapshot>>,
+    },
+    Finished,
+}
+
+impl EventLoop {
+    async fn next(self) -> Option<(RunUpdate, Self)> {
+        let (mut subscription, prior) = match self {
+            Self::Finished => return None,
+            Self::Initial(subscription) => (subscription, None),
+            Self::Streaming {
+                mut subscription,
+                prior,
+            } => {
+                subscription.receiver.changed().await.ok()?;
+                (subscription, prior)
+            }
+        };
+        let view = subscription.receiver.borrow_and_update().clone();
+        let projected = project_run_with_cache(
+            &subscription.store,
+            &subscription.id,
+            &view,
+            Some(&mut subscription.cache),
+        )
+        .await;
+        Some(match projected {
+            Ok(snapshot) => {
+                let update = run_update::delta(prior.as_deref(), &snapshot);
+                let next = if snapshot.phase == RunPhase::Running {
+                    Self::Streaming {
+                        subscription,
+                        prior: Some(Box::new(snapshot)),
+                    }
+                } else {
+                    Self::Finished
+                };
+                (update, next)
+            }
+            Err(error) => {
+                let id = subscription.id.clone();
+                let version = VERSION.fetch_add(1, Ordering::Relaxed);
+                if search_continues(&view) {
+                    (
+                        RunUpdate::counts(id, run_counts(&view), version),
+                        Self::Streaming {
+                            subscription,
+                            prior,
+                        },
+                    )
+                } else {
+                    (
+                        RunUpdate::failed(id, error.message().to_owned(), version),
+                        Self::Finished,
+                    )
+                }
+            }
+        })
+    }
 }
 
 fn run_counts(view: &CoordinatorView) -> BTreeMap<String, u64> {
@@ -621,510 +655,6 @@ fn search_continues(view: &CoordinatorView) -> bool {
             .is_some_and(|attempt| attempt.revision == REVISION)
 }
 
-async fn provenance(
-    ready: &ReadyCorpus,
-    ordinals: &[u64],
-) -> Result<Vec<Option<SentenceProvenance>>> {
-    let view = ready.provenance().await.map_err(unavailable)?;
-    ready
-        .artifact
-        .sentence_provenance_page(&view, ordinals)
-        .await
-        .map_err(unavailable)
-}
-fn document_metadata(provenance: Option<&SentenceProvenance>) -> Option<Value> {
-    let text = provenance?.rich.metadata_json.as_deref()?;
-    serde_json::from_str(text).ok()
-}
-
-fn document_field(metadata: Option<&Value>, key: &str) -> String {
-    metadata
-        .and_then(|value| value.get(key))
-        .map(|value| {
-            value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned)
-        })
-        .unwrap_or_default()
-}
-
-fn document_labels(provenance: Option<&SentenceProvenance>) -> (String, String) {
-    let metadata = document_metadata(provenance);
-    let source_name = provenance.map_or("", |p| &*p.location.source_name);
-    (
-        document_title(document_field(metadata.as_ref(), "title"), source_name),
-        document_field(metadata.as_ref(), "author"),
-    )
-}
-
-/// `title`, or when it is empty the source file name without a corpus
-/// extension, as the question page's `documentTitle` names a row.
-fn document_title(title: String, source_name: &str) -> String {
-    if !title.is_empty() {
-        return title;
-    }
-    source_name
-        .rsplit_once('.')
-        .filter(|(_, extension)| {
-            ["conllu", "jsonl", "txt", "md", "xml"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-        .map_or(source_name, |(stem, _)| stem)
-        .to_owned()
-}
-fn graph_node(node: lingrep_core::corpus::conllu::EnhancedNodeId) -> Value {
-    match node {
-        lingrep_core::corpus::conllu::EnhancedNodeId::Word { token_index } => {
-            json!({"node_kind":"word","token_index":token_index})
-        }
-        lingrep_core::corpus::conllu::EnhancedNodeId::Empty { boundary, subindex } => {
-            json!({"node_kind":"empty","boundary":boundary,"subindex":subindex})
-        }
-    }
-}
-fn graph_binding(binding: &GraphBinding) -> Value {
-    match binding {
-        GraphBinding::Node {
-            name,
-            node,
-            attributes,
-        } => {
-            json!({"binding_kind":"node","name":name,"node":graph_node(*node),"attributes":attributes.iter().map(|a|json!({"name":a.name.pattern_key(),"value":a.value})).collect::<Vec<_>>()})
-        }
-        GraphBinding::Measure { name, value } => {
-            json!({"binding_kind":"measure","name":name,"value":value.number(),"status":value.status()})
-        }
-        GraphBinding::Count { name, value } => {
-            json!({"binding_kind":"count", "name":name, "value":value})
-        }
-        GraphBinding::Edge {
-            name,
-            head,
-            dependent,
-            relation,
-        } => {
-            json!({"binding_kind":"edge","name":name,"head":graph_node(*head),"dependent":graph_node(*dependent),"relation":relation})
-        }
-    }
-}
-enum OccurrenceOutput {
-    Matches,
-    DocumentPage,
-    WorkSamples,
-    WorkResults,
-}
-
-#[derive(Serialize)]
-struct WorkLocation {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    chapter: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    paragraph_start: Option<u64>,
-    sentence: u64,
-}
-
-fn work_location(
-    origin: Option<&SentenceProvenance>,
-    paragraph_starts: &BTreeMap<DivisionId, u64>,
-    sentence: u64,
-    sentence_in_work: u64,
-) -> WorkLocation {
-    let structure = origin.map(|origin| &origin.rich.structure);
-    let chapter = structure
-        .and_then(|structure| {
-            structure.divisions.iter().rev().find_map(|division| {
-                if !matches!(division.kind.as_str(), "chapter" | "section") {
-                    return None;
-                }
-                division.metadata.iter().find_map(|(key, value)| {
-                    if key == "title"
-                        && let MetadataValue::Scalar(MetadataScalar::String(title)) = value
-                        && !title.trim().is_empty()
-                    {
-                        Some(title.trim())
-                    } else {
-                        None
-                    }
-                })
-            })
-        })
-        .map(|title| {
-            if let Some((end, _)) = title.char_indices().nth(160) {
-                format!("{}…", title.get(..end).unwrap_or(title))
-            } else {
-                title.to_owned()
-            }
-        });
-    let paragraph_start = structure
-        .and_then(|structure| structure.innermost("paragraph"))
-        .and_then(|id| paragraph_starts.get(&id).copied())
-        .filter(|start| *start <= sentence)
-        .and_then(|start| start.checked_sub(sentence.checked_sub(sentence_in_work)?))
-        .map(|start| start + 1);
-    WorkLocation {
-        chapter,
-        paragraph_start,
-        sentence: sentence_in_work + 1,
-    }
-}
-
-type DecodedSentences = HashMap<u64, Option<(BoundTokenSentence, Vec<TokenRow>)>>;
-
-fn decode_projected_sentences(
-    artifact: &lingrep_corpus::CorpusArtifact,
-    reader: &crate::corpus_runtime::BoundCorpusReader,
-    pool: Arc<rayon::ThreadPool>,
-    schema: &lingrep_core::token_match::TokenSchema,
-    attributes: &[lingrep_core::token_match::AttributeKey],
-    unique_sentences: Vec<u64>,
-    max_sentence_bytes: usize,
-) -> std::result::Result<DecodedSentences, String> {
-    let mut decoded_map = HashMap::with_capacity(unique_sentences.len());
-    if unique_sentences.is_empty() {
-        return Ok(decoded_map);
-    }
-    if unique_sentences
-        .last()
-        .is_some_and(|&ordinal| ordinal >= artifact.sentence_count())
-    {
-        return Err("sentence ordinal is outside the corpus".into());
-    }
-    if unique_sentences.len() == 1 {
-        let ordinal = unique_sentences[0];
-        let sentence = reader
-            .sentence_projection_bounded(ordinal, attributes, max_sentence_bytes)
-            .map_err(|error| error.to_string())?;
-        let projected = sentence.map(|sentence| {
-            let rows = token_rows_for_keys(&sentence, attributes);
-            (sentence, rows)
-        });
-        decoded_map.insert(ordinal, projected);
-        return Ok(decoded_map);
-    }
-    let projection = schema
-        .bind_projection(attributes.iter().cloned())
-        .map_err(|error| error.to_string())?;
-    let mut source = artifact
-        .bound_sentence_source(&projection)
-        .map_err(|error| error.to_string())?
-        .with_decode_pool(pool)
-        .with_ordinals(unique_sentences.clone())
-        .map_err(|error| error.to_string())?;
-    let batch_limit = if max_sentence_bytes == usize::MAX {
-        usize::MAX
-    } else {
-        source = source.with_tokenized_admission(TokenizedAdmission::Omit);
-        max_sentence_bytes.max(64 * 1024 * 1024)
-    };
-    let limits = ExecutionLimits {
-        max_stage_sentences: unique_sentences.len().max(1),
-        max_tokenized_bytes: batch_limit,
-        ..ExecutionLimits::default()
-    };
-    while let Some(batch) = source
-        .next_batch(&limits)
-        .map_err(|error| error.to_string())?
-    {
-        if let ExecutionBatch::BoundTokenized { sentences, .. } = batch {
-            for sentence in sentences {
-                let ordinal = sentence.location.corpus_sentence_ordinal;
-                let words = sentence.value.into_words();
-                let within_limit = if max_sentence_bytes == usize::MAX {
-                    true
-                } else {
-                    words.resident_bytes().map_err(|error| error.to_string())? <= max_sentence_bytes
-                };
-                if within_limit {
-                    let rows = token_rows_for_keys(&words, attributes);
-                    decoded_map.insert(ordinal, Some((words, rows)));
-                } else {
-                    decoded_map.insert(ordinal, None);
-                }
-            }
-        }
-    }
-    Ok(decoded_map)
-}
-
-fn omitted_preview(mut address: Value) -> Value {
-    address["preview_omitted"] = json!(true);
-    address["surface"] = json!("");
-    address["tokens"] = json!([]);
-    address
-}
-
-async fn project_occurrences(
-    ready: &ReadyCorpus,
-    occurrences: &[ResultOccurrence],
-    captures: &[CaptureDescriptor],
-    patterns: &[String],
-    publication_attributes: &[lingrep_core::token_match::AttributeKey],
-    max_sentence_bytes: usize,
-    projection: OccurrenceOutput,
-) -> Result<Vec<Value>> {
-    let (rows, _) = project_occurrences_with_provenance(
-        ready,
-        occurrences,
-        captures,
-        patterns,
-        publication_attributes,
-        max_sentence_bytes,
-        projection,
-    )
-    .await?;
-    Ok(rows)
-}
-
-async fn project_occurrences_with_provenance(
-    ready: &ReadyCorpus,
-    occurrences: &[ResultOccurrence],
-    captures: &[CaptureDescriptor],
-    patterns: &[String],
-    publication_attributes: &[lingrep_core::token_match::AttributeKey],
-    max_sentence_bytes: usize,
-    projection: OccurrenceOutput,
-) -> Result<(Vec<Value>, HashMap<u64, Option<SentenceProvenance>>)> {
-    if occurrences.is_empty() {
-        return Ok((Vec::new(), HashMap::new()));
-    }
-    let mut page_bytes_remaining: Option<usize> = match projection {
-        OccurrenceOutput::Matches => None,
-        OccurrenceOutput::DocumentPage
-        | OccurrenceOutput::WorkSamples
-        | OccurrenceOutput::WorkResults => Some(32 * 1024 * 1024),
-    };
-    let reader = ready
-        .reader()
-        .map_err(unavailable)?
-        .bind(&ready.identity)
-        .ok_or_else(expired)?;
-    let schema = ready.artifact.token_schema().map_err(unavailable)?;
-    let attributes: Arc<[_]> = publication_attributes
-        .iter()
-        .filter(|key| schema.keys().contains(key))
-        .cloned()
-        .collect();
-    let mut unique_sentences: Vec<u64> = occurrences
-        .iter()
-        .map(|r| r.reference.sentence_index)
-        .collect();
-    unique_sentences.sort_unstable();
-    unique_sentences.dedup();
-
-    let decode_sentences = unique_sentences.clone();
-    let artifact = Arc::clone(&ready.artifact);
-    let pool = Arc::clone(&ready.pool);
-    let decode_schema = schema.clone();
-    let decode_attributes = Arc::clone(&attributes);
-    let decode_task = tokio::task::spawn_blocking(move || {
-        decode_projected_sentences(
-            &artifact,
-            &reader,
-            pool,
-            &decode_schema,
-            &decode_attributes,
-            decode_sentences,
-            max_sentence_bytes,
-        )
-    });
-    let provenance_task = provenance(ready, &unique_sentences);
-    let (decoded_res, provenance_res) = tokio::join!(decode_task, provenance_task);
-    let origins_vec = provenance_res?;
-    let origins_by_sentence: HashMap<u64, Option<SentenceProvenance>> =
-        unique_sentences.into_iter().zip(origins_vec).collect();
-    let decoded_by_sentence = decoded_res.map_err(unavailable)?.map_err(unavailable)?;
-    let include_work_location = matches!(
-        projection,
-        OccurrenceOutput::WorkSamples | OccurrenceOutput::WorkResults
-    );
-    let mut paragraph_starts = BTreeMap::new();
-    if include_work_location {
-        let paragraphs = origins_by_sentence
-            .values()
-            .flatten()
-            .filter_map(|origin| origin.rich.structure.innermost("paragraph"))
-            .collect::<std::collections::BTreeSet<_>>();
-        if !paragraphs.is_empty() {
-            paragraph_starts = ready
-                .provenance()
-                .await
-                .map_err(unavailable)?
-                .paragraph_starts(&paragraphs)
-                .await
-                .map_err(unavailable)?;
-        }
-    }
-
-    let mut output = Vec::with_capacity(occurrences.len());
-    for occurrence in occurrences {
-        let sentence = occurrence.reference.sentence_index;
-        let origin = origins_by_sentence.get(&sentence).and_then(Option::as_ref);
-        let range = occurrence.reference.span.clone();
-        let pattern = patterns
-            .get(occurrence.reference.pattern_key.index())
-            .ok_or_else(|| invalid("This pattern is not part of the search."))?;
-        let source_name = if occurrence.source_name.is_empty() {
-            origin.map_or("", |origin| &*origin.location.source_name)
-        } else {
-            occurrence.source_name.as_ref()
-        };
-        let address = || {
-            let mut row = json!({
-                "sequence": occurrence.sequence,
-                "pattern": pattern,
-                "span": {"start": range.start, "end": range.end},
-                "corpus_sentence_ordinal": sentence,
-                "source_name": source_name,
-                "document_ordinal": occurrence.document_ordinal,
-                "document_sentence_ordinal": occurrence.document_sentence_ordinal
-            });
-            if include_work_location {
-                row["work_location"] = json!(work_location(
-                    origin,
-                    &paragraph_starts,
-                    sentence,
-                    occurrence.document_sentence_ordinal,
-                ));
-            }
-            row
-        };
-        let Some((decoded, tokens)) = decoded_by_sentence.get(&sentence).and_then(Option::as_ref)
-        else {
-            if max_sentence_bytes == usize::MAX {
-                return Err(unavailable(
-                    "an indexed sentence could not be loaded for export",
-                ));
-            }
-            output.push(omitted_preview(address()));
-            continue;
-        };
-        if range.end > tokens.len() || range.start >= range.end {
-            return Err(invalid(
-                "The saved match span could not be read. Run this query again.",
-            ));
-        }
-        let projected_captures = occurrence.reference.captures.iter().enumerate().map(|(index,capture)|{
-            let descriptor=captures.get(capture.capture_key.index()).ok_or_else(||invalid("The saved capture could not be read. Run this query again."))?;
-            if capture.span.end>tokens.len() || capture.span.start>capture.span.end{return Err(invalid("The saved capture span could not be read. Run this query again."));}
-            let mut value=json!({"name":descriptor.name,"hygienic_path":descriptor.path,"span":{"start":capture.span.start,"end":capture.span.end}});
-            if let Some(Some(span))=occurrence.capture_char_spans.get(index){value["char_span"]=json!({"start":span.start,"end":span.end});}
-            Ok(value)
-        }).collect::<Result<Vec<_>>>()?;
-        let mut row = address();
-        row["captures"] = json!(projected_captures);
-        row["surface"] = json!(lingrep_core::token_match::display_text(
-            decoded,
-            range.clone()
-        ));
-        row["tokens"] = json!(&tokens[range.clone()]);
-        row["left_context"] = json!(&tokens[range.start.saturating_sub(24)..range.start]);
-        row["right_context"] =
-            json!(&tokens[range.end..range.end.saturating_add(24).min(tokens.len())]);
-        if matches!(projection, OccurrenceOutput::WorkSamples) {
-            use lingrep_core::token_match::display_text;
-            let mut before = display_text(decoded, 0..range.start);
-            if range.start > 0 && tokens[range.start].space_before {
-                before.push(' ');
-            }
-            let mut after = String::new();
-            if tokens
-                .get(range.end)
-                .is_some_and(|token| token.space_before)
-            {
-                after.push(' ');
-            }
-            after.push_str(&display_text(decoded, range.end..tokens.len()));
-            row["sentence_text"] = json!([before, row["surface"], after]);
-        }
-        if let Some(span) = &occurrence.char_span {
-            row["char_span"] = json!({"start":span.start,"end":span.end});
-        }
-        if !occurrence.reference.interpretations.is_empty() {
-            row["interpretations"] = json!(occurrence.reference.interpretations);
-        }
-        if !occurrence.reference.graph_bindings.is_empty() {
-            row["graph_bindings"] = json!(
-                occurrence
-                    .reference
-                    .graph_bindings
-                    .iter()
-                    .map(graph_binding)
-                    .collect::<Vec<_>>()
-            );
-        }
-        if let Some(lexical) = &occurrence.reference.lexical {
-            row["lexical"] = json!({"term":lexical.term,"matched_by":lexical.matched_by});
-        }
-        if let Some(unit) = &occurrence.unit {
-            row["unit"] = json!(unit);
-        }
-        let key = occurrence
-            .key
-            .as_ref()
-            .map(|fields| {
-                fields
-                    .iter()
-                    .map(|f| json!({"kind":"scalar","name":f.name,"value":f.value}))
-                    .collect::<Vec<_>>()
-            })
-            .or_else(|| {
-                occurrence.lexical_key.as_ref().map(|fields| {
-                    fields
-                        .iter()
-                        .map(|f| match &f.value {
-                            LexicalProjectedKeyValue::Scalar(value) => {
-                                json!({"kind":"scalar","name":f.name,"value":value})
-                            }
-                            LexicalProjectedKeyValue::Segments(values) => {
-                                json!({"kind":"list","name":f.name,"values":values})
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                })
-            });
-        if let Some(key) = key {
-            row["key"] = json!(key);
-        }
-        if !occurrence.tags.is_empty() {
-            row["tags"] = json!(
-                occurrence
-                    .tags
-                    .iter()
-                    .map(|(name, value)| json!({"name":name,"value":value}))
-                    .collect::<Vec<_>>()
-            );
-        }
-        let mut document = serde_json::Map::new();
-        if let Some(metadata) = origin
-            .and_then(|p| p.rich.metadata_json.as_deref())
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        {
-            for key in ["title", "author"] {
-                if let Some(value) = metadata.get(key) {
-                    document.insert(key.into(), value.clone());
-                }
-            }
-        }
-        if !document.is_empty() {
-            row["source_metadata"] = json!({"document":document});
-        }
-        if let Some(metadata) = &occurrence.source_metadata {
-            row["source_metadata"] = json!(metadata);
-        }
-        if let Some(remaining) = &mut page_bytes_remaining {
-            let bytes = serde_json::to_vec(&row).map_err(unavailable)?.len();
-            if bytes <= *remaining {
-                *remaining -= bytes;
-            } else {
-                row = omitted_preview(address());
-            }
-        }
-        output.push(row);
-    }
-    Ok((output, origins_by_sentence))
-}
-
 #[derive(Deserialize)]
 struct OccurrenceQuery {
     pattern: String,
@@ -1150,7 +680,7 @@ async fn occurrence(
     let _permit = store.coordinators.acquire_reading_permit().await;
     let (snapshot, ready, index) = completed(&store, &id).await?;
     if ready.identity.as_str() != query.analysis {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "This corpus analysis differs from the one the frequency table counts. The occurrence cannot be located.".into(),
         ));
@@ -1162,7 +692,7 @@ async fn occurrence(
         .await
         .map_err(unavailable)?;
     if fingerprint != query.fingerprint {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "This search's catalog differs from the one the frequency table counts. The occurrence cannot be located.".into(),
         ));
@@ -1186,7 +716,7 @@ async fn occurrence(
             crate::occurrence::roles(captures, &row.reference.graph_bindings) == roles
         })
         .ok_or_else(|| {
-            ApiError(
+            ApiError::new(
                 StatusCode::NOT_FOUND,
                 "This search has no occurrence in that sentence with the same words in the same roles.".into(),
             )
@@ -1564,7 +1094,7 @@ struct SortQuery {
 
 fn sort_error(error: ResultIndexError) -> ApiError {
     match error {
-        ResultIndexError::BudgetExceeded => ApiError(
+        ResultIndexError::BudgetExceeded => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "These results exceed the space available for sorting. Narrow the search or sort one document.".into(),
         ),
@@ -1968,6 +1498,31 @@ async fn project_work_groups(
         .collect())
 }
 
+/// One record of a `lingrep.question-results/v1` export.
+#[derive(Serialize)]
+struct QuestionResults {
+    schema: &'static str,
+    #[serde(flatten)]
+    event: QuestionResultsEvent,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum QuestionResultsEvent {
+    Run(Value),
+    Match(Value),
+    Complete(Value),
+}
+
+impl QuestionResults {
+    const fn new(event: QuestionResultsEvent) -> Self {
+        Self {
+            schema: "lingrep.question-results/v1",
+            event,
+        }
+    }
+}
+
 async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Result<Response> {
     let (snapshot, ready, index) = {
         let _permit = store.coordinators.acquire_reading_permit().await;
@@ -1983,7 +1538,7 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
     if let Some(vectors) = &snapshot.vectors_binding {
         data["vectors_blake3"] = json!(vectors.digest.to_hex().as_str());
     }
-    let prefix = vec![json!({"schema":"lingrep.question-results/v1","type":"run","data":data})];
+    let prefix = vec![QuestionResults::new(QuestionResultsEvent::Run(data))];
     let stream = futures::stream::try_unfold(
         (
             snapshot,
@@ -2009,16 +1564,12 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
                     .map_err(std::io::Error::other)?;
                 if page.is_empty() {
                     (
-                        vec![json!({
-                            "schema": "lingrep.question-results/v1",
-                            "type": "complete",
-                            "data": {
-                                "analysis_identity": lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes()),
-                                "counters": {
-                                    "matches_found": snapshot.patterns.iter().map(|p| p.exact_total).sum::<u64>()
-                                }
+                        vec![QuestionResults::new(QuestionResultsEvent::Complete(json!({
+                            "analysis_identity": lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes()),
+                            "counters": {
+                                "matches_found": snapshot.patterns.iter().map(|p| p.exact_total).sum::<u64>()
                             }
-                        })],
+                        })))],
                         cursor,
                         true,
                     )
@@ -2034,11 +1585,11 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
                         OccurrenceOutput::Matches,
                     )
                     .await
-                    .map_err(|e| std::io::Error::other(e.1))?;
+                    .map_err(|e| std::io::Error::other(e.message().to_owned()))?;
                     (
                         values
                             .into_iter()
-                            .map(|row| json!({"schema":"lingrep.question-results/v1","type":"match","data":row}))
+                            .map(|row| QuestionResults::new(QuestionResultsEvent::Match(row)))
                             .collect(),
                         next,
                         false,
@@ -2100,85 +1651,32 @@ fn catalog_definitions(source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn work_location_uses_authored_structure_and_falls_back_to_a_work_sentence() {
-        use std::collections::BTreeMap;
-        use std::sync::Arc;
-
-        use lingrep_core::corpus::{
-            Division, DivisionId, DocumentId, MetadataScalar, MetadataValue, StructuralContext,
+    fn compile_diagnostics_serialize_as_diagnostic_v1_records() {
+        let lines = |source: &str| {
+            crate::patterns::compile_web_pattern(source)
+                .err()
+                .unwrap()
+                .diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    serde_json::to_string(&super::diagnostic_record(diagnostic)).unwrap()
+                })
+                .collect::<Vec<_>>()
         };
-        use lingrep_corpus::{
-            ActiveRegion, RichSentenceMetadata, SentenceLocation, SentenceProvenance,
-        };
-        use serde_json::json;
-
-        let division = |id, kind, title: &str| {
-            Arc::new(Division {
-                source_id: None,
-                id: DivisionId(id),
-                document_id: DocumentId::new(4),
-                kind,
-                parent_id: None,
-                metadata: Box::new([(
-                    "title".into(),
-                    MetadataValue::Scalar(MetadataScalar::String(title.into())),
-                )]),
-            })
-        };
-        let mut origin = SentenceProvenance {
-            location: SentenceLocation {
-                corpus_sentence_ordinal: 77,
-                document_id: DocumentId::new(4),
-                document_ordinal: 4,
-                document_sentence_ordinal: 7,
-                source_name: Arc::from("work.md"),
-                source_metadata: None,
-                lookaround_divisions: None,
-            },
-            rich: RichSentenceMetadata {
-                structure: Arc::new(StructuralContext {
-                    observations: Default::default(),
-                    divisions: Box::new([
-                        division(90, "chapter".into(), "Chapter 2"),
-                        division(91, "section".into(), "The letter"),
-                        division(92, "paragraph".into(), ""),
-                    ]),
-                }),
-                region_labels: Box::new(["dialogue".into()]),
-                metadata_json: None,
-                sentence_metadata_json: None,
-            },
-            active_regions: Box::new([ActiveRegion {
-                label: "dialogue".into(),
-                first_sentence: 75,
-                end_sentence: 80,
-            }]),
-        };
-        let paragraphs = BTreeMap::from([(DivisionId(92), 75)]);
         assert_eq!(
-            json!(super::work_location(Some(&origin), &paragraphs, 77, 7)),
-            json!({"chapter":"The letter","paragraph_start":6,"sentence":8})
+            lines("p := [text=a].\np := [text=b].\n"),
+            [
+                r#"{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"catalog","severity":"error","code":"DuplicateDefinition","message":"duplicate definition p","location":{"source_name":"lingrep-web.lx","source_span":{"start":15,"end":29},"line":2,"column":1,"corpus_sentence_ordinal":null,"token_index":null},"related_locations":[{"message":"first definition is here","location":{"source_name":"lingrep-web.lx","source_span":{"start":0,"end":14},"line":1,"column":1,"corpus_sentence_ordinal":null,"token_index":null}}]}}"#
+            ]
         );
-        origin.rich.structure = Arc::default();
         assert_eq!(
-            json!(super::work_location(Some(&origin), &paragraphs, 77, 7)),
-            json!({"sentence":8})
+            lines("p := [text=a"),
+            [
+                r#"{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"catalog","severity":"error","code":"Syntax","message":"invalid lingrep patterns syntax","location":{"source_name":"lingrep-web.lx","source_span":{"start":0,"end":12},"line":1,"column":1,"corpus_sentence_ordinal":null,"token_index":null}}}"#
+            ]
         );
     }
 
-    #[test]
-    fn an_untitled_document_is_named_by_its_source_file() {
-        assert_eq!(
-            super::document_title(String::new(), "Mori_O_Abeichizoku.conllu"),
-            "Mori_O_Abeichizoku"
-        );
-        assert_eq!(super::document_title(String::new(), "notes.MD"), "notes");
-        assert_eq!(super::document_title(String::new(), "a.b.tei"), "a.b.tei");
-        assert_eq!(
-            super::document_title("阿部一族".into(), "x.conllu"),
-            "阿部一族"
-        );
-    }
     #[test]
     fn an_overflowed_run_lists_its_catalog_definitions_in_catalog_order() {
         let source =
@@ -2279,7 +1777,7 @@ mod tests {
                     .into_boxed_slice(),
                 })
                 .unwrap();
-            let loc = builder
+            let pending = builder
                 .push_corpus_event(&AdmittedCorpusEvent::Sentence(AdmittedSentence {
                     annotations: Box::new([]),
                     structure: Default::default(),
@@ -2294,7 +1792,7 @@ mod tests {
                 }))
                 .unwrap()
                 .unwrap();
-            builder.push_tokenized_sentence(&loc, &sentence).unwrap();
+            pending.push_tokenized_sentence(&sentence).unwrap();
             builder
                 .push_corpus_event(&AdmittedCorpusEvent::DocumentEnd {
                     id: DocumentId::new(doc as u64),

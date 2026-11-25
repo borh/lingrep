@@ -10,10 +10,9 @@ use lingrep::cli::{Cli, DiagnosticFormat};
 use lingrep::commands::{self, CommandOutcome};
 use lingrep::error::{CliError, FailureCode, Termination, exit_code, termination_for_signal};
 use lingrep::protocol::diagnostic::{
-    DiagnosticData, DiagnosticEnvelope, DiagnosticEvent, DiagnosticLocation, DiagnosticSeverity,
-    DiagnosticStage, RelatedDiagnosticLocation, RetryPolicy,
+    DiagnosticData, DiagnosticEnvelope, DiagnosticEvent, DiagnosticSeverity, DiagnosticStage,
+    RetryPolicy,
 };
-use lingrep::protocol::query::SourceSpan;
 use lingrep::protocol::write_jsonl;
 use lingrep::terminal::TerminalArbiter;
 use lingrep_cli_common::SafeText;
@@ -65,7 +64,7 @@ fn run_process() -> i32 {
             };
         }
     };
-    let output_mode = cli.output_mode();
+    let output_mode = cli.output;
 
     let terminal = TerminalArbiter::new();
     let signals = match ProcessSignals::install(terminal.clone()) {
@@ -236,19 +235,10 @@ fn render_error(format: DiagnosticFormat, error: &CliError) -> io::Result<()> {
             } = error.root_error()
             {
                 for compiler_diagnostic in &compiler_error.diagnostics {
-                    let location = compiler_diagnostic.location();
-                    let byte_range = location.byte_range();
                     let diagnostic =
                         DiagnosticEnvelope::new(DiagnosticEvent::Diagnostic(DiagnosticData {
                             run_id: error.run_id().map(str::to_owned),
                             observed_input_digest: error.observed_input_digest().map(str::to_owned),
-                            stage: DiagnosticStage::Catalog,
-                            severity: match compiler_diagnostic.severity() {
-                                CompilerSeverity::Error => DiagnosticSeverity::Error,
-                                CompilerSeverity::Warning => DiagnosticSeverity::Warning,
-                            },
-                            code: compiler_diagnostic.code().as_str().into(),
-                            message: compiler_diagnostic.message.clone(),
                             suggestions: if compiler_diagnostic.code()
                                 == lingrep_core::fsm::DiagnosticCode::LimitExceeded
                             {
@@ -256,30 +246,9 @@ fn render_error(format: DiagnosticFormat, error: &CliError) -> io::Result<()> {
                             } else {
                                 Vec::new()
                             },
-                            usage: None,
                             retry: (compiler_diagnostic.severity() == CompilerSeverity::Error)
                                 .then_some(error.retry_policy()),
-                            location: Some(compiler_location(
-                                location,
-                                byte_range.start,
-                                byte_range.end,
-                            )),
-                            related_locations: compiler_diagnostic
-                                .related_locations()
-                                .iter()
-                                .map(|related| {
-                                    let location = related.location();
-                                    let byte_range = location.byte_range();
-                                    RelatedDiagnosticLocation {
-                                        message: related.message().into(),
-                                        location: compiler_location(
-                                            location,
-                                            byte_range.start,
-                                            byte_range.end,
-                                        ),
-                                    }
-                                })
-                                .collect(),
+                            ..DiagnosticData::catalog(compiler_diagnostic)
                         }));
                     write_jsonl(&mut writer, &diagnostic)?;
                 }
@@ -293,27 +262,10 @@ fn render_error(format: DiagnosticFormat, error: &CliError) -> io::Result<()> {
     writer.flush()
 }
 
-fn compiler_location(
-    location: &lingrep_core::fsm::DiagnosticLocation,
-    start: usize,
-    end: usize,
-) -> DiagnosticLocation {
-    DiagnosticLocation {
-        source_name: Some(location.source_name().into()),
-        source_span: Some(SourceSpan {
-            start: start as u64,
-            end: end as u64,
-        }),
-        line: Some(location.line() as u64),
-        column: Some(location.column() as u64),
-        corpus_sentence_ordinal: None,
-        token_index: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lingrep::protocol::diagnostic::DiagnosticLocation;
 
     #[test]
     fn oversized_sentence_omission_is_an_input_diagnostic_at_the_first_gap() {

@@ -31,6 +31,29 @@ macro_rules! identity_type {
                 &self.0
             }
         }
+
+        /// The 64 lowercase hex digits of the bytes.
+        impl std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(&lingrep_core::digest::encode_digest(&self.0))
+            }
+        }
+
+        /// A JSON string of the [`Display`](std::fmt::Display) spelling.
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&lingrep_core::digest::encode_digest(&self.0))
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let spelled = String::deserialize(deserializer)?;
+                lingrep_core::digest::decode_digest(&spelled)
+                    .map(Self)
+                    .ok_or_else(|| serde::de::Error::custom("expected 64 lowercase hex digits"))
+            }
+        }
     };
 }
 
@@ -56,32 +79,25 @@ identity_type!(
 );
 identity_type!(TokenSchemaIdentity, "Identity of the stored token schema.");
 
+const READER_DOMAIN: &[u8] = b"lingrep/corpus-reader/v1";
 const READER_WITH_NORMALIZATION_DOMAIN: &[u8] = b"lingrep/reader-with-normalization/v1";
+const ADMISSION_DOMAIN: &[u8] = b"lingrep/sentence-admission/v2";
 
 impl ReaderIdentity {
-    /// Derives the identity of reading `config` under `normalization`.
-    ///
-    /// **The only derivation.** It is defined in the crate both binaries depend on
-    /// so that `ling` and `lingrep-web` name one artifact for one JSONL root;
-    /// the unframed
-    /// [`reader_identity_digest`](lingrep_core::corpus::reader_identity_digest)
-    /// names a different one.
+    /// Derives the identity of reading `config` under `normalization`, the
+    /// value an artifact records.
     ///
     /// Normalization is an input because it determines the bytes a reader admits.
     /// It is also recorded on the analyzer descriptor, so an artifact's address
     /// distinguishes `nfc` from `none` twice over; that redundancy is retained
     /// to preserve stored artifact identities across versions.
-    ///
-    /// The domain string keeps `ling`'s original spelling. It names the
-    /// derivation, not the crate that hosts it, and rewording it would move
-    /// every artifact identity on disk.
     #[must_use]
     pub fn derive(
         config: &lingrep_core::corpus::CorpusReadConfig,
         normalization: lingrep_core::analysis::NormalizationPolicy,
     ) -> Self {
         Self::with_normalization(
-            &lingrep_core::corpus::reader_identity_digest(config),
+            &reader_policy_digest(config, config.reader_tag()),
             normalization,
         )
     }
@@ -95,7 +111,10 @@ impl ReaderIdentity {
         normalization: lingrep_core::analysis::NormalizationPolicy,
     ) -> Self {
         Self::with_normalization(
-            &lingrep_core::corpus::markdown_reader_identity_digest_at(config, revision),
+            &reader_policy_digest(
+                &lingrep_core::corpus::CorpusReadConfig::Markdown(config.clone()),
+                config.reader_tag_at(revision),
+            ),
             normalization,
         )
     }
@@ -109,6 +128,34 @@ impl ReaderIdentity {
         hash.update(reader);
         hash.update(normalization.identity_bytes());
         Self::from_bytes(*hash.finalize().as_bytes())
+    }
+}
+
+/// The reader policy of `config` with reader tag `tag`, without its
+/// normalization.
+fn reader_policy_digest(config: &lingrep_core::corpus::CorpusReadConfig, tag: u64) -> [u8; 32] {
+    use lingrep_core::corpus::CorpusFormat;
+    let mut digest = blake3::Hasher::new();
+    digest.update(READER_DOMAIN);
+    digest.update(&tag.to_le_bytes());
+    digest.update(&[match config.format() {
+        CorpusFormat::Plain => 1,
+        CorpusFormat::Jsonl => 2,
+        CorpusFormat::Markdown => 3,
+        CorpusFormat::Bccwj => 4,
+        CorpusFormat::Conllu => 5,
+        CorpusFormat::Soranoha => 6,
+        CorpusFormat::SoranohaTei => 7,
+        CorpusFormat::Tei => 8,
+    }]);
+    *digest.finalize().as_bytes()
+}
+
+impl AdmissionIdentity {
+    /// The sentence-admission policy every build applies.
+    #[must_use]
+    pub fn current() -> Self {
+        Self::from_bytes(*blake3::hash(ADMISSION_DOMAIN).as_bytes())
     }
 }
 
@@ -524,6 +571,19 @@ mod reader_identity_tests {
                 "{normalization:?} over {config:?} changed its artifact address"
             );
         }
+    }
+
+    #[test]
+    fn an_earlier_markdown_reader_identity_is_pinned() {
+        let markdown = MarkdownReaderConfig::new(SectionPolicy::default());
+        assert_eq!(
+            hex(&ReaderIdentity::derive_markdown_at(
+                &markdown,
+                12,
+                NormalizationPolicy::Nfc
+            )),
+            "46a19a1b725796633f7ead3edbd095e717caaed27f09d9fa2335b1a408aad381"
+        );
     }
 
     /// Normalization is an input, so the two policies never collide.

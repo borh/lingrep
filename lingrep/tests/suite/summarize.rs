@@ -44,7 +44,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::support::{
-    assert_success, build_single_sentence_artifact, lingrep, lingrep_std,
+    assert_success, build_single_sentence_artifact, full_sentence_source, lingrep, lingrep_std,
     lingrep_without_dictionary, missing_attribute_location, parse_jsonl,
 };
 
@@ -862,10 +862,7 @@ fn prepared_summary_rejects_a_token_without_surface_or_text() {
     )
     .unwrap_err();
     let prepared_error = execute_surface(
-        CorpusArtifact::open(&artifact)
-            .unwrap()
-            .sentence_source()
-            .unwrap(),
+        full_sentence_source(&CorpusArtifact::open(&artifact).unwrap()),
         |_| panic!("prepared execution must not tokenize raw text"),
         &matcher,
     )
@@ -3543,6 +3540,33 @@ fn write_table_and_table_reject_what_a_per_document_table_cannot_answer() {
 }
 
 #[cfg(unix)]
+#[test]
+fn write_table_spills_beside_a_relative_destination_without_system_temp() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let artifact = tagged_artifact(&directory, &dictionary);
+    let catalog = directory.path().join("table.lx");
+    fs::write(&catalog, TABLE_CATALOG).unwrap();
+    let output_dir = directory.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let output = lingrep_without_dictionary()
+        .current_dir(&output_dir)
+        .env("TMPDIR", directory.path().join("missing-temp"))
+        .env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", "1")
+        .args(["summarize", "--patterns"])
+        .arg(&catalog)
+        .arg("--corpus")
+        .arg(&artifact)
+        .args(["--write-table", "t.lingtable"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let table = output_dir.join("t.lingtable");
+    assert!(table.join("header.json").is_file());
+    assert_eq!(fs::read_dir(output_dir).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
 fn write_table_under_open_file_limit(
     soft: u64,
     hard: u64,
@@ -4608,6 +4632,139 @@ fn prepared_sentence_exclusions_apply_to_matches_summaries_and_windows() {
         .unwrap();
     assert_eq!(wrong.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("analysis identity"));
+}
+
+#[test]
+fn by_window_can_preserve_positions_when_sentences_are_excluded() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("windows.conllu");
+    let corpus = temp.path().join("windows.lingcorpus");
+    let exclusions = temp.path().join("exclude.json");
+    let mut source = String::new();
+    let mut excluded = Vec::new();
+    let mut ordinal = 0;
+    for sentences in [
+        &[(4, true), (1, false), (4, true), (1, false), (2, true)][..],
+        &[(3, true)],
+        &[(1, false), (2, true), (1, false)],
+    ] {
+        source.push_str("# newdoc\n");
+        for &(tokens, drop) in sentences {
+            if drop {
+                excluded.push(ordinal);
+            }
+            let word = if drop { "drop" } else { "keep" };
+            for id in 1..=tokens {
+                source.push_str(&format!(
+                    "{id}\t{word}\t{word}\tNOUN\t_\t_\t0\troot\t_\t_\n"
+                ));
+            }
+            source.push('\n');
+            ordinal += 1;
+        }
+    }
+    fs::write(&input, source).unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&corpus)
+        .arg(&input)
+        .assert()
+        .success();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(corpus.join("manifest.json")).unwrap()).unwrap();
+    fs::write(
+        &exclusions,
+        serde_json::json!({
+            "analysis_identity": manifest["analysis_identity"],
+            "sentence_ordinals": excluded,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = |basis: Option<&str>, exclude: bool| {
+        let mut command = lingrep();
+        command
+            .args([
+                "--json",
+                "summarize",
+                "--by-window",
+                "3",
+                "--batch-sentences",
+                "1",
+                "--by-token-width",
+                "--pattern",
+                "keep := [text=keep].",
+                "--corpus",
+            ])
+            .arg(&corpus);
+        if let Some(basis) = basis {
+            command.args(["--window-position-basis", basis]);
+        }
+        if exclude {
+            command.arg("--exclude-sentences").arg(&exclusions);
+        }
+        let output = command.output().unwrap();
+        assert_success(&output);
+        parse_jsonl(&output.stdout)
+    };
+    let rows = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|event| event["type"] == "window")
+            .map(|event| event["data"].clone())
+            .collect::<Vec<_>>()
+    };
+    let row = |doc, window, admitted| {
+        serde_json::json!({
+            "document_ordinal": doc, "window_ordinal": window,
+            "sentences": admitted, "tokens": admitted, "counts": {"keep": admitted},
+            "token_width_counts": {"keep": {"1": admitted}},
+        })
+    };
+
+    let baseline = rows(&run(None, false));
+    let default = run(None, true);
+    let admitted = run(Some("admitted-tokens"), true);
+    let original = run(Some("all-tokens"), true);
+    assert!(default[0]["data"].get("position_basis").is_none());
+    assert_eq!(admitted[0]["data"]["position_basis"], "admitted_tokens");
+    assert_eq!(original[0]["data"]["position_basis"], "all_tokens");
+    assert_eq!(rows(&admitted), rows(&default));
+    assert_eq!(rows(&default), [row(0, 0, 2), row(2, 0, 2)]);
+    assert_eq!(
+        rows(&original),
+        [row(0, 1, 1), row(0, 3, 1), row(2, 0, 1), row(2, 1, 1)]
+    );
+    assert_eq!(event(&original, "complete")["data"]["windows"], 4);
+
+    let assignments = |data: &[Value]| {
+        data.iter()
+            .filter(|window| !window["counts"]["keep"].is_null())
+            .map(|window| {
+                (
+                    window["document_ordinal"].clone(),
+                    window["window_ordinal"].clone(),
+                    window["counts"]["keep"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(assignments(&rows(&original)), assignments(&baseline));
+    let rejected = lingrep()
+        .args([
+            "--json",
+            "summarize",
+            "--window-position-basis",
+            "all-tokens",
+            "--pattern",
+            "[].",
+            "--corpus",
+        ])
+        .arg(&corpus)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--by-window"));
 }
 
 #[test]

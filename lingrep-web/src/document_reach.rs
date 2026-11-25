@@ -46,9 +46,7 @@ mod tests {
             revision: crate::revision::RevisionId(1),
             corpus_identity: crate::corpus_runtime::CorpusIdentity::new(""),
             source: "".into(),
-            derive_compounds: false,
-            overlaps: Default::default(),
-            compound_category: crate::snapshot::CompoundCategory::Compound,
+            run_options: Default::default(),
             patterns: vec![
                 PatternDescriptor {
                     key: PatternKey::new(0).unwrap(),

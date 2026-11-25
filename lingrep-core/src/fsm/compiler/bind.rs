@@ -1,3 +1,4 @@
+use super::diagnostic::DiagnosticSeverity;
 use compact_str::CompactString;
 use indexmap::IndexMap;
 use indexmap::map::Entry;
@@ -5,10 +6,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::diagnostic::{
-    CompileError, Diagnostic, DiagnosticCode, DiagnosticLocation, RelatedDiagnosticLocation,
-};
+use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode, RelatedDiagnosticLocation};
 use super::limits::CompileLimits;
+use super::model::ExprTree as _;
 use super::model::{
     BoundDefinition, BoundDefinitionBody, BoundExpr, BoundProgram, DefinitionId,
     DefinitionVisibility, LookaroundExpr, NearQuery, NearResolution, ParsedAttr, ParsedAttrValue,
@@ -421,6 +421,37 @@ fn inspect_expr(
     edges: &mut Vec<ReferenceEdge>,
     diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> Result<(), CompileError> {
+    let nodes = expr.descendants_with(None, |parent, _| match parent {
+        ParsedExpr::AnyOrder { span, .. } => Some(*span),
+        _ => None,
+    });
+    for (expr, any_order) in nodes {
+        if let Some(span) = any_order
+            && !matches!(expr, ParsedExpr::NamedGroup { .. })
+        {
+            diagnostics.push(pending_diagnostic(
+                ctx.sources,
+                span,
+                DiagnosticCode::AnyOrderOperandMustBeCapture,
+                CompactString::new(""),
+                "every `any_order` operand must be a named capture",
+                None,
+            ));
+        }
+        inspect_node(expr, definition_span, ctx, preflight, edges, diagnostics)?;
+    }
+    Ok(())
+}
+
+/// One node of [`inspect_expr`]'s walk.
+fn inspect_node(
+    expr: &ParsedExpr,
+    definition_span: SourceSpan,
+    ctx: &InspectCtx<'_>,
+    preflight: &mut Preflight<'_>,
+    edges: &mut Vec<ReferenceEdge>,
+    diagnostics: &mut Vec<PendingDiagnostic>,
+) -> Result<(), CompileError> {
     let expression_span = match expr {
         ParsedExpr::Reference { span, .. }
         | ParsedExpr::Intersection { span, .. }
@@ -430,32 +461,6 @@ fn inspect_expr(
     };
     preflight.enter_node(expression_span)?;
     match expr {
-        ParsedExpr::Token(..) | ParsedExpr::Assertion(_) | ParsedExpr::SameAs { .. } => {}
-        ParsedExpr::Lookaround(lookaround) => inspect_expr(
-            &lookaround.body,
-            definition_span,
-            ctx,
-            preflight,
-            edges,
-            diagnostics,
-        )?,
-        ParsedExpr::Sequence(expressions) | ParsedExpr::Alternation(expressions) => {
-            for expression in expressions {
-                inspect_expr(
-                    expression,
-                    definition_span,
-                    ctx,
-                    preflight,
-                    edges,
-                    diagnostics,
-                )?;
-            }
-        }
-        ParsedExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                inspect_expr(operand, definition_span, ctx, preflight, edges, diagnostics)?;
-            }
-        }
         ParsedExpr::AnyOrder { operands, span } => {
             if operands.len() < 2 {
                 diagnostics.push(pending_diagnostic(
@@ -482,21 +487,8 @@ fn inspect_expr(
                     None,
                 ));
             }
-            for operand in operands {
-                if !matches!(operand, ParsedExpr::NamedGroup { .. }) {
-                    diagnostics.push(pending_diagnostic(
-                        ctx.sources,
-                        *span,
-                        DiagnosticCode::AnyOrderOperandMustBeCapture,
-                        CompactString::new(""),
-                        "every `any_order` operand must be a named capture",
-                        None,
-                    ));
-                }
-                inspect_expr(operand, definition_span, ctx, preflight, edges, diagnostics)?;
-            }
         }
-        ParsedExpr::Repeat { expr, min, max } => {
+        ParsedExpr::Repeat { min, max, .. } => {
             if max.is_some_and(|max| *min > max) {
                 diagnostics.push(pending_diagnostic(
                     ctx.sources,
@@ -507,10 +499,6 @@ fn inspect_expr(
                     None,
                 ));
             }
-            inspect_expr(expr, definition_span, ctx, preflight, edges, diagnostics)?;
-        }
-        ParsedExpr::Group(expr) | ParsedExpr::NamedGroup { expr, .. } => {
-            inspect_expr(expr, definition_span, ctx, preflight, edges, diagnostics)?;
         }
         ParsedExpr::Reference { name, span } => {
             preflight.enter_reference(*span)?;
@@ -571,6 +559,7 @@ fn inspect_expr(
                 ));
             }
         }
+        _ => {}
     }
     Ok(())
 }
@@ -763,34 +752,10 @@ struct Uses {
 }
 
 fn collect_capture_names(expr: &ParsedExpr, names: &mut BTreeSet<CompactString>) {
-    match expr {
-        ParsedExpr::NamedGroup { name, expr, .. } => {
-            names.insert(name.clone());
-            collect_capture_names(expr, names);
-        }
-        ParsedExpr::Sequence(children)
-        | ParsedExpr::Alternation(children)
-        | ParsedExpr::AnyOrder {
-            operands: children, ..
-        } => {
-            for child in children {
-                collect_capture_names(child, names);
-            }
-        }
-        ParsedExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect_capture_names(operand, names);
-            }
-        }
-        ParsedExpr::Repeat { expr, .. } | ParsedExpr::Group(expr) => {
-            collect_capture_names(expr, names)
-        }
-        ParsedExpr::Lookaround(lookaround) => collect_capture_names(&lookaround.body, names),
-        ParsedExpr::Token(..)
-        | ParsedExpr::Assertion(_)
-        | ParsedExpr::SameAs { .. }
-        | ParsedExpr::Reference { .. } => {}
-    }
+    names.extend(expr.descendants().filter_map(|node| match node {
+        ParsedExpr::NamedGroup { name, .. } => Some(name.clone()),
+        _ => None,
+    }));
 }
 
 fn collect_capture_declarations(
@@ -799,52 +764,25 @@ fn collect_capture_declarations(
     declarations: &mut BTreeMap<CompactString, (super::model::CaptureDeclId, SourceSpan)>,
     diagnostics: &mut Vec<PendingDiagnostic>,
 ) {
-    match expr {
-        ParsedExpr::NamedGroup {
-            name, expr, span, ..
-        } => {
-            let next = super::model::CaptureDeclId::new(
-                u32::try_from(declarations.len()).expect("capture count is expression-bounded"),
-            );
-            if let Some((_, first)) = declarations.get(name) {
-                diagnostics.push(pending_diagnostic(
-                    sources,
-                    *span,
-                    DiagnosticCode::DuplicateCapture,
-                    name.clone(),
-                    format!("duplicate capture {name}"),
-                    Some((*first, "first capture declaration is here")),
-                ));
-            } else {
-                declarations.insert(name.clone(), (next, *span));
-            }
-            collect_capture_declarations(expr, sources, declarations, diagnostics);
+    for node in expr.descendants() {
+        let ParsedExpr::NamedGroup { name, span, .. } = node else {
+            continue;
+        };
+        let next = super::model::CaptureDeclId::new(
+            u32::try_from(declarations.len()).expect("capture count is expression-bounded"),
+        );
+        if let Some((_, first)) = declarations.get(name) {
+            diagnostics.push(pending_diagnostic(
+                sources,
+                *span,
+                DiagnosticCode::DuplicateCapture,
+                name.clone(),
+                format!("duplicate capture {name}"),
+                Some((*first, "first capture declaration is here")),
+            ));
+        } else {
+            declarations.insert(name.clone(), (next, *span));
         }
-        ParsedExpr::Sequence(expressions)
-        | ParsedExpr::Alternation(expressions)
-        | ParsedExpr::AnyOrder {
-            operands: expressions,
-            ..
-        } => {
-            for expression in expressions {
-                collect_capture_declarations(expression, sources, declarations, diagnostics);
-            }
-        }
-        ParsedExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect_capture_declarations(operand, sources, declarations, diagnostics);
-            }
-        }
-        ParsedExpr::Repeat { expr, .. } | ParsedExpr::Group(expr) => {
-            collect_capture_declarations(expr, sources, declarations, diagnostics)
-        }
-        ParsedExpr::Lookaround(lookaround) => {
-            collect_capture_declarations(&lookaround.body, sources, declarations, diagnostics)
-        }
-        ParsedExpr::Token(..)
-        | ParsedExpr::Assertion(_)
-        | ParsedExpr::SameAs { .. }
-        | ParsedExpr::Reference { .. } => {}
     }
 }
 
@@ -1603,81 +1541,25 @@ fn collect_nullable_repeat_diagnostics(
     sources: &SourceRegistry,
     diagnostics: &mut Vec<PendingDiagnostic>,
 ) {
-    match expr {
-        BoundExpr::Token(_)
-        | BoundExpr::Assertion(_)
-        | BoundExpr::SameAs { .. }
-        | BoundExpr::Definition { .. } => {}
-        BoundExpr::Lookaround(lookaround) => collect_nullable_repeat_diagnostics(
-            &lookaround.body,
-            owner,
-            definition_nullable,
-            definitions,
-            definition_spans,
-            sources,
-            diagnostics,
-        ),
-        BoundExpr::Sequence(expressions) | BoundExpr::Alternation(expressions) => {
-            for expression in expressions {
-                collect_nullable_repeat_diagnostics(
-                    expression,
-                    owner,
-                    definition_nullable,
-                    definitions,
-                    definition_spans,
-                    sources,
-                    diagnostics,
-                );
-            }
-        }
-        BoundExpr::Intersection { operands, .. } | BoundExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_nullable_repeat_diagnostics(
-                    operand,
-                    owner,
-                    definition_nullable,
-                    definitions,
-                    definition_spans,
-                    sources,
-                    diagnostics,
-                );
-            }
-        }
-        BoundExpr::Repeat { expr, max, .. } => {
-            if expr_is_nullable(expr, definition_nullable) {
-                let definition = &definitions[owner.index()];
-                diagnostics.push(pending_diagnostic(
-                    sources,
-                    definition_spans[owner.index()],
-                    if max.is_none() {
-                        DiagnosticCode::NullableUnboundedRepeat
-                    } else {
-                        DiagnosticCode::NullableRepeat
-                    },
-                    definition.name.clone(),
-                    "repetition requires a non-nullable expression",
-                    None,
-                ));
-            }
-            collect_nullable_repeat_diagnostics(
-                expr,
-                owner,
-                definition_nullable,
-                definitions,
-                definition_spans,
+    for node in expr.descendants() {
+        let BoundExpr::Repeat { expr, max, .. } = node else {
+            continue;
+        };
+        if expr_is_nullable(expr, definition_nullable) {
+            let definition = &definitions[owner.index()];
+            diagnostics.push(pending_diagnostic(
                 sources,
-                diagnostics,
-            );
+                definition_spans[owner.index()],
+                if max.is_none() {
+                    DiagnosticCode::NullableUnboundedRepeat
+                } else {
+                    DiagnosticCode::NullableRepeat
+                },
+                definition.name.clone(),
+                "repetition requires a non-nullable expression",
+                None,
+            ));
         }
-        BoundExpr::Capture { expr, .. } => collect_nullable_repeat_diagnostics(
-            expr,
-            owner,
-            definition_nullable,
-            definitions,
-            definition_spans,
-            sources,
-            diagnostics,
-        ),
     }
 }
 
@@ -1950,7 +1832,7 @@ fn pending_diagnostic(
     let mut diagnostic = diagnostic_at(sources, span, code, message);
     if let Some((related_span, related_message)) = related {
         diagnostic = diagnostic.with_related_location(RelatedDiagnosticLocation::new(
-            location(sources, related_span),
+            sources.location(related_span),
             related_message,
         ));
     }
@@ -1999,28 +1881,7 @@ fn diagnostic_at(
     code: DiagnosticCode,
     message: impl Into<String>,
 ) -> Diagnostic {
-    let range = byte_range(span);
-    let (line, column) = sources.line_column(span);
-    Diagnostic::error_with_source_label(
-        code,
-        sources.source_label(span.source()),
-        range,
-        message,
-        line,
-        column,
-    )
-}
-
-pub(super) fn location(sources: &SourceRegistry, span: SourceSpan) -> DiagnosticLocation {
-    let range = byte_range(span);
-    let (line, column) = sources.line_column(span);
-    DiagnosticLocation::with_source_label(sources.source_label(span.source()), range, line, column)
-}
-
-fn byte_range(span: SourceSpan) -> std::ops::Range<usize> {
-    let range = span.byte_range();
-    usize::try_from(range.start).expect("source offsets originated as usize")
-        ..usize::try_from(range.end).expect("source offsets originated as usize")
+    sources.diagnostic(span, code, message, DiagnosticSeverity::Error)
 }
 
 #[cfg(test)]

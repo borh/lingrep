@@ -7,7 +7,7 @@ use lingrep_core::fsm::Match;
 use crate::derived_patterns::{compound_name, contiguous_chains};
 use crate::export::text::truncate_cell;
 use crate::inspection::{InspectionProjector, WHOLE_SENTENCE_CONTEXT, kwic_orth_split};
-use crate::snapshot::PatternKey;
+use crate::snapshot::{Compounds, PatternKey};
 use compact_str::CompactString;
 
 pub(crate) struct ExportRowRaw {
@@ -35,7 +35,7 @@ pub(crate) struct ExportSink {
     max_rows: usize,
     max_rows_per_pattern: usize,
     kwic_char_cap: usize,
-    derive_compounds: bool,
+    compounds: Compounds,
     compound_ids: HashMap<Vec<PatternKey>, usize>,
     exact_matches: u64,
     exported_rows: usize,
@@ -54,7 +54,7 @@ impl ExportSink {
             max_rows,
             max_rows_per_pattern,
             kwic_char_cap,
-            false,
+            Compounds::Off,
         )
     }
 
@@ -63,7 +63,7 @@ impl ExportSink {
         max_rows: usize,
         max_rows_per_pattern: usize,
         kwic_char_cap: usize,
-        derive_compounds: bool,
+        compounds: Compounds,
     ) -> Self {
         let mut patterns = Vec::with_capacity(pattern_names.len());
         let mut index_of = HashMap::with_capacity(pattern_names.len());
@@ -81,7 +81,7 @@ impl ExportSink {
             max_rows,
             max_rows_per_pattern,
             kwic_char_cap,
-            derive_compounds,
+            compounds,
             compound_ids: HashMap::new(),
             exact_matches: 0,
             exported_rows: 0,
@@ -108,7 +108,7 @@ impl MatchSink for ExportSink {
     ) -> Result<SinkControl, ExecutionError> {
         let sentence_index = location.corpus_sentence_ordinal;
         let mut published_matches = Cow::Borrowed(matches);
-        if self.derive_compounds {
+        if self.compounds.derived() {
             let mut derived_matches = matches.to_vec();
             let components = matches
                 .iter()
@@ -208,6 +208,8 @@ mod tests {
     use compact_str::CompactString;
     use lingrep_core::token_match::TokenInfo;
 
+    const DERIVE: Compounds = Compounds::Derive(crate::snapshot::CompoundCategory::Compound);
+
     fn location(ordinal: u64) -> SentenceLocation {
         SentenceLocation {
             lookaround_divisions: None,
@@ -293,7 +295,7 @@ mod tests {
 
     #[test]
     fn export_includes_every_derived_contiguous_chain_when_selected() {
-        let mut sink = ExportSink::new_with_compounds(&["a", "b", "c"], 100, 20, 1_024, true);
+        let mut sink = ExportSink::new_with_compounds(&["a", "b", "c"], 100, 20, 1_024, DERIVE);
         let sentence = vec![tok("甲"), tok("乙"), tok("丙")];
         sink.push(
             &location(0),
@@ -316,7 +318,7 @@ mod tests {
 
     #[test]
     fn derived_compounds_report_the_supplied_slice_count() {
-        let mut sink = ExportSink::new_with_compounds(&["a", "b"], 100, 20, 1_024, true);
+        let mut sink = ExportSink::new_with_compounds(&["a", "b"], 100, 20, 1_024, DERIVE);
         let sentence = vec![tok("甲"), tok("乙")];
         let control = sink
             .push(&location(0), &sentence, &[m("a", 0, 1), m("b", 1, 2)])

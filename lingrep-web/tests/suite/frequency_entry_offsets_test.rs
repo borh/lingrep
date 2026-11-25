@@ -51,11 +51,7 @@ async fn serve(pair_entry: bool) -> Served {
     std::fs::write(root.join("catalog.lx"), CATALOG).unwrap();
     let table = artifact.directory.path().join("fixture.lingtable");
     let key = CountTableKey {
-        analysis_identity: lingrep_corpus::format_identity(
-            support::open_artifact(&artifact)
-                .analysis_identity()
-                .as_bytes(),
-        ),
+        analysis_identity: *support::open_artifact(&artifact).analysis_identity(),
         catalog_fingerprint: lingrep_core::fsm::catalog_fingerprint(CATALOG),
         matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
     };

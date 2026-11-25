@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { begin, exportable, receive, receiveUpdate, visible } from './state.mjs';
+import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { runningSnapshot, parseUpdate } from './model.js';
 const attempt = id => runningSnapshot(id,{source:'pattern',dataset:'author',where:''});
+const fields = id => { const { rows: _, ...patch } = attempt(id); return patch; };
 
 const completed = { ...attempt('first'), phase:'complete', source:'first pattern', received:43 };
 const initial = { current:completed, completed, previous:null };
@@ -37,11 +38,11 @@ test('only completion replaces the result shown under the keep-completed behavio
 test('incremental updates preserve omitted counts and share unchanged example records',()=>{
   const row={sequence:1,pattern:'p',span:{start:0,end:1},corpus_sentence_ordinal:3,document_ordinal:2,source_name:'work',surface:'か',tokens:[{index:0,attributes:{text:'か'}}]};
   const current=begin({current:null,previous:null,completed:null},attempt('stream'));
-  const first=receiveUpdate(current,parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{...attempt('stream'),version:1,counts:{p:1,q:0}},append:{p:[row]}})));
+  const first=receiveUpdate(current,parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{...fields('stream'),version:1,counts:{p:1,q:0}},append:{p:[row]}})));
   const second=receiveUpdate(first,{id:'stream',reset:false,patch:{version:2,counts:{p:2},received:2},append:{p:[{...row,sequence:2}]}});
   assert.deepEqual(second.current.counts,{p:2,q:0});
   assert.equal(second.current.rows.p[0],first.current.rows.p[0]);
-  const progress=receiveUpdate(second,{id:'stream',reset:false,patch:{elapsed:2},append:{}});
+  const progress=receiveUpdate(second,{id:'stream',reset:false,patch:{notices:['n']},append:{}});
   assert.equal(progress.current.rows,second.current.rows);
   const final=receiveUpdate(progress,{id:'stream',reset:false,patch:{phase:'complete',version:3},append:{}});
   assert.equal(final.completed,final.current);
@@ -84,23 +85,4 @@ test('changed-analysis and result-limit failures are shown in the page language 
   assert.equal(runError(runningSnapshot('r',{source:'',dataset:'d',where:''}),t),null);
   assert.equal(parseUpdate(JSON.stringify({id:'r',reset:false,patch:{phase:'failed',error:'x',error_code:'analysis_changed',version:1},append:{}})).patch.error_code,'analysis_changed');
   assert.throws(()=>parseUpdate(JSON.stringify({id:'r',reset:false,patch:{error_code:7,version:1},append:{}})),/error_code/);
-});
-
-test('a search that completed without displayable results ends failed with its counts, and can be exported when the server says so',()=>{
-  const running=begin({current:null,previous:null,completed:null},attempt('large'));
-  const counting=receiveUpdate(running,parseUpdate(JSON.stringify({id:'large',reset:false,patch:{counts:{p:12},received:12,version:4},append:{}})));
-  assert.equal(counting.current.phase,'running');
-  assert.deepEqual(counting.current.counts,{p:12});
-  const ended=receiveUpdate(counting,parseUpdate(JSON.stringify({id:'large',reset:false,patch:{phase:'failed',search_complete:true,exportable:true,error:'The result preview is too large to display. Search fewer patterns.',counts:{p:30},received:30,version:5},append:{}})));
-  assert.equal(ended.current.phase,'failed');
-  assert.deepEqual(ended.current.counts,{p:30});
-  assert.equal(ended.completed,null);
-  assert.equal(exportable(ended.current),true);
-  assert.equal(exportable({...ended.current,search_complete:undefined}),false);
-  assert.equal(exportable({...ended.current,exportable:false}),false);
-  assert.equal(exportable({...ended.current,exportable:undefined}),false);
-  assert.equal(exportable({...ended.current,counts:{p:0}}),false);
-  assert.equal(exportable({...ended.current,phase:'complete',search_complete:undefined}),true);
-  assert.throws(()=>parseUpdate(JSON.stringify({id:'large',reset:false,patch:{search_complete:'yes'},append:{}})),/search_complete/);
-  assert.throws(()=>parseUpdate(JSON.stringify({id:'large',reset:false,patch:{exportable:'yes'},append:{}})),/exportable/);
 });

@@ -234,3 +234,21 @@ fn the_basename_rule_cuts_at_the_first_dash() {
     assert_eq!(basename_from_entry("a/b-1.xml"), "b");
     assert_eq!(basename_from_entry("x-1-2.xml"), "x");
 }
+
+#[test]
+fn a_bccwj_distribution_admits_to_snapshot() {
+    let first = "<article><paragraph><sentence><orth>一文目。</orth></sentence><sentence><orth>二文目。</orth></sentence></paragraph><speech><paragraph><sentence><orth>引用文。</orth></sentence></paragraph></speech></article>";
+    let second =
+        "<article><paragraph><sentence><orth>本文。</orth></sentence></paragraph></article>";
+    let dist = distribution(&[(
+        "C-XML/VARIABLE/LB/LB.zip",
+        &[("LBa/one.xml", first), ("LBa/solo.xml", second)],
+    )]);
+    let events: Vec<_> = lingrep_core::corpus::AdmittedCorpus::new(open_events(
+        dist.path(),
+        "C-XML/VARIABLE/LB/LB.zip",
+    ))
+    .map(|event| event.map_err(|error| error.to_string()))
+    .collect();
+    insta::assert_debug_snapshot!(events);
+}

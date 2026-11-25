@@ -17,13 +17,16 @@
 //! projected off the wrong occurrence, or an arbitrary token of a wide span,
 //! would look exactly like one projected off the right one.
 
+use super::diagnostic::DiagnosticSeverity;
 use compact_str::CompactString;
 use indexmap::IndexMap;
 
+use super::model::ExprTree as _;
 use super::model::{
-    BoundDefinition, BoundExpr, DependencyLayer, ExecutionDefinition, ExecutionEnhancedEndpoint,
+    BoundDefinition, DependencyLayer, ExecutionDefinition, ExecutionEnhancedEndpoint,
     ExecutionExpr, ExecutionGraphBindingDecl, RelationPolarity, SourceRegistry,
 };
+use super::width::{Width, definition_widths, execution_width};
 use super::{Diagnostic, DiagnosticCode, RelatedDiagnosticLocation};
 use crate::fsm::policy::{CatalogPolicy, KeyComponent, KeyTarget, PatternPolicy, TagSource};
 
@@ -45,27 +48,26 @@ pub(crate) fn match_projection_errors(
             } else {
                 format!("`key:` on ordinary pattern `{}` cannot use lexical `term` or `segments(...)` projections", definition.name)
             };
-            error_at_span(sources, key.source_span, DiagnosticCode::InvalidPolicyValue, message)
+            sources.diagnostic(key.source_span, DiagnosticCode::InvalidPolicyValue, message, DiagnosticSeverity::Error)
         })
     });
+    let widths = definition_widths(definitions);
     let width_errors = definitions
         .iter()
-        .filter_map(|definition| {
-            let expr = definition.expr()?;
+        .zip(&widths)
+        .filter_map(|(definition, width)| {
+            definition.expr()?;
             let entry = entries.get(&definition.name)?;
             let field = entry
                 .key
                 .iter()
                 .find(|field| matches!(field.target, KeyTarget::Match))?;
-            (bound_min_width(expr, definitions) != Some(1)
-                || bound_max_width(expr, definitions) != Some(1))
-            .then(|| {
+            (*width != Ok(Width::ONE)).then(|| {
                 let key = definition
                     .key
                     .as_ref()
                     .expect("policy key retains its source");
-                let mut diagnostic = error_at_span(
-                    sources,
+                let mut diagnostic = sources.diagnostic(
                     key.source_span,
                     DiagnosticCode::MultiTokenMatchProjection,
                     format!(
@@ -74,10 +76,11 @@ pub(crate) fn match_projection_errors(
                         definition.name,
                         field.attribute.pattern_key()
                     ),
+                    DiagnosticSeverity::Error,
                 );
                 if key.inherited {
                     diagnostic = diagnostic.with_related_location(RelatedDiagnosticLocation::new(
-                        location(sources, definition.span),
+                        sources.location(definition.span),
                         format!("definition `{}` inherits this key", definition.name),
                     ));
                 }
@@ -237,7 +240,13 @@ fn check(
     rule: WidthRule,
 ) {
     let mut occurrences = Vec::new();
-    collect(&definition.expr, name, false, &mut occurrences);
+    collect(
+        &definition.expr,
+        &definition.expr,
+        name,
+        false,
+        &mut occurrences,
+    );
     match occurrences.as_slice() {
         // (iii) the name resolves to no capture at all.
         [] => diagnostics.push(error(
@@ -351,136 +360,38 @@ struct Occurrence {
     max_width: Option<usize>,
 }
 
-fn collect(expr: &ExecutionExpr, name: &str, repeated: bool, found: &mut Vec<Occurrence>) {
-    match expr {
-        ExecutionExpr::Capture {
-            name: capture,
-            path,
-            expr,
-            ..
-        } => {
-            if capture == name {
-                found.push(Occurrence {
-                    path: path.clone(),
-                    quantified: repeated,
-                    max_width: max_width(expr),
-                });
-            }
-            // Recurse regardless: a same-named capture may nest inside.
-            collect(expr, name, repeated, found);
+fn collect(
+    expr: &ExecutionExpr,
+    root: &ExecutionExpr,
+    name: &str,
+    repeated: bool,
+    found: &mut Vec<Occurrence>,
+) {
+    let nodes = expr.descendants_with(repeated, |node, repeated| {
+        *repeated
+            || matches!(node, ExecutionExpr::Repeat { min, max, .. } if *min != 1 || *max != Some(1))
+    });
+    for (node, repeated) in nodes {
+        match node {
+            ExecutionExpr::Capture {
+                name: capture,
+                path,
+                expr,
+                ..
+            } if capture == name => found.push(Occurrence {
+                path: path.clone(),
+                quantified: repeated,
+                max_width: max_width(expr, root),
+            }),
+            _ => {}
         }
-        ExecutionExpr::Sequence(parts)
-        | ExecutionExpr::Alternation(parts)
-        | ExecutionExpr::AnyOrder {
-            operands: parts, ..
-        } => {
-            for part in parts {
-                collect(part, name, repeated, found);
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect(operand, name, repeated, found);
-            }
-        }
-        ExecutionExpr::Repeat { expr, min, max } => {
-            collect(expr, name, repeated || *min != 1 || *max != Some(1), found);
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
     }
 }
 
-/// The most tokens an expression can consume, or `None` when unbounded.
-///
-/// Over-approximates maximum width: never reports a width smaller than the true
-/// maximum, ensuring that an accepted body covers at most one token.
-fn max_width(expr: &ExecutionExpr) -> Option<usize> {
-    match expr {
-        ExecutionExpr::Token(_) => Some(1),
-        // Zero-width by construction: assertions and `same_as` consume nothing
-        // in the projection sense — `same_as` is a constraint on a span that
-        // some other element already consumed.
-        ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => Some(0),
-        ExecutionExpr::Sequence(parts) => parts
-            .iter()
-            .try_fold(0usize, |total, part| Some(total + max_width(part)?)),
-        ExecutionExpr::Alternation(parts) => parts
-            .iter()
-            .try_fold(0usize, |widest, part| Some(widest.max(max_width(part)?))),
-        // Gaps between operands are implicit and unbounded.
-        ExecutionExpr::AnyOrder { .. } => None,
-        // An over-approximation, as this function's doc requires: the true
-        // maximum is the *narrowest* operand's, and taking the widest is never
-        // smaller than that. Reporting the narrowest would be tighter and
-        // wrong in the direction that lets a multi-token key through, because
-        // an unbounded operand contributes `None` and would erase the bound.
-        ExecutionExpr::Intersection { operands, .. } => {
-            operands.iter().try_fold(0usize, |widest, operand| {
-                Some(widest.max(max_width(operand)?))
-            })
-        }
-        ExecutionExpr::Repeat { expr, max, .. } => max_width(expr)?.checked_mul((*max)?).or(None),
-        ExecutionExpr::Capture { expr, .. } => max_width(expr),
-    }
-}
-
-pub(super) fn bound_max_width(expr: &BoundExpr, definitions: &[BoundDefinition]) -> Option<usize> {
-    match expr {
-        BoundExpr::Token(_) => Some(1),
-        BoundExpr::Assertion(_) | BoundExpr::Lookaround(_) | BoundExpr::SameAs { .. } => Some(0),
-        BoundExpr::Sequence(parts) => parts.iter().try_fold(0usize, |total, part| {
-            total.checked_add(bound_max_width(part, definitions)?)
-        }),
-        BoundExpr::Alternation(parts) => parts.iter().try_fold(0usize, |widest, part| {
-            Some(widest.max(bound_max_width(part, definitions)?))
-        }),
-        // Gaps between operands are implicit and unbounded.
-        BoundExpr::AnyOrder { .. } => None,
-        BoundExpr::Intersection { operands, .. } => {
-            operands.iter().try_fold(0usize, |widest, part| {
-                Some(widest.max(bound_max_width(part, definitions)?))
-            })
-        }
-        BoundExpr::Repeat { expr, max, .. } => {
-            bound_max_width(expr, definitions)?.checked_mul((*max)?)
-        }
-        BoundExpr::Capture { expr, .. } => bound_max_width(expr, definitions),
-        BoundExpr::Definition { id, .. } => definitions[id.index()]
-            .expr()
-            .and_then(|expr| bound_max_width(expr, definitions)),
-    }
-}
-
-fn bound_min_width(expr: &BoundExpr, definitions: &[BoundDefinition]) -> Option<usize> {
-    match expr {
-        BoundExpr::Token(_) => Some(1),
-        BoundExpr::Assertion(_) | BoundExpr::Lookaround(_) | BoundExpr::SameAs { .. } => Some(0),
-        BoundExpr::Sequence(parts) => parts.iter().try_fold(0usize, |total, part| {
-            total.checked_add(bound_min_width(part, definitions)?)
-        }),
-        BoundExpr::Alternation(parts) => parts
-            .iter()
-            .map(|part| bound_min_width(part, definitions))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .min(),
-        BoundExpr::AnyOrder { operands, .. } => operands.iter().try_fold(0usize, |total, part| {
-            total.checked_add(bound_min_width(part, definitions)?)
-        }),
-        BoundExpr::Intersection { operands, .. } => operands
-            .iter()
-            .map(|part| bound_min_width(part, definitions))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .max(),
-        BoundExpr::Repeat { expr, min, .. } => {
-            bound_min_width(expr, definitions)?.checked_mul(*min)
-        }
-        BoundExpr::Capture { expr, .. } => bound_min_width(expr, definitions),
-        BoundExpr::Definition { id, .. } => definitions[id.index()]
-            .expr()
-            .and_then(|expr| bound_min_width(expr, definitions)),
-    }
+/// The most tokens `expr` inside definition body `root` can consume, or
+/// `None` when unbounded or overflowing.
+pub(super) fn max_width(expr: &ExecutionExpr, root: &ExecutionExpr) -> Option<usize> {
+    execution_width(expr, root).ok().and_then(|width| width.max)
 }
 
 fn key_error(
@@ -490,12 +401,13 @@ fn key_error(
     message: String,
 ) -> Diagnostic {
     let Some(key) = &definition.key else {
-        return error_at_span(sources, definition.span, code, message);
+        return sources.diagnostic(definition.span, code, message, DiagnosticSeverity::Error);
     };
-    let mut diagnostic = error_at_span(sources, key.source_span, code, message);
+    let mut diagnostic =
+        sources.diagnostic(key.source_span, code, message, DiagnosticSeverity::Error);
     if key.inherited {
         diagnostic = diagnostic.with_related_location(RelatedDiagnosticLocation::new(
-            location(sources, definition.span),
+            sources.location(definition.span),
             format!("definition `{}` inherits this key", definition.name),
         ));
     }
@@ -521,46 +433,7 @@ fn error(
     let Some(entry) = definition.metadata.get(key) else {
         return Diagnostic::error_with_source_label(code, label, 0..0, message, 1, 1);
     };
-    let (line, column) = sources.line_column(entry.span);
-    let range = entry.span.byte_range();
-    Diagnostic::error_with_source_label(
-        code,
-        label,
-        usize::try_from(range.start).expect("source offsets originated as usize")
-            ..usize::try_from(range.end).expect("source offsets originated as usize"),
-        message,
-        line,
-        column,
-    )
-}
-
-fn error_at_span(
-    sources: &SourceRegistry,
-    span: super::model::SourceSpan,
-    code: DiagnosticCode,
-    message: String,
-) -> Diagnostic {
-    let location = location(sources, span);
-    Diagnostic::error_with_source_label(
-        code,
-        std::sync::Arc::from(location.source_name().to_owned()),
-        location.byte_range(),
-        message,
-        location.line(),
-        location.column(),
-    )
-}
-
-fn location(sources: &SourceRegistry, span: super::model::SourceSpan) -> super::DiagnosticLocation {
-    let (line, column) = sources.line_column(span);
-    let range = span.byte_range();
-    super::DiagnosticLocation::with_source_label(
-        sources.source_label(span.source()),
-        usize::try_from(range.start).expect("source offsets originated as usize")
-            ..usize::try_from(range.end).expect("source offsets originated as usize"),
-        line,
-        column,
-    )
+    sources.diagnostic(entry.span, code, message, DiagnosticSeverity::Error)
 }
 
 fn graph_binding_is_word(definition: &ExecutionDefinition, name: &str) -> bool {

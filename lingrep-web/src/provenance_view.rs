@@ -38,7 +38,7 @@ impl HitProvenance {
     #[must_use]
     pub fn from_sentence(provenance: &SentenceProvenance) -> Self {
         Self {
-            source: basename(provenance.location.source_name.as_ref()),
+            source: crate::document_label::basename(provenance.location.source_name.as_ref()),
             document: metadata_fields(provenance.rich.metadata_json.as_deref()),
             divisions: provenance
                 .rich
@@ -233,15 +233,6 @@ impl MetadataFieldSummary {
         self.min = Some(self.min.map_or(number, |old| old.min(number)));
         self.max = Some(self.max.map_or(number, |old| old.max(number)));
     }
-}
-
-/// The final path component of a stored source name. Splits on both path
-/// separators and never returns the original string when no component is usable.
-fn basename(source_name: &str) -> String {
-    source_name
-        .rsplit(['/', '\\'])
-        .find(|component| !component.is_empty() && *component != "." && *component != "..")
-        .map_or_else(|| "(unknown source)".to_owned(), str::to_owned)
 }
 
 #[cfg(test)]

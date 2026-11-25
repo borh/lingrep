@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::coordinator::{AdmitError, RevisionRequest};
 use crate::revision::WorkbenchId;
 use crate::revision_status::project_revision_status;
+use crate::snapshot::{CompoundCategory, Compounds, RunOptions, overlaps_of_form};
 use crate::state::RequestStore;
 use crate::templates::StreamContainer;
 
@@ -92,10 +93,10 @@ pub async fn search(
         );
     };
     slot.runtime.start_or_observe().await;
-    let compound_category = if form.compound_category.as_deref() == Some("source") {
-        crate::snapshot::CompoundCategory::SourceCategories
-    } else {
-        crate::snapshot::CompoundCategory::Compound
+    let compounds = match (form.derive_compounds, form.compound_category.as_deref()) {
+        (Some(true), Some("source")) => Compounds::Derive(CompoundCategory::SourceCategories),
+        (Some(true), _) => Compounds::Derive(CompoundCategory::Compound),
+        (None | Some(false), _) => Compounds::Off,
     };
     if let Err(error) = store
         .coordinators
@@ -103,16 +104,17 @@ pub async fn search(
             workbench.clone(),
             slot,
             RevisionRequest {
-                source: form.pattern,
+                source: form.pattern.into(),
                 pattern: None,
                 index_results: false,
                 expected_analysis_identity: None,
                 expected_vectors_blake3: None,
                 retained: form.retained,
-                derive_compounds: form.derive_compounds.unwrap_or(false),
-                compound_category,
-                document_reach: form.document_reach.unwrap_or(false),
-                overlaps: crate::templates::overlaps_of_form(form.overlaps.as_deref()),
+                run_options: RunOptions {
+                    compounds,
+                    document_reach: form.document_reach.unwrap_or(false),
+                    overlaps: overlaps_of_form(form.overlaps.as_deref()),
+                },
                 search_scope: scope,
             },
         )

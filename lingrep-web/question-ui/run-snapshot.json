@@ -1,0 +1,842 @@
+{
+  "id": "run",
+  "phase": "complete",
+  "source": "key: [$item.lemma]\ntransform: [{op: \"substitute\", component: \"last\", attr: \"lemma\"}, {op: \"join\"}]\ntags: {origin: \"fixture\"}\npattern phrase := (?<item> [lemma=cat]) [text=is].\npattern copula := [text=is].\n",
+  "dataset": "default",
+  "where": "@document.author = \"B\"",
+  "counts": {
+    "copula": 7,
+    "phrase": 7
+  },
+  "rows": {
+    "copula": [
+      {
+        "sequence": 1,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 35,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 0,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 3,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 36,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 1,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 5,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 37,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 2,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 7,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 38,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 3,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 9,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 39,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 4,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 11,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 40,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 5,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 13,
+        "pattern": "copula",
+        "span": {
+          "start": 1,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 41,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 6,
+        "captures": [],
+        "surface": "is",
+        "tokens": [
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          }
+        ],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      }
+    ],
+    "phrase": [
+      {
+        "sequence": 0,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 35,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 0,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 2,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 36,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 1,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 4,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 37,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 2,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 6,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 38,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 3,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 8,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 39,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 4,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 10,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 40,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 5,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      },
+      {
+        "sequence": 12,
+        "pattern": "phrase",
+        "span": {
+          "start": 0,
+          "end": 2
+        },
+        "corpus_sentence_ordinal": 41,
+        "source_name": "b.md",
+        "document_ordinal": 1,
+        "document_sentence_ordinal": 6,
+        "captures": [
+          {
+            "name": "item",
+            "hygienic_path": "phrase/item",
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ],
+        "surface": "cat is",
+        "tokens": [
+          {
+            "index": 0,
+            "attributes": {
+              "lemma": "cat",
+              "text": "cat"
+            }
+          },
+          {
+            "index": 1,
+            "space_before": true,
+            "attributes": {
+              "lemma": "be",
+              "text": "is"
+            }
+          }
+        ],
+        "left_context": [],
+        "right_context": [
+          {
+            "index": 2,
+            "attributes": {
+              "text": "。"
+            }
+          }
+        ],
+        "unit": "catbe",
+        "key": [
+          {
+            "kind": "scalar",
+            "name": "$item.lemma",
+            "value": "cat"
+          }
+        ],
+        "tags": [
+          {
+            "name": "origin",
+            "value": "fixture"
+          }
+        ],
+        "source_metadata": {
+          "document": {
+            "title": "B Study",
+            "author": "B"
+          }
+        }
+      }
+    ]
+  },
+  "definitions": [
+    "phrase",
+    "copula"
+  ],
+  "received": 14,
+  "version": 1,
+  "error": null,
+  "error_code": null,
+  "diagnostics": [],
+  "notices": [],
+  "contract_run": {
+    "analysis_identity": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::campaign::{
-    Arm, Arms, Bound, BuildProfile, Campaign, CampaignCatalog, LadderRung, Machine, Manifest,
-    Metric, Observation, OutputCapture, Role, Target, TemplateArg, Tier, WorkloadInput,
+    Arm, ArmId, Arms, Bound, BuildProfile, Campaign, CampaignCatalog, LadderRung, Machine,
+    Manifest, Metric, Observation, OutputCapture, Role, Target, TemplateArg, Tier, WorkloadInput,
     WorkloadKind, progress,
 };
 
@@ -47,11 +47,8 @@ pub enum OrchestrateError {
         declared: String,
         observed: String,
     },
-    UnknownArm {
-        arm: String,
-    },
     BinarySwapped {
-        arm: String,
+        arm: ArmId,
         declared: String,
         observed: String,
     },
@@ -135,12 +132,6 @@ impl std::fmt::Display for OrchestrateError {
                 "this campaign declared {field} {declared} and is running on {observed}; \
                  blocks measured on two machines are not paired runs"
             ),
-            Self::UnknownArm { arm } => {
-                write!(
-                    formatter,
-                    "{arm} is not an arm of this campaign; use `a` or `b`"
-                )
-            }
             Self::BinarySwapped {
                 arm,
                 declared,
@@ -941,7 +932,7 @@ impl OutputIdentity<'_> {
 /// One measurement, as the orchestrator observed it.
 pub struct Measurement {
     pub catalog: String,
-    pub arm: String,
+    pub arm: ArmId,
     pub block: usize,
     pub order: usize,
     pub mode: Option<String>,
@@ -966,15 +957,7 @@ pub fn record(
             cause: cause.to_string(),
         })?;
 
-    let declared_arm = match measurement.arm.as_str() {
-        "a" => &campaign.manifest.arms.a,
-        "b" => &campaign.manifest.arms.b,
-        other => {
-            return Err(OrchestrateError::UnknownArm {
-                arm: other.to_owned(),
-            });
-        }
-    };
+    let declared_arm = campaign.manifest.arms.get(measurement.arm);
     let binary_digest = digest_file(execution.binary)?;
     if binary_digest != declared_arm.binary_digest {
         return Err(OrchestrateError::BinarySwapped {

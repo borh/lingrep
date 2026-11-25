@@ -14,6 +14,7 @@
   --pattern-property: light-dark(#0369a1, #7dd3fc);
   --pattern-definition: light-dark(#9d174d, #f9a8d4);
   --pattern-variable: light-dark(#1d4ed8, #93c5fd);
+  --pattern-constant: light-dark(#b45309, #fcd34d);
   --pattern-punctuation: light-dark(#475569, #9ca3af);
 }
 
@@ -181,6 +182,7 @@
 .pattern-property, .lx-property { color: var(--pattern-property); }
 .pattern-definition, .lx-definition { color: var(--pattern-definition); font-weight: 600; }
 .pattern-variable, .lx-variable { color: var(--pattern-variable); }
+.pattern-constant { color: var(--pattern-constant); }
 .pattern-punctuation, .lx-punctuation { color: var(--pattern-punctuation); }
 
 .pattern-key-picker { margin: .5rem 0; color: var(--pattern-mirror-text); font-size: var(--text-sm, 0.8667rem); }

@@ -37,7 +37,7 @@ pub(crate) fn contract() -> super::discovery::ContractSpec {
         },
         Channel::Stdout,
         "Ascending document ordinal, then ascending window ordinal.",
-        "Every window containing a sentence, including windows with zero matches.",
+        "Every window containing an admitted sentence, including windows with zero matches.",
         "A closed pipe is a machine-output failure.",
         "0 complete, 1 runtime/output failure, 2 invocation failure, 128+signal on cancellation.",
         &[],
@@ -68,6 +68,13 @@ pub enum WindowCountsEvent {
     Complete(WindowCountsComplete),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowPositionBasis {
+    AdmittedTokens,
+    AllTokens,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct WindowCountsRun {
     pub run_id: String,
@@ -75,6 +82,8 @@ pub struct WindowCountsRun {
     pub analysis_identity: String,
     pub catalog_fingerprint: String,
     pub window_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_basis: Option<WindowPositionBasis>,
     pub patterns: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sentence_exclusions: Option<super::query::SentenceExclusionsReport>,

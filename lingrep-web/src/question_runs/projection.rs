@@ -1,0 +1,548 @@
+//! Projection of indexed occurrences and their documents into the JSON rows
+//! the question pages read.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use lingrep_core::corpus::{DivisionId, MetadataScalar, MetadataValue};
+use lingrep_core::execution::{
+    ExecutionBatch, ExecutionLimits, SentenceBatchSource, TokenizedAdmission,
+};
+use lingrep_core::fsm::LexicalProjectedKeyValue;
+use lingrep_core::token_match::BoundTokenSentence;
+use lingrep_corpus::SentenceProvenance;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::{Result, expired, invalid, unavailable};
+use crate::corpus_runtime::ReadyCorpus;
+use crate::graph_binding_view::GraphBindingView;
+use crate::question_corpus::{TokenRow, token_rows_for_keys};
+use crate::result_index::ResultOccurrence;
+use crate::snapshot::CaptureDescriptor;
+
+pub(super) async fn provenance(
+    ready: &ReadyCorpus,
+    ordinals: &[u64],
+) -> Result<Vec<Option<SentenceProvenance>>> {
+    let view = ready.provenance().await.map_err(unavailable)?;
+    ready
+        .artifact
+        .sentence_provenance_page(&view, ordinals)
+        .await
+        .map_err(unavailable)
+}
+pub(super) fn document_metadata(provenance: Option<&SentenceProvenance>) -> Option<Value> {
+    let text = provenance?.rich.metadata_json.as_deref()?;
+    serde_json::from_str(text).ok()
+}
+
+pub(super) fn document_field(metadata: Option<&Value>, key: &str) -> String {
+    metadata
+        .and_then(|value| value.get(key))
+        .map(|value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn document_labels(provenance: Option<&SentenceProvenance>) -> (String, String) {
+    let metadata = document_metadata(provenance);
+    let source_name = provenance.map_or("", |p| &*p.location.source_name);
+    (
+        crate::document_label::document_title(
+            document_field(metadata.as_ref(), "title"),
+            source_name,
+        ),
+        document_field(metadata.as_ref(), "author"),
+    )
+}
+
+pub(super) enum OccurrenceOutput {
+    Matches,
+    DocumentPage,
+    WorkSamples,
+    WorkResults,
+}
+
+#[derive(Serialize)]
+struct WorkLocation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chapter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paragraph_start: Option<u64>,
+    sentence: u64,
+}
+
+fn work_location(
+    origin: Option<&SentenceProvenance>,
+    paragraph_starts: &BTreeMap<DivisionId, u64>,
+    sentence: u64,
+    sentence_in_work: u64,
+) -> WorkLocation {
+    let structure = origin.map(|origin| &origin.rich.structure);
+    let chapter = structure
+        .and_then(|structure| {
+            structure.divisions.iter().rev().find_map(|division| {
+                if !matches!(division.kind.as_str(), "chapter" | "section") {
+                    return None;
+                }
+                division.metadata.iter().find_map(|(key, value)| {
+                    if key == "title"
+                        && let MetadataValue::Scalar(MetadataScalar::String(title)) = value
+                        && !title.trim().is_empty()
+                    {
+                        Some(title.trim())
+                    } else {
+                        None
+                    }
+                })
+            })
+        })
+        .map(|title| {
+            if let Some((end, _)) = title.char_indices().nth(160) {
+                format!("{}…", title.get(..end).unwrap_or(title))
+            } else {
+                title.to_owned()
+            }
+        });
+    let paragraph_start = structure
+        .and_then(|structure| structure.innermost("paragraph"))
+        .and_then(|id| paragraph_starts.get(&id).copied())
+        .filter(|start| *start <= sentence)
+        .and_then(|start| start.checked_sub(sentence.checked_sub(sentence_in_work)?))
+        .map(|start| start + 1);
+    WorkLocation {
+        chapter,
+        paragraph_start,
+        sentence: sentence_in_work + 1,
+    }
+}
+
+type DecodedSentences = HashMap<u64, Option<(BoundTokenSentence, Vec<TokenRow>)>>;
+
+pub(super) fn decode_projected_sentences(
+    artifact: &lingrep_corpus::CorpusArtifact,
+    reader: &crate::corpus_runtime::BoundCorpusReader,
+    pool: Arc<rayon::ThreadPool>,
+    schema: &lingrep_core::token_match::TokenSchema,
+    attributes: &[lingrep_core::token_match::AttributeKey],
+    unique_sentences: Vec<u64>,
+    max_sentence_bytes: usize,
+) -> std::result::Result<DecodedSentences, String> {
+    let mut decoded_map = HashMap::with_capacity(unique_sentences.len());
+    if unique_sentences.is_empty() {
+        return Ok(decoded_map);
+    }
+    if unique_sentences
+        .last()
+        .is_some_and(|&ordinal| ordinal >= artifact.sentence_count())
+    {
+        return Err("sentence ordinal is outside the corpus".into());
+    }
+    if unique_sentences.len() == 1 {
+        let ordinal = unique_sentences[0];
+        let sentence = reader
+            .sentence_projection_bounded(ordinal, attributes, max_sentence_bytes)
+            .map_err(|error| error.to_string())?;
+        let projected = sentence.map(|sentence| {
+            let rows = token_rows_for_keys(&sentence, attributes);
+            (sentence, rows)
+        });
+        decoded_map.insert(ordinal, projected);
+        return Ok(decoded_map);
+    }
+    let projection = schema
+        .bind_projection(attributes.iter().cloned())
+        .map_err(|error| error.to_string())?;
+    let mut source = artifact
+        .bound_sentence_source(&projection)
+        .map_err(|error| error.to_string())?
+        .with_decode_pool(pool)
+        .with_ordinals(unique_sentences.clone())
+        .map_err(|error| error.to_string())?;
+    let batch_limit = if max_sentence_bytes == usize::MAX {
+        usize::MAX
+    } else {
+        source = source.with_tokenized_admission(TokenizedAdmission::Omit);
+        max_sentence_bytes.max(64 * 1024 * 1024)
+    };
+    let limits = ExecutionLimits {
+        max_stage_sentences: unique_sentences.len().max(1),
+        max_tokenized_bytes: batch_limit,
+        ..ExecutionLimits::default()
+    };
+    while let Some(batch) = source
+        .next_batch(&limits)
+        .map_err(|error| error.to_string())?
+    {
+        if let ExecutionBatch::BoundTokenized { sentences, .. } = batch {
+            for sentence in sentences {
+                let ordinal = sentence.location.corpus_sentence_ordinal;
+                let words = sentence.value.into_words();
+                let within_limit = if max_sentence_bytes == usize::MAX {
+                    true
+                } else {
+                    words.resident_bytes().map_err(|error| error.to_string())? <= max_sentence_bytes
+                };
+                if within_limit {
+                    let rows = token_rows_for_keys(&words, attributes);
+                    decoded_map.insert(ordinal, Some((words, rows)));
+                } else {
+                    decoded_map.insert(ordinal, None);
+                }
+            }
+        }
+    }
+    Ok(decoded_map)
+}
+
+fn omitted_preview(mut address: Value) -> Value {
+    address["preview_omitted"] = json!(true);
+    address["surface"] = json!("");
+    address["tokens"] = json!([]);
+    address
+}
+
+pub(super) async fn project_occurrences(
+    ready: &ReadyCorpus,
+    occurrences: &[ResultOccurrence],
+    captures: &[CaptureDescriptor],
+    patterns: &[String],
+    publication_attributes: &[lingrep_core::token_match::AttributeKey],
+    max_sentence_bytes: usize,
+    projection: OccurrenceOutput,
+) -> Result<Vec<Value>> {
+    let (rows, _) = project_occurrences_with_provenance(
+        ready,
+        occurrences,
+        captures,
+        patterns,
+        publication_attributes,
+        max_sentence_bytes,
+        projection,
+    )
+    .await?;
+    Ok(rows)
+}
+
+pub(super) async fn project_occurrences_with_provenance(
+    ready: &ReadyCorpus,
+    occurrences: &[ResultOccurrence],
+    captures: &[CaptureDescriptor],
+    patterns: &[String],
+    publication_attributes: &[lingrep_core::token_match::AttributeKey],
+    max_sentence_bytes: usize,
+    projection: OccurrenceOutput,
+) -> Result<(Vec<Value>, HashMap<u64, Option<SentenceProvenance>>)> {
+    if occurrences.is_empty() {
+        return Ok((Vec::new(), HashMap::new()));
+    }
+    let mut page_bytes_remaining: Option<usize> = match projection {
+        OccurrenceOutput::Matches => None,
+        OccurrenceOutput::DocumentPage
+        | OccurrenceOutput::WorkSamples
+        | OccurrenceOutput::WorkResults => Some(32 * 1024 * 1024),
+    };
+    let reader = ready
+        .reader()
+        .map_err(unavailable)?
+        .bind(&ready.identity)
+        .ok_or_else(expired)?;
+    let schema = ready.artifact.token_schema().map_err(unavailable)?;
+    let attributes: Arc<[_]> = publication_attributes
+        .iter()
+        .filter(|key| schema.keys().contains(key))
+        .cloned()
+        .collect();
+    let mut unique_sentences: Vec<u64> = occurrences
+        .iter()
+        .map(|r| r.reference.sentence_index)
+        .collect();
+    unique_sentences.sort_unstable();
+    unique_sentences.dedup();
+
+    let decode_sentences = unique_sentences.clone();
+    let artifact = Arc::clone(&ready.artifact);
+    let pool = Arc::clone(&ready.pool);
+    let decode_schema = schema.clone();
+    let decode_attributes = Arc::clone(&attributes);
+    let decode_task = tokio::task::spawn_blocking(move || {
+        decode_projected_sentences(
+            &artifact,
+            &reader,
+            pool,
+            &decode_schema,
+            &decode_attributes,
+            decode_sentences,
+            max_sentence_bytes,
+        )
+    });
+    let provenance_task = provenance(ready, &unique_sentences);
+    let (decoded_res, provenance_res) = tokio::join!(decode_task, provenance_task);
+    let origins_vec = provenance_res?;
+    let origins_by_sentence: HashMap<u64, Option<SentenceProvenance>> =
+        unique_sentences.into_iter().zip(origins_vec).collect();
+    let decoded_by_sentence = decoded_res.map_err(unavailable)?.map_err(unavailable)?;
+    let include_work_location = matches!(
+        projection,
+        OccurrenceOutput::WorkSamples | OccurrenceOutput::WorkResults
+    );
+    let mut paragraph_starts = BTreeMap::new();
+    if include_work_location {
+        let paragraphs = origins_by_sentence
+            .values()
+            .flatten()
+            .filter_map(|origin| origin.rich.structure.innermost("paragraph"))
+            .collect::<std::collections::BTreeSet<_>>();
+        if !paragraphs.is_empty() {
+            paragraph_starts = ready
+                .provenance()
+                .await
+                .map_err(unavailable)?
+                .paragraph_starts(&paragraphs)
+                .await
+                .map_err(unavailable)?;
+        }
+    }
+
+    let mut output = Vec::with_capacity(occurrences.len());
+    for occurrence in occurrences {
+        let sentence = occurrence.reference.sentence_index;
+        let origin = origins_by_sentence.get(&sentence).and_then(Option::as_ref);
+        let range = occurrence.reference.span.clone();
+        let pattern = patterns
+            .get(occurrence.reference.pattern_key.index())
+            .ok_or_else(|| invalid("This pattern is not part of the search."))?;
+        let source_name = if occurrence.source_name.is_empty() {
+            origin.map_or("", |origin| &*origin.location.source_name)
+        } else {
+            occurrence.source_name.as_ref()
+        };
+        let address = || {
+            let mut row = json!({
+                "sequence": occurrence.sequence,
+                "pattern": pattern,
+                "span": {"start": range.start, "end": range.end},
+                "corpus_sentence_ordinal": sentence,
+                "source_name": source_name,
+                "document_ordinal": occurrence.document_ordinal,
+                "document_sentence_ordinal": occurrence.document_sentence_ordinal
+            });
+            if include_work_location {
+                row["work_location"] = json!(work_location(
+                    origin,
+                    &paragraph_starts,
+                    sentence,
+                    occurrence.document_sentence_ordinal,
+                ));
+            }
+            row
+        };
+        let Some((decoded, tokens)) = decoded_by_sentence.get(&sentence).and_then(Option::as_ref)
+        else {
+            if max_sentence_bytes == usize::MAX {
+                return Err(unavailable(
+                    "an indexed sentence could not be loaded for export",
+                ));
+            }
+            output.push(omitted_preview(address()));
+            continue;
+        };
+        if range.end > tokens.len() || range.start >= range.end {
+            return Err(invalid(
+                "The saved match span could not be read. Run this query again.",
+            ));
+        }
+        let projected_captures = occurrence.reference.captures.iter().enumerate().map(|(index,capture)|{
+            let descriptor=captures.get(capture.capture_key.index()).ok_or_else(||invalid("The saved capture could not be read. Run this query again."))?;
+            if capture.span.end>tokens.len() || capture.span.start>capture.span.end{return Err(invalid("The saved capture span could not be read. Run this query again."));}
+            let mut value=json!({"name":descriptor.name,"hygienic_path":descriptor.path,"span":{"start":capture.span.start,"end":capture.span.end}});
+            if let Some(Some(span))=occurrence.capture_char_spans.get(index){value["char_span"]=json!({"start":span.start,"end":span.end});}
+            Ok(value)
+        }).collect::<Result<Vec<_>>>()?;
+        let mut row = address();
+        row["captures"] = json!(projected_captures);
+        row["surface"] = json!(lingrep_core::token_match::display_text(
+            decoded,
+            range.clone()
+        ));
+        row["tokens"] = json!(&tokens[range.clone()]);
+        row["left_context"] = json!(&tokens[range.start.saturating_sub(24)..range.start]);
+        row["right_context"] =
+            json!(&tokens[range.end..range.end.saturating_add(24).min(tokens.len())]);
+        if matches!(projection, OccurrenceOutput::WorkSamples) {
+            use lingrep_core::token_match::display_text;
+            let mut before = display_text(decoded, 0..range.start);
+            if range.start > 0 && tokens[range.start].space_before {
+                before.push(' ');
+            }
+            let mut after = String::new();
+            if tokens
+                .get(range.end)
+                .is_some_and(|token| token.space_before)
+            {
+                after.push(' ');
+            }
+            after.push_str(&display_text(decoded, range.end..tokens.len()));
+            row["sentence_text"] = json!([before, row["surface"], after]);
+        }
+        if let Some(span) = &occurrence.char_span {
+            row["char_span"] = json!({"start":span.start,"end":span.end});
+        }
+        if !occurrence.reference.interpretations.is_empty() {
+            row["interpretations"] = json!(occurrence.reference.interpretations);
+        }
+        if !occurrence.reference.graph_bindings.is_empty() {
+            row["graph_bindings"] = json!(
+                occurrence
+                    .reference
+                    .graph_bindings
+                    .iter()
+                    .map(GraphBindingView)
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(lexical) = &occurrence.reference.lexical {
+            row["lexical"] = json!({"term":lexical.term,"matched_by":lexical.matched_by});
+        }
+        if let Some(unit) = &occurrence.unit {
+            row["unit"] = json!(unit);
+        }
+        let key = occurrence
+            .key
+            .as_ref()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|f| json!({"kind":"scalar","name":f.name,"value":f.value}))
+                    .collect::<Vec<_>>()
+            })
+            .or_else(|| {
+                occurrence.lexical_key.as_ref().map(|fields| {
+                    fields
+                        .iter()
+                        .map(|f| match &f.value {
+                            LexicalProjectedKeyValue::Scalar(value) => {
+                                json!({"kind":"scalar","name":f.name,"value":value})
+                            }
+                            LexicalProjectedKeyValue::Segments(values) => {
+                                json!({"kind":"list","name":f.name,"values":values})
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+            });
+        if let Some(key) = key {
+            row["key"] = json!(key);
+        }
+        if !occurrence.tags.is_empty() {
+            row["tags"] = json!(
+                occurrence
+                    .tags
+                    .iter()
+                    .map(|(name, value)| json!({"name":name,"value":value}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let mut document = serde_json::Map::new();
+        if let Some(metadata) = origin
+            .and_then(|p| p.rich.metadata_json.as_deref())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        {
+            for key in ["title", "author"] {
+                if let Some(value) = metadata.get(key) {
+                    document.insert(key.into(), value.clone());
+                }
+            }
+        }
+        if !document.is_empty() {
+            row["source_metadata"] = json!({"document":document});
+        }
+        if let Some(metadata) = &occurrence.source_metadata {
+            row["source_metadata"] = json!(metadata);
+        }
+        if let Some(remaining) = &mut page_bytes_remaining {
+            let bytes = serde_json::to_vec(&row).map_err(unavailable)?.len();
+            if bytes <= *remaining {
+                *remaining -= bytes;
+            } else {
+                row = omitted_preview(address());
+            }
+        }
+        output.push(row);
+    }
+    Ok((output, origins_by_sentence))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn work_location_uses_authored_structure_and_falls_back_to_a_work_sentence() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use lingrep_core::corpus::{
+            Division, DivisionId, DocumentId, MetadataScalar, MetadataValue, StructuralContext,
+        };
+        use lingrep_corpus::{
+            ActiveRegion, RichSentenceMetadata, SentenceLocation, SentenceProvenance,
+        };
+        use serde_json::json;
+
+        let division = |id, kind, title: &str| {
+            Arc::new(Division {
+                source_id: None,
+                id: DivisionId(id),
+                document_id: DocumentId::new(4),
+                kind,
+                parent_id: None,
+                metadata: Box::new([(
+                    "title".into(),
+                    MetadataValue::Scalar(MetadataScalar::String(title.into())),
+                )]),
+            })
+        };
+        let mut origin = SentenceProvenance {
+            location: SentenceLocation {
+                corpus_sentence_ordinal: 77,
+                document_id: DocumentId::new(4),
+                document_ordinal: 4,
+                document_sentence_ordinal: 7,
+                source_name: Arc::from("work.md"),
+                source_metadata: None,
+                lookaround_divisions: None,
+            },
+            rich: RichSentenceMetadata {
+                structure: Arc::new(StructuralContext {
+                    observations: Default::default(),
+                    divisions: Box::new([
+                        division(90, "chapter".into(), "Chapter 2"),
+                        division(91, "section".into(), "The letter"),
+                        division(92, "paragraph".into(), ""),
+                    ]),
+                }),
+                region_labels: Box::new(["dialogue".into()]),
+                metadata_json: None,
+                sentence_metadata_json: None,
+            },
+            active_regions: Box::new([ActiveRegion {
+                label: "dialogue".into(),
+                first_sentence: 75,
+                end_sentence: 80,
+            }]),
+        };
+        let paragraphs = BTreeMap::from([(DivisionId(92), 75)]);
+        assert_eq!(
+            json!(super::work_location(Some(&origin), &paragraphs, 77, 7)),
+            json!({"chapter":"The letter","paragraph_start":6,"sentence":8})
+        );
+        origin.rich.structure = Arc::default();
+        assert_eq!(
+            json!(super::work_location(Some(&origin), &paragraphs, 77, 7)),
+            json!({"sentence":8})
+        );
+    }
+}

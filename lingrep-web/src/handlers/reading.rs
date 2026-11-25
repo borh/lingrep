@@ -423,13 +423,6 @@ async fn ordinal_admissions(
     })
 }
 
-fn file_name(source_name: &str) -> String {
-    std::path::Path::new(source_name)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 async fn run_reading_task<T: Send + 'static>(
     permit: OwnedSemaphorePermit,
     work: impl FnOnce() -> T + Send + 'static,
@@ -489,7 +482,7 @@ async fn header(
         show_excluded: opening.query.show_excluded,
         root_url: opening.root_url.clone(),
         target_id: opening.target_id.clone(),
-        source: file_name(&source.location.source_name),
+        source: crate::document_label::basename(&source.location.source_name),
         document: opening.document,
         metadata: Vec::new(),
         metadata_omitted: false,

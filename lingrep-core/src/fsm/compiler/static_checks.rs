@@ -2,6 +2,7 @@
 //! without a corpus: token tests no token satisfies, and whether one
 //! definition publishes only spans another also publishes.
 
+use super::model::ExprTree as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 
@@ -278,26 +279,10 @@ impl NoMatchExplainer {
 /// The token tests written in `expr`, in pre-order, without following
 /// references: a referenced definition reports its own.
 fn own_token_tests<'p>(expr: &'p BoundExpr, out: &mut Vec<&'p [SymbolicAttrValue]>) {
-    match expr {
-        BoundExpr::Token(predicate) => out.push(predicate),
-        BoundExpr::Lookaround(lookaround) => own_token_tests(&lookaround.body, out),
-        BoundExpr::Sequence(children)
-        | BoundExpr::Alternation(children)
-        | BoundExpr::Intersection {
-            operands: children, ..
-        }
-        | BoundExpr::AnyOrder {
-            operands: children, ..
-        } => {
-            for child in children {
-                own_token_tests(child, out);
-            }
-        }
-        BoundExpr::Repeat { expr, .. } | BoundExpr::Capture { expr, .. } => {
-            own_token_tests(expr, out);
-        }
-        BoundExpr::Assertion(_) | BoundExpr::SameAs { .. } | BoundExpr::Definition { .. } => {}
-    }
+    out.extend(expr.descendants().filter_map(|node| match node {
+        BoundExpr::Token(predicate) => Some(&predicate[..]),
+        _ => None,
+    }));
 }
 
 fn render_predicate(predicate: &[SymbolicAttrValue]) -> String {

@@ -558,7 +558,10 @@ async fn export_applies_and_states_the_overlap_setting_of_the_displayed_run() {
                 slot,
                 RevisionRequest {
                     source: SOURCE.into(),
-                    overlaps,
+                    run_options: lingrep_web::snapshot::RunOptions {
+                        overlaps,
+                        ..Default::default()
+                    },
                     ..RevisionRequest::default()
                 },
             )

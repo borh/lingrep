@@ -124,15 +124,8 @@ fn entries(
     Ok(())
 }
 fn hex(value: &str) -> Result<[u8; 32], ExternalPlanError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(invalid("profile digest must contain 64 hexadecimal digits"));
-    }
-    let mut result = [0; 32];
-    for (byte, pair) in result.iter_mut().zip(value.as_bytes().as_chunks::<2>().0) {
-        *byte =
-            u8::from_str_radix(std::str::from_utf8(pair).map_err(invalid)?, 16).map_err(invalid)?;
-    }
-    Ok(result)
+    lingrep_core::digest::decode_digest(value)
+        .ok_or_else(|| invalid("profile digest must contain 64 lowercase hexadecimal digits"))
 }
 
 /// Compares the adapter code with the implementation digest that setup wrote

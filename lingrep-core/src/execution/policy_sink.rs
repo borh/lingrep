@@ -159,7 +159,7 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
     /// interpret — and the only reading available to it is "measure against the
     /// raw sentence end", silently changing admission.
     pub fn raw(inner: S, policy: CatalogPolicy, anchors: AnchorEvaluator<'a>) -> Self {
-        let mode = if policy.hidden.is_empty() {
+        let mode = if policy.hidden().is_empty() {
             PolicyMode::Passthrough
         } else {
             PolicyMode::Raw

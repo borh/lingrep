@@ -41,6 +41,7 @@ mod protocol;
 mod protocol_discovery;
 mod prune_protocol;
 mod psycholinguistics;
+mod query_run_golden;
 mod sample_protocol;
 #[cfg(unix)]
 mod scale_bounds;

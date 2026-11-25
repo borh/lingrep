@@ -339,7 +339,7 @@ pub async fn run_sample(
                 );
             };
             admission = snapshot.admission.clone();
-            overlaps = Some(snapshot.overlaps);
+            overlaps = Some(snapshot.run_options.overlaps);
         }
         let report = tokio::task::spawn_blocking(move || {
             let _permit = permit;

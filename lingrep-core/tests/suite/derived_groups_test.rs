@@ -319,23 +319,6 @@ fn a_fragments_literal_entry_naming_a_derived_group_is_refused_at_the_entry() {
     );
 }
 
-// --- the reserved bare name ---------------------------------------------------
-
-/// `group` joins the keywords a bare definition cannot be named: the collision
-/// is lexical, so `group := x.` parses as the declaration keyword and fails.
-#[test]
-fn group_is_not_a_bare_definition_name() {
-    let errors = compile_errors("group := [text=あ].\np := [text=い].\n");
-    assert!(
-        errors
-            .iter()
-            .any(|held| held.code() == DiagnosticCode::Syntax),
-        "`group := …` is a syntax error: {errors:?}"
-    );
-}
-
-/// An explicit declaration avoids the collision, exactly as `pattern set`
-/// and `pattern schema` do: the keyword sits where the parser expects one.
 #[test]
 fn an_explicit_pattern_named_group_compiles() {
     let matcher = matcher_for("pattern group := [].\n");

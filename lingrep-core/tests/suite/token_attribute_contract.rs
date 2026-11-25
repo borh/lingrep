@@ -1,62 +1,106 @@
-use std::str::FromStr;
+use lingrep_core::testing::campaign_sentences::published_attribute_index;
+use lingrep_core::testing::helpers::compile_test_pattern;
+use lingrep_core::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
 
-use lingrep_core::token_match::TokenAttributeIndex;
-
-const EXPECTED: [(&str, TokenAttributeIndex); 33] = [
-    ("pos1", TokenAttributeIndex::Pos1),
-    ("pos2", TokenAttributeIndex::Pos2),
-    ("pos3", TokenAttributeIndex::Pos3),
-    ("pos4", TokenAttributeIndex::Pos4),
-    ("ctype", TokenAttributeIndex::CType),
-    ("cform", TokenAttributeIndex::CForm),
-    ("lform", TokenAttributeIndex::LForm),
-    ("lemma", TokenAttributeIndex::Lemma),
-    ("orth", TokenAttributeIndex::Orth),
-    ("pron", TokenAttributeIndex::Pron),
-    ("orthbase", TokenAttributeIndex::OrthBase),
-    ("pronbase", TokenAttributeIndex::PronBase),
-    ("goshu", TokenAttributeIndex::Goshu),
-    ("itype", TokenAttributeIndex::IType),
-    ("iform", TokenAttributeIndex::IForm),
-    ("ftype", TokenAttributeIndex::FType),
-    ("fform", TokenAttributeIndex::FForm),
-    ("icontype", TokenAttributeIndex::IConType),
-    ("fcontype", TokenAttributeIndex::FConType),
-    ("type", TokenAttributeIndex::Type),
-    ("kana", TokenAttributeIndex::Kana),
-    ("kanabase", TokenAttributeIndex::KanaBase),
-    ("form", TokenAttributeIndex::Form),
-    ("formbase", TokenAttributeIndex::FormBase),
-    ("atype", TokenAttributeIndex::AType),
-    ("acontype", TokenAttributeIndex::AConType),
-    ("amodtype", TokenAttributeIndex::AModType),
-    ("pos", TokenAttributeIndex::Pos),
-    ("tag", TokenAttributeIndex::Tag),
-    ("norm", TokenAttributeIndex::Norm),
-    ("surface", TokenAttributeIndex::Surface),
-    ("lextype", TokenAttributeIndex::LexType),
-    ("lemmaid", TokenAttributeIndex::LemmaId),
+/// `(variant, physical name, canonical V1 key)` for every storage slot.
+const NAMES: [(TokenAttributeIndex, &str, &str); 33] = [
+    (TokenAttributeIndex::Pos1, "pos1", "unidic.pos1"),
+    (TokenAttributeIndex::Pos2, "pos2", "unidic.pos2"),
+    (TokenAttributeIndex::Pos3, "pos3", "unidic.pos3"),
+    (TokenAttributeIndex::Pos4, "pos4", "unidic.pos4"),
+    (TokenAttributeIndex::CType, "ctype", "unidic.ctype"),
+    (TokenAttributeIndex::CForm, "cform", "unidic.cform"),
+    (TokenAttributeIndex::LForm, "lform", "unidic.lform"),
+    (TokenAttributeIndex::Lemma, "lemma", "lemma"),
+    (TokenAttributeIndex::Orth, "orth", "text"),
+    (TokenAttributeIndex::Pron, "pron", "unidic.pron"),
+    (TokenAttributeIndex::OrthBase, "orthbase", "unidic.orthbase"),
+    (TokenAttributeIndex::PronBase, "pronbase", "unidic.pronbase"),
+    (TokenAttributeIndex::Goshu, "goshu", "unidic.goshu"),
+    (TokenAttributeIndex::IType, "itype", "unidic.itype"),
+    (TokenAttributeIndex::IForm, "iform", "unidic.iform"),
+    (TokenAttributeIndex::FType, "ftype", "unidic.ftype"),
+    (TokenAttributeIndex::FForm, "fform", "unidic.fform"),
+    (TokenAttributeIndex::IConType, "icontype", "unidic.icontype"),
+    (TokenAttributeIndex::FConType, "fcontype", "unidic.fcontype"),
+    (TokenAttributeIndex::Type, "type", "unidic.type"),
+    (TokenAttributeIndex::Kana, "kana", "unidic.kana"),
+    (TokenAttributeIndex::KanaBase, "kanabase", "unidic.kanabase"),
+    (TokenAttributeIndex::Form, "form", "unidic.form"),
+    (TokenAttributeIndex::FormBase, "formbase", "unidic.formbase"),
+    (TokenAttributeIndex::AType, "atype", "unidic.atype"),
+    (TokenAttributeIndex::AConType, "acontype", "unidic.acontype"),
+    (TokenAttributeIndex::AModType, "amodtype", "unidic.amodtype"),
+    (TokenAttributeIndex::Pos, "pos", "upos"),
+    (TokenAttributeIndex::Tag, "tag", "xpos"),
+    (TokenAttributeIndex::Norm, "norm", "norm"),
+    (TokenAttributeIndex::Surface, "surface", "surface"),
+    (TokenAttributeIndex::LexType, "lextype", "unidic.lextype"),
+    (TokenAttributeIndex::LemmaId, "lemmaid", "unidic.lemmaid"),
 ];
 
 #[test]
-fn public_attribute_ordinals_keys_and_parser_remain_stable() {
-    for (index, (key, attribute)) in EXPECTED.into_iter().enumerate() {
+fn every_slot_maps_to_one_physical_name_and_one_canonical_key_and_back() {
+    assert_eq!(
+        NAMES.map(|(attribute, _, _)| attribute),
+        TokenAttributeIndex::ALL
+    );
+    assert_eq!(TokenAttributeIndex::from_usize(NAMES.len()), None);
+    for (index, (attribute, physical, canonical)) in NAMES.into_iter().enumerate() {
+        let key = AttributeKey::new(canonical).expect("canonical key");
         assert_eq!(TokenAttributeIndex::from_usize(index), Some(attribute));
-        assert_eq!(TokenAttributeIndex::from_str(key), Ok(attribute));
+        assert_eq!(attribute.pattern_key(), physical);
+        assert_eq!(AttributeKey::from(attribute), key);
+        assert_eq!(
+            TokenAttributeIndex::from_attribute_key(&key),
+            Some(attribute),
+            "{canonical}"
+        );
+        assert_eq!(published_attribute_index(canonical), Some(attribute));
+        assert_eq!(published_attribute_index(physical), Some(attribute));
     }
-    assert_eq!(TokenAttributeIndex::from_usize(EXPECTED.len()), None);
 }
 
 #[test]
-fn all_is_complete_unique_and_uses_stable_keys() {
-    assert_eq!(TokenAttributeIndex::ALL.len(), EXPECTED.len());
-    let actual = TokenAttributeIndex::ALL
-        .into_iter()
-        .map(TokenAttributeIndex::pattern_key)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(actual.len(), EXPECTED.len());
-    assert_eq!(
-        TokenAttributeIndex::ALL.map(TokenAttributeIndex::pattern_key),
-        EXPECTED.map(|(key, _)| key),
-    );
+fn keys_outside_the_vibrato_layout_resolve_to_no_slot() {
+    for key in [
+        "sudachi.pos1",
+        "spacy.morph.reading",
+        "feat.Number",
+        "dep.rel",
+        "unidic.goshu1",
+    ] {
+        let key = AttributeKey::new(key).expect("valid key");
+        assert_eq!(TokenAttributeIndex::from_attribute_key(&key), None, "{key}");
+    }
+}
+
+#[test]
+fn unidic_prefixed_physical_names_of_portable_slots_resolve_to_no_slot() {
+    for (_, physical, canonical) in NAMES {
+        let alias = format!("unidic.{physical}");
+        if alias != canonical {
+            let key = AttributeKey::new(&alias).expect("valid key");
+            assert_eq!(
+                TokenAttributeIndex::from_attribute_key(&key),
+                None,
+                "{alias}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_unidic_prefixed_portable_slot_name_matches_no_token() {
+    let token = TokenInfo::default().with_orth("猫").with_pos("NOUN");
+    let tokens = [token];
+    for (pattern, expected) in [
+        ("[text=猫]", 1),
+        ("[upos=NOUN]", 1),
+        ("[unidic.orth=猫]", 0),
+        ("[unidic.pos=NOUN]", 0),
+    ] {
+        let matches = compile_test_pattern(pattern).find_matches(&tokens);
+        assert_eq!(matches.len(), expected, "{pattern}");
+    }
 }

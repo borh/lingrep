@@ -349,7 +349,7 @@ fn attributed(orth: &str, lemma: &str) -> lingrep_core::token_match::TokenInfo {
 fn published(tokens: &[lingrep_core::token_match::TokenInfo]) -> Vec<String> {
     compile_fixture()
         .matcher
-        .find_published_matches(tokens)
+        .try_find_published_matches(tokens)
         .expect("the declared anchor resolves")
         .iter()
         .map(|found| found.pattern.to_string())

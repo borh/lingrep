@@ -90,14 +90,14 @@ fn direct_scope_counts_document_and_sentence_buckets_separately() {
         event.unwrap();
     }
     let (_, counts) = corpus.into_parts();
-    assert_eq!(counts.documents_admitted, 1);
-    assert_eq!(counts.documents_excluded_by_predicate, 1);
-    assert_eq!(counts.documents_excluded_missing_field, 1);
-    assert_eq!(counts.documents_excluded_shape_mismatch, 1);
-    assert_eq!(counts.sentences_admitted, 2);
-    assert_eq!(counts.sentences_excluded_by_predicate, 1);
-    assert_eq!(counts.sentences_excluded_missing_field, 3);
-    assert_eq!(counts.sentences_excluded_shape_mismatch, 1);
+    assert_eq!(counts.documents.admitted, 1);
+    assert_eq!(counts.documents.excluded_by_predicate, 1);
+    assert_eq!(counts.documents.excluded_missing_field, 1);
+    assert_eq!(counts.documents.excluded_shape_mismatch, 1);
+    assert_eq!(counts.sentences.admitted, 2);
+    assert_eq!(counts.sentences.excluded_by_predicate, 1);
+    assert_eq!(counts.sentences.excluded_missing_field, 3);
+    assert_eq!(counts.sentences.excluded_shape_mismatch, 1);
 }
 
 #[test]
@@ -142,9 +142,9 @@ fn a_partially_read_document_returns_counts_through_its_last_read() {
         corpus.next().unwrap().unwrap();
     }
     let (_, counts) = corpus.into_parts();
-    assert_eq!(counts.documents_admitted, 1);
+    assert_eq!(counts.documents.admitted, 1);
     assert_eq!(
-        counts.sentences_admitted, 2,
+        counts.sentences.admitted, 2,
         "the two sentences read before the stop are still counted"
     );
 }
@@ -167,6 +167,6 @@ fn a_closed_document_is_counted_before_reading_the_next_document() {
     }
 
     let (_, counts) = corpus.into_parts();
-    assert_eq!(counts.documents_admitted, 1);
-    assert_eq!(counts.sentences_admitted, 2);
+    assert_eq!(counts.documents.admitted, 1);
+    assert_eq!(counts.sentences.admitted, 2);
 }

@@ -5,7 +5,7 @@ import {addCondition,patternSource} from './composer.js';
 import type {TokenCondition} from './composer.js';
 import {expectedAnalysis,defaultView,parseView,locationHash,locationURL,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
 import type {ViewLocation, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
-import { begin, exportable, receive, receiveUpdate, visible } from './state.mjs';
+import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
 import {boundOutside,dependencyView,evidenceWords,hasDependencies,annotatedBunsetsu,bunsetsuStarts,dependencyUnits,focusLayout,verticalArcs,headLabel,valueName,tokenDetails as detailsOf} from './dependency.js';
 import type {Arc,DependencyView,EvidenceWord,DetailRow} from './dependency.js';
@@ -24,8 +24,8 @@ const ja: Record<string,string> = {
 };
 const extra: Record<string,string> = {readingOptions:'Reading options',questionActions:'Question actions',stopReplay:'Stop replay',current:'Current results',previous:'Previous results',completed:'Complete',partial:'Searching · counts are partial',cancelled:'Stopped · counts are partial',failed:'Search failed',retained:'Displayed examples',noLines:'No lines for this pattern yet.',download:'Download JSONL',source:'Pattern used for this search',copy:'Copy CLI command',copied:'Copied',savedQuery:'Download this query.lx',runNumber:'Search',scope:'Document condition',all:'All documents',soFar:'matches found',running:'Searching',notTotal:'Counts are partial until the search finishes.',stopped:'Search stopped. Counts are partial.',failedKeep:'Search failed. Previous results are retained.',errorRetry:'Check the pattern or condition and run the search again.',draftRunning:'Editing the next pattern. The running search is unchanged.',keeping:'Showing previous results while searching.',loadingRead:'Loading the original text…',readError:'Could not load the original text. Open it again to retry.',tokenContext:'Token context',real:'Live search',replayed:'Recorded search replay',unknownProgress:'Scan percentage unavailable',occurrenceMissing:'Could not open the frequency table occurrence in this search.'};
 const t = (key: string) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
-Object.assign(ja,{catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',exportRun:'全結果を JSONL で保存',completeUndisplayed:'検索は完了しましたが、結果をここに表示できません。',completeUnexportable:'検索は完了しましたが、結果をここで表示することも保存することもできません。パターンを絞り込むか、コマンドラインの ling matches で全件を保存してください。',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。',current:'用例',previous:'前回の完了した用例',boundaryBody:'検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。',return:'一致箇所に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
-Object.assign(extra,{completeUndisplayed:'The search is complete, but its results cannot be displayed here.',completeUnexportable:'The search is complete, but its results can be neither displayed nor downloaded here. Narrow the pattern, or save every match with ling matches on the command line.',root:'heads the sentence',noMatches:'No examples match this pattern.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This search has no example in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the example cannot be located.'});extra.current='Results';extra.resultLimit='Too many results to retain. Narrow the pattern or document conditions and search again.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
+Object.assign(ja,{catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。',current:'用例',previous:'前回の完了した用例',boundaryBody:'検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。',return:'一致箇所に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
+Object.assign(extra,{root:'heads the sentence',noMatches:'No examples match this pattern.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This search has no example in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the example cannot be located.'});extra.current='Results';extra.resultLimit='Too many results to retain. Narrow the pattern or document conditions and search again.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
 let config: Configuration;
 const named=(attribute:string,value:string)=>valueName(config?.value_names,attribute,value,locale);
 let controls: QuestionControls;
@@ -75,7 +75,7 @@ const unavailableSearches=new Map<string,{expired:boolean;message:string}>();
 let loadingSaved=false;
 const submittedVectors=new Map<string,string>();
 function runVectors(run:RunSnapshot):string|undefined{
-  return run.phase==='complete'||run.search_complete?run.contract_run?.vectors_blake3:submittedVectors.get(run.id)??savedManifest.find(link=>link.id===run.id)?.recipe?.vectors_blake3;
+  return run.phase==='complete'?run.contract_run?.vectors_blake3:submittedVectors.get(run.id)??savedManifest.find(link=>link.id===run.id)?.recipe?.vectors_blake3;
 }
 function draftVectors(source:string):string|undefined{
   const completed=state.current?.source===source&&state.current.phase==='complete'?state.current:null;
@@ -408,14 +408,14 @@ function restoreLimit(params:URLSearchParams){
 }
 
 function saveReplay(final: CompletedSnapshot) {
-  const frames=history.map(({id,phase,received,counts,elapsed,version,definitions})=>({id,phase,received,counts,elapsed,version,definitions}));
+  const frames=history.map(({id,phase,received,counts,version,definitions})=>({id,phase,received,counts,version,definitions}));
   try {sessionStorage.setItem('ling-questions-replay',JSON.stringify({final,frames}));} catch {}
 }
 function restoreReplay(final: CompletedSnapshot): RunSnapshot[] {
   try {
     const saved=JSON.parse(sessionStorage.getItem('ling-questions-replay')??'null');
     if(saved?.final.id!==final.id) return [];
-    return (saved.frames as Pick<RunSnapshot,'id'|'phase'|'received'|'counts'|'elapsed'|'version'|'definitions'>[]).map(frame=>({...final,...frame,rows:Object.fromEntries(Object.entries(final.rows).map(([name,rows])=>[name,rows.slice(0,frame.counts[name]??0)]))}));
+    return (saved.frames as Pick<RunSnapshot,'id'|'phase'|'received'|'counts'|'version'|'definitions'>[]).map(frame=>({...final,...frame,rows:Object.fromEntries(Object.entries(final.rows).map(([name,rows])=>[name,rows.slice(0,frame.counts[name]??0)]))}));
   } catch {return [];}
 }
 
@@ -513,7 +513,7 @@ function render(force=false) {
   if(!isReplay)$<HTMLInputElement>('#timeline').value=String(Math.max(0,recorded.length-1));
   $<HTMLButtonElement>('#cancel').hidden=!activeId&&!isReplay&&!restoreController;
   $<HTMLButtonElement>('#cancel').textContent=restoreController?(locale==='ja'?'保存した検索の実行を停止':'Stop saved searches'):t(isReplay?'stopReplay':'stop');
-  $<HTMLButtonElement>('#retry').hidden=!current || current.phase==='running' || current.phase==='complete' || !!current.search_complete || overflowed(current) || current.error_code==='analysis_changed' || !!patternFailure(current);
+  $<HTMLButtonElement>('#retry').hidden=!current || current.phase==='running' || current.phase==='complete' || overflowed(current) || current.error_code==='analysis_changed' || !!patternFailure(current);
   $<HTMLButtonElement>('#replay').disabled=!recorded.length || !!activeId || isReplay;
   $('#error').hidden=!current?.error;
   const diagnostic=patternFailure(current),line=diagnostic?.data.location?.line;
@@ -527,14 +527,10 @@ function render(force=false) {
   $('#status-dot').className='status-dot '+(current?.phase ?? '');
   if (current) {
     const prefix=isReplay?t('replayed'):t('real');
-    const elapsed=current.elapsed>0?` · ${Number(current.elapsed).toFixed(1)}s`:'';
     const keeping=current.phase==='running'&&!isReplay&&$<HTMLSelectElement>('#behavior').value==='keep'&&!!state.completed&&state.completed.id!==current.id;
-    $('#status').textContent = current.phase==='running' ? `${prefix} · ${t('running')} · ${count(current.received)} ${t('soFar')}${elapsed}${keeping?' · '+t('keeping'):''}` : current.phase==='complete' ? `${isReplay?t('replayed')+' · ':''}${t('completed')}` : current.phase==='cancelled' ? t('stopped') : current.search_complete ? t(exportable(current)?'completeUndisplayed':'completeUnexportable') : overflowed(current)&&!limitChoices.hidden?t('chooseDefinition') : state.previous?t('failedKeep'):t('errorRetry');
+    $('#status').textContent = current.phase==='running' ? `${prefix} · ${t('running')} · ${count(current.received)} ${t('soFar')}${keeping?' · '+t('keeping'):''}` : current.phase==='complete' ? `${isReplay?t('replayed')+' · ':''}${t('completed')}` : current.phase==='cancelled' ? t('stopped') : overflowed(current)&&!limitChoices.hidden?t('chooseDefinition') : state.previous?t('failedKeep'):t('errorRetry');
     $('#live-counts').innerHTML=Object.entries(current.counts).filter(([name])=>name===(selection.get(current.id)??current.definitions[0])).map(([name,total])=>`<span>${escape(name)} <strong>${count(total)}</strong>${current.phase==='running'?` <span>${locale==='ja'?'件（途中）':'so far'}</span>`:locale==='ja'?' 件':''}</span>`).join('');
   } else $('#status').textContent=t('ready');
-  const exportRun=$<HTMLAnchorElement>('#export-run');
-  exportRun.hidden=!(current?.phase==='failed'&&exportable(current));
-  if(current&&!exportRun.hidden)exportRun.href=`api/questions/runs/${current.id}/export`;
   const behavior=$<HTMLSelectElement>('#behavior').value as Behavior;
   const pinned=!documentSections.size&&(!!viewEvidence&&current?.phase==='complete'&&viewEvidence.id!==current.id||behavior==='keep'&&inspecting&&tokenLab.isConnected&&!tokenLab.hidden&&state.current?.phase==='complete'&&inspecting.run.id!==state.current.id);
   $('#show-latest').hidden=!pinned;

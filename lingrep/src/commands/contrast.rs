@@ -183,7 +183,7 @@ pub fn run(
             &mut writer,
             ContrastEvent::Run(ContrastRun {
                 table: args.table.display().to_string(),
-                analysis_identity: key.analysis_identity.clone(),
+                analysis_identity: key.analysis_identity.to_string(),
                 catalog_fingerprint: key.catalog_fingerprint.clone(),
                 matcher_revision: key.matcher_revision.clone(),
                 where_clause: args.clause.clone(),

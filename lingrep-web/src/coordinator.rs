@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lingrep_core::execution::{CancellationFlag, ExecutionProgress};
-use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::token_match::AttributeKey;
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
 
@@ -15,13 +14,13 @@ use crate::revision::{
     AttemptFailure, CacheReadinessView, CancelReason, CoordinatorEvent, ErrorCategory,
     RevisionCoordinatorState, RevisionId, WorkbenchId,
 };
-use crate::snapshot::{CompletedSnapshot, CompoundCategory};
+use crate::snapshot::{CompletedSnapshot, RunOptions};
 
 mod scan;
 
 #[cfg(test)]
 pub(crate) use scan::scan_projection_attributes;
-pub(crate) use scan::{BoundScan, ScanOptions, ScanSetupError};
+pub(crate) use scan::{BoundScan, ScanSetupError};
 use scan::{
     Prepared, ScanProgress, ScanTaskResult, cache_unavailable_failure, prepare_scan, resolve_scan,
     run_scan_blocking_with_options,
@@ -29,9 +28,9 @@ use scan::{
 
 const ABANDONED_SCAN_GRACE: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RevisionRequest {
-    pub source: String,
+    pub source: Arc<str>,
     /// Publishes only the definitions with this published name, as
     /// [`lingrep_core::fsm::compile_catalog_pattern`] selects them; `None`
     /// publishes the whole catalog.
@@ -41,28 +40,23 @@ pub struct RevisionRequest {
     pub expected_vectors_blake3: Option<blake3::Hash>,
     /// None uses the configured ceiling; supplied values are clamped to 1..=ceiling.
     pub retained: Option<usize>,
-    pub derive_compounds: bool,
-    pub compound_category: CompoundCategory,
-    pub document_reach: bool,
-    pub overlaps: Overlaps,
+    pub run_options: RunOptions,
     pub search_scope: crate::search_scope::SearchScope,
 }
 
-impl Default for RevisionRequest {
-    fn default() -> Self {
-        Self {
-            source: String::new(),
-            pattern: None,
-            index_results: false,
-            expected_analysis_identity: None,
-            expected_vectors_blake3: None,
-            retained: None,
-            derive_compounds: false,
-            compound_category: CompoundCategory::Compound,
-            document_reach: false,
-            overlaps: Overlaps::default(),
-            search_scope: Default::default(),
-        }
+/// Matches a revision's scan retains per pattern, clamped to the registry's
+/// ceiling at admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Retained(usize);
+
+impl Retained {
+    /// `asked` clamped to `1..=ceiling`, or `ceiling` when nothing was asked.
+    pub(crate) fn within(asked: Option<usize>, ceiling: usize) -> Self {
+        Self(asked.map_or(ceiling, |asked| asked.clamp(1, ceiling)))
+    }
+
+    pub(crate) fn get(self) -> usize {
+        self.0
     }
 }
 
@@ -104,8 +98,27 @@ pub struct LiveSummary {
 
 struct EntryState {
     coordinator: RevisionCoordinatorState,
-    cancellation: Option<CancellationFlag>,
-    handle: Option<tokio::task::JoinHandle<()>>,
+    task: Option<RunningTask>,
+}
+
+struct RunningTask {
+    cancel: CancellationFlag,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl RunningTask {
+    fn stop(self) {
+        self.cancel.cancel();
+        self.handle.abort();
+    }
+}
+
+impl EntryState {
+    fn stop_task(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.stop();
+        }
+    }
 }
 
 struct Entry {
@@ -121,8 +134,8 @@ struct Entry {
     last_touch: AtomicU64,
 }
 
-fn new_entry(workbench: &WorkbenchId, slot: &CorpusSlot, touch: u64) -> Entry {
-    let coordinator = RevisionCoordinatorState::new(workbench.clone());
+fn new_entry(slot: &CorpusSlot, touch: u64) -> Entry {
+    let coordinator = RevisionCoordinatorState::default();
     let (view_tx, _) = watch::channel(CoordinatorView {
         state: coordinator.clone(),
         progress: ExecutionProgress::default(),
@@ -133,8 +146,7 @@ fn new_entry(workbench: &WorkbenchId, slot: &CorpusSlot, touch: u64) -> Entry {
         runtime: Arc::clone(&slot.runtime),
         state: Mutex::new(EntryState {
             coordinator,
-            cancellation: None,
-            handle: None,
+            task: None,
         }),
         view_tx,
         subscribed: Notify::new(),
@@ -317,9 +329,9 @@ impl CoordinatorRegistry {
                     (
                         state.coordinator.is_terminal(),
                         state
-                            .handle
+                            .task
                             .as_ref()
-                            .is_none_or(tokio::task::JoinHandle::is_finished),
+                            .is_none_or(|task| task.handle.is_finished()),
                     )
                 };
                 if terminal && unsubscribed && finished {
@@ -332,19 +344,13 @@ impl CoordinatorRegistry {
             match victim {
                 Some((id, _)) => {
                     if let Some(entry) = entries.remove(&id) {
-                        let mut state = entry.state.lock().await;
-                        if let Some(cancel) = state.cancellation.take() {
-                            cancel.cancel();
-                        }
-                        if let Some(handle) = state.handle.take() {
-                            handle.abort();
-                        }
+                        entry.state.lock().await.stop_task();
                     }
                 }
                 None => return Err(AdmitError::RegistryFull),
             }
         }
-        let entry = Arc::new(new_entry(workbench, slot, touch));
+        let entry = Arc::new(new_entry(slot, touch));
         entries.insert(workbench.clone(), Arc::clone(&entry));
         Ok(entry)
     }
@@ -355,33 +361,7 @@ impl CoordinatorRegistry {
         slot: &CorpusSlot,
         request: RevisionRequest,
     ) -> Result<RevisionId, AdmitError> {
-        let RevisionRequest {
-            source,
-            pattern,
-            index_results,
-            expected_analysis_identity,
-            expected_vectors_blake3,
-            retained,
-            derive_compounds,
-            compound_category,
-            document_reach,
-            overlaps,
-            search_scope,
-        } = request;
-        let options = ScanOptions {
-            pattern,
-            index_results,
-            expected_analysis_identity,
-            expected_vectors_blake3,
-            search_scope,
-            retained: retained.map_or(self.inner.max_refs, |asked| {
-                asked.clamp(1, self.inner.max_refs)
-            }),
-            derive_compounds,
-            compound_category,
-            document_reach,
-            overlaps,
-        };
+        let retained = Retained::within(request.retained, self.inner.max_refs);
         let entry = self.admit(&workbench, slot).await?;
         let readiness = entry.runtime.readiness().borrow().clone();
         let mut entry_state = entry.state.lock().await;
@@ -396,36 +376,33 @@ impl CoordinatorRegistry {
                     .expect("revision id exhausted")
             });
         let revision = RevisionId(next);
-        let accepted = entry_state.coordinator.accept(
-            revision,
-            source.as_str().into(),
-            readiness_view(&readiness),
-            options.search_scope.clone(),
+        let search_scope = request.search_scope.clone();
+        let accepted = entry.transition(
+            &mut entry_state.coordinator,
+            Some(ExecutionProgress::default()),
+            |coordinator| {
+                coordinator.accept(
+                    revision,
+                    Arc::clone(&request.source),
+                    readiness_view(&readiness),
+                    search_scope,
+                )
+            },
         );
         assert!(accepted, "coordinator-allocated revision must be monotonic");
-        let cancellation = CancellationFlag::new();
-        if let Some(cancel) = entry_state.cancellation.replace(cancellation.clone()) {
-            cancel.cancel();
-        }
-        entry.publish(&entry_state.coordinator, ExecutionProgress::default());
 
+        let cancel = CancellationFlag::new();
         let registry = self.clone();
         let entry_for_task = Arc::clone(&entry);
+        let task_cancel = cancel.clone();
         let handle = tokio::spawn(async move {
             registry
-                .run_revision(
-                    entry_for_task,
-                    workbench,
-                    revision,
-                    source,
-                    options,
-                    cancellation,
-                )
+                .run_revision(entry_for_task, revision, request, retained, task_cancel)
                 .await;
         });
-        // Keep the task swap and abort under the lock so an older call cannot abort a newer task.
-        if let Some(previous) = entry_state.handle.replace(handle) {
-            previous.abort();
+        // Keep the task swap and stop under the lock so an older call cannot stop a newer task.
+        if let Some(previous) = entry_state.task.replace(RunningTask { cancel, handle }) {
+            previous.stop();
         }
         Ok(revision)
     }
@@ -548,22 +525,14 @@ impl CoordinatorRegistry {
         {
             return Ok(false);
         }
-        if let Some(flag) = state.cancellation.as_ref() {
-            flag.cancel();
-        }
-        let changed = state
-            .coordinator
-            .apply_terminal(CoordinatorEvent::Cancelled {
-                workbench: workbench.clone(),
+        let changed = entry.transition(&mut state.coordinator, None, |coordinator| {
+            coordinator.apply_terminal(CoordinatorEvent::Cancelled {
                 revision: expected,
                 reason: CancelReason::User,
-            });
+            })
+        });
         if changed {
-            let progress = entry.view_tx.borrow().progress;
-            entry.publish(&state.coordinator, progress);
-            if let Some(handle) = state.handle.take() {
-                handle.abort();
-            }
+            state.stop_task();
         }
         Ok(changed)
     }
@@ -584,24 +553,26 @@ impl CoordinatorRegistry {
     async fn run_revision(
         &self,
         entry: Arc<Entry>,
-        workbench: WorkbenchId,
         revision: RevisionId,
-        source: String,
-        options: ScanOptions,
+        request: RevisionRequest,
+        retained: Retained,
         cancel: CancellationFlag,
     ) {
         let abandoned = entry.abandoned();
         tokio::pin!(abandoned);
         let admitted = async {
             let ready = self
-                .wait_for_ready(&entry, &entry.runtime, &workbench, revision)
+                .wait_for_ready(&entry, &entry.runtime, revision)
                 .await?;
             {
                 let mut state = entry.state.lock().await;
-                if !state.coordinator.mark_queued(revision) {
+                if !entry.transition(
+                    &mut state.coordinator,
+                    Some(ExecutionProgress::default()),
+                    |coordinator| coordinator.mark_queued(revision),
+                ) {
                     return None;
                 }
-                entry.publish(&state.coordinator, ExecutionProgress::default());
             }
             let permit = self.inner.budgets.acquire_scan_permit().await;
             Some((ready, permit))
@@ -609,15 +580,14 @@ impl CoordinatorRegistry {
         let admitted = tokio::select! {
             biased;
             () = &mut abandoned => {
-                let mut state = entry.state.lock().await;
-                let event = CoordinatorEvent::Cancelled {
-                    workbench,
-                    revision,
-                    reason: CancelReason::Abandoned,
-                };
-                if state.coordinator.apply_terminal(event) {
-                    entry.publish(&state.coordinator, ExecutionProgress::default());
-                }
+                entry.terminate(
+                    CoordinatorEvent::Cancelled {
+                        revision,
+                        reason: CancelReason::Abandoned,
+                    },
+                    ExecutionProgress::default(),
+                )
+                .await;
                 return;
             }
             admitted = admitted => admitted,
@@ -625,7 +595,7 @@ impl CoordinatorRegistry {
         let Some((ready, permit)) = admitted else {
             return;
         };
-        if options
+        if request
             .expected_analysis_identity
             .as_ref()
             .is_some_and(|expected| {
@@ -635,16 +605,29 @@ impl CoordinatorRegistry {
                     )
             })
         {
-            let mut state = entry.state.lock().await;
-            if state.coordinator.apply_terminal(CoordinatorEvent::Failed { workbench, revision, failure: AttemptFailure { category: ErrorCategory::AnalysisChanged, message: "The corpus saved with this question has changed. Choose the current corpus and search again.".into() } }) { entry.publish(&state.coordinator, ExecutionProgress::default()); }
+            entry
+                .terminate(
+                    CoordinatorEvent::Failed {
+                        revision,
+                        failure: AttemptFailure {
+                            category: ErrorCategory::AnalysisChanged,
+                            message: "The corpus saved with this question has changed. Choose the current corpus and search again.".into(),
+                        },
+                    },
+                    ExecutionProgress::default(),
+                )
+                .await;
             return;
         }
         {
             let mut state = entry.state.lock().await;
-            if !state.coordinator.mark_running(revision) {
+            if !entry.transition(
+                &mut state.coordinator,
+                Some(ExecutionProgress::default()),
+                |coordinator| coordinator.mark_running(revision),
+            ) {
                 return;
             }
-            entry.publish(&state.coordinator, ExecutionProgress::default());
         }
         if cancel.is_cancelled() {
             return;
@@ -660,7 +643,7 @@ impl CoordinatorRegistry {
         let scanned = ready.clone();
         let identity = ready.identity.clone();
         let expected_sentence_count = ready.sentence_count().ok();
-        let source: Arc<str> = source.into();
+        let source = Arc::clone(&request.source);
 
         let permit = Arc::new(permit);
         let scan_cancel = cancel.clone();
@@ -671,9 +654,9 @@ impl CoordinatorRegistry {
                 Arc::clone(&permit),
                 &ready,
                 &scan_source,
-                options.pattern.as_deref(),
-                options.expected_vectors_blake3,
-                &options.search_scope,
+                request.pattern.as_deref(),
+                request.expected_vectors_blake3,
+                &request.search_scope,
             )
             .await;
 
@@ -693,7 +676,8 @@ impl CoordinatorRegistry {
                         run_scan_blocking_with_options(
                             &ready,
                             *compiled,
-                            &options,
+                            &request,
+                            retained,
                             sections,
                             Some(provenance),
                             &cancel,
@@ -724,7 +708,6 @@ impl CoordinatorRegistry {
         };
         let resolution = resolve_scan(
             scan,
-            workbench,
             revision,
             identity,
             expected_sentence_count,
@@ -738,18 +721,13 @@ impl CoordinatorRegistry {
                 .invalidate_corrupt(&scanned)
                 .await;
         }
-        let terminal_progress = resolution.progress;
-        let mut state = entry.state.lock().await;
-        if state.coordinator.apply_terminal(resolution.event) {
-            entry.publish(&state.coordinator, terminal_progress);
-        }
+        entry.terminate(resolution.event, resolution.progress).await;
     }
 
     async fn wait_for_ready(
         &self,
         entry: &Entry,
         runtime: &CorpusRuntime,
-        workbench: &WorkbenchId,
         revision: RevisionId,
     ) -> Option<ReadyCorpus> {
         let mut readiness = runtime.readiness();
@@ -768,15 +746,15 @@ impl CoordinatorRegistry {
                 return Some(ready);
             }
             if matches!(*readiness.borrow(), CacheReadiness::Failed { .. }) {
-                let mut state = entry.state.lock().await;
-                let event = CoordinatorEvent::Failed {
-                    workbench: workbench.clone(),
-                    revision,
-                    failure: cache_unavailable_failure(),
-                };
-                if state.coordinator.apply_terminal(event) {
-                    entry.publish(&state.coordinator, ExecutionProgress::default());
-                }
+                entry
+                    .terminate(
+                        CoordinatorEvent::Failed {
+                            revision,
+                            failure: cache_unavailable_failure(),
+                        },
+                        ExecutionProgress::default(),
+                    )
+                    .await;
                 return None;
             }
             if readiness.changed().await.is_err() {
@@ -794,23 +772,15 @@ impl CoordinatorRegistry {
                 .current_attempt()
                 .map(|attempt| attempt.revision)
             {
-                let workbench = state.coordinator.workbench().clone();
-                if state
-                    .coordinator
-                    .apply_terminal(CoordinatorEvent::Cancelled {
-                        workbench,
+                entry.transition(&mut state.coordinator, None, |coordinator| {
+                    coordinator.apply_terminal(CoordinatorEvent::Cancelled {
                         revision,
                         reason: CancelReason::Shutdown,
                     })
-                {
-                    let progress = entry.view_tx.borrow().progress;
-                    entry.publish(&state.coordinator, progress);
-                }
+                });
             }
-            if let Some(cancel) = state.cancellation.take() {
+            if let Some(RunningTask { cancel, handle }) = state.task.take() {
                 cancel.cancel();
-            }
-            if let Some(handle) = state.handle.take() {
                 handles.push(handle);
             }
         }
@@ -891,11 +861,31 @@ impl Entry {
         }
     }
 
-    fn publish(&self, state: &RevisionCoordinatorState, progress: ExecutionProgress) {
-        self.view_tx.send_replace(CoordinatorView {
-            state: state.clone(),
-            progress,
-            live_summary: None,
+    /// Applies `change` and, when it reports a change, publishes the new state
+    /// with `progress`, or with the published progress when `progress` is `None`.
+    fn transition(
+        &self,
+        coordinator: &mut RevisionCoordinatorState,
+        progress: Option<ExecutionProgress>,
+        change: impl FnOnce(&mut RevisionCoordinatorState) -> bool,
+    ) -> bool {
+        let changed = change(coordinator);
+        if changed {
+            self.view_tx.send_modify(|view| {
+                *view = CoordinatorView {
+                    state: coordinator.clone(),
+                    progress: progress.unwrap_or(view.progress),
+                    live_summary: None,
+                };
+            });
+        }
+        changed
+    }
+
+    async fn terminate(&self, event: CoordinatorEvent, progress: ExecutionProgress) {
+        let mut state = self.state.lock().await;
+        self.transition(&mut state.coordinator, Some(progress), |coordinator| {
+            coordinator.apply_terminal(event)
         });
     }
 
@@ -924,12 +914,15 @@ mod tests {
     use crate::revision::AttemptPhase;
     use crate::revision_status::project_revision_status;
     use crate::section_tally::{SectionAvailability, SectionRefusal};
-    use crate::snapshot::{MatchRef, PatternDescriptor, PatternKey, PatternOrigin};
+    use crate::snapshot::{
+        CompoundCategory, Compounds, MatchRef, PatternDescriptor, PatternKey, PatternOrigin,
+    };
     use crate::snapshot_sink::{SectionScanState, SnapshotSink};
     use lingrep_core::execution::{
         ExecutionError, ExecutionLimits, MatchSink, OversizedSentenceOmissions, PolicySelection,
         ProgressSink, RunOutcome, SentenceAdmission, SentenceBatchSource,
     };
+    use lingrep_core::fsm::policy_program::Overlaps;
     use lingrep_core::testing::execution::execute_fixture;
     use lingrep_core::token_match::TokenInfo;
 
@@ -947,15 +940,15 @@ mod tests {
         let (plain, indexed, preview) = tokio::task::spawn_blocking(move || {
             let scan = |indexed| {
                 let (progress_tx, progress_rx) = watch::channel(None::<ScanProgress>);
-                let options = ScanOptions {
-                    retained: 2,
+                let request = RevisionRequest {
                     index_results: indexed,
-                    ..ScanOptions::default()
+                    ..RevisionRequest::default()
                 };
                 let sink = run_scan_blocking_with_options(
                     &ready,
                     crate::patterns::compile_web_pattern("p := [].").unwrap(),
-                    &options,
+                    &request,
+                    Retained::within(None, 2),
                     no_sections(),
                     None,
                     &CancellationFlag::new(),
@@ -1027,18 +1020,25 @@ mod tests {
             state
                 .coordinator
                 .apply_terminal(CoordinatorEvent::Completed {
-                    workbench: workbench.clone(),
                     revision: RevisionId(1),
                     snapshot: retained.clone(),
                 });
-            state.coordinator.accept(
-                RevisionId(2),
-                "p := [].".into(),
-                CacheReadinessView::Ready,
-                Default::default(),
+            entry.transition(
+                &mut state.coordinator,
+                Some(ExecutionProgress::default()),
+                |coordinator| {
+                    coordinator.accept(
+                        RevisionId(2),
+                        "p := [].".into(),
+                        CacheReadinessView::Ready,
+                        Default::default(),
+                    )
+                },
             );
-            state.cancellation = Some(cancellation.clone());
-            entry.publish(&state.coordinator, ExecutionProgress::default());
+            state.task = Some(RunningTask {
+                cancel: cancellation.clone(),
+                handle: tokio::spawn(async {}),
+            });
         }
         assert!(!registry.cancel(&workbench, RevisionId(1)).await.unwrap());
         assert!(!cancellation.is_cancelled());
@@ -1056,7 +1056,6 @@ mod tests {
             !state
                 .coordinator
                 .apply_terminal(CoordinatorEvent::Completed {
-                    workbench,
                     revision: RevisionId(2),
                     snapshot: retained
                 })
@@ -1066,7 +1065,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn each_stream_departure_starts_a_full_abandonment_grace_period() {
         use futures::poll;
-        let entry = new_entry(&WorkbenchId::new("reconnect"), &test_slot(), 0);
+        let entry = new_entry(&test_slot(), 0);
         let abandoned = entry.abandoned();
         tokio::pin!(abandoned);
         assert!(poll!(&mut abandoned).is_pending());
@@ -1111,7 +1110,7 @@ mod tests {
         }
         let binary = std::env::var("LINGREP_CADDY_BINARY")
             .expect("set LINGREP_CADDY_BINARY to a Caddy executable");
-        let entry = Arc::new(new_entry(&WorkbenchId::new("proxy"), &test_slot(), 0));
+        let entry = Arc::new(new_entry(&test_slot(), 0));
         let handler_entry = Arc::clone(&entry);
         let app = Router::new().route(
             "/events",
@@ -1396,17 +1395,10 @@ mod tests {
     }
 
     #[test]
-    fn entry_publish_forwards_state_and_progress_verbatim() {
-        let workbench = WorkbenchId::new("wb");
-        let entry = new_entry(&workbench, &test_slot(), 0);
+    fn a_transition_publishes_the_changed_state_with_the_given_progress() {
+        let entry = new_entry(&test_slot(), 0);
         let mut rx = entry.view_tx.subscribe();
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
-        assert!(state.accept(
-            RevisionId(1),
-            "p := [upos=NOUN].".into(),
-            CacheReadinessView::Ready,
-            Default::default()
-        ));
+        let mut state = RevisionCoordinatorState::default();
         let progress = ExecutionProgress {
             sentences_admitted: 4,
             sentences_matched: 4,
@@ -1415,12 +1407,24 @@ mod tests {
             records_emitted: 1,
         };
 
-        entry.publish(&state, progress);
+        assert!(entry.transition(&mut state, Some(progress), |coordinator| {
+            coordinator.accept(
+                RevisionId(1),
+                "p := [upos=NOUN].".into(),
+                CacheReadinessView::Ready,
+                Default::default(),
+            )
+        }));
 
         let view = rx.borrow_and_update().clone();
         assert_eq!(view.state, state);
         assert_eq!(view.progress, progress);
         assert!(view.live_summary.is_none());
+
+        assert!(!entry.transition(&mut state, None, |coordinator| {
+            coordinator.mark_queued(RevisionId(2))
+        }));
+        assert!(!rx.has_changed().unwrap());
     }
 
     fn tiny_ready_corpus(verb_sentences: usize) -> (tempfile::TempDir, ReadyCorpus) {
@@ -1456,7 +1460,7 @@ mod tests {
         );
 
         let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
+        let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [dep.rel=nsubj].".into(),
@@ -1466,7 +1470,6 @@ mod tests {
         let mut snapshot = (*snapshot(&workbench, RevisionId(1))).clone();
         snapshot.unavailable_attributes = Some(unavailable);
         assert!(state.apply_terminal(CoordinatorEvent::Completed {
-            workbench,
             revision: RevisionId(1),
             snapshot: Arc::new(snapshot),
         }));
@@ -1517,21 +1520,51 @@ mod tests {
     }
 
     #[test]
+    fn cli_arguments_name_the_artifact_clause_and_non_catalog_overlaps() {
+        let (_dir, ready) = tiny_ready_corpus(1);
+        for (clause, overlaps, expected) in [
+            (
+                None,
+                Overlaps::Catalog,
+                "--patterns query.lx --corpus './unit.lingcorpus'",
+            ),
+            (
+                Some("@document.author = 'x'"),
+                Overlaps::Keep,
+                "--patterns query.lx --corpus './unit.lingcorpus' --where '@document.author = '\\''x'\\''' --overlaps keep",
+            ),
+            (
+                None,
+                Overlaps::Longest,
+                "--patterns query.lx --corpus './unit.lingcorpus' --overlaps longest",
+            ),
+        ] {
+            assert_eq!(
+                super::scan::cli_arguments(&ready, clause, overlaps),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn scan_options_survive_into_the_published_snapshot() {
         let (_dir, ready) = tiny_ready_corpus(3);
         let output =
             crate::patterns::compile_web_pattern("category: \"S1A\"\na := [upos=VERB].").unwrap();
         let (progress_tx, _) = watch::channel(None::<ScanProgress>);
-        let options = ScanOptions {
-            retained: 5,
-            derive_compounds: true,
-            compound_category: CompoundCategory::SourceCategories,
-            ..ScanOptions::default()
+        let request = RevisionRequest {
+            run_options: RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::SourceCategories),
+                document_reach: true,
+                overlaps: Overlaps::Keep,
+            },
+            ..RevisionRequest::default()
         };
         let (outcome, sink, omissions) = run_scan_blocking_with_options(
             &ready,
             output,
-            &options,
+            &request,
+            Retained::within(None, 5),
             no_sections(),
             None,
             &CancellationFlag::new(),
@@ -1541,7 +1574,6 @@ mod tests {
         assert!(omissions.is_none());
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((outcome, sink, omissions))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             ready.identity.clone(),
             None,
@@ -1551,10 +1583,11 @@ mod tests {
         let CoordinatorEvent::Completed { snapshot, .. } = resolution.event else {
             panic!("completed options should publish");
         };
-        assert!(snapshot.derive_compounds);
+        assert_eq!(snapshot.run_options, request.run_options);
+        assert!(snapshot.documents.is_some());
         assert_eq!(
-            snapshot.compound_category,
-            CompoundCategory::SourceCategories
+            snapshot.cli_arguments,
+            "--patterns query.lx --corpus './unit.lingcorpus' --overlaps keep"
         );
     }
 
@@ -1566,15 +1599,18 @@ mod tests {
             TokenInfo::default().with_orth("乙").with_pos("NOUN"),
         ]]);
         let (progress_tx, _) = watch::channel(None::<ScanProgress>);
-        let options = ScanOptions {
-            retained: 5,
-            derive_compounds: true,
-            ..ScanOptions::default()
+        let request = RevisionRequest {
+            run_options: RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::Compound),
+                ..RunOptions::default()
+            },
+            ..RevisionRequest::default()
         };
         let (outcome, sink, omissions) = run_scan_blocking_with_options(
             &ready,
             crate::patterns::compile_web_pattern("w := [].").unwrap(),
-            &options,
+            &request,
+            Retained::within(None, 5),
             no_sections(),
             None,
             &CancellationFlag::new(),
@@ -1731,7 +1767,7 @@ mod tests {
     #[test]
     fn completed_status_carries_the_omission_banner() {
         let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
+        let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [upos=NOUN].".into(),
@@ -1747,7 +1783,6 @@ mod tests {
             limit: 33_554_432,
         });
         assert!(state.apply_terminal(CoordinatorEvent::Completed {
-            workbench,
             revision: RevisionId(1),
             snapshot: Arc::new(snapshot),
         }));
@@ -1770,7 +1805,10 @@ mod tests {
     fn resolve_scan_counts_omitted_sentences_toward_completion_integrity() {
         let sink = completed_sink(6);
         let report = lingrep_core::execution::ExecutionReport {
-            sentences_admitted: 6,
+            counts: lingrep_core::execution::ExecutionProgress {
+                sentences_admitted: 6,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let omissions = OversizedSentenceOmissions {
@@ -1782,7 +1820,6 @@ mod tests {
         };
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((RunOutcome::Completed(report), sink, Some(omissions)))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             Some(7),
@@ -1800,13 +1837,15 @@ mod tests {
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((
                 RunOutcome::Completed(lingrep_core::execution::ExecutionReport {
-                    sentences_admitted: 6,
+                    counts: lingrep_core::execution::ExecutionProgress {
+                        sentences_admitted: 6,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 }),
                 completed_sink(6),
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             Some(7),
@@ -1874,7 +1913,10 @@ mod tests {
 
     fn completion_report(sentences: u64) -> lingrep_core::execution::ExecutionReport {
         lingrep_core::execution::ExecutionReport {
-            sentences_admitted: sentences,
+            counts: lingrep_core::execution::ExecutionProgress {
+                sentences_admitted: sentences,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -1891,7 +1933,6 @@ mod tests {
                 sink,
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -1919,7 +1960,6 @@ mod tests {
                 sink,
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -1943,7 +1983,6 @@ mod tests {
                 sink,
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -1963,7 +2002,6 @@ mod tests {
                 test_sink(1),
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -1985,7 +2023,6 @@ mod tests {
                 sink,
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -2008,7 +2045,11 @@ mod tests {
         let output = crate::patterns::compile_web_pattern(source).unwrap();
         let patterns = crate::pattern_catalog::pattern_metadata_pairs(&output.matcher);
         let mut sink = SnapshotSink::new(10, patterns, no_sections()).unwrap();
-        let execution_source = ready.artifact.sentence_source().unwrap();
+        let schema = ready.artifact.token_schema().unwrap();
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let execution_source = ready.artifact.bound_sentence_source(&projection).unwrap();
         let mut progress = |_: ExecutionProgress, _: &SnapshotSink| {};
         let mut observer = |_: lingrep_core::execution::TokenizedBatchObservation| Ok(());
         let outcome = execute_fixture(
@@ -2162,16 +2203,18 @@ mod tests {
 
     fn report(sentences: u64) -> lingrep_core::execution::ExecutionReport {
         lingrep_core::execution::ExecutionReport {
+            counts: lingrep_core::execution::ExecutionProgress {
+                sentences_admitted: sentences,
+                sentences_matched: sentences,
+                tokens_scanned: sentences,
+                matches_found: sentences,
+                records_emitted: sentences,
+            },
             policy_stats: lingrep_core::fsm::PolicyStats::default(),
             program_stats: lingrep_core::fsm::ProgramStats::default(),
             trace: None,
             out_of_set_labels: Vec::new(),
             span_kinds_observed: Vec::new(),
-            sentences_admitted: sentences,
-            sentences_matched: sentences,
-            tokens_scanned: sentences,
-            matches_found: sentences,
-            records_emitted: sentences,
         }
     }
 
@@ -2183,7 +2226,6 @@ mod tests {
                 completed_sink(3),
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             Some(3),
@@ -2202,7 +2244,6 @@ mod tests {
 
     #[test]
     fn resolve_scan_completed_carries_source_into_snapshot() {
-        let workbench = WorkbenchId::new("wb");
         let revision = RevisionId(1);
         let identity = crate::corpus_runtime::CorpusIdentity::new("fixture");
         let sink = completed_sink(0);
@@ -2213,7 +2254,6 @@ mod tests {
                 sink,
                 None,
             ))),
-            workbench,
             revision,
             identity,
             None,
@@ -2236,7 +2276,6 @@ mod tests {
                 completed_sink(2),
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             Some(99),
@@ -2247,7 +2286,6 @@ mod tests {
         assert_eq!(
             resolution.event,
             CoordinatorEvent::Failed {
-                workbench: WorkbenchId::new("wb"),
                 revision: RevisionId(1),
                 failure: integrity_failure(),
             }
@@ -2262,7 +2300,6 @@ mod tests {
                 completed_sink(2),
                 None,
             ))),
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -2272,7 +2309,6 @@ mod tests {
         assert_eq!(
             cancelled.event,
             CoordinatorEvent::Cancelled {
-                workbench: WorkbenchId::new("wb"),
                 revision: RevisionId(1),
                 reason: CancelReason::Abandoned,
             }
@@ -2294,7 +2330,6 @@ mod tests {
     fn resolve_scan_maps_panic_to_failure() {
         let panicked = resolve_scan(
             ScanTaskResult::Panicked,
-            WorkbenchId::new("wb"),
             RevisionId(1),
             crate::corpus_runtime::CorpusIdentity::new("fixture"),
             None,
@@ -2304,7 +2339,6 @@ mod tests {
         assert_eq!(
             panicked.event,
             CoordinatorEvent::Failed {
-                workbench: WorkbenchId::new("wb"),
                 revision: RevisionId(1),
                 failure: execution_failure(),
             }
@@ -2315,7 +2349,7 @@ mod tests {
     fn snapshot(workbench: &WorkbenchId, revision: RevisionId) -> Arc<CompletedSnapshot> {
         let pattern_key = PatternKey::new(0).unwrap();
         Arc::new(CompletedSnapshot {
-            overlaps: Default::default(),
+            run_options: Default::default(),
             search_scope: Default::default(),
             excluded_sentences: 0,
             admission: Default::default(),
@@ -2332,8 +2366,6 @@ mod tests {
                 workbench.as_str()
             )),
             source: std::sync::Arc::from(""),
-            derive_compounds: false,
-            compound_category: CompoundCategory::Compound,
             patterns: vec![PatternDescriptor {
                 key: pattern_key,
                 name: "test".into(),
@@ -2397,7 +2429,6 @@ mod tests {
                     state
                         .coordinator
                         .apply_terminal(CoordinatorEvent::Completed {
-                            workbench: workbench.clone(),
                             revision,
                             snapshot: snapshot(&workbench, revision),
                         })
@@ -2440,14 +2471,17 @@ mod tests {
         {
             let mut state = entry.state.lock().await;
             for revision in [1, 2] {
-                assert!(state.coordinator.accept(
-                    RevisionId(revision),
-                    "p := [].".into(),
-                    CacheReadinessView::Ready,
-                    Default::default()
+                assert!(entry.transition(
+                    &mut state.coordinator,
+                    Some(ExecutionProgress::default()),
+                    |coordinator| coordinator.accept(
+                        RevisionId(revision),
+                        "p := [].".into(),
+                        CacheReadinessView::Ready,
+                        Default::default()
+                    )
                 ));
             }
-            entry.publish(&state.coordinator, ExecutionProgress::default());
         }
         let (progress_tx, progress_rx) = watch::channel(None::<ScanProgress>);
         let forward = tokio::spawn(forward_progress(
@@ -2474,6 +2508,156 @@ mod tests {
         assert_eq!(view.progress, ExecutionProgress::default());
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct PublishedView {
+        revision: Option<u64>,
+        phase: Option<AttemptPhase>,
+        sentences_admitted: u64,
+        live: bool,
+    }
+
+    fn published(view: &CoordinatorView) -> PublishedView {
+        let attempt = view.state.current_attempt();
+        PublishedView {
+            revision: attempt.map(|attempt| attempt.revision.0),
+            phase: attempt.map(|attempt| attempt.phase.clone()),
+            sentences_admitted: view.progress.sentences_admitted,
+            live: view.live_summary.is_some(),
+        }
+    }
+
+    fn view_of(
+        revision: u64,
+        phase: AttemptPhase,
+        sentences_admitted: u64,
+        live: bool,
+    ) -> PublishedView {
+        PublishedView {
+            revision: Some(revision),
+            phase: Some(phase),
+            sentences_admitted,
+            live,
+        }
+    }
+
+    async fn accept_waiting(
+        registry: &CoordinatorRegistry,
+        workbench: &WorkbenchId,
+        slot: &CorpusSlot,
+    ) -> RevisionId {
+        registry
+            .accept_revision(
+                workbench.clone(),
+                slot,
+                RevisionRequest {
+                    source: "p := [].".into(),
+                    ..RevisionRequest::default()
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn publish_live_progress(entry: &Entry, revision: RevisionId, sentences_admitted: u64) {
+        let state = entry.state.lock().await;
+        entry.publish_live(
+            &state.coordinator,
+            ExecutionProgress {
+                sentences_admitted,
+                ..ExecutionProgress::default()
+            },
+            LiveSummary {
+                revision,
+                rows: Arc::from([]),
+                preview: Arc::from([]),
+                capture_catalog: Arc::from([]),
+                publication_attributes: Arc::from([]),
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn supersede_then_user_cancel_publishes_each_transition() {
+        let registry = CoordinatorRegistry::new(4);
+        let workbench = WorkbenchId::new("supersede");
+        let slot = test_slot();
+        let entry = registry.entry(&workbench, &slot).await;
+        let mut receiver = registry.subscribe(&workbench).await.unwrap();
+        let mut sequence = Vec::new();
+
+        let first = accept_waiting(&registry, &workbench, &slot).await;
+        sequence.push(published(&receiver.borrow_and_update()));
+        publish_live_progress(&entry, first, 3).await;
+        sequence.push(published(&receiver.borrow_and_update()));
+        let second = accept_waiting(&registry, &workbench, &slot).await;
+        sequence.push(published(&receiver.borrow_and_update()));
+        publish_live_progress(&entry, second, 5).await;
+        sequence.push(published(&receiver.borrow_and_update()));
+        assert!(registry.cancel(&workbench, second).await.unwrap());
+        sequence.push(published(&receiver.borrow_and_update()));
+        tokio::task::yield_now().await;
+
+        assert_eq!(
+            sequence,
+            [
+                view_of(1, AttemptPhase::WaitingForCorpus, 0, false),
+                view_of(1, AttemptPhase::WaitingForCorpus, 3, true),
+                view_of(2, AttemptPhase::WaitingForCorpus, 0, false),
+                view_of(2, AttemptPhase::WaitingForCorpus, 5, true),
+                view_of(2, AttemptPhase::Cancelled(CancelReason::User), 5, false),
+            ]
+        );
+        assert!(!receiver.has_changed().unwrap());
+        assert!(entry.state.lock().await.task.is_none());
+    }
+
+    #[tokio::test]
+    async fn shutdown_publishes_a_shutdown_cancellation_with_the_last_progress() {
+        let registry = CoordinatorRegistry::new(4);
+        let workbench = WorkbenchId::new("shutdown");
+        let slot = test_slot();
+        let entry = registry.entry(&workbench, &slot).await;
+        let mut receiver = registry.subscribe(&workbench).await.unwrap();
+
+        let revision = accept_waiting(&registry, &workbench, &slot).await;
+        publish_live_progress(&entry, revision, 4).await;
+        receiver.borrow_and_update();
+        registry.shutdown().await;
+
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(
+            published(&receiver.borrow_and_update()),
+            view_of(1, AttemptPhase::Cancelled(CancelReason::Shutdown), 4, false)
+        );
+        let state = entry.state.lock().await;
+        assert!(state.task.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_waiting_revision_publishes_an_abandoned_cancellation() {
+        let registry = CoordinatorRegistry::new(4);
+        let workbench = WorkbenchId::new("abandoned");
+        let slot = test_slot();
+        let entry = registry.entry(&workbench, &slot).await;
+
+        accept_waiting(&registry, &workbench, &slot).await;
+        assert_eq!(
+            published(&entry.view_tx.borrow()),
+            view_of(1, AttemptPhase::WaitingForCorpus, 0, false)
+        );
+        tokio::time::sleep(ABANDONED_SCAN_GRACE + Duration::from_secs(1)).await;
+
+        assert_eq!(
+            published(&entry.view_tx.borrow()),
+            view_of(
+                1,
+                AttemptPhase::Cancelled(CancelReason::Abandoned),
+                0,
+                false
+            )
+        );
+    }
+
     #[test]
     fn scan_concurrency_defaults_to_one_and_is_configurable() {
         let default_registry = CoordinatorRegistry::new(2);
@@ -2490,7 +2674,7 @@ mod tests {
     #[test]
     fn waiting_revision_advances_queued_then_running_then_sticks_terminal() {
         let workbench = WorkbenchId::new("wb");
-        let mut state = RevisionCoordinatorState::new(workbench.clone());
+        let mut state = RevisionCoordinatorState::default();
         let revision = RevisionId(1);
 
         // Corpus still building → the attempt starts as WaitingForCorpus.
@@ -2514,20 +2698,17 @@ mod tests {
             AttemptPhase::Running
         );
 
-        // Terminal is sticky: a completed snapshot lands, then a late progress
-        // for the same revision is rejected (the lossy-watch invariant).
         let snapshot = snapshot(&workbench, revision);
-        assert!(state.apply_terminal(CoordinatorEvent::Completed {
-            workbench: workbench.clone(),
-            revision,
-            snapshot,
-        }));
+        assert!(state.apply_terminal(CoordinatorEvent::Completed { revision, snapshot }));
         assert_eq!(
             state.current_attempt().unwrap().phase,
             AttemptPhase::Completed
         );
         assert!(state.displayed_snapshot().is_some());
-        assert!(!state.apply_progress_for_test(&workbench, revision, 99, 99));
+        assert!(!state.apply_terminal(CoordinatorEvent::Cancelled {
+            revision,
+            reason: CancelReason::User,
+        }));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

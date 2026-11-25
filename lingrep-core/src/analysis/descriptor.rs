@@ -1,6 +1,6 @@
 use crate::token_match::{TokenSchema, TokenSchemaDigest};
 
-use super::NormalizationPolicy;
+use super::{NormalizationPolicy, TextUnitKind};
 
 const SEMANTIC_DOMAIN: &[u8] = b"lingrep.analyzer-semantics/v1";
 
@@ -28,6 +28,16 @@ pub enum ExtractionProfile {
 pub enum SegmentationMode {
     Input = 0,
     Analyzer = 1,
+}
+
+impl SegmentationMode {
+    /// The kind of text unit an analyzer under this mode accepts.
+    pub(crate) const fn input_kind(self) -> TextUnitKind {
+        match self {
+            Self::Input => TextUnitKind::Sentence,
+            Self::Analyzer => TextUnitKind::Segment,
+        }
+    }
 }
 
 /// Returns the built-in schema for `family` and `profile` when one is defined.

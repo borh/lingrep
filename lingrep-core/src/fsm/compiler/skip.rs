@@ -5,6 +5,7 @@ use compact_str::CompactString;
 use super::model::{
     LookDirection, LookPolarity, LookaroundExpr, ParsedExpr, ParsedSkip, ParsedTest, SourceSpan,
 };
+use super::width::parsed_width;
 use crate::fsm::PositionAssertion;
 
 /// A construct the rewrite does not support, with the span to report.
@@ -406,25 +407,8 @@ fn zero_width(expr: &ParsedExpr) -> bool {
     }
 }
 
-fn max_width(expr: &ParsedExpr) -> Option<usize> {
-    match expr {
-        ParsedExpr::Token(..) => Some(1),
-        ParsedExpr::Assertion(_) | ParsedExpr::Lookaround(_) => Some(0),
-        ParsedExpr::Sequence(items) => items
-            .iter()
-            .try_fold(0usize, |total, item| total.checked_add(max_width(item)?)),
-        ParsedExpr::Alternation(items)
-        | ParsedExpr::Intersection {
-            operands: items, ..
-        } => items
-            .iter()
-            .try_fold(0usize, |widest, item| Some(widest.max(max_width(item)?))),
-        ParsedExpr::Repeat { expr, max, .. } => max_width(expr)?.checked_mul((*max)?),
-        ParsedExpr::Group(expr) | ParsedExpr::NamedGroup { expr, .. } => max_width(expr),
-        ParsedExpr::AnyOrder { .. } | ParsedExpr::SameAs { .. } | ParsedExpr::Reference { .. } => {
-            None
-        }
-    }
+pub(super) fn max_width(expr: &ParsedExpr) -> Option<usize> {
+    parsed_width(expr).ok().and_then(|width| width.max)
 }
 
 fn contains_capture(expr: &ParsedExpr) -> bool {

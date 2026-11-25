@@ -2,7 +2,7 @@ mod directed;
 mod interpret;
 mod measure;
 
-use super::assertion::AssertionSession;
+use super::assertion::AssertionLookup;
 use super::emit::EarlierStarts;
 use super::predicate::{
     CompiledPositionAssertion, Members, PREDICATE_SITE_CAPTURE_PREVIOUS_TOKEN,
@@ -11,10 +11,11 @@ use super::predicate::{
 };
 use super::resource::{MAX_RELATION_DEPTH, MatchBudget, MatchResourceError, OutputBudget};
 use crate::corpus::conllu::{EnhancedGraph, EnhancedHead, EnhancedNodeId};
+use crate::fsm::compiler::model::ExprTree as _;
 use crate::fsm::compiler::model::{
-    CaptureId, CaptureProjection, DependencyLayer, ExecutionDefinition, ExecutionEnhancedEndpoint,
-    ExecutionExpr, ExecutionGraphBindingDecl, RelationExtent, RelationLabel, RelationLabels,
-    RelationPolarity, RelationTarget, TokenPredicate,
+    CaptureId, DependencyLayer, ExecutionDefinition, ExecutionEnhancedEndpoint, ExecutionExpr,
+    ExecutionGraphBindingDecl, RelationExtent, RelationLabel, RelationLabels, RelationPolarity,
+    RelationTarget, TokenPredicate,
 };
 use crate::fsm::compiler::model::{DependentRequirement, NodeComparison, NodeConstraint};
 use crate::fsm::{AttrValueType, Capture, GraphBinding, GraphNodeAttribute, PositionAssertion};
@@ -253,30 +254,6 @@ pub(super) fn btree_storage_bytes<K, V>(entries: usize) -> usize {
         .saturating_mul(internal_bytes)
 }
 
-trait AssertionLookup {
-    fn holds(&mut self, occurrence: crate::fsm::AssertionOccurrenceId, boundary: usize) -> bool;
-}
-
-impl<S: TokenSequence + ?Sized> AssertionLookup for AssertionSession<'_, '_, S> {
-    #[inline]
-    fn holds(&mut self, occurrence: crate::fsm::AssertionOccurrenceId, boundary: usize) -> bool {
-        AssertionSession::holds(self, occurrence, boundary)
-    }
-}
-
-struct NoAssertions;
-
-impl AssertionLookup for NoAssertions {
-    #[cold]
-    #[expect(
-        clippy::unreachable,
-        reason = "an assertion-free execution plan cannot contain general lookaround"
-    )]
-    fn holds(&mut self, _: crate::fsm::AssertionOccurrenceId, _: usize) -> bool {
-        unreachable!("an assertion-free execution plan cannot contain general lookaround")
-    }
-}
-
 impl Program {
     pub(crate) fn new(definition: ExecutionDefinition, predicates: &mut PredicateCatalog) -> Self {
         let mut captures = Vec::new();
@@ -442,19 +419,7 @@ impl Program {
         }
     }
 
-    pub(crate) fn extract<S: TokenSequence + ?Sized>(
-        &self,
-        output: &OutputBudget,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        start: usize,
-        end: usize,
-        session: &mut AssertionSession<'_, '_, S>,
-    ) -> Result<Option<Box<[Capture]>>, MatchResourceError> {
-        self.extract_with(output, predicates, tokens, start, end, session)
-    }
-
-    fn extract_with<S: TokenSequence + ?Sized, A: AssertionLookup>(
+    pub(crate) fn extract<S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
         output: &OutputBudget,
         predicates: &PredicateSession<'_>,
@@ -472,38 +437,6 @@ impl Program {
             .into_iter()
             .find(|candidate| candidate.position == end)
             .map(|candidate| self.public_captures(&candidate, output)).transpose()
-    }
-
-    pub(crate) fn extract_without_assertions<S: TokenSequence + ?Sized>(
-        &self,
-        output: &OutputBudget,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        start: usize,
-        end: usize,
-    ) -> Result<Option<Box<[Capture]>>, MatchResourceError> {
-        self.extract_with(output, predicates, tokens, start, end, &mut NoAssertions)
-    }
-
-    pub(crate) fn matches<S: TokenSequence + ?Sized>(
-        &self,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        session: &mut AssertionSession<'_, '_, S>,
-    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
-        self.matches_with(budget, predicates, tokens, session, None)
-    }
-
-    pub(crate) fn matches_with_graph<S: TokenSequence + ?Sized>(
-        &self,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        session: &mut AssertionSession<'_, '_, S>,
-        graph: &EnhancedGraph,
-    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
-        self.matches_with(budget, predicates, tokens, session, Some(graph))
     }
 
     fn has_node_or_span_filters(&self) -> bool {
@@ -547,7 +480,7 @@ impl Program {
         })
     }
 
-    fn matches_with<S: TokenSequence + ?Sized, A: AssertionLookup>(
+    pub(crate) fn matches<S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
         budget: &mut MatchBudget<'_>,
         predicates: &PredicateSession<'_>,
@@ -1070,25 +1003,6 @@ impl Program {
         })
     }
 
-    pub(crate) fn matches_without_assertions<S: TokenSequence + ?Sized>(
-        &self,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
-        self.matches_with(budget, predicates, tokens, &mut NoAssertions, None)
-    }
-
-    pub(crate) fn matches_without_assertions_with_graph<S: TokenSequence + ?Sized>(
-        &self,
-        budget: &mut MatchBudget<'_>,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        graph: &EnhancedGraph,
-    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
-        self.matches_with(budget, predicates, tokens, &mut NoAssertions, Some(graph))
-    }
-
     pub(crate) fn compared_attributes(&self) -> impl Iterator<Item = AttributeKey> + '_ {
         self.node_constraints
             .iter()
@@ -1173,15 +1087,6 @@ impl Program {
                 .into_iter()
                 .any(|endpoint| matches!(endpoint, ExecutionEnhancedEndpoint::BasicHead(_)))
         })
-    }
-
-    pub(crate) fn comparison(&self) -> Option<(&str, AttributeKey)> {
-        let (capture, projection) = first_same_as(&self.definition.expr)?;
-        let descriptor = self
-            .captures
-            .iter()
-            .find(|descriptor| descriptor.id == capture)?;
-        Some((descriptor.path.as_str(), projection.attribute().clone()))
     }
 
     fn candidates<
@@ -2061,25 +1966,14 @@ fn count_capture_assignments(
     repeated: bool,
     counts: &mut BTreeMap<CaptureId, usize>,
 ) {
-    match expr {
-        ExecutionExpr::Capture { id, expr, .. } => {
+    let nodes = expr.descendants_with(repeated, |node, repeated| {
+        *repeated
+            || matches!(node, ExecutionExpr::Repeat { max, .. } if max.is_none_or(|max| max > 1))
+    });
+    for (node, repeated) in nodes {
+        if let ExecutionExpr::Capture { id, .. } = node {
             *counts.entry(*id).or_default() += if repeated { 2 } else { 1 };
-            count_capture_assignments(expr, repeated, counts);
         }
-        ExecutionExpr::Sequence(children) | ExecutionExpr::Alternation(children) => {
-            for child in children {
-                count_capture_assignments(child, repeated, counts);
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } | ExecutionExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                count_capture_assignments(operand, repeated, counts);
-            }
-        }
-        ExecutionExpr::Repeat { expr, max, .. } => {
-            count_capture_assignments(expr, repeated || max.is_none_or(|max| max > 1), counts);
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
     }
 }
 
@@ -2558,94 +2452,28 @@ fn bind_runtime_attributes(expr: &mut RuntimeExpr, projection: &BoundProjection)
 }
 
 fn collect_captures(expr: &ExecutionExpr, captures: &mut Vec<CaptureDescriptor>) {
-    match expr {
-        ExecutionExpr::Capture {
-            id,
-            name,
-            path,
-            expr,
-            ..
-        } => {
-            captures.push(CaptureDescriptor {
-                id: *id,
-                name: name.clone(),
-                path: path.clone(),
-            });
-            collect_captures(expr, captures);
-        }
-        ExecutionExpr::Sequence(children) | ExecutionExpr::Alternation(children) => {
-            for child in children {
-                collect_captures(child, captures);
-            }
-        }
-        ExecutionExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect_captures(operand, captures);
-            }
-        }
-        ExecutionExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_captures(operand, captures);
-            }
-        }
-        ExecutionExpr::Repeat { expr, .. } => collect_captures(expr, captures),
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
-    }
+    captures.extend(expr.descendants().filter_map(|node| match node {
+        ExecutionExpr::Capture { id, name, path, .. } => Some(CaptureDescriptor {
+            id: *id,
+            name: name.clone(),
+            path: path.clone(),
+        }),
+        _ => None,
+    }));
 }
 
 fn collect_attributes(expr: &ExecutionExpr, attributes: &mut Vec<AttributeKey>) {
-    match expr {
-        ExecutionExpr::Token(predicate) => {
-            attributes.extend(predicate.iter().map(|value| value.attr.clone()))
-        }
-        ExecutionExpr::Assertion(PositionAssertion::PreviousToken(predicate)) => {
-            attributes.extend(predicate.iter().map(|value| value.attr.clone()))
-        }
-        ExecutionExpr::SameAs { projection, .. } => {
-            attributes.push(projection.attribute().clone());
-        }
-        ExecutionExpr::Sequence(children) | ExecutionExpr::Alternation(children) => {
-            for child in children {
-                collect_attributes(child, attributes);
+    for node in expr.descendants() {
+        match node {
+            ExecutionExpr::Token(predicate)
+            | ExecutionExpr::Assertion(PositionAssertion::PreviousToken(predicate)) => {
+                attributes.extend(predicate.iter().map(|value| value.attr.clone()));
             }
-        }
-        // Load-bearing: this feeds the attribute projection, so an attribute
-        // reachable only from inside an intersection operand and not collected
-        // here would make a cache-backed caller silently lose the column and
-        // then fail to match on it.
-        ExecutionExpr::Intersection { operands, .. } => {
-            for operand in operands {
-                collect_attributes(operand, attributes);
+            ExecutionExpr::SameAs { projection, .. } => {
+                attributes.push(projection.attribute().clone());
             }
+            _ => {}
         }
-        ExecutionExpr::AnyOrder { operands, .. } => {
-            for operand in operands {
-                collect_attributes(operand, attributes);
-            }
-        }
-        ExecutionExpr::Repeat { expr, .. } | ExecutionExpr::Capture { expr, .. } => {
-            collect_attributes(expr, attributes)
-        }
-        ExecutionExpr::Assertion(_) => {}
-    }
-}
-
-fn first_same_as(expr: &ExecutionExpr) -> Option<(CaptureId, CaptureProjection)> {
-    match expr {
-        ExecutionExpr::SameAs {
-            capture,
-            projection,
-            ..
-        } => Some((*capture, projection.clone())),
-        ExecutionExpr::Sequence(children) | ExecutionExpr::Alternation(children) => {
-            children.iter().find_map(first_same_as)
-        }
-        ExecutionExpr::Intersection { operands, .. } => operands.iter().find_map(first_same_as),
-        ExecutionExpr::AnyOrder { operands, .. } => operands.iter().find_map(first_same_as),
-        ExecutionExpr::Repeat { expr, .. } | ExecutionExpr::Capture { expr, .. } => {
-            first_same_as(expr)
-        }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) => None,
     }
 }
 
@@ -3003,8 +2831,8 @@ mod tests {
     ) {
         use crate::execution::{
             AnalysisBinding, CancellationFlag, ExecutionBatch, ExecutionError, ExecutionLimits,
-            ExecutionSentence, MatchSink, PolicySelection, SentenceAdmission, SentenceBatchSource,
-            SentenceLocation, SinkControl, TokenizedBatchObservation, execute_analyzed,
+            ExecutionRun, ExecutionSentence, MatchSink, PolicySelection, SentenceAdmission,
+            SentenceBatchSource, SentenceLocation, SinkControl, execute_analyzed,
         };
         struct Source(Option<ExecutionBatch>);
         impl SentenceBatchSource for Source {
@@ -3058,38 +2886,39 @@ mod tests {
                 expected: expected.to_vec(),
                 ordinal: 0,
             };
-            type NoAnalyzer = crate::testing::execution::FixtureSession<
-                fn(&str) -> Vec<crate::token_match::TokenInfo>,
-            >;
-            let outcome = execute_analyzed::<_, NoAnalyzer, _, _, _>(
+            let outcome = execute_analyzed(
+                ExecutionRun {
+                    binding: AnalysisBinding::prepared(crate::corpus::conllu::token_schema()),
+                    catalog: bound,
+                    limits: ExecutionLimits::default(),
+                    logical_batch_sentences: GRAPH_BATCH_SENTENCES,
+                    admission: &SentenceAdmission::All,
+                    publication: PolicySelection::Apply.into(),
+                },
                 source,
-                AnalysisBinding::Prepared(crate::corpus::conllu::token_schema()),
-                bound,
                 &rayon::ThreadPoolBuilder::new()
                     .num_threads(threads)
                     .build()
                     .unwrap(),
-                &ExecutionLimits::default(),
-                GRAPH_BATCH_SENTENCES,
                 &CancellationFlag::new(),
                 &mut sink,
-                &mut |_, _: &Sink| {},
-                &mut |_: TokenizedBatchObservation| Ok(()),
-                PolicySelection::Apply,
-                &SentenceAdmission::All,
+                &mut (),
             )
             .unwrap();
             assert_eq!(sink.ordinal, GRAPH_BATCH_SENTENCES as u64);
             let crate::execution::RunOutcome::Completed(report) = outcome else {
                 panic!("unexpected cancellation")
             };
-            assert_eq!(report.sentences_admitted, GRAPH_BATCH_SENTENCES as u64);
             assert_eq!(
-                report.matches_found,
+                report.counts.sentences_admitted,
+                GRAPH_BATCH_SENTENCES as u64
+            );
+            assert_eq!(
+                report.counts.matches_found,
                 GRAPH_BATCH_SENTENCES as u64 * expected.len() as u64
             );
             assert_eq!(
-                report.records_emitted,
+                report.counts.records_emitted,
                 GRAPH_BATCH_SENTENCES as u64 * expected.len() as u64
             );
         }
@@ -3117,8 +2946,8 @@ mod tests {
     fn graph_resource_failure_propagates_through_execution_without_publication() {
         use crate::execution::{
             AnalysisBinding, CancellationFlag, ExecutionBatch, ExecutionError, ExecutionLimits,
-            ExecutionSentence, MatchSink, PolicySelection, SentenceAdmission, SentenceBatchSource,
-            SentenceLocation, SinkControl, TokenizedBatchObservation, execute_analyzed,
+            ExecutionRun, ExecutionSentence, MatchSink, PolicySelection, SentenceAdmission,
+            SentenceBatchSource, SentenceLocation, SinkControl, execute_analyzed,
         };
         struct Source(Option<ExecutionBatch>);
         impl SentenceBatchSource for Source {
@@ -3157,25 +2986,23 @@ mod tests {
             vec![charge],
         )));
         let mut sink = Sink::default();
-        type NoAnalyzer = crate::testing::execution::FixtureSession<
-            fn(&str) -> Vec<crate::token_match::TokenInfo>,
-        >;
-        let error = execute_analyzed::<_, NoAnalyzer, _, _, _>(
+        let error = execute_analyzed(
+            ExecutionRun {
+                binding: AnalysisBinding::prepared(crate::corpus::conllu::token_schema()),
+                catalog: &bound,
+                limits: ExecutionLimits::default(),
+                logical_batch_sentences: 1,
+                admission: &SentenceAdmission::All,
+                publication: PolicySelection::Apply.into(),
+            },
             source,
-            AnalysisBinding::Prepared(crate::corpus::conllu::token_schema()),
-            &bound,
             &rayon::ThreadPoolBuilder::new()
                 .num_threads(2)
                 .build()
                 .unwrap(),
-            &ExecutionLimits::default(),
-            1,
             &CancellationFlag::new(),
             &mut sink,
-            &mut |_, _: &Sink| {},
-            &mut |_: TokenizedBatchObservation| Ok(()),
-            PolicySelection::Apply,
-            &SentenceAdmission::All,
+            &mut (),
         )
         .unwrap_err();
         assert!(

@@ -46,7 +46,8 @@ impl CancellationFlag {
     }
 }
 
-/// Cumulative lifecycle counters published after a complete logical batch.
+/// Cumulative lifecycle counters of an execution run, published to a
+/// [`ProgressSink`] after each complete logical batch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExecutionProgress {
     /// Number of sentences admitted to a matching partition.
@@ -61,19 +62,39 @@ pub struct ExecutionProgress {
     pub records_emitted: u64,
 }
 
+impl ExecutionProgress {
+    fn admit(&mut self, sentence_count: usize) -> Result<(), ExecutionError> {
+        add(&mut self.sentences_admitted, sentence_count)
+    }
+
+    fn observe_match(
+        &mut self,
+        sentence: &dyn TokenSequence,
+        matches: usize,
+    ) -> Result<(), ExecutionError> {
+        add(&mut self.sentences_matched, usize::from(matches != 0))?;
+        add(&mut self.tokens_scanned, sentence.len())?;
+        add(&mut self.matches_found, matches)
+    }
+
+    fn observe_emission(&mut self, records_emitted: usize) -> Result<(), ExecutionError> {
+        add(&mut self.records_emitted, records_emitted)
+    }
+}
+
+fn add(total: &mut u64, n: usize) -> Result<(), ExecutionError> {
+    *total = u64::try_from(n)
+        .ok()
+        .and_then(|n| total.checked_add(n))
+        .ok_or(ExecutionError::ResourceAccounting)?;
+    Ok(())
+}
+
 /// Cumulative lifecycle counters and policy reports for one execution run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecutionReport {
-    /// Number of sentences admitted to a matching partition.
-    pub sentences_admitted: u64,
-    /// Number of sentences with at least one canonical match, of any pattern.
-    pub sentences_matched: u64,
-    /// Number of tokens processed by the matcher.
-    pub tokens_scanned: u64,
-    /// Number of canonical matches produced by the matcher.
-    pub matches_found: u64,
-    /// Number of match records that the sink reported publishing after filtering.
-    pub records_emitted: u64,
+    /// Lifecycle counters for the whole run.
+    pub counts: ExecutionProgress,
     /// Counts of records suppressed or dropped by publication policy.
     pub policy_stats: crate::fsm::PolicyStats,
     /// Per-statement policy counts in authored order, including zero-count statements.
@@ -88,65 +109,6 @@ pub struct ExecutionReport {
     /// [`CompiledCatalog::span_constraint_kinds`](crate::fsm::CompiledCatalog::span_constraint_kinds),
     /// or empty when no sentence was observed.
     pub span_kinds_observed: Vec<bool>,
-}
-
-impl ExecutionReport {
-    fn admit(&mut self, sentence_count: usize) -> Result<(), ExecutionError> {
-        self.sentences_admitted = self
-            .sentences_admitted
-            .checked_add(
-                u64::try_from(sentence_count).map_err(|_| ExecutionError::ResourceAccounting)?,
-            )
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        Ok(())
-    }
-
-    fn observe_match(
-        &mut self,
-        sentence: &dyn TokenSequence,
-        matches: usize,
-    ) -> Result<(), ExecutionError> {
-        self.sentences_matched = self
-            .sentences_matched
-            .checked_add(u64::from(matches != 0))
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        self.tokens_scanned = self
-            .tokens_scanned
-            .checked_add(
-                u64::try_from(sentence.len()).map_err(|_| ExecutionError::ResourceAccounting)?,
-            )
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        self.matches_found = self
-            .matches_found
-            .checked_add(u64::try_from(matches).map_err(|_| ExecutionError::ResourceAccounting)?)
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        Ok(())
-    }
-
-    fn observe_emission(&mut self, records_emitted: usize) -> Result<(), ExecutionError> {
-        self.records_emitted = self
-            .records_emitted
-            .checked_add(
-                u64::try_from(records_emitted).map_err(|_| ExecutionError::ResourceAccounting)?,
-            )
-            .ok_or(ExecutionError::ResourceAccounting)?;
-        Ok(())
-    }
-
-    /// The `Copy` scalar projection, for a progress observer.
-    ///
-    /// Borrows rather than consuming: the accumulator this reads is the run's
-    /// live one and is read once per finalized batch. It copies five integers
-    /// and leaves the per-statement counters where they are.
-    fn progress(&self) -> ExecutionProgress {
-        ExecutionProgress {
-            sentences_admitted: self.sentences_admitted,
-            sentences_matched: self.sentences_matched,
-            tokens_scanned: self.tokens_scanned,
-            matches_found: self.matches_found,
-            records_emitted: self.records_emitted,
-        }
-    }
 }
 
 /// Terminal state of a successful or cooperatively cancelled run.
@@ -175,7 +137,7 @@ pub enum SinkControl {
     ///
     /// This is a *count*, not a prefix: a filtering sink publishes a subset in
     /// canonical order, not necessarily a leading run. The runner uses it only
-    /// for [`ExecutionReport::records_emitted`], so the distinction from
+    /// for [`ExecutionProgress::records_emitted`], so the distinction from
     /// [`Self::StopAfter`] is real but costs nothing here.
     ///
     /// **Count the supplied records that influenced published output.** A sink
@@ -457,6 +419,10 @@ where
     }
 }
 
+impl<K: ?Sized> ProgressSink<K> for () {
+    fn update(&mut self, _progress: ExecutionProgress, _sink: &K) {}
+}
+
 /// Authoritative residency accounting for one tokenized execution batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenizedBatchObservation {
@@ -478,6 +444,12 @@ where
 {
     fn observe(&mut self, observation: TokenizedBatchObservation) -> Result<(), ExecutionError> {
         self(observation)
+    }
+}
+
+impl TokenizedBatchObserver for () {
+    fn observe(&mut self, _observation: TokenizedBatchObservation) -> Result<(), ExecutionError> {
+        Ok(())
     }
 }
 
@@ -506,25 +478,83 @@ impl<A: AnalyzerSession> AnalysisBinding<A> {
     }
 }
 
-/// Executes a bound catalog through one lane-owned native analyzer session.
+/// The session type of [`AnalysisBinding::prepared`], which has no values.
+#[derive(Debug)]
+pub struct NoSession(std::convert::Infallible);
+
+impl crate::analysis::analyzer::sealed::Session for NoSession {}
+
+impl AnalyzerSession for NoSession {
+    fn schema(&self) -> &TokenSchema {
+        match self.0 {}
+    }
+
+    fn analyze_bounded_batch(
+        &mut self,
+        _inputs: Vec<TextUnit>,
+        _projection: &BoundProjection,
+    ) -> Result<crate::analysis::ValidatedAnalysisBatch, crate::analysis::AnalysisError> {
+        match self.0 {}
+    }
+}
+
+impl AnalysisBinding<NoSession> {
+    /// Binds batches already tokenized in `schema`, with no analyzer type.
+    #[must_use]
+    pub fn prepared(schema: TokenSchema) -> Self {
+        Self::Prepared(schema)
+    }
+}
+
+/// What one execution run matches and how it publishes.
+pub struct ExecutionRun<'a, A> {
+    /// The analyzer session, or the schema of already tokenized batches.
+    pub binding: AnalysisBinding<A>,
+    /// The catalog to match, bound to the binding's schema.
+    pub catalog: &'a BoundCatalog,
+    /// Resource limits enforced on every source batch.
+    pub limits: ExecutionLimits,
+    /// Sentences per logical publication batch; must be greater than zero.
+    pub logical_batch_sentences: usize,
+    /// The sentences presented to matching.
+    pub admission: &'a SentenceAdmission,
+    /// Publication policy and trace capacity.
+    pub publication: Publication,
+}
+
+/// Executes `run` over `source` on `pool`, publishing to `sink` and
+/// reporting each finalized logical batch to `progress`.
 ///
 /// A prepared source passes [`AnalysisBinding::Prepared`] with the schema its
 /// stored tokens are in; its bound batches never construct or dispatch an
 /// analyzer. A text batch presented under that binding is rejected.
-#[allow(clippy::too_many_arguments)]
-pub fn execute_analyzed<S, A, K, P, O>(
+pub fn execute_analyzed<S, A, K, P>(
+    run: ExecutionRun<'_, A>,
     source: S,
-    mut binding: AnalysisBinding<A>,
-    fsm: &BoundCatalog,
     pool: &rayon::ThreadPool,
-    limits: &ExecutionLimits,
-    logical_batch_sentences: usize,
+    cancel: &CancellationFlag,
+    sink: &mut K,
+    progress: &mut P,
+) -> Result<RunOutcome, ExecutionError>
+where
+    S: SentenceBatchSource + Send,
+    A: AnalyzerSession,
+    K: MatchSink,
+    P: ProgressSink<K>,
+{
+    execute_observed(run, source, pool, cancel, sink, progress, &mut ())
+}
+
+/// [`execute_analyzed`], also passing each tokenized batch to `observer`
+/// after its residency charge and before matching.
+pub fn execute_observed<S, A, K, P, O>(
+    run: ExecutionRun<'_, A>,
+    source: S,
+    pool: &rayon::ThreadPool,
     cancel: &CancellationFlag,
     sink: &mut K,
     progress: &mut P,
     observer: &mut O,
-    policy: impl Into<Publication>,
-    scope: &SentenceAdmission,
 ) -> Result<RunOutcome, ExecutionError>
 where
     S: SentenceBatchSource + Send,
@@ -533,6 +563,15 @@ where
     P: ProgressSink<K>,
     O: TokenizedBatchObserver,
 {
+    let ExecutionRun {
+        mut binding,
+        catalog: fsm,
+        limits,
+        logical_batch_sentences,
+        admission: scope,
+        publication,
+    } = run;
+    let limits = &limits;
     let schema = binding.schema();
     if fsm.projection().schema_digest() != schema.digest() {
         return Err(ExecutionError::Source {
@@ -540,7 +579,6 @@ where
             message: "bound lingrep patterns schema does not match the analyzer schema".to_owned(),
         });
     }
-    let publication: Publication = policy.into();
     let mut sealed = PolicySink::with_selection(
         sink,
         fsm.catalog_policy().clone(),
@@ -564,7 +602,7 @@ where
     let mut analyzer = SessionAnalyzer {
         session: binding.session_mut(),
     };
-    let outcome = execute_bound_with_matcher(
+    let mut outcome = execute_bound_with_matcher(
         source,
         &mut analyzer,
         BoundExecutionPlan {
@@ -609,22 +647,12 @@ where
             source: Box::new(error),
         })?;
     }
-    let stats = sealed.stats();
-    let (program_stats, trace) = sealed.into_reporting();
-    Ok(match outcome {
-        RunOutcome::Completed(mut report) => {
-            report.policy_stats = stats;
-            report.program_stats = program_stats;
-            report.trace = trace;
-            RunOutcome::Completed(report)
-        }
-        RunOutcome::Cancelled(mut report) => {
-            report.policy_stats = stats;
-            report.program_stats = program_stats;
-            report.trace = trace;
-            RunOutcome::Cancelled(report)
-        }
-    })
+    let report = match &mut outcome {
+        RunOutcome::Completed(report) | RunOutcome::Cancelled(report) => report,
+    };
+    report.policy_stats = sealed.stats();
+    (report.program_stats, report.trace) = sealed.into_reporting();
+    Ok(outcome)
 }
 
 struct SealedProgress<'p, P: ?Sized> {
@@ -925,10 +953,6 @@ struct PublicationState {
 }
 
 impl PublicationState {
-    fn admit(&mut self, sentence_count: usize) -> Result<(), ExecutionError> {
-        self.current.admit(sentence_count)
-    }
-
     fn new(labels: &[crate::fsm::LabelDeclaration], span_kinds: Box<[String]>) -> Self {
         Self {
             labels: labels.into(),
@@ -954,11 +978,11 @@ impl PublicationState {
                 *observed = *observed || sentence.spans().iter().any(|span| span.kind == *kind);
             }
         }
-        self.current.observe_match(sentence, matches)
+        self.current.counts.observe_match(sentence, matches)
     }
 
     fn observe_emission(&mut self, records_emitted: usize) -> Result<(), ExecutionError> {
-        self.current.observe_emission(records_emitted)?;
+        self.current.counts.observe_emission(records_emitted)?;
         self.logical_pending = self
             .logical_pending
             .checked_add(1)
@@ -972,7 +996,7 @@ impl PublicationState {
         P: ProgressSink<K>,
     {
         sink.finish_batch().map_err(Into::<ExecutionError>::into)?;
-        progress.update(self.current.progress(), &*sink);
+        progress.update(self.current.counts, &*sink);
         self.logical_pending = 0;
         Ok(())
     }
@@ -1297,7 +1321,7 @@ where
             return Ok(BatchControl::Cancelled);
         }
         let sentences = &held[targets.clone()];
-        self.state.admit(sentences.len())?;
+        self.state.current.counts.admit(sentences.len())?;
         self.observer.observe(TokenizedBatchObservation {
             sentence_count: sentences.len(),
             charged_bytes,
@@ -1727,7 +1751,7 @@ mod tests {
             });
             let state = runner.state;
             assert_eq!(observations, [(6, 999)]);
-            assert_eq!(state.current.sentences_admitted, 6);
+            assert_eq!(state.current.counts.sentences_admitted, 6);
             match mode {
                 "complete" => {
                     assert_eq!(result.unwrap(), BatchControl::Continue);
@@ -1737,7 +1761,7 @@ mod tests {
                             .map(|i| (i, vec![matched.clone()]))
                             .collect::<Vec<_>>()
                     );
-                    assert_eq!(state.current.matches_found, 6);
+                    assert_eq!(state.current.counts.matches_found, 6);
                     assert_eq!(progress.len(), 1);
                 }
                 "stop" | "cancel" => {
@@ -1757,7 +1781,7 @@ mod tests {
                     assert!(pushed.is_empty());
                     assert_eq!(attempts.len(), 1);
                     assert_eq!(attempts[0], 1..7);
-                    assert_eq!(state.current.matches_found, 0);
+                    assert_eq!(state.current.counts.matches_found, 0);
                 }
                 "single_error" => {
                     assert!(matches!(
@@ -2181,18 +2205,19 @@ mod tests {
                 limits.max_stage_sentences = 0;
             }
             let result = execute_analyzed(
+                ExecutionRun {
+                    binding: AnalysisBinding::Session(session),
+                    catalog: &bound,
+                    limits,
+                    logical_batch_sentences: 2,
+                    admission: &SentenceAdmission::All,
+                    publication: super::super::PolicySelection::Apply.into(),
+                },
                 source([vec![(0, vec![token("a")])], vec![(1, vec![token("b")])]]),
-                AnalysisBinding::Session(session),
-                &bound,
                 &pool(),
-                &limits,
-                2,
                 &cancel,
                 &mut ProbeSink(mode == "stop"),
-                &mut |_, _: &ProbeSink| {},
-                &mut |_: TokenizedBatchObservation| Ok(()),
-                super::super::PolicySelection::Apply,
-                &SentenceAdmission::All,
+                &mut (),
             );
             match mode {
                 "eof" | "stop" => assert!(matches!(result, Ok(RunOutcome::Completed(_)))),
@@ -2305,8 +2330,11 @@ mod tests {
         assert_eq!(
             outcome,
             RunOutcome::Cancelled(ExecutionReport {
+                counts: ExecutionProgress {
+                    sentences_admitted: 1,
+                    ..Default::default()
+                },
                 policy_stats: crate::fsm::PolicyStats::default(),
-                sentences_admitted: 1,
                 ..ExecutionReport::default()
             })
         );
@@ -2349,8 +2377,11 @@ mod tests {
         assert_eq!(
             outcome,
             RunOutcome::Cancelled(ExecutionReport {
-                sentences_admitted: 1,
-                tokens_scanned: 1,
+                counts: ExecutionProgress {
+                    sentences_admitted: 1,
+                    tokens_scanned: 1,
+                    ..Default::default()
+                },
                 ..ExecutionReport::default()
             })
         );

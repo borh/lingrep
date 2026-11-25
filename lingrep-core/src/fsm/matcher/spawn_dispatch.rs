@@ -3,7 +3,7 @@
 //! See [`SpawnDispatch`] for what the index answers and why its merge needs no
 //! ordering work.
 
-use super::pool::FastBuild;
+use super::FastBuild;
 use super::predicate::SpawnPredicateDescriptor;
 use crate::token_match::{AttributeLocator, BoundProjection, TokenInfoTrait};
 use compact_str::CompactString;
@@ -19,8 +19,8 @@ const MIN_DISPATCH_GROUPS: usize = 2;
 
 /// Catalog-authored value to postings offset.
 ///
-/// [`FastBuild`] is the matcher's established hasher, but `pool`'s rationale
-/// for it — keys are state ids rather than strings — does not apply here,
+/// [`FastBuild`] is the matcher's established hasher, but the rationale on
+/// its definition — keys are state ids rather than strings — does not apply here,
 /// because these keys are strings. A stronger one does: every key comes from
 /// the compiled catalog, so corpus input can neither grow this map nor choose
 /// its keys. It holds at most one entry per literal the catalog wrote, and a
@@ -43,8 +43,8 @@ type ValueMap = HashMap<CompactString, u32, FastBuild>;
 /// order and so keeps the dispatched path a strict filter over the undispatched
 /// sequence. That is an argument convenience rather than a requirement: no
 /// observable distinguishes the orders, because the frontier is a
-/// [`StateSet`](super::pool::StateSet) and `Trace` entries are compared as a
-/// multiset. A mutation to descending iteration accordingly passes every test,
+/// [`StateSet`](super::exec::StateSet) and accepted transitions are compared
+/// as a multiset. A mutation to descending iteration accordingly passes every test,
 /// which is the expected result and not a gap in them.
 ///
 /// Groups with no finite-positive atom cannot be discriminated and join
@@ -359,11 +359,35 @@ mod index_tests {
 
 #[cfg(test)]
 mod differential_tests {
-    use crate::fsm::matcher::exec::Matcher;
-    use crate::fsm::matcher::predicate::PredicateSession;
+    use crate::fsm::matcher::assertion::{AssertionSession, CompiledAssertionCatalog};
+    use crate::fsm::matcher::dense::DenseMachine;
+    use crate::fsm::matcher::emit::DenseSpan;
+    use crate::fsm::matcher::exec;
+    use crate::fsm::matcher::predicate::{PredicateCatalog, PredicateSession};
+    use crate::fsm::matcher::resource::OutputBudget;
     use crate::fsm::{CompileLimits, PatternSource, compile_catalog};
     use crate::token_match::{TokenAttributeIndex, TokenInfo};
     use compact_str::CompactString;
+
+    /// Dense matches with the catalog's lookarounds evaluated by a fresh
+    /// assertion session.
+    fn dense_matches_with_lookaround(
+        dense: &DenseMachine,
+        predicates: &PredicateCatalog,
+        assertions: &CompiledAssertionCatalog,
+        tokens: &[TokenInfo],
+    ) -> Vec<DenseSpan> {
+        let session = PredicateSession::new_unmemoized(predicates);
+        let mut lookaround = AssertionSession::new(assertions, &session, tokens);
+        exec::try_find_matches_dense(
+            &OutputBudget::default(),
+            dense,
+            &session,
+            tokens,
+            &mut lookaround,
+        )
+        .expect("matching exceeded its resource budget")
+    }
 
     /// Anchors, previous-token assertions, nullable prefixes, quantifiers,
     /// alternation, set membership and regex — and both conditional and
@@ -430,10 +454,10 @@ tail := [unidic.pos1=VERB] $.
         let mut total = 0usize;
         for tokens in streams(0x9e37_79b9, 400, 17) {
             let expected_session = PredicateSession::new_unmemoized(&predicates);
-            let expected = Matcher::find_matches_dense(&undispatched, &expected_session, &tokens);
+            let expected = exec::find_matches_dense(&undispatched, &expected_session, &tokens);
             drop(expected_session);
             let actual_session = PredicateSession::new_unmemoized(&predicates);
-            let actual = Matcher::find_matches_dense(&dense, &actual_session, &tokens);
+            let actual = exec::find_matches_dense(&dense, &actual_session, &tokens);
             assert_eq!(actual, expected, "tokens: {tokens:?}");
             total += actual.len();
         }
@@ -502,12 +526,11 @@ tail := [unidic.pos1=VERB] $.
                         token
                     })
                     .collect();
-                let expected_session = PredicateSession::new_unmemoized(&predicates);
+                let assertions = compiled.matcher.assertion_catalog_for_test();
                 let expected =
-                    Matcher::find_matches_dense(&undispatched, &expected_session, &tokens);
-                drop(expected_session);
-                let actual_session = PredicateSession::new_unmemoized(&predicates);
-                let actual = Matcher::find_matches_dense(&dense, &actual_session, &tokens);
+                    dense_matches_with_lookaround(&undispatched, &predicates, assertions, &tokens);
+                let actual =
+                    dense_matches_with_lookaround(&dense, &predicates, assertions, &tokens);
                 assert_eq!(actual, expected, "{name} tokens: {tokens:?}");
                 compared += 1;
                 total += actual.len();
@@ -517,11 +540,9 @@ tail := [unidic.pos1=VERB] $.
         assert!(total > 100, "vacuous tracked differential: {total}");
     }
 
-    /// The trace observable: the emitted entry multiset and `Trace.matches`
-    /// must survive dispatch, which is what pins ascending-bit iteration to
-    /// group order.
+    /// Dispatch preserves the accepted-transition multiset and the matches.
     #[test]
-    fn dispatch_preserves_the_trace_entry_multiset() {
+    fn dispatch_preserves_the_transition_multiset() {
         let compiled = compile_catalog(
             PatternSource::named("dispatch-trace.lx", DIFFERENTIAL_PATTERN),
             CompileLimits::default(),
@@ -535,21 +556,22 @@ tail := [unidic.pos1=VERB] $.
         let mut total = 0usize;
         for tokens in streams(0x51ed_2701, 100, 12) {
             let expected_session = PredicateSession::new_unmemoized(&predicates);
-            let expected =
-                Matcher::find_matches_with_trace_dense(&undispatched, &expected_session, &tokens);
+            let (expected_matches, mut expected) = exec::find_matches_with_transitions_dense(
+                &undispatched,
+                &expected_session,
+                &tokens,
+            );
             drop(expected_session);
             let actual_session = PredicateSession::new_unmemoized(&predicates);
-            let actual = Matcher::find_matches_with_trace_dense(&dense, &actual_session, &tokens);
-            assert_eq!(actual.matches, expected.matches, "tokens: {tokens:?}");
-            let sort = |mut entries: Vec<crate::fsm::types::TraceEntry>| {
-                entries.sort_by(|left, right| format!("{left:?}").cmp(&format!("{right:?}")));
-                entries
-            };
-            let actual_entries = sort(actual.entries);
-            assert_eq!(actual_entries, sort(expected.entries), "tokens: {tokens:?}");
-            total += actual_entries.len();
+            let (actual_matches, mut actual) =
+                exec::find_matches_with_transitions_dense(&dense, &actual_session, &tokens);
+            assert_eq!(actual_matches, expected_matches, "tokens: {tokens:?}");
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "tokens: {tokens:?}");
+            total += actual.len();
         }
-        assert!(total > 100, "vacuous trace differential: {total}");
+        assert!(total > 100, "vacuous transition differential: {total}");
     }
 }
 

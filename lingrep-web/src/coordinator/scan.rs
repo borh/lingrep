@@ -2,10 +2,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lingrep_core::analysis::VibratoSession;
 use lingrep_core::execution::{
     AnalysisBinding, CancellationFlag, ExecutionError, ExecutionLimits, ExecutionProgress,
-    MatchSink, OversizedSentenceOmissions, PolicySelection, ProgressSink, RunOutcome,
+    ExecutionRun, MatchSink, OversizedSentenceOmissions, PolicySelection, ProgressSink, RunOutcome,
     SentenceAdmission, TokenizedAdmission, execute_analyzed,
 };
 use lingrep_core::fsm::policy_program::Overlaps;
@@ -13,51 +12,17 @@ use lingrep_core::fsm::{BoundCatalog, CompileOutput, CompiledCatalog, SchemaBind
 use lingrep_core::token_match::{AttributeKey, TokenSchema};
 use tokio::sync::watch;
 
-use super::{CoordinatorRegistry, LivePatternTotal};
+use super::{CoordinatorRegistry, LivePatternTotal, Retained, RevisionRequest};
 use crate::corpus_runtime::{CorpusIdentity, ReadyCorpus};
 use crate::patterns::{compile_web_pattern, format_pattern_compile_error};
-use crate::revision::{
-    AttemptFailure, CancelReason, CoordinatorEvent, ErrorCategory, RevisionId, WorkbenchId,
-};
+use crate::revision::{AttemptFailure, CancelReason, CoordinatorEvent, ErrorCategory, RevisionId};
 use crate::section_tally::{self, spawn_span_producer};
-use crate::snapshot::CompoundCategory;
 use crate::snapshot_sink::{
     SectionScanState, SnapshotSink, SnapshotSinkInitError, SnapshotSinkMeta,
 };
 
 pub(crate) const DEFAULT_BATCH_SIZE: usize = 1_024;
 const LIVE_SUMMARY_INTERVAL: Duration = Duration::from_millis(100);
-
-#[derive(Debug, Clone)]
-pub(crate) struct ScanOptions {
-    pub(crate) pattern: Option<String>,
-    pub(crate) index_results: bool,
-    pub(crate) expected_analysis_identity: Option<String>,
-    pub(crate) expected_vectors_blake3: Option<blake3::Hash>,
-    pub(crate) search_scope: crate::search_scope::SearchScope,
-    pub(crate) retained: usize,
-    pub(crate) derive_compounds: bool,
-    pub(crate) compound_category: CompoundCategory,
-    pub(crate) document_reach: bool,
-    pub(crate) overlaps: Overlaps,
-}
-
-impl Default for ScanOptions {
-    fn default() -> Self {
-        Self {
-            pattern: None,
-            index_results: false,
-            expected_analysis_identity: None,
-            expected_vectors_blake3: None,
-            search_scope: Default::default(),
-            retained: 0,
-            derive_compounds: false,
-            compound_category: CompoundCategory::Compound,
-            document_reach: false,
-            overlaps: Overlaps::default(),
-        }
-    }
-}
 
 #[derive(Debug)]
 pub(crate) enum ScanSetupError {
@@ -137,20 +102,20 @@ impl BoundScan {
         S: MatchSink,
         P: ProgressSink<S>,
     {
-        let mut observer = |_: lingrep_core::execution::TokenizedBatchObservation| Ok(());
-        let outcome = execute_analyzed::<_, VibratoSession, _, _, _>(
+        let outcome = execute_analyzed(
+            ExecutionRun {
+                binding: AnalysisBinding::prepared(self.schema),
+                catalog: &self.bound,
+                limits: ExecutionLimits::default(),
+                logical_batch_sentences: DEFAULT_BATCH_SIZE,
+                admission: &SentenceAdmission::All,
+                publication: PolicySelection::Apply.into(),
+            },
             &mut self.source,
-            AnalysisBinding::Prepared(self.schema),
-            &self.bound,
             pool,
-            &ExecutionLimits::default(),
-            DEFAULT_BATCH_SIZE,
             cancel,
             sink,
             progress,
-            &mut observer,
-            PolicySelection::Apply,
-            &SentenceAdmission::All,
         );
         (outcome, self.source.oversized_omissions())
     }
@@ -190,22 +155,16 @@ pub(super) fn cli_arguments(
     clause: Option<&str>,
     overlaps: Overlaps,
 ) -> String {
-    use crate::frequency::shell_word;
     let artifact = ready.artifact.directory().file_name().map_or_else(
         || "CORPUS".into(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let mut command = format!(
-        "--patterns query.lx --corpus {}",
-        shell_word(&format!("./{artifact}"))
-    );
-    if let Some(clause) = clause {
-        command.push_str(&format!(" --where {}", shell_word(clause)));
-    }
-    if let Some(value) = crate::templates::overlaps_value(overlaps) {
-        command.push_str(&format!(" --overlaps {value}"));
-    }
-    command
+    crate::ling_invocation::LingInvocation::default()
+        .setting("--patterns", "query.lx")
+        .option("--corpus", format!("./{artifact}"))
+        .scope(clause)
+        .overlaps(overlaps)
+        .shell_arguments()
 }
 
 fn scope_failure(error: crate::search_scope::ResolveError) -> AttemptFailure {
@@ -287,7 +246,6 @@ pub(super) struct ScanResolution {
 
 pub(super) fn resolve_scan(
     result: ScanTaskResult,
-    workbench: WorkbenchId,
     revision: RevisionId,
     identity: CorpusIdentity,
     expected_sentence_count: Option<u64>,
@@ -298,14 +256,13 @@ pub(super) fn resolve_scan(
         ScanTaskResult::Finished(Ok((RunOutcome::Completed(report), ref sink, ref omissions)))
             if expected_sentence_count.is_some_and(|count| {
                 count
-                    != report.sentences_admitted
+                    != report.counts.sentences_admitted
                         + sink.excluded_sentences()
                         + omissions.as_ref().map_or(0, |o| o.count)
             }) =>
         {
             ScanResolution {
                 event: CoordinatorEvent::Failed {
-                    workbench,
                     revision,
                     failure: integrity_failure(),
                 },
@@ -314,16 +271,15 @@ pub(super) fn resolve_scan(
             }
         }
         ScanTaskResult::Finished(Ok((RunOutcome::Completed(ref report), ref sink, _)))
-            if report.sentences_admitted != sink.observed_sentences() =>
+            if report.counts.sentences_admitted != sink.observed_sentences() =>
         {
             tracing::warn!(
-                reported = report.sentences_admitted,
+                reported = report.counts.sentences_admitted,
                 observed = sink.observed_sentences(),
                 "sentence count disagreement between the report and the sink"
             );
             ScanResolution {
                 event: CoordinatorEvent::Failed {
-                    workbench,
                     revision,
                     failure: integrity_failure(),
                 },
@@ -338,7 +294,6 @@ pub(super) fn resolve_scan(
             match sink.into_completed_snapshot(revision, identity, source, oversized_omissions) {
                 Some(snapshot) => ScanResolution {
                     event: CoordinatorEvent::Completed {
-                        workbench,
                         revision,
                         snapshot: Arc::new(snapshot),
                     },
@@ -347,7 +302,6 @@ pub(super) fn resolve_scan(
                 },
                 None => ScanResolution {
                     event: CoordinatorEvent::Failed {
-                        workbench,
                         revision,
                         failure: integrity_failure(),
                     },
@@ -358,31 +312,19 @@ pub(super) fn resolve_scan(
         }
         ScanTaskResult::Finished(Ok((RunOutcome::Cancelled(report), _, _))) => ScanResolution {
             event: CoordinatorEvent::Cancelled {
-                workbench,
                 revision,
                 reason: cancel_reason,
             },
             invalidate_corrupt: false,
-            progress: ExecutionProgress {
-                sentences_admitted: report.sentences_admitted,
-                sentences_matched: report.sentences_matched,
-                tokens_scanned: report.tokens_scanned,
-                matches_found: report.matches_found,
-                records_emitted: report.records_emitted,
-            },
+            progress: report.counts,
         },
         ScanTaskResult::Finished(Err(failure)) => ScanResolution {
-            event: CoordinatorEvent::Failed {
-                workbench,
-                revision,
-                failure,
-            },
+            event: CoordinatorEvent::Failed { revision, failure },
             invalidate_corrupt: false,
             progress: ExecutionProgress::default(),
         },
         ScanTaskResult::Panicked => ScanResolution {
             event: CoordinatorEvent::Failed {
-                workbench,
                 revision,
                 failure: execution_failure(),
             },
@@ -519,11 +461,16 @@ pub(super) fn run_scan_blocking(
     cancel: &CancellationFlag,
     progress_tx: watch::Sender<Option<ScanProgress>>,
 ) -> Result<(RunOutcome, SnapshotSink, Option<OversizedSentenceOmissions>), AttemptFailure> {
-    let options = ScanOptions {
-        retained: max_refs,
-        ..ScanOptions::default()
-    };
-    run_scan_blocking_with_options(ready, output, &options, sections, None, cancel, progress_tx)
+    run_scan_blocking_with_options(
+        ready,
+        output,
+        &RevisionRequest::default(),
+        Retained::within(None, max_refs),
+        sections,
+        None,
+        cancel,
+        progress_tx,
+    )
 }
 
 /// Runs the scan on a blocking thread.
@@ -533,7 +480,8 @@ pub(super) fn run_scan_blocking(
 pub(super) fn run_scan_blocking_with_options(
     ready: &ReadyCorpus,
     mut output: CompileOutput,
-    options: &ScanOptions,
+    request: &RevisionRequest,
+    retained: Retained,
     sections: SectionScanState,
     provenance: Option<Arc<lingrep_corpus::ProvenanceView>>,
     cancel: &CancellationFlag,
@@ -542,7 +490,7 @@ pub(super) fn run_scan_blocking_with_options(
     let (resolved, scope) = match provenance {
         Some(provenance) => {
             let resolved = crate::search_scope::resolve(
-                &options.search_scope,
+                &request.search_scope,
                 &provenance,
                 &tokio::runtime::Handle::current(),
             )
@@ -553,7 +501,7 @@ pub(super) fn run_scan_blocking_with_options(
         }
         None => Default::default(),
     };
-    output.matcher = output.matcher.with_overlaps(options.overlaps);
+    output.matcher = output.matcher.with_overlaps(request.run_options.overlaps);
     let bound_scan =
         BoundScan::prepare(&output.matcher, &ready.artifact, &ready.pool, scope, cancel).map_err(
             |error| match error {
@@ -579,22 +527,23 @@ pub(super) fn run_scan_blocking_with_options(
     let patterns = crate::pattern_catalog::pattern_metadata_pairs(&output.matcher);
     let metadata_conflicts = crate::pattern_catalog::pattern_metadata_conflicts(&output.matcher);
     let meta = SnapshotSinkMeta {
-        search_scope: options.search_scope.clone(),
+        search_scope: request.search_scope.clone(),
         admission: resolved.admission,
         excluded_sentences: resolved.excluded_sentences,
-        cli_arguments: cli_arguments(ready, resolved.clause.as_deref(), options.overlaps),
-        overlaps: options.overlaps,
+        cli_arguments: cli_arguments(
+            ready,
+            resolved.clause.as_deref(),
+            request.run_options.overlaps,
+        ),
         unavailable_attributes,
         vectors_binding: crate::patterns::bound_word_vectors(&output.matcher),
-        derive_compounds: options.derive_compounds,
-        compound_category: options.compound_category,
-        document_reach: options.document_reach,
+        run_options: request.run_options,
     };
-    let result_index_attributes = options
+    let result_index_attributes = request
         .index_results
         .then(|| Arc::clone(&bound_scan.attributes));
     let mut sink = SnapshotSink::new_for_scan(
-        options.retained,
+        retained.get(),
         patterns,
         metadata_conflicts,
         sections,

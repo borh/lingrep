@@ -2,7 +2,7 @@
 //! only one of them has.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde_json::Value;
@@ -14,31 +14,14 @@ use crate::protocol::diff::{
     Coverage, DefinitionDiff, DiffComplete, DiffEnvelope, DiffEvent, DiffRun, Level, Occurrence,
     RunSide, Side, Span, UnpairedDefinition,
 };
-use crate::protocol::write_jsonl;
+use crate::protocol::query::{
+    Capture, CompleteCorpus, DefinitionBody, DirectCompletion, GraphBinding, GraphNodeId,
+    MatchData, QueryComplete, QueryEvent, QueryMode, QueryRun, SourceSpan,
+};
+use crate::protocol::{ProtocolError, parse_query_jsonl, write_jsonl};
 use lingrep_cli_common::SafeText;
 
 use super::CommandOutcome;
-
-const QUERY_SCHEMA: &str = "lingrep.query/v2";
-
-/// The match-record fields that do not belong to the published record:
-/// positions in the stream, the sentence's address, and text derived from
-/// the corpus.
-const UNCOMPARED_FIELDS: [&str; 13] = [
-    "sequence",
-    "pattern",
-    "char_span",
-    "surface",
-    "tokens",
-    "left_context",
-    "right_context",
-    "evidence",
-    "corpus_sentence_ordinal",
-    "source_name",
-    "document_ordinal",
-    "document_sentence_ordinal",
-    "source_metadata",
-];
 
 pub fn run(args: &DiffArgs, mode: OutputMode) -> Result<CommandOutcome, CliError> {
     if mode == OutputMode::Tsv {
@@ -75,7 +58,7 @@ struct Record {
     source_name: String,
     document_ordinal: u64,
     document_sentence_ordinal: u64,
-    corpus_sentence_ordinal: Option<u64>,
+    corpus_sentence_ordinal: u64,
     span: Span,
     /// Each capture's and graph binding's position, by name.
     roles: BTreeMap<String, String>,
@@ -87,165 +70,160 @@ struct Record {
 
 #[derive(Clone, Debug)]
 struct Stream {
-    run: Value,
-    complete: Value,
+    run: Box<QueryRun>,
+    complete: QueryComplete,
     patterns: Vec<String>,
     records: Vec<Record>,
 }
 
 fn read_stream(path: &Path, label: &str) -> Result<Stream, CliError> {
-    let file = std::fs::File::open(path).map_err(|error| CliError::from(error).at_path(path))?;
-    let mut run = None;
+    let mut bytes = std::fs::read(path).map_err(|error| CliError::from(error).at_path(path))?;
+    // A stream saved or edited by hand may lack the final LF that
+    // `parse_query_jsonl` requires of every record.
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    let invalid = |message: String| CliError::InvalidArgs(format!("{label}: {message}"));
+    let mut events = parse_query_jsonl(&bytes)
+        .map_err(|error| match error {
+            ProtocolError::MissingComplete => {
+                invalid("no complete event; the run failed or was interrupted".into())
+            }
+            error => invalid(error.to_string()),
+        })?
+        .into_iter()
+        .map(|envelope| envelope.event);
+    let run = match events.next() {
+        Some(QueryEvent::Run(run)) if run.mode == QueryMode::Matches => run,
+        _ => {
+            return Err(invalid(
+                "the stream must begin with a `ling --json matches` run event".into(),
+            ));
+        }
+    };
     let mut complete = None;
     let mut patterns = Vec::new();
     let mut records = Vec::new();
-    for (index, line) in io::BufReader::new(file).lines().enumerate() {
-        let line = line.map_err(|error| CliError::from(error).at_path(path))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let at = format!("{label} line {}", index + 1);
-        let invalid = |message: &str| CliError::InvalidArgs(format!("{at}: {message}"));
-        if complete.is_some() {
-            return Err(invalid("an event follows the complete event"));
-        }
-        let mut event: Value = serde_json::from_str(&line)
-            .map_err(|error| invalid(&format!("invalid JSON: {error}")))?;
-        if event["schema"] != QUERY_SCHEMA {
-            return Err(invalid(&format!("expected a {QUERY_SCHEMA} event")));
-        }
-        let kind = event["type"].as_str().unwrap_or_default().to_owned();
-        let data = event["data"].take();
-        if run.is_none() {
-            if kind != "run" || data["mode"] != "matches" {
-                return Err(CliError::InvalidArgs(format!(
-                    "{label}: the stream must begin with a `ling --json matches` run event"
-                )));
-            }
-            run = Some(data);
-            continue;
-        }
-        match kind.as_str() {
-            "definition" => {
+    for event in events {
+        match event {
+            QueryEvent::Definition(definition) => {
                 // Records carry the published name, which several
                 // definitions can share.
-                if data["body"]["kind"] == "pattern"
-                    && let Some(name) = data["metadata"]["output_name"]
-                        .as_str()
-                        .or_else(|| data["name"].as_str())
-                    && !patterns.iter().any(|known| known == name)
-                {
-                    patterns.push(name.to_owned());
+                if matches!(definition.body, DefinitionBody::Pattern { .. }) {
+                    let name = definition
+                        .metadata
+                        .get("output_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&definition.name);
+                    if !patterns.iter().any(|known| known == name) {
+                        patterns.push(name.to_owned());
+                    }
                 }
             }
-            "match" => {
-                let record = record(data)
-                    .ok_or_else(|| invalid("the match record lacks a required field"))?;
-                if !patterns.contains(&record.pattern) {
-                    return Err(invalid(&format!(
+            QueryEvent::Match(data) => {
+                if !patterns.contains(&data.pattern) {
+                    return Err(invalid(format!(
                         "the match names `{}`, which no definition event of the stream publishes",
-                        record.pattern
+                        data.pattern
                     )));
                 }
-                records.push(record);
+                records.push(record(data).map_err(|error| invalid(error.to_string()))?);
             }
-            "complete" => complete = Some(data),
-            other => return Err(invalid(&format!("unexpected `{other}` event"))),
+            QueryEvent::Complete(event) => complete = Some(event),
+            other => {
+                return Err(invalid(format!("unexpected `{}` event", other.type_name())));
+            }
         }
     }
-    let run = run.ok_or_else(|| CliError::InvalidArgs(format!("{label}: empty stream")))?;
-    let complete = complete.ok_or_else(|| {
-        CliError::InvalidArgs(format!(
-            "{label}: no complete event; the run failed or was interrupted"
-        ))
-    })?;
     Ok(Stream {
         run,
-        complete,
+        complete: complete.ok_or_else(|| invalid("no complete event".into()))?,
         patterns,
         records,
     })
 }
 
-fn record(mut data: Value) -> Option<Record> {
-    let pattern = data["pattern"].as_str()?.to_owned();
-    let span = Span {
-        start: data["span"]["start"].as_u64()?,
-        end: data["span"]["end"].as_u64()?,
+fn record(data: MatchData) -> Result<Record, serde_json::Error> {
+    let positions = |span: &SourceSpan| {
+        (span.start..span.end)
+            .map(|index| (index + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
     };
-    let mut roles = BTreeMap::new();
-    for capture in data["captures"].as_array().into_iter().flatten() {
-        let (start, end) = (
-            capture["span"]["start"].as_u64()?,
-            capture["span"]["end"].as_u64()?,
-        );
-        roles.insert(
-            capture["name"].as_str()?.to_owned(),
-            (start..end)
-                .map(|index| (index + 1).to_string())
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-    }
-    for binding in data["graph_bindings"].as_array().into_iter().flatten() {
-        let position = match binding["binding_kind"].as_str()? {
-            "node" => node(&binding["node"])?,
-            "edge" => format!(
-                "{}>{}",
-                node(&binding["head"])?,
-                node(&binding["dependent"])?
-            ),
-            _ => continue,
-        };
-        roles.insert(binding["name"].as_str()?.to_owned(), position);
-    }
-    let sentence = data["evidence"]["sentence"].as_str().map(str::to_owned);
-    let reduced = Record {
-        source_name: data["source_name"].as_str()?.to_owned(),
-        document_ordinal: data["document_ordinal"].as_u64()?,
-        document_sentence_ordinal: data["document_sentence_ordinal"].as_u64()?,
-        corpus_sentence_ordinal: data["corpus_sentence_ordinal"].as_u64(),
-        span,
-        roles,
-        surface: data["surface"].as_str().unwrap_or_default().to_owned(),
-        sentence,
-        published: String::new(),
-        pattern: String::new(),
-    };
+    let captures = data
+        .captures
+        .iter()
+        .map(|capture| (capture.name.clone(), positions(&capture.span)));
+    let bindings = data
+        .graph_bindings
+        .iter()
+        .filter_map(|binding| match binding {
+            GraphBinding::Node { name, node: id, .. } => Some((name.clone(), node(id))),
+            GraphBinding::Edge {
+                name,
+                head,
+                dependent,
+                ..
+            } => Some((name.clone(), format!("{}>{}", node(head), node(dependent)))),
+            GraphBinding::Measure { .. } | GraphBinding::Count { .. } => None,
+        });
+    let roles = captures.chain(bindings).collect();
     // A capture's path begins with its definition's name, which differs
     // between two definitions that publish the same record.
-    let prefix = format!("{pattern}/");
-    if let Some(object) = data.as_object_mut() {
-        for field in UNCOMPARED_FIELDS {
-            object.remove(field);
-        }
-    }
-    for capture in data["captures"].as_array_mut().into_iter().flatten() {
-        if let Some(object) = capture.as_object_mut() {
-            object.remove("char_span");
-            if let Some(path) = object.get("hygienic_path").and_then(Value::as_str)
-                && let Some(local) = path.strip_prefix(&prefix)
-            {
-                let local = local.to_owned();
-                object.insert("hygienic_path".into(), Value::String(local));
-            }
-        }
-    }
+    let prefix = format!("{}/", data.pattern);
+    let compared = MatchData {
+        sequence: 0,
+        pattern: String::new(),
+        char_span: None,
+        surface: String::new(),
+        tokens: Vec::new(),
+        left_context: None,
+        right_context: None,
+        evidence: None,
+        corpus_sentence_ordinal: 0,
+        source_name: String::new(),
+        document_ordinal: 0,
+        document_sentence_ordinal: 0,
+        source_metadata: None,
+        captures: data
+            .captures
+            .iter()
+            .map(|capture| Capture {
+                char_span: None,
+                hygienic_path: capture
+                    .hygienic_path
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&capture.hygienic_path)
+                    .to_owned(),
+                ..capture.clone()
+            })
+            .collect(),
+        ..data.clone()
+    };
     let mut published = String::new();
-    canonical(&data, &mut published);
-    Some(Record {
-        pattern,
+    canonical(&serde_json::to_value(&compared)?, &mut published);
+    Ok(Record {
+        span: Span {
+            start: data.span.start,
+            end: data.span.end,
+        },
+        roles,
         published,
-        ..reduced
+        sentence: data.evidence.map(|evidence| evidence.sentence),
+        pattern: data.pattern,
+        source_name: data.source_name,
+        document_ordinal: data.document_ordinal,
+        document_sentence_ordinal: data.document_sentence_ordinal,
+        corpus_sentence_ordinal: data.corpus_sentence_ordinal,
+        surface: data.surface,
     })
 }
 
 /// A word's number, or an empty node as `boundary.subindex`.
-fn node(value: &Value) -> Option<String> {
-    if value["node_kind"] == "word" {
-        Some((value["token_index"].as_u64()? + 1).to_string())
-    } else {
-        Some(format!("{}.{}", value["boundary"], value["subindex"]))
+fn node(id: &GraphNodeId) -> String {
+    match id {
+        GraphNodeId::Word { token_index } => (token_index + 1).to_string(),
+        GraphNodeId::Empty { boundary, subindex } => format!("{boundary}.{subindex}"),
     }
 }
 
@@ -280,33 +258,57 @@ fn canonical(value: &Value, out: &mut String) {
     }
 }
 
-/// The sentence bound a stream's records are complete below, or `None` for a
-/// run that read every admitted sentence.
-fn completed_before(stream: &Stream, label: &str) -> Result<Option<u64>, String> {
+/// A complete event's corpus kind, source identity and analysis identity.
+type CorpusIdentity<'a> = (&'static str, Option<&'a str>, &'a str);
+
+/// The corpus identities a stream's complete event records, when it records
+/// an analysis identity.
+fn corpus_identity(corpus: &CompleteCorpus) -> Option<CorpusIdentity<'_>> {
+    match corpus {
+        CompleteCorpus::Prepared {
+            source_identity,
+            analysis_identity,
+        } => Some(("prepared", Some(source_identity), analysis_identity)),
+        CompleteCorpus::Direct {
+            completion:
+                DirectCompletion::Known {
+                    source_identity,
+                    analysis_identity,
+                },
+        } => Some(("direct", Some(source_identity), analysis_identity)),
+        CompleteCorpus::Direct {
+            completion: DirectCompletion::PrefixUnavailable,
+        }
+        | CompleteCorpus::Stdin { .. } => None,
+    }
+}
+
+/// The corpus a stream ran over and the sentence bound its records are
+/// complete below, or `None` for a run that read every admitted sentence.
+fn comparable_extent<'a>(
+    stream: &'a Stream,
+    label: &str,
+) -> Result<(CorpusIdentity<'a>, Option<u64>), String> {
     let complete = &stream.complete;
-    if !complete["retained_matches"].is_null() {
+    if complete.retained_matches.is_some() {
         return Err(format!(
             "{label}: the run kept a --retain sample of its matches, which another run's matches cannot be compared with; rerun without --retain"
         ));
     }
-    if complete["analysis_identity"].as_str().is_none() {
-        return Err(format!(
+    let identity = corpus_identity(&complete.corpus).ok_or_else(|| {
+        format!(
             "{label}: the run records no corpus analysis identity, as with standard input or direct input stopped at --limit; run over files with --limit all, or over a prepared corpus (`ling corpus build`)"
-        ));
-    }
-    if complete["coverage"] == "full" && complete["termination"] == "eof" {
-        return Ok(None);
-    }
-    // Records are published in corpus order, so the sentence holding the last
-    // published record may be incomplete and every earlier one is complete.
-    complete["committed_prefix"]["corpus_sentence_ordinal"]
-        .as_u64()
-        .map(Some)
-        .ok_or_else(|| {
-            format!(
-                "{label}: the run stopped early without recording the sentence it reached; rerun with --limit all"
-            )
-        })
+        )
+    })?;
+    // A full run has no committed prefix and a prefix run has one, as
+    // `validate_query_stream` checks. Records are published in corpus order,
+    // so the sentence holding the last published record may be incomplete
+    // and every earlier one is complete.
+    let bound = complete
+        .committed_prefix
+        .as_ref()
+        .map(|prefix| prefix.corpus_sentence_ordinal);
+    Ok((identity, bound))
 }
 
 struct Pair {
@@ -321,51 +323,34 @@ struct Comparison {
 }
 
 fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String> {
-    let identity = |stream: &Stream| {
-        let complete = &stream.complete;
-        (
-            complete["corpus_kind"].clone(),
-            complete["source_identity"].clone(),
-            complete["analysis_identity"].clone(),
-            complete["scope"].clone(),
-            stream.run["sample"].clone(),
-        )
-    };
-    let bound = match (completed_before(a, "A")?, completed_before(b, "B")?) {
+    let ((corpus, a_bound), (b_corpus, b_bound)) =
+        (comparable_extent(a, "A")?, comparable_extent(b, "B")?);
+    let bound = match (a_bound, b_bound) {
         (None, None) => None,
         (Some(bound), None) | (None, Some(bound)) => Some(bound),
         (Some(left), Some(right)) => Some(left.min(right)),
     };
-    if identity(a) != identity(b) {
+    if (corpus, &a.complete.scope, &a.run.sample) != (b_corpus, &b.complete.scope, &b.run.sample) {
         return Err(
             "A and B differ in corpus, analysis, --where scope or --sample; compare runs over the same corpus and selection"
                 .into(),
         );
     }
-    let within = |stream: &Stream, label: &str| -> Result<Vec<Record>, String> {
-        let Some(bound) = bound else {
-            return Ok(stream.records.clone());
-        };
+    let within = |stream: &Stream| -> Vec<Record> {
         stream
             .records
             .iter()
-            .filter_map(|record| match record.corpus_sentence_ordinal {
-                Some(ordinal) => (ordinal < bound).then(|| Ok(record.clone())),
-                None => Some(Err(format!(
-                    "{label}: a record has no corpus sentence ordinal, so a run stopped at --limit cannot be aligned; rerun with --limit all"
-                ))),
-            })
+            .filter(|record| bound.is_none_or(|bound| record.corpus_sentence_ordinal < bound))
+            .cloned()
             .collect()
     };
-    let (a_records, b_records) = (within(a, "A")?, within(b, "B")?);
+    let (a_records, b_records) = (within(a), within(b));
     let coverage = match bound {
         Some(before_corpus_sentence) => Coverage::Prefix {
             before_corpus_sentence,
         },
         None => Coverage::Full {
-            sentences_scanned: a.complete["counters"]["sentences_admitted"]
-                .as_u64()
-                .ok_or("A: the complete event has no sentences_admitted counter")?,
+            sentences_scanned: a.complete.counters.sentences_admitted,
         },
     };
 
@@ -459,29 +444,26 @@ fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String
             .chain(&unpaired.1)
             .any(|definition| definition.records > 0);
     let side = |stream: &Stream| RunSide {
-        run_id: stream.run["run_id"].as_str().unwrap_or_default().to_owned(),
-        catalog_fingerprint: stream.run["catalog_fingerprint"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
+        run_id: stream.run.run_id.clone(),
+        catalog_fingerprint: stream.run.catalog_fingerprint.clone(),
     };
-    let optional = |value: &Value| (!value.is_null()).then(|| value.clone());
+    fn json<T: serde::Serialize>(value: Option<&T>) -> Result<Option<Value>, String> {
+        value
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| error.to_string())
+    }
+    let (corpus_kind, source_identity, analysis_identity) = corpus;
     Ok(Comparison {
         run: DiffRun {
             level,
             a: side(a),
             b: side(b),
-            corpus_kind: a.complete["corpus_kind"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            source_identity: a.complete["source_identity"].as_str().map(str::to_owned),
-            analysis_identity: a.complete["analysis_identity"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            scope: optional(&a.complete["scope"]),
-            sample: optional(&a.run["sample"]),
+            corpus_kind: corpus_kind.to_owned(),
+            source_identity: source_identity.map(str::to_owned),
+            analysis_identity: analysis_identity.to_owned(),
+            scope: json(a.complete.scope.as_ref())?,
+            sample: json(a.run.sample.as_ref())?,
             coverage,
         },
         complete: DiffComplete {
@@ -602,7 +584,7 @@ fn compare_pair(
                 source_name: record.source_name.clone(),
                 document_ordinal: record.document_ordinal,
                 document_sentence_ordinal: record.document_sentence_ordinal,
-                corpus_sentence_ordinal: record.corpus_sentence_ordinal,
+                corpus_sentence_ordinal: Some(record.corpus_sentence_ordinal),
                 span: record.span,
                 unit: match level {
                     // The canonical record is long; its span and roles name it.

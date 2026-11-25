@@ -163,10 +163,10 @@ fn admission_selects_exactly_the_cited_sentence_and_counts_the_rest() {
     assert_eq!(sentences[0].document_sentence_ordinal, 1);
 
     let counts = corpus.into_parts().1;
-    assert_eq!(counts.documents_admitted, 1);
-    assert_eq!(counts.sentences_admitted, 1);
-    assert_eq!(counts.sentences_excluded_by_predicate, 1);
-    assert_eq!(counts.sentences_excluded_missing_field, 1);
+    assert_eq!(counts.documents.admitted, 1);
+    assert_eq!(counts.sentences.admitted, 1);
+    assert_eq!(counts.sentences.excluded_by_predicate, 1);
+    assert_eq!(counts.sentences.excluded_missing_field, 1);
 }
 
 #[test]
@@ -188,8 +188,8 @@ fn explicit_sentence_ownership_is_independent_of_format_key_declarations() {
         1
     );
     let counts = corpus.into_parts().1;
-    assert_eq!(counts.documents_admitted, 1);
-    assert_eq!(counts.sentences_excluded_missing_field, 1);
+    assert_eq!(counts.documents.admitted, 1);
+    assert_eq!(counts.sentences.excluded_missing_field, 1);
 }
 
 #[test]

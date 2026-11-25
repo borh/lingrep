@@ -149,7 +149,7 @@ impl<'a> SentenceMatcher<'a> {
                 .par_iter()
                 .map(|sentence| {
                     self.matcher
-                        .try_find_matches_with_context_and_output(sentence, None, &output)
+                        .try_find_matches_with(sentence, None, None, &output)
                 })
                 .collect()
         });

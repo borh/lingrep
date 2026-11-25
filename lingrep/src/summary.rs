@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -1187,19 +1188,46 @@ impl SummaryAggregator {
         )
     }
 
+    pub(crate) fn for_count_table(
+        max_temp_bytes: u64,
+        layout: SpillLayout,
+        destination: &Path,
+    ) -> Self {
+        let directory = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let budget = TempBudget::new(max_temp_bytes).with_spill_directory(directory.to_owned());
+        Self::from_budget(resident_keys(), layout.merge_fan_in, layout.shards, budget)
+    }
+
     pub fn with_limits(
         resident_key_limit: usize,
         merge_fan_in: usize,
         max_temp_bytes: u64,
         shards: usize,
     ) -> io::Result<Self> {
-        Ok(Self {
+        Ok(Self::from_budget(
+            resident_key_limit,
+            merge_fan_in,
+            shards,
+            TempBudget::new(max_temp_bytes),
+        ))
+    }
+
+    fn from_budget(
+        resident_key_limit: usize,
+        merge_fan_in: usize,
+        shards: usize,
+        budget: TempBudget,
+    ) -> Self {
+        Self {
             mode: ScanMode::Inline(BTreeMap::new()),
             resident_key_limit,
             merge_fan_in,
             shard_count: shards.max(1),
-            budget: Arc::new(TempBudget::new(max_temp_bytes)),
-        })
+            budget: Arc::new(budget),
+        }
     }
 
     /// Spawns the shard pool and migrates the inline tallies to it by key

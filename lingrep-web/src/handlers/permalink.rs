@@ -111,7 +111,7 @@ async fn create_permalink(
             }
             permalink::push_run_options(
                 &mut path,
-                crate::templates::overlaps_of_form(form.overlaps.as_deref()),
+                crate::snapshot::overlaps_of_form(form.overlaps.as_deref()),
                 form.search_scope.is_some().then_some(&scope),
             );
             let table = crate::patterns::word_vectors();

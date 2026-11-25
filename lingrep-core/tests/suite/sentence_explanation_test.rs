@@ -16,7 +16,7 @@ fn explanation_pairs_each_visible_raw_match_with_its_published_result() {
 
     let explanation = output
         .matcher
-        .explain_sentence(&[token("猫")])
+        .try_explain_sentence(&[token("猫")])
         .expect("policy-free explanation succeeds");
 
     assert_eq!(explanation.candidates.len(), 1);
@@ -48,7 +48,7 @@ fn explanation_hides_policy_evidence_and_marks_suppressed_candidates() {
 
     let explanation = output
         .matcher
-        .explain_sentence(&[token("猫"), token("犬")])
+        .try_explain_sentence(&[token("猫"), token("犬")])
         .expect("policy explanation succeeds");
 
     assert!(

@@ -53,9 +53,7 @@ fn fixture(
         revision: RevisionId(1),
         corpus_identity: CorpusIdentity::new(snapshot_identity),
         source: std::sync::Arc::from(""),
-        derive_compounds: false,
-        overlaps: Default::default(),
-        compound_category: lingrep_web::snapshot::CompoundCategory::Compound,
+        run_options: Default::default(),
         patterns: vec![PatternDescriptor {
             key,
             name: "eating".into(),

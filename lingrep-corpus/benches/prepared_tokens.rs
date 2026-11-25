@@ -125,7 +125,7 @@ fn build_corpus(path: &Path, text: &str, sentences: usize) {
         .unwrap();
     let mut session = plan.create_session();
     for index in 0..sentences {
-        let location = builder
+        let pending = builder
             .push_corpus_event(&AdmittedCorpusEvent::Sentence(AdmittedSentence {
                 annotations: Box::new([]),
                 structure: Default::default(),
@@ -151,8 +151,8 @@ fn build_corpus(path: &Path, text: &str, sentences: usize) {
             .unwrap()
             .into_inputs()
             .into_vec();
-        builder
-            .push_analyzed_sentence(&location, analyzed.pop().unwrap(), &projection)
+        pending
+            .push_analyzed_sentence(analyzed.pop().unwrap(), &projection)
             .unwrap();
     }
     builder

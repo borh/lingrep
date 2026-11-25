@@ -10,7 +10,7 @@ fn overlap_diagnostics_include_nested_and_crossing_candidates_but_exclude_adjace
         "output_name: \"selected\" a := 甲 乙. b := 乙 丙. c := 甲. d := 丙. policy resolve patterns rank: [longest, start, end, pattern]. end",
     ).unwrap();
     let tokens = vec![tok("甲", "名詞"), tok("乙", "名詞"), tok("丙", "名詞")];
-    let explanation = compiled.matcher.explain_sentence(&tokens).unwrap();
+    let explanation = compiled.matcher.try_explain_sentence(&tokens).unwrap();
     assert_eq!(
         overlapping_candidates(&explanation, "selected", 0..2),
         vec![

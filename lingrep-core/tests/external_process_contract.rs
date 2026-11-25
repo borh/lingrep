@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lingrep_core::analysis::{
-    AnalyzerDescriptor, AnalyzerFamily, AnalyzerSession, ExternalComponent, ExternalProtocolLimits,
-    ExternalRunConfig, ExtractionProfile, InputUnitId, NormalizationPolicy, SegmentationMode,
-    TextUnit, TextUnitKind, external_component_closure_digest,
+    AnalyzerDescriptor, AnalyzerFamily, AnalyzerSession, ExternalComponent, ExternalErrorCategory,
+    ExternalProtocolLimits, ExternalRunConfig, ExtractionProfile, InputUnitId, NormalizationPolicy,
+    SegmentationMode, TextUnit, TextUnitKind, external_component_closure_digest,
 };
 use lingrep_core::execution::{
     ExecutionLimits, ExternalAdapterCancellation, ExternalAdapterCommand, ExternalAdapterProcess,
@@ -1849,7 +1849,7 @@ fn invalid_execution_limits_fail_a_live_exchange_naming_the_field() {
     let lingrep_core::execution::ExternalProcessError::Protocol(error) = error else {
         panic!("expected protocol limit error");
     };
-    assert_eq!(error.category(), "limit");
+    assert_eq!(error.category(), ExternalErrorCategory::Limit);
     assert!(error.to_string().contains("max_tokenized_bytes"), "{error}");
 }
 
@@ -1865,7 +1865,7 @@ fn bounded_outbound_document_error_retains_input_identity() {
     let lingrep_core::execution::ExternalProcessError::Protocol(error) = error else {
         panic!("expected protocol limit error");
     };
-    assert_eq!(error.category(), "limit");
+    assert_eq!(error.category(), ExternalErrorCategory::Limit);
     assert_eq!(error.input_id(), Some(InputUnitId::new(7)));
 }
 

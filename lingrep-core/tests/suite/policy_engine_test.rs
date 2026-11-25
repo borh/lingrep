@@ -20,7 +20,7 @@
 
 use compact_str::CompactString;
 use lingrep_core::fsm::{
-    AnchorError, CatalogPolicy, CatalogPolicyBuilder, Match, PatternPolicy, PolicyStats, Terminal,
+    AnchorError, CatalogPolicy, CatalogPolicyParts, Match, PatternPolicy, PolicyStats, Terminal,
     apply_policy, strip_hidden,
 };
 use lingrep_core::testing::tokenize_japanese;
@@ -53,20 +53,26 @@ fn sentence(length: usize) -> Vec<Blank> {
 
 /// A catalog policy from `(definition, policy)` pairs, in declaration order.
 fn policy(entries: &[(&str, PatternPolicy)]) -> CatalogPolicy {
-    let mut builder = CatalogPolicyBuilder::default();
-    for (name, entry) in entries {
-        builder.insert_entry(CompactString::new(*name), entry.clone());
-    }
-    builder.build()
+    CatalogPolicy::from_parts(CatalogPolicyParts {
+        entries: entries
+            .iter()
+            .map(|(name, entry)| (CompactString::new(*name), entry.clone()))
+            .collect(),
+        ..CatalogPolicyParts::default()
+    })
 }
 
-/// Registers `fragment` as having a synthesized emitter, as the compiler does.
-fn with_hidden(mut catalog: CatalogPolicy, fragment: &str) -> CatalogPolicy {
-    catalog.hidden.insert(
-        CompactString::new(format!("__policy__{fragment}")),
-        CompactString::new(fragment),
-    );
-    catalog
+/// A policy whose only content is a synthesized emitter for `fragment`.
+fn hidden_only(fragment: &str) -> CatalogPolicy {
+    CatalogPolicy::from_parts(CatalogPolicyParts {
+        hidden: [(
+            CompactString::new(format!("__policy__{fragment}")),
+            CompactString::new(fragment),
+        )]
+        .into_iter()
+        .collect(),
+        ..CatalogPolicyParts::default()
+    })
 }
 
 fn apply(
@@ -102,7 +108,7 @@ fn output_name_relabels_the_published_record() {
 
 #[test]
 fn synthesized_records_are_never_published() {
-    let catalog = with_hidden(CatalogPolicy::default(), "copula");
+    let catalog = hidden_only("copula");
     let matches = [record("real", 0, 2), record("__policy__copula", 2, 4)];
 
     let (published, _) = apply(&catalog, &matches, 4);
@@ -371,7 +377,7 @@ fn an_anchored_exact_terminal_admits_the_record_before_the_period() {
     let matcher = punct_anchor_matcher();
     let tokens = tokens_with_orth_and_pos(&[("研究", "NOUN"), ("という", "NOUN"), ("。", "PUNCT")]);
     let published = matcher
-        .find_published_matches(&tokens)
+        .try_find_published_matches(&tokens)
         .expect("the catalog's own positions resolve");
     assert_eq!(published.len(), 1, "got {published:?}");
     assert_eq!((published[0].start, published[0].end), (1, 2));
@@ -462,7 +468,7 @@ end
         tokens_with_orth_and_pos(&[("a", "NOUN"), ("y", "NOUN"), ("x", "NOUN"), ("。", "PUNCT")]);
 
     let published = matcher
-        .find_published_matches(&tokens)
+        .try_find_published_matches(&tokens)
         .expect("the catalog's own positions resolve");
 
     assert_eq!(

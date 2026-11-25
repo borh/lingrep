@@ -309,7 +309,7 @@ async fn stored_sample_uses_the_same_document_window_as_corpus_matching() {
             workbench.clone(),
             slot,
             lingrep_web::coordinator::RevisionRequest {
-                source: "word := [text=猫].".to_owned(),
+                source: "word := [text=猫].".into(),
                 search_scope: lingrep_web::search_scope::SearchScope::filter(
                     Some(vec!["included".to_owned()]),
                     false,

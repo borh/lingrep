@@ -1,0 +1,350 @@
+== matches  --retain 2
+exit: Some(2)
+-- stdout
+-- stderr
+error: --retain requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --tsv --retain 2
+exit: Some(2)
+-- stdout
+-- stderr
+error: --retain requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches  --publish-attribute lemma
+exit: Some(2)
+-- stdout
+-- stderr
+error: --publish-attribute requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --tsv --publish-attribute lemma
+exit: Some(2)
+-- stdout
+-- stderr
+error: --publish-attribute requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches  --publish-all-attributes
+exit: Some(2)
+-- stdout
+-- stderr
+error: --publish-all-attributes requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --tsv --publish-all-attributes
+exit: Some(2)
+-- stdout
+-- stderr
+error: --publish-all-attributes requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches  --evidence
+exit: Some(2)
+-- stdout
+-- stderr
+error: --evidence requires --json or --tsv
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches  --source-metadata @document.id
+exit: Some(2)
+-- stdout
+-- stderr
+error: --source-metadata requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --tsv --source-metadata @document.id
+exit: Some(2)
+-- stdout
+-- stderr
+error: --source-metadata requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches  --sample 0.5 --sample-blocks --corpus c.lingcorpus
+exit: Some(2)
+-- stdout
+-- stderr
+error: --sample-blocks requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --tsv --sample 0.5 --sample-blocks --corpus c.lingcorpus
+exit: Some(2)
+-- stdout
+-- stderr
+error: --sample-blocks requires --json
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --tsv --sample 0.5
+exit: Some(2)
+-- stdout
+-- stderr
+error[invalid_invocation]: Invalid arguments: --sample cannot be combined with --tsv: `lingrep.matches-tsv/v1` has no run record, so a sampled run would publish a fraction of the matches as if it were all of them. Use JSONL, whose `run` record declares the sample.
+== matches --json --align-hits
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments: --align-hits","retry":"after_change","location":null}}
+== matches --tsv --align-hits
+exit: Some(2)
+-- stdout
+-- stderr
+error: --align-hits cannot be used with --tsv
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --json --morpheme-separator /
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments: --morpheme-separator","retry":"after_change","location":null}}
+== matches --tsv --morpheme-separator /
+exit: Some(2)
+-- stdout
+-- stderr
+error: --morpheme-separator cannot be used with --tsv
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --json --context-color-depth 3
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments: --context-color-depth","retry":"after_change","location":null}}
+== matches --tsv --context-color-depth 3
+exit: Some(2)
+-- stdout
+-- stderr
+error: --context-color-depth cannot be used with --tsv
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --json --context-color-theme dark
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments: --context-color-theme","retry":"after_change","location":null}}
+== matches --tsv --context-color-theme dark
+exit: Some(2)
+-- stdout
+-- stderr
+error: --context-color-theme cannot be used with --tsv
+
+Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling matches [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== matches --json --tsv
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments: --json","usage":"Usage: ling matches [OPTIONS] --pattern <PATTERN> [ROOT]\n       ling matches [OPTIONS] --patterns <FILE> [ROOT]","retry":"after_change","location":null}}
+== summarize  --grouping-coverage
+exit: Some(2)
+-- stdout
+-- stderr
+error: --grouping-coverage requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --grouping-coverage
+exit: Some(2)
+-- stdout
+-- stderr
+error: --grouping-coverage requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize  --by-document
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-document requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --by-document
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-document requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize  --by-section
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-section requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --by-section
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-section requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize  --by-metadata @document.id
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-metadata requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --by-metadata @document.id
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-metadata requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize  --by-window 3
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-window requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --by-window 3
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-window requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize  --sample 0.5 --sample-blocks --corpus c.lingcorpus
+exit: Some(2)
+-- stdout
+-- stderr
+error: --sample-blocks requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --sample 0.5 --sample-blocks --corpus c.lingcorpus
+exit: Some(2)
+-- stdout
+-- stderr
+error: --sample-blocks requires --json
+
+Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]
+       ling summarize [OPTIONS] --patterns <FILE> [ROOT]
+
+For more information, try '--help'.
+== summarize --tsv --sample 0.5
+exit: Some(2)
+-- stdout
+-- stderr
+error[invalid_invocation]: Invalid arguments: --sample cannot be combined with --tsv: `lingrep.summarize-tsv/v1` has no run record, so a sampled count would be published as if it were a census. Use JSONL, whose `run` record declares the sample.
+== summarize --json --tsv
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments: --json","usage":"Usage: ling summarize [OPTIONS] --pattern <PATTERN> [ROOT]\n       ling summarize [OPTIONS] --patterns <FILE> [ROOT]","retry":"after_change","location":null}}
+== table by-document
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-document requires --json
+
+Usage: ling table [OPTIONS] --pattern <PATTERN> --corpus <ARTIFACT> [TABLE]
+       ling table [OPTIONS] --patterns <FILE> --corpus <ARTIFACT> [TABLE]
+
+For more information, try '--help'.
+== table by-metadata
+exit: Some(2)
+-- stdout
+-- stderr
+error: --by-metadata requires --json
+
+Usage: ling table [OPTIONS] --pattern <PATTERN> --corpus <ARTIFACT> [TABLE]
+       ling table [OPTIONS] --patterns <FILE> --corpus <ARTIFACT> [TABLE]
+
+For more information, try '--help'.
+== tokenize json output-format
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments","retry":"after_change","location":null}}
+== tokenize json tsv
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments","retry":"after_change","location":null}}
+== coverage json tsv
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments","retry":"after_change","location":null}}
+== corpus inventory json tsv
+exit: Some(2)
+-- stdout
+-- stderr
+{"schema":"lingrep.diagnostic/v1","type":"diagnostic","data":{"run_id":null,"observed_input_digest":null,"stage":"invocation","severity":"error","code":"invalid_invocation","message":"an argument cannot be used with one or more of the other specified arguments","retry":"after_change","location":null}}

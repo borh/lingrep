@@ -209,7 +209,7 @@ end
     let policy = output.matcher.catalog_policy();
     assert_eq!(
         policy
-            .hidden
+            .hidden()
             .iter()
             .map(|(hidden, fragment)| (hidden.as_str(), fragment.as_str()))
             .collect::<Vec<_>>(),
@@ -279,7 +279,7 @@ end
 
     let published = output
         .matcher
-        .find_published_matches(&tokens)
+        .try_find_published_matches(&tokens)
         .expect("this catalog declares no anchor");
     assert!(
         !published
@@ -313,7 +313,7 @@ fn find_published_matches_equals_find_matches_without_a_declaration() {
     assert_eq!(
         output
             .matcher
-            .find_published_matches(&tokens)
+            .try_find_published_matches(&tokens)
             .expect("this catalog declares no anchor"),
         output.matcher.find_matches(&tokens)
     );
@@ -334,7 +334,7 @@ end
     )
     .expect("catalog compiles");
     assert!(
-        output.matcher.catalog_policy().hidden.is_empty(),
+        output.matcher.catalog_policy().hidden().is_empty(),
         "{:#?}",
         output.matcher.catalog_policy()
     );
@@ -356,7 +356,7 @@ end
 "#,
     )
     .expect("catalog compiles");
-    assert_eq!(output.matcher.catalog_policy().hidden.len(), 1);
+    assert_eq!(output.matcher.catalog_policy().hidden().len(), 1);
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn a_catalog_declaring_no_policy_is_untouched() {
         output.matcher.catalog_policy()
     );
     assert!(
-        output.matcher.catalog_policy().hidden.is_empty(),
+        output.matcher.catalog_policy().hidden().is_empty(),
         "a catalog with no policy synthesizes nothing"
     );
     assert!(
@@ -507,7 +507,7 @@ fn sf_experimental_declares_its_result_policy() {
     // one needs an evidence emitter to have records to relate against.
     assert_eq!(
         policy
-            .hidden
+            .hidden()
             .iter()
             .map(|(hidden, fragment)| (hidden.as_str(), fragment.as_str()))
             .collect::<Vec<_>>(),
@@ -999,7 +999,7 @@ fn an_anchor_declaration_records_its_exclude_fragment() {
     let policy = catalog_policy_for(PUNCT_ANCHOR);
     assert_eq!(
         policy
-            .anchors
+            .anchors()
             .get("propositional_end")
             .map(CompactString::as_str),
         Some("TRAILING_APPARATUS")
@@ -1025,7 +1025,8 @@ policy
   admit @two terminal: {exact: true, anchor: b}.
 end
 "#;
-    let anchors = catalog_policy_for(catalog).anchors;
+    let policy = catalog_policy_for(catalog);
+    let anchors = policy.anchors();
     assert_eq!(anchors.len(), 2, "{anchors:?}");
     assert_eq!(anchors.get("a").map(CompactString::as_str), Some("F"));
     assert_eq!(anchors.get("b").map(CompactString::as_str), Some("G"));
@@ -1129,7 +1130,7 @@ policy
   admit @p terminal: {exact: true, anchor: a}.
 end
 "#;
-    assert_eq!(catalog_policy_for(replicated).anchors.len(), 1);
+    assert_eq!(catalog_policy_for(replicated).anchors().len(), 1);
 }
 
 /// A disagreement written inside one `anchor:` list is a disagreement.
@@ -1197,7 +1198,7 @@ fn an_exclude_fragment_may_use_lookaround() {
     );
     assert_eq!(
         catalog_policy_for(&catalog)
-            .anchors
+            .anchors()
             .get("propositional_end")
             .map(CompactString::as_str),
         Some("TRAILING_APPARATUS")
@@ -1379,16 +1380,16 @@ fn an_exclude_fragment_is_not_reported_unused() {
 #[test]
 fn structurally_identical_catalogs_share_a_digest() {
     assert_eq!(
-        catalog_policy_for(PUNCT_ANCHOR).anchor_digest,
-        catalog_policy_for(PUNCT_ANCHOR).anchor_digest
+        catalog_policy_for(PUNCT_ANCHOR).anchor_digest(),
+        catalog_policy_for(PUNCT_ANCHOR).anchor_digest()
     );
 }
 
 #[test]
 fn a_different_exclude_predicate_changes_the_digest() {
     assert_ne!(
-        punct_anchor_matcher().catalog_policy().anchor_digest,
-        sym_anchor_matcher().catalog_policy().anchor_digest
+        punct_anchor_matcher().catalog_policy().anchor_digest(),
+        sym_anchor_matcher().catalog_policy().anchor_digest()
     );
 }
 
@@ -1418,8 +1419,8 @@ end
         "fragment INNER := [unidic.pos2=句点].",
     );
     assert_ne!(
-        catalog_policy_for(base).anchor_digest,
-        catalog_policy_for(&changed).anchor_digest
+        catalog_policy_for(base).anchor_digest(),
+        catalog_policy_for(&changed).anchor_digest()
     );
 }
 
@@ -1432,8 +1433,8 @@ fn a_changed_nested_lookaround_body_changes_the_digest() {
     );
     let changed = base.replace("[text=な]", "[text=に]");
     assert_ne!(
-        catalog_policy_for(&base).anchor_digest,
-        catalog_policy_for(&changed).anchor_digest
+        catalog_policy_for(&base).anchor_digest(),
+        catalog_policy_for(&changed).anchor_digest()
     );
 }
 
@@ -1446,8 +1447,8 @@ fn a_changed_lookaround_polarity_changes_the_digest() {
     );
     let changed = base.replace("not_preceded_by", "preceded_by");
     assert_ne!(
-        catalog_policy_for(&base).anchor_digest,
-        catalog_policy_for(&changed).anchor_digest
+        catalog_policy_for(&base).anchor_digest(),
+        catalog_policy_for(&changed).anchor_digest()
     );
 }
 
@@ -1456,8 +1457,8 @@ fn a_changed_repetition_bound_changes_the_digest() {
     let base = PUNCT_ANCHOR.replace("[upos=PUNCT]+", "[upos=PUNCT]{1,3}");
     let changed = PUNCT_ANCHOR.replace("[upos=PUNCT]+", "[upos=PUNCT]{1,4}");
     assert_ne!(
-        catalog_policy_for(&base).anchor_digest,
-        catalog_policy_for(&changed).anchor_digest
+        catalog_policy_for(&base).anchor_digest(),
+        catalog_policy_for(&changed).anchor_digest()
     );
 }
 
@@ -1466,12 +1467,12 @@ fn a_changed_repetition_bound_changes_the_digest() {
 #[test]
 fn a_catalog_with_no_anchors_has_the_empty_digest() {
     assert_eq!(
-        catalog_policy_for("pattern p := [text=x].\n").anchor_digest,
-        AnchorSetDigest::default()
+        catalog_policy_for("pattern p := [text=x].\n").anchor_digest(),
+        &AnchorSetDigest::default()
     );
     assert_ne!(
-        matcher_for(PUNCT_ANCHOR).catalog_policy().anchor_digest,
-        AnchorSetDigest::default(),
+        matcher_for(PUNCT_ANCHOR).catalog_policy().anchor_digest(),
+        &AnchorSetDigest::default(),
         "a catalog that declares one must not carry the empty digest"
     );
 }
@@ -1584,7 +1585,7 @@ fn a_nesting_claim_replicated_across_a_block_is_read_once() {
         "fragment TRAILING_APPARATUS := [upos=PUNCT]+.",
         "fragment TRAILING_APPARATUS := [upos=PUNCT]+ @TAIL.\nfragment TAIL := [upos=PUNCT].",
     );
-    assert_eq!(catalog_policy_for(&source).nesting_claims.len(), 1);
+    assert_eq!(catalog_policy_for(&source).nesting_claims().len(), 1);
 }
 
 #[test]

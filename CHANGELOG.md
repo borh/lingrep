@@ -13,11 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documents or source units contain them.
   [Sequence mining](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
 - Stream stored corpus tokens from Python as Arrow batches, with token
-  coordinates and selected sentence flags.
+  coordinates, stored sentence flags, and the option to skip or flag sentences
+  using the CLI exclusion file.
   [Python guide](docs/python-guide.md#read-tokens-from-a-prepared-corpus)
 - Skip selected prepared sentences in matches, summaries, and window counts
   with `--exclude-sentences`.
   [Sentence selection](docs/cli-usage-guide.md#skip-specific-prepared-sentences)
+- Preserve original window positions when excluding sentences with
+  `summarize --by-window N --window-position-basis all-tokens`.
+  [Window counts](docs/cli-usage-guide.md#counting-per-sentence-aligned-token-window)
 - Count published matches by token width with `summarize --by-token-width`.
   [Width counts](docs/cli-usage-guide.md#counting-by-match-width)
 - Import token-aligned labels with `corpus build --token-labels` and use them
@@ -48,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Count-table builds store temporary aggregation files beside the output.
+  Use a disk-backed destination to keep those files off tmpfs.
 - The Sample debugger uses stored enhanced dependencies and neighboring
   sentences when testing corpus text. If you open a hit from the current
   Workbench search, the debugger uses that search’s scope.

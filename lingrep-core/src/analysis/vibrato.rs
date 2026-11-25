@@ -14,11 +14,11 @@ use crate::token_match::{
     TokenAttributeIndex, TokenInfo, TokenSchema,
 };
 
+use super::batch::analyze_inputs;
 use super::{
-    AnalysisError, AnalyzedInput, AnalyzedSentence, AnalyzerDescriptor, AnalyzerFamily,
-    AnalyzerPlan, AnalyzerSession, CodePointCursor, ExtractionProfile, JapaneseSegmentationPolicy,
-    NormalizationPolicy, SegmentationMode, SurfaceToken, TEXT_KEY_REVISION, TextUnit, TextUnitKind,
-    UNPROTECTED, ValidatedAnalysisBatch, ViewFold, ViewSpan, analyzer::sealed,
+    AnalysisError, AnalyzerDescriptor, AnalyzerFamily, AnalyzerPlan, AnalyzerSession,
+    CodePointCursor, ExtractionProfile, NormalizationPolicy, SegmentationMode, TEXT_KEY_REVISION,
+    TextUnit, UNPROTECTED, ValidatedAnalysisBatch, ViewFold, ViewSpan, analyzer::sealed,
     declared_token_schema, text_key,
 };
 
@@ -239,6 +239,7 @@ impl AnalyzerPlan for VibratoPlan {
             fold: self.fold.clone(),
             schema: self.schema.clone(),
             segmentation: self.segmentation,
+            normalization: self.descriptor.normalization(),
         }
     }
 }
@@ -249,6 +250,7 @@ pub struct VibratoSession {
     fold: ViewFold,
     schema: TokenSchema,
     segmentation: SegmentationMode,
+    normalization: NormalizationPolicy,
 }
 
 impl sealed::Session for VibratoSession {}
@@ -263,67 +265,17 @@ impl AnalyzerSession for VibratoSession {
         inputs: Vec<TextUnit>,
         projection: &BoundProjection,
     ) -> Result<ValidatedAnalysisBatch, AnalysisError> {
-        if projection.physical_attributes().iter().any(Option::is_none) {
+        if projection.schema_digest() != self.schema.digest()
+            || projection.physical_attributes().iter().any(Option::is_none)
+        {
             return Err(AnalysisError::UnsupportedProjection);
         }
 
-        let mut analyzed_inputs = Vec::with_capacity(inputs.len());
-        for input in inputs {
-            let expected_kind = match self.segmentation {
-                SegmentationMode::Input => TextUnitKind::Sentence,
-                SegmentationMode::Analyzer => TextUnitKind::Segment,
-            };
-            if input.kind() != expected_kind {
-                return Err(AnalysisError::WrongInputKind);
-            }
-            let sentence_ranges = match self.segmentation {
-                SegmentationMode::Input => vec![
-                    input
-                        .source_range(0, input.len())
-                        .map_err(|_| AnalysisError::InvalidSourceRange)?,
-                ]
-                .into_boxed_slice(),
-                SegmentationMode::Analyzer => {
-                    JapaneseSegmentationPolicy::V1.sentence_ranges(&input)?
-                }
-            };
-            let mut sentences = Vec::with_capacity(sentence_ranges.len());
-            for (ordinal, sentence_range) in sentence_ranges.into_vec().into_iter().enumerate() {
-                let sentence_text = input
-                    .slice(sentence_range)
-                    .map_err(|_| AnalysisError::InvalidSourceRange)?;
-                let (words, token_ranges) =
-                    tokenize_worker_bound(&mut self.worker, sentence_text, &self.fold, projection)
-                        .map_err(|_| AnalysisError::ResourceAccounting)?;
-                let sentence_start = sentence_range.start() as usize;
-                let mut surface_tokens = Vec::with_capacity(token_ranges.len());
-                for (index, range) in token_ranges.into_iter().enumerate() {
-                    let start = sentence_start
-                        .checked_add(range.start)
-                        .ok_or(AnalysisError::ResourceAccounting)?;
-                    let end = sentence_start
-                        .checked_add(range.end)
-                        .ok_or(AnalysisError::ResourceAccounting)?;
-                    let source_range = input
-                        .source_range(start, end)
-                        .map_err(|_| AnalysisError::InvalidSourceRange)?;
-                    let word_start =
-                        u32::try_from(index).map_err(|_| AnalysisError::ResourceAccounting)?;
-                    let word_end = word_start
-                        .checked_add(1)
-                        .ok_or(AnalysisError::ResourceAccounting)?;
-                    surface_tokens.push(SurfaceToken::new(source_range, word_start, word_end));
-                }
-                sentences.push(AnalyzedSentence::new(
-                    u32::try_from(ordinal).map_err(|_| AnalysisError::ResourceAccounting)?,
-                    sentence_range,
-                    surface_tokens.into_boxed_slice(),
-                    words,
-                )?);
-            }
-            analyzed_inputs.push(AnalyzedInput::new(input, sentences, self.segmentation)?);
-        }
-        ValidatedAnalysisBatch::new(analyzed_inputs)
+        analyze_inputs(inputs, self.segmentation, self.normalization, |text| {
+            tokenize_worker_bound(&mut self.worker, text, &self.fold, projection)
+                .map(|(words, ranges)| (ranges, words))
+                .map_err(|_| AnalysisError::ResourceAccounting)
+        })
     }
 }
 

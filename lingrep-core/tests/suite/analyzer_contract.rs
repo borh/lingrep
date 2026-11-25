@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
 use lingrep_core::analysis::{
-    AnalysisError, AnalyzerPlan, AnalyzerSession, InputUnitId, JapaneseSegmentationPolicy,
-    NormalizationPolicy, SegmentationMode, TextUnit, TextUnitKind, VibratoPlan,
+    AnalysisError, AnalyzerPlan, AnalyzerSession, ExtractionProfile, InputUnitId,
+    JapaneseSegmentationPolicy, NormalizationPolicy, SegmentationMode, TextUnit, TextUnitKind,
+    VibratoPlan,
 };
 use lingrep_core::token_match::{
     AttributeKey, AttributeKind, DenseStorageKind, TokenAttributeIndex, TokenSchema,
@@ -197,4 +198,84 @@ fn vibrato_analyzer_mode_groups_multiple_sentences_under_one_segment() {
             .collect::<Vec<_>>(),
         ["猫。", "犬！"]
     );
+}
+
+fn vibrato_batch(
+    segmentation: SegmentationMode,
+    inputs: Vec<TextUnit>,
+) -> lingrep_core::analysis::ValidatedAnalysisBatch {
+    let plan = VibratoPlan::with_mode(
+        lingrep_core::testing::test_tokenizer().clone(),
+        std::path::Path::new(&lingrep_core::testing::dictionary_path()),
+        segmentation,
+    )
+    .expect("the test dictionary lexicon enumerates");
+    let projection = plan
+        .schema()
+        .bind_projection(plan.schema().keys().iter().cloned())
+        .unwrap();
+    plan.create_session()
+        .analyze_bounded_batch(inputs, &projection)
+        .unwrap()
+}
+
+#[test]
+fn vibrato_input_segmentation_batch_matches_snapshot() {
+    insta::assert_debug_snapshot!(vibrato_batch(
+        SegmentationMode::Input,
+        vec![
+            sentence(60, "ＡＢＣで猫が走った。"),
+            sentence(61, "ｶﾀｶﾅも読む")
+        ],
+    ));
+}
+
+#[test]
+fn vibrato_analyzer_segmentation_batch_matches_snapshot() {
+    let segment = |id, text| {
+        TextUnit::admit(
+            InputUnitId::new(id),
+            TextUnitKind::Segment,
+            text,
+            NormalizationPolicy::None,
+        )
+        .unwrap()
+    };
+    insta::assert_debug_snapshot!(vibrato_batch(
+        SegmentationMode::Analyzer,
+        vec![segment(70, "猫。ＡＢＣが走る！末尾"), segment(71, "")],
+    ));
+}
+
+#[test]
+fn vibrato_rejects_input_normalization_and_projection_schema_other_than_its_own() {
+    let morphology = VibratoPlan::new(
+        lingrep_core::testing::test_tokenizer().clone(),
+        std::path::Path::new(&lingrep_core::testing::dictionary_path()),
+    )
+    .expect("the test dictionary lexicon enumerates");
+    let morphology_projection = morphology
+        .schema()
+        .bind_projection([AttributeKey::new("surface").unwrap()])
+        .unwrap();
+    let nfc = TextUnit::sentence(InputUnitId::new(90), "猫", NormalizationPolicy::Nfc).unwrap();
+    assert!(matches!(
+        morphology
+            .create_session()
+            .analyze_bounded_batch(vec![nfc], &morphology_projection),
+        Err(AnalysisError::InvalidAlignment)
+    ));
+
+    let tokenize = morphology.reconfigured(
+        [0; 32],
+        ExtractionProfile::Tokenize,
+        SegmentationMode::Input,
+        NormalizationPolicy::None,
+    );
+    assert!(matches!(
+        tokenize
+            .create_session()
+            .analyze_bounded_batch(vec![sentence(91, "猫")], &morphology_projection),
+        Err(AnalysisError::UnsupportedProjection)
+    ));
 }

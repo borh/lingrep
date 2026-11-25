@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use lingrep_core::execution::{
-    AnalysisBinding, CancellationFlag, ExecutionError, ExecutionLimits, MatchSink, PolicySelection,
-    SentenceAdmission, SentenceLocation, SinkControl, execute_analyzed,
+    AnalysisBinding, CancellationFlag, ExecutionError, ExecutionLimits, ExecutionRun, MatchSink,
+    PolicySelection, SentenceAdmission, SentenceLocation, SinkControl, execute_analyzed,
 };
 use lingrep_core::fsm::{CompileLimits, Match, PatternSource, compile_catalog};
 use lingrep_core::token_match::TokenSequence;
@@ -110,19 +110,20 @@ fn main() {
     let limits = ExecutionLimits::default();
     let mut sink = CountSink::default();
     let started = Instant::now();
-    let outcome = execute_analyzed::<_, lingrep_core::analysis::VibratoSession, _, _, _>(
+    let outcome = execute_analyzed(
+        ExecutionRun {
+            binding: AnalysisBinding::prepared(schema),
+            catalog: &bound,
+            limits,
+            logical_batch_sentences: limits.max_stage_sentences,
+            admission: &SentenceAdmission::All,
+            publication: PolicySelection::Apply.into(),
+        },
         source,
-        AnalysisBinding::Prepared(schema),
-        &bound,
         &pool,
-        &limits,
-        limits.max_stage_sentences,
         &CancellationFlag::new(),
         &mut sink,
-        &mut |_progress, _sink: &CountSink| {},
-        &mut |_observation| Ok(()),
-        PolicySelection::Apply,
-        &SentenceAdmission::All,
+        &mut (),
     )
     .unwrap();
     let elapsed = started.elapsed();
@@ -141,10 +142,10 @@ fn main() {
     println!(
         "{}",
         serde_json::json!({
-            "tokens": report.tokens_scanned,
-            "sentences": report.sentences_admitted,
+            "tokens": report.counts.tokens_scanned,
+            "sentences": report.counts.sentences_admitted,
             "elapsed_seconds": seconds,
-            "tokens_per_second": report.tokens_scanned as f64 / seconds,
+            "tokens_per_second": report.counts.tokens_scanned as f64 / seconds,
             "peak_rss_kib": peak_rss_kib(),
             "emitted_lexical_occurrences": sink.lexical_occurrences,
             "distinct_groups": sink.groups.len(),
