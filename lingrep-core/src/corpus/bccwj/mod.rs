@@ -51,7 +51,7 @@ use std::collections::BTreeMap;
 ///
 /// Source: NDC9 (日本十進分類法第9版) Linked Data, produced by the JLA
 /// classification committee and NDL joint research and published under
-/// CC-BY (https://www.jla.or.jp/committees/bunrui/ndc-data/). It reached this
+/// CC-BY (<https://www.jla.or.jp/committees/bunrui/ndc-data/>). It reached this
 /// tree via the `corpus-utils` checkout's `data/ndc9.edn.xz` (itself derived
 /// from the JLA `ndc9.ttl`).
 ///

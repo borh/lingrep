@@ -198,6 +198,19 @@ assert_lacks_prefix "script:run_lingrep_web_layout_e2e.sh"
 assert_lacks_prefix "script:run_fuzz_smoke.sh"
 assert_lacks_prefix "cargo:bench "
 
+if LINGREP_CI_FAIL_STEP=test_fuzz_smoke.sh run_mode --fast; then
+    echo "a fuzz runner self-test failure must stop fast CI" >&2
+    exit 1
+else
+    [[ $? -eq 42 ]]
+fi
+assert_has "script:test_fuzz_smoke.sh"
+assert_lacks_prefix "cargo:build "
+if grep -Fq "CI lane passed" "$temporary/stdout.log"; then
+    echo "fast CI must report success only after the fuzz runner self-test passes" >&2
+    exit 1
+fi
+
 run_mode --fuzz
 assert_has "script:check-build-env.sh"
 assert_has "script:run_fuzz_smoke.sh"

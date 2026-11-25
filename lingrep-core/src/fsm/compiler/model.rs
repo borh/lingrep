@@ -13,13 +13,11 @@ pub(crate) type TokenPredicate = Box<[SymbolicAttrValue]>;
 
 /// One attribute test as parsed, before set references resolve.
 ///
-/// Distinct from [`AttrValue`] because a set is scoped to the accumulated
-/// catalog: a reference in one document may name a set declared in another,
-/// so the operand cannot be a literal vector until [`bind`] has every
-/// document. Binding is the only producer of [`AttrValue`], which keeps the
-/// unresolved state out of a public, serde-serialized type.
+/// A set reference can name a set declared in another document. [`bind`]
+/// resolves it against the complete catalog before producing a
+/// [`SymbolicAttrValue`].
 ///
-/// [`bind`]: super::bind
+/// [`bind`]: super::bind::bind
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedAttr {
     pub(crate) attr: AttributeKey,
@@ -155,7 +153,7 @@ impl SimilarityThreshold {
 /// conjunction is one empty branch, which is the zero-attribute predicate the
 /// runtime has always compiled to `CompiledPredicate::Empty`.
 ///
-/// [`bind`]: super::bind
+/// [`bind`]: super::bind::bind
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ParsedTest {
     Attr(ParsedAttr),

@@ -22,6 +22,8 @@
 //! position in the shrinking survivor list would not, and it survives
 //! relabeling, which the published name would not.
 //!
+//! [`RawId`]: crate::fsm::policy_program::RawId
+//!
 //! Relations are evaluated on **raw** spans in every case. A
 //! candidate's public span is what `detach` narrows and what shaping goes on to
 //! project; it is never what a later operation measures against. `evidence`
@@ -31,9 +33,11 @@
 //!
 //! Each operation decides against a snapshot taken at its own entry and applies
 //! afterwards, so no record's fate depends on where it sits in the candidate
-//! list. `resolve` is why [`decide_operation`] returns one [`Decision`] per
+//! list. `resolve` is why `decide_operation` returns one [`Decision`] per
 //! snapshot entry rather than judging a record at a time: a contest has to see
 //! the whole field before it can name a winner.
+//!
+//! [`Decision`]: crate::fsm::policy_engine::Decision
 //!
 //! # Observability
 //!

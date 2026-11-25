@@ -70,9 +70,13 @@ fi
 
 : >"$FAKE_CARGO_LOG"
 export LINGREP_FUZZ_RUNS=11
-export FAIL_TARGET=fuzz_alpha
-if "$repo_root/scripts/run_fuzz_smoke.sh"; then
-    echo "fuzz smoke runner must propagate target failures" >&2
+failure_log="$temporary/expected-failure.log"
+status=0
+FAIL_TARGET=fuzz_alpha "$repo_root/scripts/run_fuzz_smoke.sh" >"$failure_log" 2>&1 || status=$?
+if [[ $status -ne 1 ]] ||
+    ! grep -Fqx "FAIL: fuzz_alpha (see $temporary/logs/cargo-fuzz-fuzz_alpha.log)" "$failure_log"; then
+    cat "$failure_log" >&2
+    echo "expected a fuzz_alpha failure diagnostic and runner status 1 (got $status)" >&2
     exit 1
 fi
 
@@ -80,3 +84,4 @@ grep -Fx "fuzz run --release -s none fuzz_alpha -- -max_total_time=7 -runs=11" \
     "$FAKE_CARGO_LOG"
 grep -Fx "fuzz run --release -s none fuzz_beta -- -max_total_time=7 -runs=11" \
     "$FAKE_CARGO_LOG"
+echo "PASS: injected fuzz_alpha failure reported with runner status 1"

@@ -80,7 +80,8 @@ run_common_checks() {
     python -m unittest scripts/test/test_huggingface_dataset.py scripts/test/test_wo_predicate_export.py \
         scripts/test/test_test_reference_guards.py scripts/test/test_fs_capability_seam_guard.py \
         scripts/test/test_lx_catalog_guard.py \
-        scripts/test/test_cargo_test_selected.py scripts/test/test_web_file_limit.py \
+        scripts/test/test_cargo_test_selected.py scripts/test/test_rewind_test.py \
+        scripts/test/test_web_file_limit.py \
         scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py \
         scripts/test/test_soranoha_archives.py
 

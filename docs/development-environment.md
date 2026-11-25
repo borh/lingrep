@@ -173,6 +173,31 @@ When changing public Rust documentation, run the relevant rustdoc lane too:
 RUSTDOCFLAGS="-D warnings" cargo doc -p <crate> --no-deps
 ```
 
+## Debug Linux test flakes with RewindVM
+
+RewindVM runs a single Rust test under different thread schedules and records
+the runs for replay. On x86-64 Linux with KVM access, extract the Linux release
+archive and add its `bin` directory to `PATH`. Run `rewind doctor` to check the
+setup. [RewindVM v0.18.0 release](https://github.com/fzakaria/rewindvm/releases/tag/v0.18.0)
+
+From the development shell, pass a package, a Cargo test target (`--lib` or
+`--test TARGET`), and the full test name. This example explores a cancellation
+test whose child process is a Python script.
+
+```bash
+test_name=handlers::live_summary::tests::a_dropped_summary_request_kills_its_child_and_frees_the_scan_permit
+scripts/rewind-test.py -p lingrep-web --lib --python "$test_name"
+```
+
+The script builds the test and copies its runtime into a VM image. Use
+`--python` for fixtures that invoke Python. Pass `--include PATH` for each fixture
+file or directory and `--env KEY=VALUE` for each environment variable the guest
+test needs. The guest sees fixtures at their original absolute paths.
+
+If a schedule fails, pass the reported run ID to `rewind replay RUN_ID` to
+reproduce the recorded execution or to `rewind events RUN_ID` to inspect its
+trace. Use `--schedules` to adjust how many schedules the script tries.
+
 ## Web development
 
 SQLx query macros compile against the committed `.sqlx` metadata; ordinary

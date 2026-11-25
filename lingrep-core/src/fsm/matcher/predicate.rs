@@ -86,8 +86,8 @@ pub(crate) enum CompiledPredicate {
 
 /// One uncomplemented, finite, positive atom of a compiled spawn predicate.
 ///
-/// `values` is sorted and deduplicated by [`PredicateCatalog::spawn_candidate_descriptor`],
-/// which is what lets [`finite_atom_matches`] binary-search it.
+/// [`PredicateCatalog::spawn_candidate_descriptor`] sorts and deduplicates
+/// `values` for binary search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FinitePositiveAtom {
     pub(crate) attribute: AttributeLocator,
