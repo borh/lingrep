@@ -149,12 +149,12 @@ fn token_residency_counts_shared_attribute_contents_for_each_token() {
 fn token_info_residency_schema_changes_require_an_explicit_update() {
     assert_eq!(
         TokenAttributeIndex::ALL.len(),
-        32,
+        33,
         "update the residency estimator and probe evidence for the attribute schema"
     );
     assert_eq!(
         std::mem::size_of::<TokenInfo>(),
-        768,
+        792,
         "update the residency estimator and probe evidence for TokenInfo layout"
     );
 }

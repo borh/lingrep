@@ -920,7 +920,7 @@ mod tests {
             // assertions: the extra walk is the boundary sweep, paid on the
             // catalog's cheapest definition.
             ("patterns/comment-register.lx", (5, 382, 352, 0, 0, 0)),
-            ("patterns/ud-dependency.lx", (5, 367, 367, 0, 0, 0)),
+            ("patterns/ud-dependency.lx", (5, 216, 212, 0, 0, 0)),
             // Enhanced-graph execution uses the same five committed CoNLL-U
             // witnesses. They exercise assignment enumeration without
             // publishing a catalog record on this Japanese fixture.
@@ -935,14 +935,14 @@ mod tests {
             ),
             // Four surface-order variants expose the current cost of spelling
             // crossing graph edges through linear capture assignment.
-            ("patterns/ud-nonprojectivity.lx", (5, 2388, 2027, 0, 0, 0)),
+            ("patterns/ud-nonprojectivity.lx", (5, 582, 499, 0, 0, 0)),
             // Two one-token head classifiers over anonymous positive/negative
             // edge existence. The five fixture verbs partition one-for-one.
             ("patterns/ud-object-realization.lx", (5, 181, 179, 0, 0, 0)),
             // Three fork and six chain linearizations are the deliberate
             // workload for a future dependency-join execution plan.
-            ("patterns/ud-subtree-profile.lx", (5, 2312, 2081, 0, 0, 0)),
-            ("patterns/ud-valency.lx", (5, 544, 541, 0, 0, 0)),
+            ("patterns/ud-subtree-profile.lx", (5, 623, 522, 0, 0, 0)),
+            ("patterns/ud-valency.lx", (5, 304, 295, 0, 0, 0)),
             ("patterns/wo-predicate-dep.lx", (5, 101, 101, 0, 0, 0)),
         ]);
         let mut expected_publication = std::collections::BTreeMap::from([
@@ -1011,14 +1011,14 @@ mod tests {
             ("patterns/psycholinguistics.lx", (40, 40)),
             ("patterns/test-simple.lx", (0, 0)),
             ("patterns/comment-register.lx", (233, 233)),
-            ("patterns/ud-dependency.lx", (337, 337)),
+            ("patterns/ud-dependency.lx", (67, 67)),
             ("patterns/ud-enhanced-argument.lx", (44, 44)),
             ("patterns/ud-enhanced-consistency.lx", (232, 232)),
             ("patterns/ud-enhanced-propagation.lx", (476, 476)),
-            ("patterns/ud-nonprojectivity.lx", (4678, 4678)),
+            ("patterns/ud-nonprojectivity.lx", (0, 0)),
             ("patterns/ud-object-realization.lx", (50, 50)),
-            ("patterns/ud-subtree-profile.lx", (3725, 3725)),
-            ("patterns/ud-valency.lx", (437, 437)),
+            ("patterns/ud-subtree-profile.lx", (32, 32)),
+            ("patterns/ud-valency.lx", (8, 8)),
             ("patterns/wo-predicate-dep.lx", (63, 63)),
         ]);
         let mut expected_pressure_and_policy = std::collections::BTreeMap::from([

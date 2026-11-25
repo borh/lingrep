@@ -453,7 +453,7 @@ impl SummaryRows for FinalizedWindows {
                 for (name, value) in names.iter().zip(&self.values[first..]) {
                     fields.push(ProjectedKeyField {
                         name: name.clone(),
-                        value: value.to_string(),
+                        value: String::from(&**value),
                     });
                 }
             }

@@ -1211,20 +1211,21 @@ impl SummaryAggregator {
         partition: SummaryPartition,
         group: AggregationInput<'_>,
     ) -> io::Result<()> {
-        self.add_group(partition, group.into_owned(), None)
+        self.add_group(partition, group.into_owned(), None, 1)
     }
 
-    /// [`Self::add`] with the group already owned and its routing hash
-    /// already computed — by a partition worker, off the scan thread — so the
-    /// sharded arm hashes nothing here. The hash must be [`shard_hash`] of
-    /// exactly this group.
+    /// [`Self::add`] `count` times, with the group already owned and its
+    /// routing hash already computed — by a partition worker, off the scan
+    /// thread — so the sharded arm hashes nothing here. The hash must be
+    /// [`shard_hash`] of exactly this group.
     pub(crate) fn add_owned_prehashed(
         &mut self,
         partition: SummaryPartition,
         group: OwnedAggregationInput,
         hash: u64,
+        count: usize,
     ) -> io::Result<()> {
-        self.add_group(partition, group, Some(hash))
+        self.add_group(partition, group, Some(hash), count)
     }
 
     pub fn temp_budget(&self) -> Arc<TempBudget> {
@@ -1236,12 +1237,13 @@ impl SummaryAggregator {
         partition: SummaryPartition,
         group: OwnedAggregationInput,
         hash: Option<u64>,
+        added: usize,
     ) -> io::Result<()> {
         match &mut self.mode {
             ScanMode::Inline(tallies) => {
                 let count = tallies.entry((partition, group)).or_insert(0);
                 *count = count
-                    .checked_add(1)
+                    .checked_add(added)
                     .ok_or_else(|| io::Error::other("summary count overflow"))?;
                 if tallies.len() >= self.resident_key_limit {
                     self.engage_shards()?;
@@ -1251,7 +1253,7 @@ impl SummaryAggregator {
                 let hash = hash.unwrap_or_else(|| shard_hash(partition, &group));
                 let index = (hash % pool.shards.len() as u64) as usize;
                 let shard = &mut pool.shards[index];
-                shard.batch.push((partition, group, 1));
+                shard.batch.push((partition, group, added));
                 if shard.batch.len() >= AGGREGATION_BATCH_KEYS {
                     dispatch_shard(shard)?;
                 }
@@ -1895,15 +1897,23 @@ impl GroupingTally {
         })
     }
 
-    pub(crate) fn observe(&mut self, partition: SummaryPartition, grouped: bool) -> io::Result<()> {
+    /// Records `records` records of `partition`, all grouped or all not.
+    pub(crate) fn observe(
+        &mut self,
+        partition: SummaryPartition,
+        grouped: bool,
+        records: usize,
+    ) -> io::Result<()> {
         self.counts
-            .add((None, partition.pattern_ordinal, grouped), 1)?;
+            .add((None, partition.pattern_ordinal, grouped), records)?;
         if self.by_document {
             let document = partition
                 .document_ordinal()
                 .ok_or_else(|| io::Error::other("grouping coverage requires a document ordinal"))?;
-            self.counts
-                .add((Some(document), partition.pattern_ordinal, grouped), 1)?;
+            self.counts.add(
+                (Some(document), partition.pattern_ordinal, grouped),
+                records,
+            )?;
         }
         Ok(())
     }
@@ -2216,10 +2226,10 @@ mod grouping_coverage_tests {
             }
             for document in 0..100 {
                 for grouped in [false, true, true] {
-                    tally.observe(SummaryPartition::document(0, document), grouped)?;
+                    tally.observe(SummaryPartition::document(0, document), grouped, 1)?;
                 }
                 if document % 2 == 0 {
-                    tally.observe(SummaryPartition::document(1, document), true)?;
+                    tally.observe(SummaryPartition::document(1, document), true, 1)?;
                 }
             }
             assert!(tally.counts.snapshot().peak_buffered_keys() <= limit);
@@ -2255,7 +2265,7 @@ mod grouping_coverage_tests {
             )?,
             by_document: true,
         };
-        let result = tally.observe(SummaryPartition::document(0, 0), true);
+        let result = tally.observe(SummaryPartition::document(0, 0), true, 1);
         assert!(result.is_err());
         Ok(())
     }

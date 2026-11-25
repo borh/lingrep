@@ -277,7 +277,7 @@ fn a_prepared_run_matches_the_direct_run_attribute_for_attribute() {
     let direct = coverage_rows(&fixture.attributes_direct(&["--json"]));
     let prepared = coverage_rows(&fixture.attributes_prepared(&["--json"]));
 
-    assert_eq!(direct.len(), 32);
+    assert_eq!(direct.len(), 33);
     assert_eq!(prepared, direct);
 }
 

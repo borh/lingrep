@@ -239,8 +239,8 @@ pub struct AnalyzerRecord {
 }
 
 impl AnalyzerRecord {
-    /// Names the recorded settings that differ, or the semantic identity
-    /// when the recorded settings agree but the model or implementation may differ.
+    /// Returns the names of recorded settings that differ. Returns only
+    /// `semantic_identity` if it differs and the listed settings match.
     pub fn differing_settings(&self, other: &Self) -> Vec<&'static str> {
         let mut fields = [
             ("family", self.family != other.family),

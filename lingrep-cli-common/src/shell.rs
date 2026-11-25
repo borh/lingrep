@@ -1,5 +1,5 @@
-/// Quotes one POSIX shell argument. Callers presenting a command must handle
-/// control characters in untrusted arguments before calling this function.
+/// Quotes one POSIX shell argument. Before displaying a command, callers
+/// must check untrusted arguments for control characters.
 pub fn quote_posix(token: &str) -> String {
     if !token.is_empty()
         && token

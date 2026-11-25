@@ -32,6 +32,12 @@ describes.
 - Regex values use Rust `regex` syntax, not PCRE. Lookaround and backreferences
   are unsupported by that engine and produce `InvalidRegex`. `~ /re/` is an
   unanchored search; for a whole-value match write `~ /\A(?:re)\z/`.
+- Token attributes are scalars or sets of strings. A CCG category, LFG
+  feature structure, or GF linearization record stored as a string supports
+  ordinary string tests. For a query over an individual component, have the
+  producer emit it as a separate namespaced attribute, such as
+  `ccg.outer_argument`. Traversal of nested values, structural equality,
+  and tests for shared substructures require external analysis.
 - Basic dependency paths support a nonempty chain of edge labels and an optional
   first or last edge test. Intermediate word predicates, path bindings and
   enhanced-graph paths are unsupported.

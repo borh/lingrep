@@ -86,10 +86,10 @@ mod tests {
     /// readable schemas remain readable but are not reusable as current
     /// analysis.
     #[test]
-    fn the_published_token_schema_identity_is_unchanged() {
+    fn the_published_token_schema_identity_is_pinned() {
         assert_eq!(
             hex(&token_schema_identity_digest()),
-            "8cbbff2a6d2c10c97ba0776f7045738ba5d6e180b1148669ba3e99010c170ba0"
+            "5e2668740b0901083b99266ded2e7ee9a2bebb5f7482c0a437e0cd80f4f0e672"
         );
     }
 

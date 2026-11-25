@@ -9,26 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `lingrep-web` logs retained prepared artifacts beside configured corpus
-  sources, with their sizes and a cleanup preview that keeps the served
-  artifact.
-
-- The browser Sample debugger can register several live analyzer bundles.
-  Automatic uses the matching bundle with the corpus's recorded profile,
-  segmentation, and normalization.
-
-- `ling doctor --analyzer-config` verifies an external analyzer bundle and
-  compares its settings with a prepared corpus. `--probe-text` checks the
-  analyzer runtime. `ling corpus inspect` displays the recorded analyzer
-  settings, and the browser debugger identifies mismatched settings.
+- Use `unidic.lemmaid` in patterns and summaries with Vibrato and UniDic CWJ
+  202512. Rebuild prepared corpora to include the attribute.
+- Pack a word-vector bundle to speed up `near` and Similar Words queries
+  while keeping the same similarity scores.
+  [Pack word vectors](docs/cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
+- Register multiple live analyzers for the browser Sample debugger. When you
+  edit a corpus sentence, **Automatic** uses the corpus’s analyzer and settings
+  if a matching configuration is available.
+- Use `ling doctor --analyzer-config` to check an analyzer bundle and compare it
+  with a prepared corpus. Add `--probe-text` to test the analyzer on a sample.
+  `ling corpus inspect` shows the settings recorded in the corpus.
+- Build corpora faster with external CPU analyzers using
+  `ling corpus build --adapter-workers N`. The corpus keeps the same sentence
+  order and identity.
+- Find older prepared corpora for the same source in the web server logs.
+  The logs include their sizes when available and a cleanup preview that
+  keeps the corpus in use by the server.
 
 ### Fixed
 
-- Stored browser samples retain enhanced dependency graphs and scoped
-  lookaround windows, including the scope of the Workbench search.
-
-- `corpus build` and `--cache` preserve analyzer-selected sentence boundaries
-  and the source range of each output sentence.
+- The Sample debugger uses stored enhanced dependencies and neighboring
+  sentences when testing corpus text. If you open a hit from the current
+  Workbench search, the debugger uses that search’s scope.
+- `ling corpus build` and `--cache` preserve the analyzer’s sentence boundaries
+  and each sentence’s range in the source text with `--segmentation analyzer`.
 
 ## [0.10.0] - 2026-11-24
 

@@ -7,3 +7,4 @@ mod prepared_tokens;
 mod publication;
 mod siblings;
 mod support;
+mod word_vectors;

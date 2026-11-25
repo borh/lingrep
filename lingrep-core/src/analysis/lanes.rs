@@ -120,14 +120,14 @@ where
 /// Never returns an empty run: a lane with nothing to do is a task that costs
 /// more to schedule than to run, so fewer inputs than lanes simply uses fewer
 /// lanes.
-fn partition_by_bytes(inputs: Vec<TextUnit>, parts: usize) -> Vec<Vec<TextUnit>> {
+pub(crate) fn partition_by_bytes(inputs: Vec<TextUnit>, parts: usize) -> Vec<Vec<TextUnit>> {
     debug_assert!(parts > 0, "a partition needs at least one part");
     let total = inputs.iter().map(TextUnit::len).sum::<usize>();
     // Each run must still be able to take at least one input, or a corpus of
     // long-then-short sentences would leave a tail for one lane.
     let per_part = total.div_ceil(parts).max(1);
     let remaining_inputs = inputs.len();
-    let mut partitioned = Vec::with_capacity(parts);
+    let mut partitioned = Vec::with_capacity(parts.min(remaining_inputs));
     let mut current = Vec::new();
     let mut current_bytes = 0_usize;
     for (index, input) in inputs.into_iter().enumerate() {

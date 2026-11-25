@@ -144,7 +144,10 @@ fn resolve(
                 Ok((
                     "corpus build".into(),
                     "direct".into(),
-                    serde_json::json!({"workers": config.workers}),
+                    serde_json::json!({
+                        "workers": config.workers,
+                        "adapter_workers": config.adapter_workers,
+                    }),
                 ))
             }
             CorpusCommand::Inspect(args) => {

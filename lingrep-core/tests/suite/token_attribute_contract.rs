@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use lingrep_core::token_match::TokenAttributeIndex;
 
-const EXPECTED: [(&str, TokenAttributeIndex); 32] = [
+const EXPECTED: [(&str, TokenAttributeIndex); 33] = [
     ("pos1", TokenAttributeIndex::Pos1),
     ("pos2", TokenAttributeIndex::Pos2),
     ("pos3", TokenAttributeIndex::Pos3),
@@ -35,6 +35,7 @@ const EXPECTED: [(&str, TokenAttributeIndex); 32] = [
     ("norm", TokenAttributeIndex::Norm),
     ("surface", TokenAttributeIndex::Surface),
     ("lextype", TokenAttributeIndex::LexType),
+    ("lemmaid", TokenAttributeIndex::LemmaId),
 ];
 
 #[test]

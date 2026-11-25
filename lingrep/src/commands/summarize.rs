@@ -1694,15 +1694,16 @@ impl SummarySink<'_> {
     }
 
     /// Lowers one sentence's records to routed groups: pattern ordinal, the
-    /// owned group, and its shard-routing hash, all computed off the scan
-    /// thread so the serial reduction only appends and dispatches.
+    /// owned group, its shard-routing hash, and how many of the sentence's
+    /// records share them, all computed off the scan thread so the serial
+    /// reduction adds each distinct group once per sentence.
     fn group_owned_records(
         &self,
         location: &lingrep_core::execution::SentenceLocation,
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         records: Vec<PublishedRecord>,
-    ) -> Result<Vec<(SummaryPartition, Option<(OwnedAggregationInput, u64)>)>, ExecutionError> {
-        records
+    ) -> Result<Vec<RoutedGroup>, ExecutionError> {
+        let routed = records
             .into_iter()
             .filter(|record| {
                 self.pattern_ordinals
@@ -1727,21 +1728,22 @@ impl SummarySink<'_> {
                     });
                 Ok((partition, grouped))
             })
-            .collect()
+            .collect::<Result<Vec<_>, ExecutionError>>()?;
+        Ok(combine_routed_groups(routed))
     }
 
     fn observe_slots(
         &mut self,
         location: &lingrep_core::execution::SentenceLocation,
         tokens: usize,
-        groups: &[(SummaryPartition, Option<(OwnedAggregationInput, u64)>)],
+        groups: &[RoutedGroup],
     ) -> Result<(), ExecutionError> {
         self.observe_slot_patterns(
             location,
             tokens,
-            groups
-                .iter()
-                .map(|(partition, _)| partition.pattern_ordinal),
+            groups.iter().flat_map(|(partition, _, records)| {
+                std::iter::repeat_n(partition.pattern_ordinal, *records)
+            }),
         )
     }
 
@@ -1773,29 +1775,28 @@ impl SummarySink<'_> {
         &mut self,
         partition: SummaryPartition,
         grouped: bool,
+        records: usize,
     ) -> Result<(), ExecutionError> {
         if let Some(coverage) = self.grouping_coverage.as_mut() {
             coverage
-                .observe(partition, grouped)
+                .observe(partition, grouped, records)
                 .map_err(ExecutionError::SinkIo)?;
         }
         Ok(())
     }
 
-    fn add_owned_groups(
-        &mut self,
-        groups: Vec<(SummaryPartition, Option<(OwnedAggregationInput, u64)>)>,
-    ) -> Result<usize, ExecutionError> {
-        let records_emitted = groups.len();
-        for (partition, grouped) in groups {
-            self.observe_grouping(partition, grouped.is_some())?;
+    fn add_owned_groups(&mut self, groups: Vec<RoutedGroup>) -> Result<usize, ExecutionError> {
+        let mut records_emitted = 0;
+        for (partition, grouped, records) in groups {
+            records_emitted += records;
+            self.observe_grouping(partition, grouped.is_some(), records)?;
             let Some((grouped, hash)) = grouped else {
-                self.records_unkeyed += 1;
+                self.records_unkeyed += records as u64;
                 continue;
             };
             self.accumulator
                 .aggregator_mut()?
-                .add_owned_prehashed(partition, grouped, hash)
+                .add_owned_prehashed(partition, grouped, hash, records)
                 .map_err(ExecutionError::SinkIo)?;
         }
         Ok(records_emitted)
@@ -1828,7 +1829,7 @@ impl SummarySink<'_> {
             }
             let partition = self.partition(pattern_ordinal, location);
             let grouped = self.grouping(location, sentence, record)?;
-            self.observe_grouping(partition, grouped.is_some())?;
+            self.observe_grouping(partition, grouped.is_some(), 1)?;
             let Some(grouped) = grouped else {
                 self.records_unkeyed += 1;
                 continue;
@@ -1956,6 +1957,68 @@ impl MatchSink for SummarySink<'_> {
     }
 }
 
+/// One sentence's records of one partition and group: the owned group with
+/// its shard-routing hash, or `None` for records without a key, and how many
+/// records it stands for.
+type RoutedGroup = (
+    SummaryPartition,
+    Option<(OwnedAggregationInput, u64)>,
+    usize,
+);
+
+/// Merges records that share a partition and group into one entry with their
+/// count, in first-occurrence order. Distinct groups therefore reach the
+/// aggregator in the order they did record by record, and every count, total
+/// and resident-key transition is unchanged.
+fn combine_routed_groups(
+    records: Vec<(SummaryPartition, Option<(OwnedAggregationInput, u64)>)>,
+) -> Vec<RoutedGroup> {
+    // Most sentences carry a handful of records. Scanning the combined list
+    // costs less than a map, whose first insert allocates in every sentence.
+    const LINEAR_SCAN_LIMIT: usize = 32;
+    let same = |entry: &RoutedGroup,
+                partition: &SummaryPartition,
+                grouped: &Option<(OwnedAggregationInput, u64)>| {
+        entry.0 == *partition
+            && entry.1.as_ref().map(|(_, hash)| hash) == grouped.as_ref().map(|(_, hash)| hash)
+            && entry.1.as_ref().map(|(group, _)| group) == grouped.as_ref().map(|(group, _)| group)
+    };
+    let mut combined: Vec<RoutedGroup> = Vec::with_capacity(records.len());
+    if records.len() <= LINEAR_SCAN_LIMIT {
+        for (partition, grouped) in records {
+            match combined
+                .iter_mut()
+                .find(|entry| same(entry, &partition, &grouped))
+            {
+                Some(entry) => entry.2 += 1,
+                None => combined.push((partition, grouped, 1)),
+            }
+        }
+        return combined;
+    }
+    let mut first = rustc_hash::FxHashMap::<(SummaryPartition, Option<u64>), usize>::default();
+    for (partition, grouped) in records {
+        let key = (partition, grouped.as_ref().map(|(_, hash)| *hash));
+        match first.get(&key) {
+            Some(&index)
+                if combined[index].1.as_ref().map(|(group, _)| group)
+                    == grouped.as_ref().map(|(group, _)| group) =>
+            {
+                combined[index].2 += 1;
+                continue;
+            }
+            // A hash shared by two different groups keeps the later one as
+            // its own entry.
+            Some(_) => {}
+            None => {
+                first.insert(key, combined.len());
+            }
+        }
+        combined.push((partition, grouped, 1));
+    }
+    combined
+}
+
 fn write_alias_warning(
     config: &ExecutionCliConfig,
     run_id: &str,
@@ -1987,6 +2050,49 @@ mod tests {
     use crate::error::{Termination as ProcessTermination, exit_code};
     use crate::protocol::query::CompleteCorpus;
     use crate::protocol::query::{ResourceHighWater, RunCounters};
+
+    /// Records of one sentence merge per partition and group, keep their
+    /// first-occurrence order, and never merge two groups that share a hash.
+    #[test]
+    fn sentence_records_combine_by_partition_and_group() {
+        let unit = |value: &str| OwnedAggregationInput::Unit(value.to_owned());
+        let first = SummaryPartition::pattern(0);
+        let second = SummaryPartition::pattern(1);
+        let records = vec![
+            (first, Some((unit("a"), 1))),
+            (first, Some((unit("b"), 2))),
+            (first, None),
+            (first, Some((unit("a"), 1))),
+            (second, Some((unit("a"), 1))),
+            (first, Some((unit("collides"), 1))),
+            (first, None),
+            (first, Some((unit("a"), 1))),
+        ];
+        assert_eq!(
+            combine_routed_groups(records),
+            vec![
+                (first, Some((unit("a"), 1)), 3),
+                (first, Some((unit("b"), 2)), 1),
+                (first, None, 2),
+                (second, Some((unit("a"), 1)), 1),
+                (first, Some((unit("collides"), 1)), 1),
+            ]
+        );
+
+        // Past the linear-scan limit the map path must give the same answer.
+        let many: Vec<_> = (0..40u64)
+            .chain(0..40)
+            .chain(std::iter::once(7))
+            .map(|value| (first, Some((unit(&value.to_string()), value))))
+            .collect();
+        let expected: Vec<_> = (0..40u64)
+            .map(|value| {
+                let count = if value == 7 { 3 } else { 2 };
+                (first, Some((unit(&value.to_string()), value)), count)
+            })
+            .collect();
+        assert_eq!(combine_routed_groups(many), expected);
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Attempt {

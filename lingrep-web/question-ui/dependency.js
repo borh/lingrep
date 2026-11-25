@@ -163,6 +163,7 @@ const KEY_NAMES = {
     'unidic.pos4': { ja: '品詞細分類', en: 'POS level 4' },
     'unidic.ctype': { ja: '活用型', en: 'Conjugation type' },
     'unidic.cform': { ja: '活用形', en: 'Conjugation form' },
+    'unidic.lemmaid': { ja: '語彙素ID', en: 'Lemma ID' },
     'unidic.lform': { ja: '語彙素読み', en: 'Lexeme reading' },
     'unidic.orthbase': { ja: '書字形基本形', en: 'Base written form' },
     'unidic.form': { ja: '語形出現形', en: 'Inflected word form' },

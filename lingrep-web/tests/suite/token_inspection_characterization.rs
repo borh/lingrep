@@ -140,7 +140,7 @@ async fn compact_kwic_defers_token_inspection_and_decodes_retained_rows() {
     .unwrap();
     assert!(inspection_html.contains("Base pronunciation"));
     assert!(
-        inspection_html.contains("6 of 32 fields available"),
+        inspection_html.contains("6 of 33 fields available"),
         "{inspection_html}"
     );
     let repeated = app

@@ -21,12 +21,16 @@ pub use descriptor::{
     AnalyzerDescriptor, AnalyzerFamily, ExecutionProvenance, ExtractionProfile, SegmentationMode,
     SemanticAnalysisIdentity, declared_token_schema,
 };
+#[cfg(unix)]
+pub(crate) use external::ExternalBatchUsage;
 pub(crate) use external::{ExternalBatchAssembler, ExternalBatchBounds};
 pub use external::{
     ExternalComponent, ExternalProtocolError, ExternalProtocolLimits, ExternalRunConfig,
     ExternalTranscript, ExternalValidatedBatch, ExternalWarning, external_component_closure_digest,
 };
 pub use lanes::AnalyzerLanes;
+#[cfg(unix)]
+pub(crate) use lanes::partition_by_bytes;
 pub use native::{NativeAnalyzerPlan, NativeAnalyzerSession};
 pub use provenance::TextUnitProvenance;
 pub use segmentation::JapaneseSegmentationPolicy;

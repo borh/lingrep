@@ -419,6 +419,7 @@ fn test_config() -> ExecutionCliConfig {
         limits: ExecutionLimits::default(),
         max_temp_bytes: 1024 * 1024,
         workers: 1,
+        adapter_workers: None,
         progress: crate::cli::ProgressMode::Never,
         diagnostic_format: crate::cli::DiagnosticFormat::Human,
         stderr: crate::terminal::RunStderr::new(std::io::stderr()),

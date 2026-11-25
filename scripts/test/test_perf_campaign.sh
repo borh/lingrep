@@ -118,6 +118,42 @@ test "$(block_arms 1)" = "b a a b"
 test "$(block_arms 2)" = "a b b a"
 test "$(block_arms 3)" = "b a a b"
 
+# A/A seals the same frozen executable for both arms after one release build.
+(
+    repo_root="$scratch/calibration-repo"
+    mkdir -p "$repo_root/scripts" "$repo_root/target/release"
+    printf 'print("{}")\n' > "$repo_root/scripts/perf_measure.py"
+    touch "$scratch/input.txt"
+    tool=mock_tool
+    build_tool() { :; }
+    find_time_bin() { type -P true; }
+    git() {
+        if [ "${3:-}" = worktree ]; then
+            echo "A/A tried to create a second build checkout" >&2
+            return 1
+        fi
+        command git -C "$PWD" "${@:3}"
+    }
+    cargo() {
+        printf 'ling\n' >> "$scratch/calibration-builds"
+        printf 'binary\n' > "$repo_root/target/release/ling"
+    }
+    mock_tool() {
+        case "$1" in
+            digest) printf 'blake3:single-build\n' ;;
+            declare) printf '%s\n' "$@" > "$scratch/calibration-declare" ;;
+            *) return 1 ;;
+        esac
+    }
+    cmd_new --dir "$scratch/calibration" --input "$scratch/input.txt" --affinity '' \
+        --calibration-wall-tolerance-pct 2 --ladder 6
+    test "$(cat "$scratch/calibration-builds")" = ling
+    source "$scratch/calibration/workload.env"
+    test "$ARM_A" = "$ARM_B"
+    test -x "$ARM_A"
+    test "$(grep -Fxc "$ARM_A" "$scratch/calibration-declare")" = 2
+)
+
 # Pins a legitimate measurement depends on. Each of these silently changes
 # what is being measured if it is dropped.
 grep -qF -- '--limit all' "$script"       # a truncated run measures the limit

@@ -649,6 +649,7 @@ export const PATTERN_ATTRIBUTES = [
   ["unidic.icontype", "UniDic initial connection type"],
   ["unidic.fcontype", "UniDic final connection type"],
   ["unidic.type", "UniDic lexeme class"],
+  ["unidic.lemmaid", "UniDic lemma ID"],
   ["unidic.kana", "UniDic reading in kana"],
   ["unidic.kanabase", "UniDic base reading in kana"],
   ["unidic.form", "UniDic word form"],
@@ -701,6 +702,7 @@ const HELP_JA = {
   "UniDic initial connection type": "UniDic 語頭変化結合型",
   "UniDic final connection type": "UniDic 語末変化結合型",
   "UniDic lexeme class": "UniDic 語彙素類",
+  "UniDic lemma ID": "UniDic 語彙素ID",
   "UniDic reading in kana": "UniDic 仮名形出現形",
   "UniDic base reading in kana": "UniDic 仮名形基本形",
   "UniDic word form": "UniDic 語形出現形",
@@ -903,6 +905,7 @@ export const PATTERN_ATTRIBUTE_EXAMPLES = {
   "unidic.kana": "[unidic.kana=ハシ]",
   "unidic.pron": "[unidic.pron=はし]",
   "unidic.atype": "[unidic.atype=3]",
+  "unidic.lemmaid": "[unidic.lemmaid=28806]",
 };
 
 export const PATTERN_BY_VALUE_DOCS = {

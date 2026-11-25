@@ -302,11 +302,8 @@ a fresh, fixed-size confirmation campaign.
 leaves two sections for the author to fill in: where the bound went, and what
 was ruled out.
 
-Compare results only when the sealed workload identities agree. Measurements
-from before the Soranoha migration that used other source bytes are historical
-and require a new baseline. The archived campaign JSON fixtures are decoder
-and adjudicator tests with a neutral input path. They carry no benchmark result
-for the pinned Soranoha workloads.
+Use the same sealed workload for both arms. Record a fresh baseline when
+switching to a pinned Soranoha archive.
 
 An invalid campaign is rejected rather than adjudicated, with an exit status
 distinct from every verdict: a dev-profile build, an edited manifest, a
@@ -385,12 +382,21 @@ ling corpus build --input-format soranoha \
     --output akutagawa-ginza.lingcorpus target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
 ```
 
-`ud-enhanced-argument.lx`, `ud-enhanced-consistency.lx`,
-`ud-enhanced-propagation.lx` and `psycholinguistics.lx` have no campaign
-workload. The three `ud-enhanced-*` catalogs require an enhanced graph, which
-GiNZA output does not carry, and `psycholinguistics.lx` is written for Japanese
-UD CoNLL-U input. A campaign report states which artifact it used for these four
-and does not present their results as measured on a documented workload.
+#### Enhanced graphs and Japanese reading predictors
+
+Use English EWT r2.18 for the three `ud-enhanced-*` catalogs. Use Japanese
+GSD r2.18 for `psycholinguistics.lx` to include bunsetsu annotations. For
+each treebank, concatenate the train, dev, and test files in that order. In Japanese
+GSD, keep sentences with at most 80 words to stay within the matcher’s graph
+work limit. Count only rows with an integer word ID.
+[English EWT](https://github.com/UniversalDependencies/UD_English-EWT/tree/b7711cce01cdd4f5fcc0a8199b8a50d951b16c0c) ·
+[Japanese GSD](https://github.com/UniversalDependencies/UD_Japanese-GSD/tree/33e7310b58308e85fd2b33a2fc3ef3e434f821c7)
+
+Build a prepared corpus for each treebank with
+`ling corpus build --input-format conllu --output ARTIFACT INPUT`. Declare
+the campaign with `--template summarize`. Use
+`--catalog-corpus CATALOG=ARTIFACT` for each catalog that uses an artifact
+other than the campaign’s default.
 
 ## Performance Regression Testing
 

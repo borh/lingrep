@@ -1,10 +1,7 @@
 name: Release build cache
 
-# Saves the Rust dependency cache that release.yml's `build` job restores. A
-# tag reads caches saved for main and for itself only, so a cache saved by one
-# release is unreadable by the next. Swatinem/rust-cache derives its key from
-# the `key` input, the job id, and the CARGO_* environment; all three match
-# release.yml's `build` job.
+# Save on main so GitHub can restore the cache for release tags. Keep the
+# rust-cache key, job ID, and CARGO_* settings in sync with release.yml.
 
 on:
   push:
@@ -33,7 +30,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The targets of release.yml.
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04

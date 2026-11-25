@@ -122,7 +122,13 @@ impl VibratoPlan {
             },
             digest(&[b"lingrep.vibrato-adapter/v2", &ViewFold::rules_identity()]),
             dictionary_digest,
-            digest(&[b"lingrep.vibrato-projection/v2", TEXT_KEY_REVISION]),
+            digest(&[
+                match profile {
+                    ExtractionProfile::Morphology => b"lingrep.vibrato-projection/v3",
+                    _ => b"lingrep.vibrato-projection/v2",
+                },
+                TEXT_KEY_REVISION,
+            ]),
             *blake3::hash(b"lingrep.vibrato-alignment/v2").as_bytes(),
             *blake3::hash(b"lingrep.vibrato-components/tokenizer").as_bytes(),
             *blake3::hash(b"lingrep.vibrato-output/v2").as_bytes(),
@@ -452,8 +458,8 @@ fn featurize_selected(
     surface: &str,
 ) -> [Option<CompactString>; TokenAttributeIndex::COUNT] {
     use TokenAttributeIndex::{
-        Lemma, LexType as LexTypeAttr, Norm, Orth, OrthBase, Pos, Pos1, Pos2, Pos3, Pos4, Surface,
-        Tag,
+        Lemma, LemmaId, LexType as LexTypeAttr, Norm, Orth, OrthBase, Pos, Pos1, Pos2, Pos3, Pos4,
+        Surface, Tag,
     };
 
     let mut values: [Option<CompactString>; TokenAttributeIndex::COUNT] =
@@ -464,8 +470,16 @@ fn featurize_selected(
     let needs_lemma = requested[Lemma as usize] || requested[Norm as usize];
 
     for_each_feature_field(token.feature(), |i, field| {
-        let Some(&index) = TokenAttributeIndex::ALL.get(i) else {
-            return;
+        let index = match i {
+            0..=26 => TokenAttributeIndex::ALL[i],
+            // UniDic's feature record ends with the entry ID (lid) and lemma ID.
+            28 if token.lex_type() != LexType::Unknown
+                && !field.is_empty()
+                && field.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                LemmaId
+            }
+            _ => return,
         };
         let needed_for_derivation = match index {
             Pos1 | Pos2 | Pos3 | Pos4 => needs_tag,
@@ -811,6 +825,26 @@ mod tests {
         worker.reset_sentence(text);
         worker.tokenize();
         featurize(&worker.token(0), None)
+    }
+
+    #[test]
+    fn unidic_lemma_id_comes_from_the_lexicon_lemma_id_column() {
+        // The 猫 record from UniDic CWJ 202512 lex.csv, with the matrix IDs
+        // set to zero for this fixture's one-cell matrix.
+        let known = featurize_first(
+            "猫,0,0,8483,名詞,普通名詞,一般,*,*,*,ネコ,猫,猫,ネコ,猫,ネコ,和,*,*,*,*,*,*,体,ネコ,ネコ,ネコ,ネコ,1,C4,*,7918141678166528,28806",
+            "DEFAULT,0,0,100,名詞,普通名詞,一般,*,*,*",
+            "猫",
+        );
+        assert_eq!(known.lemma_id(), Some("28806"));
+        let key = crate::token_match::AttributeKey::new("unidic.lemmaid").unwrap();
+        assert!(
+            TokenSchema::unidic_morphology()
+                .bind_projection([key])
+                .is_ok()
+        );
+        let unknown = featurize_oov_token("𠮷");
+        assert_eq!(unknown.lemma_id(), None);
     }
 
     fn featurize_oov_token(surface: &str) -> TokenInfo {

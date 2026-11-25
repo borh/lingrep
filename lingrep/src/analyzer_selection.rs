@@ -104,7 +104,7 @@ impl CliAnalyzerPlan {
                 pool,
             )),
             #[cfg(unix)]
-            Self::External(plan) => Box::new(plan.session()),
+            Self::External(plan) => plan.create_lanes(pool),
         }
     }
 }
@@ -159,6 +159,11 @@ pub(crate) fn resolve_input(
     cancellation: &lingrep_core::execution::CancellationFlag,
 ) -> Result<ResolvedInputAnalyzer, CliError> {
     if format == CorpusFormat::Conllu {
+        if config.adapter_workers.is_some() {
+            return Err(CliError::InvalidArgs(
+                "--adapter-workers cannot be used with pretokenized CoNLL-U input".into(),
+            ));
+        }
         Ok(ResolvedInputAnalyzer::Pretokenized {
             schema: conllu::token_schema(),
             descriptor: Box::new(conllu::analyzer_descriptor()),

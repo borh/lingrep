@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{BufRead, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use compact_str::CompactString;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
@@ -770,6 +771,24 @@ impl<R: BufRead> ExternalTranscript<R> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ExternalBatchUsage {
+    #[cfg(unix)]
+    pub input_bytes: AtomicUsize,
+    sentences: AtomicUsize,
+    tokenized_bytes: AtomicUsize,
+}
+
+impl ExternalBatchUsage {
+    pub fn charge(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
+        counter
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(amount).filter(|total| *total <= limit)
+            })
+            .is_ok()
+    }
+}
+
 pub(crate) struct ExternalBatchAssembler<'a> {
     batch_id: u64,
     segmentation: SegmentationMode,
@@ -782,6 +801,7 @@ pub(crate) struct ExternalBatchAssembler<'a> {
     response_bytes: usize,
     sentence_count: usize,
     tokenized_bytes: usize,
+    usage: Option<&'a ExternalBatchUsage>,
     last_response_document: Option<u64>,
 }
 
@@ -807,8 +827,15 @@ impl<'a> ExternalBatchAssembler<'a> {
             response_bytes: 0,
             sentence_count: 0,
             tokenized_bytes: 0,
+            usage: None,
             last_response_document: None,
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_shared_usage(mut self, usage: Option<&'a ExternalBatchUsage>) -> Self {
+        self.usage = usage;
+        self
     }
 
     pub(crate) fn push_record_bytes(
@@ -851,7 +878,15 @@ impl<'a> ExternalBatchAssembler<'a> {
                     .sentence_count
                     .checked_add(1)
                     .ok_or_else(|| limit_error("sentence count", self.batch_id))?;
-                if self.sentence_count > self.bounds.max_stage_sentences {
+                if self.sentence_count > self.bounds.max_stage_sentences
+                    || self.usage.is_some_and(|usage| {
+                        !ExternalBatchUsage::charge(
+                            &usage.sentences,
+                            1,
+                            self.bounds.max_stage_sentences,
+                        )
+                    })
+                {
                     return Err(limit_error("sentence count", self.batch_id));
                 }
                 if self
@@ -1097,7 +1132,15 @@ impl<'a> ExternalBatchAssembler<'a> {
             .tokenized_bytes
             .checked_add(resident_charge)
             .ok_or_else(|| limit_error("tokenized batch bytes", batch_id))?;
-        if self.tokenized_bytes > self.bounds.max_tokenized_bytes {
+        if self.tokenized_bytes > self.bounds.max_tokenized_bytes
+            || self.usage.is_some_and(|usage| {
+                !ExternalBatchUsage::charge(
+                    &usage.tokenized_bytes,
+                    resident_charge,
+                    self.bounds.max_tokenized_bytes,
+                )
+            })
+        {
             return Err(limit_error("tokenized batch bytes", batch_id));
         }
         let analyzed = AnalyzedSentence::new(

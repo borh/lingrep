@@ -115,21 +115,18 @@ python3 scripts/check-adapter-wheels.py --update-exports
 ./ci.sh --fast
 ```
 
-Write `docs/release-notes/v<VERSION>.md` before creating the tag. Create the
-tag on the commit hash that passed the checks, because `main` can move between
-the checks and the tag:
+Write `docs/release-notes/v<VERSION>.md`. After the fast checks pass, tag the
+exact commit you want to release and push it with the tag.
 
 ```bash
 git tag -a v<VERSION> -m "lingrep <VERSION>" <COMMIT>
 git push origin <COMMIT>:main v<VERSION>
 ```
 
-Pushing a `v<VERSION>` tag starts the Release workflow. Publication requires
-the CI jobs to pass for the tagged commit, including the workspace unit and
-integration suites on Apple silicon, the packaged CLI to pass the end-to-end
-corpus workflow on each target, and the output checks on Linux, macOS, and WSL
-filesystems. The Release workflow runs the CI jobs itself, so the tag does not
-wait for the CI run on `main`.
+Pushing the tag starts the Release workflow, which runs CI for the tagged
+commit alongside the release builds. Publication requires those checks and
+the packaged CLI tests for each target to pass, along with filesystem
+checks on Linux, macOS, and WSL.
 
 ### Python binding releases
 

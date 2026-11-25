@@ -79,7 +79,7 @@ fn the_prepared_artifact_identity_literals_are_pinned() {
     );
     assert_eq!(
         manifest["analysis_identity"],
-        "a803750b5e0e89be371264518f4bdf4c0c90aed3805b7fa514029285fbe11d19"
+        "ab3a17d0be5aff0693cfbdfe755028d3a066008408e21d57925cbc5622694800"
     );
     assert_eq!(
         manifest["reader_identity"],
@@ -95,7 +95,7 @@ fn the_prepared_artifact_identity_literals_are_pinned() {
     );
     assert_eq!(
         manifest["token_schema_identity"],
-        "8cbbff2a6d2c10c97ba0776f7045738ba5d6e180b1148669ba3e99010c170ba0"
+        "5e2668740b0901083b99266ded2e7ee9a2bebb5f7482c0a437e0cd80f4f0e672"
     );
 
     // Inventory — observation order made into bytes.
@@ -122,7 +122,7 @@ fn the_prepared_artifact_identity_literals_are_pinned() {
     assert_eq!(components["locations.v1"]["length"], 376);
     assert_eq!(
         components["locations.v1"]["blake3"],
-        "d8c0bd604e8027d690b8e71f8586a272c5a64c7bb20eda62ce5374522185f505"
+        "7b38f94833fc2a96280e814a8428bda45e755b0e7d7984cdd672545ec9eaa479"
     );
 }
 
@@ -169,7 +169,7 @@ fn the_prepared_tokens_decode_to_the_pinned_records() {
     let bytes = fs::read(artifact.join("tokens.v1.zst")).unwrap();
     assert_eq!(
         decompressed_tokens_digest(&bytes),
-        "da1b83b708bad5fe55a6f5fb976e3bdf1aac4e051fcb6d31c24b1f5a249512e9"
+        "a3ff3f5fd1359ece8636c7ef3abe5ffe0b4a83a875b7de4473efd26b6d36f37b"
     );
 }
 

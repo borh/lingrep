@@ -1,7 +1,10 @@
 use crate::cli::ExecutionCliConfig;
 use crate::error::CliError;
 use lingrep_cli_common::external_analyzer::{ExternalPlan as VerifiedPlan, ExternalPlanError};
-use lingrep_core::execution::{ExternalAdapterCancellation, ExternalAnalyzerSession};
+use lingrep_core::analysis::AnalyzerSession;
+use lingrep_core::execution::{
+    ExternalAdapterCancellation, ExternalAnalyzerLanes, ExternalAnalyzerSession,
+};
 use std::{path::Path, sync::Arc};
 
 #[derive(Clone)]
@@ -36,6 +39,11 @@ impl ExternalPlan {
             ExternalPlanError::InputIo { path, source } => CliError::InputIo { path, source },
             ExternalPlanError::Io(error) => CliError::Io(error),
         })?;
+        if config.adapter_workers.is_some_and(|workers| workers > 1) && !plan.uses_cpu_backend() {
+            return Err(CliError::InvalidArgs(
+                "--adapter-workers above one requires a CPU external analyzer".into(),
+            ));
+        }
         Ok(Self {
             plan,
             config: config.clone(),
@@ -44,6 +52,30 @@ impl ExternalPlan {
     }
 
     pub(crate) fn session(&self) -> ExternalAnalyzerSession {
+        self.session_with_cancellation(ExternalAdapterCancellation::from_flag(&self.cancellation))
+    }
+
+    pub(crate) fn create_lanes<'a>(
+        &'a self,
+        pool: &'a rayon::ThreadPool,
+    ) -> Box<dyn AnalyzerSession + 'a> {
+        let workers = self.config.adapter_workers.unwrap_or(1);
+        if workers == 1 {
+            return Box::new(self.session());
+        }
+        Box::new(ExternalAnalyzerLanes::new(
+            pool,
+            workers,
+            self.plan.schema.clone(),
+            &self.cancellation,
+            |cancellation| self.session_with_cancellation(cancellation),
+        ))
+    }
+
+    fn session_with_cancellation(
+        &self,
+        cancellation: ExternalAdapterCancellation,
+    ) -> ExternalAnalyzerSession {
         let format = self.config.diagnostic_format;
         let stderr = self.config.stderr.clone();
         self.plan.session(
@@ -61,7 +93,7 @@ impl ExternalPlan {
                 )
                 .map_err(|e| e.to_string())
             }),
-            ExternalAdapterCancellation::from_flag(&self.cancellation),
+            cancellation,
         )
     }
 }

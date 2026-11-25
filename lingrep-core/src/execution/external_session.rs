@@ -1,14 +1,18 @@
+use std::sync::Mutex;
+
+use rayon::prelude::*;
+
 use super::{
-    DiagnosticCallback, ExecutionLimits, ExternalAdapterCancellation, ExternalAdapterCommand,
-    ExternalAdapterProcess, VerifiedAdapterManifest,
+    CancellationFlag, DiagnosticCallback, ExecutionLimits, ExternalAdapterCancellation,
+    ExternalAdapterCommand, ExternalAdapterProcess, VerifiedAdapterManifest,
 };
 use compact_str::CompactString;
 
 use crate::analysis::{
     AnalysisError, AnalysisView, AnalyzedInput, AnalyzedSentence, AnalyzerDescriptor,
-    AnalyzerSession, ExternalProtocolLimits, ExternalRunConfig, SourceBoundaries, SurfaceToken,
-    TEXT_KEY_REVISION, TextUnit, UNPROTECTED, ValidatedAnalysisBatch, ViewFold, analyzer::sealed,
-    text_key,
+    AnalyzerSession, ExternalBatchUsage, ExternalProtocolLimits, ExternalRunConfig,
+    SourceBoundaries, SurfaceToken, TEXT_KEY_REVISION, TextUnit, UNPROTECTED,
+    ValidatedAnalysisBatch, ViewFold, analyzer::sealed, partition_by_bytes, text_key,
 };
 use crate::token_match::{
     AttributeKey, AttributeKind, AttributeValueRef, BoundProjection, BoundTokenSentence,
@@ -309,15 +313,12 @@ fn publish_words(
         .map_err(AnalysisError::ProviderFailure)
 }
 
-impl sealed::Session for ExternalAnalyzerSession {}
-impl AnalyzerSession for ExternalAnalyzerSession {
-    fn schema(&self) -> &TokenSchema {
-        &self.schema
-    }
-    fn analyze_bounded_batch(
+impl ExternalAnalyzerSession {
+    fn analyze_batch_with_usage(
         &mut self,
         inputs: Vec<TextUnit>,
         projection: &BoundProjection,
+        usage: Option<&ExternalBatchUsage>,
     ) -> Result<ValidatedAnalysisBatch, AnalysisError> {
         match &self.state {
             SessionState::Finished => {
@@ -387,7 +388,9 @@ impl AnalyzerSession for ExternalAnalyzerSession {
                 "external analyzer session has finished".into(),
             ));
         };
-        let result = running.process.exchange_batch(adapter_inputs, &self.limits);
+        let result = running
+            .process
+            .exchange_batch_with_usage(adapter_inputs, &self.limits, usage);
         match result {
             Ok(batch) => {
                 let (analysis, warnings) = batch.into_parts();
@@ -403,6 +406,22 @@ impl AnalyzerSession for ExternalAnalyzerSession {
             }
         }
     }
+}
+
+impl sealed::Session for ExternalAnalyzerSession {}
+impl AnalyzerSession for ExternalAnalyzerSession {
+    fn schema(&self) -> &TokenSchema {
+        &self.schema
+    }
+
+    fn analyze_bounded_batch(
+        &mut self,
+        inputs: Vec<TextUnit>,
+        projection: &BoundProjection,
+    ) -> Result<ValidatedAnalysisBatch, AnalysisError> {
+        self.analyze_batch_with_usage(inputs, projection, None)
+    }
+
     fn finish(&mut self) -> Result<(), AnalysisError> {
         if let SessionState::Running(running) =
             std::mem::replace(&mut self.state, SessionState::Finished)
@@ -411,4 +430,128 @@ impl AnalyzerSession for ExternalAnalyzerSession {
         }
         Ok(())
     }
+}
+
+/// Reuses adapter processes and returns results in input order. Each batch
+/// shares one resource budget. A worker error cancels all adapter processes.
+pub struct ExternalAnalyzerLanes<'a, F> {
+    pool: &'a rayon::ThreadPool,
+    workers: usize,
+    schema: TokenSchema,
+    cancellation: ExternalAdapterCancellation,
+    create_session: F,
+    sessions: Vec<ExternalAnalyzerSession>,
+}
+
+impl<'a, F> ExternalAnalyzerLanes<'a, F>
+where
+    F: Fn(ExternalAdapterCancellation) -> ExternalAnalyzerSession,
+{
+    #[must_use]
+    pub fn new(
+        pool: &'a rayon::ThreadPool,
+        workers: usize,
+        schema: TokenSchema,
+        cancellation: &CancellationFlag,
+        create_session: F,
+    ) -> Self {
+        Self {
+            pool,
+            workers: workers.max(1),
+            schema,
+            cancellation: ExternalAdapterCancellation::for_group(cancellation),
+            create_session,
+            sessions: Vec::new(),
+        }
+    }
+
+    fn complete<T>(
+        &mut self,
+        result: Result<T, ()>,
+        error: Mutex<Option<AnalysisError>>,
+    ) -> Result<T, AnalysisError> {
+        result.map_err(|()| {
+            let sessions = std::mem::take(&mut self.sessions);
+            self.pool
+                .install(|| sessions.into_par_iter().for_each(drop));
+            error
+                .into_inner()
+                .expect("adapter error lock")
+                .expect("a worker failed")
+        })
+    }
+}
+
+impl<F> sealed::Session for ExternalAnalyzerLanes<'_, F> {}
+impl<F> AnalyzerSession for ExternalAnalyzerLanes<'_, F>
+where
+    F: Fn(ExternalAdapterCancellation) -> ExternalAnalyzerSession,
+{
+    fn schema(&self) -> &TokenSchema {
+        &self.schema
+    }
+
+    fn analyze_bounded_batch(
+        &mut self,
+        inputs: Vec<TextUnit>,
+        projection: &BoundProjection,
+    ) -> Result<ValidatedAnalysisBatch, AnalysisError> {
+        let parts = partition_by_bytes(inputs, self.workers);
+        let active = parts.len();
+        if self.sessions.len() < active {
+            self.sessions
+                .resize_with(active, || (self.create_session)(self.cancellation.clone()));
+        }
+        let usage = ExternalBatchUsage::default();
+        let shared_usage = (active > 1).then_some(&usage);
+        let first_error = Mutex::new(None);
+        let cancellation = &self.cancellation;
+        let sessions = &mut self.sessions[..active];
+        let result = self.pool.install(|| {
+            sessions
+                .par_iter_mut()
+                .zip(parts)
+                .map(|(session, inputs)| {
+                    record_failure(
+                        session.analyze_batch_with_usage(inputs, projection, shared_usage),
+                        &first_error,
+                        cancellation,
+                    )
+                })
+                .collect::<Result<Vec<_>, ()>>()
+        });
+        let batches = self.complete(result, first_error)?;
+        ValidatedAnalysisBatch::new(
+            batches
+                .into_iter()
+                .flat_map(|batch| batch.into_inputs().into_vec())
+                .collect(),
+        )
+    }
+
+    fn finish(&mut self) -> Result<(), AnalysisError> {
+        let first_error = Mutex::new(None);
+        let cancellation = &self.cancellation;
+        let sessions = &mut self.sessions;
+        let result = self.pool.install(|| {
+            sessions.par_iter_mut().try_for_each(|session| {
+                record_failure(session.finish(), &first_error, cancellation)
+            })
+        });
+        self.complete(result, first_error)
+    }
+}
+
+fn record_failure<T>(
+    result: Result<T, AnalysisError>,
+    error: &Mutex<Option<AnalysisError>>,
+    cancellation: &ExternalAdapterCancellation,
+) -> Result<T, ()> {
+    result.map_err(|failure| {
+        let mut first_error = error.lock().expect("adapter error lock");
+        if first_error.is_none() {
+            *first_error = Some(failure);
+            cancellation.cancel();
+        }
+    })
 }

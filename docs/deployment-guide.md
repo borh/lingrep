@@ -160,49 +160,39 @@ To configure Sudachi, pass `--sample-sudachi-dict PATH` with a
 `--sample-sudachi-resources DIR` and `--sample-sudachi-split a|b|c` when
 the corpus was built with custom resources or a split other than `c`.
 Repeat `--sample-analyzer-config` to register several external bundles.
-Sudachi can also be registered. For a sample attached to a corpus,
-**Automatic** selects the configured analyzer with the corpus's exact
-identity, including the recorded profile, segmentation, and normalization.
-Each nonempty line supplies one input unit. With analyzer segmentation,
-one line can produce several sentences.
+You can also register Sudachi. When you edit a corpus sentence,
+**Automatic** uses the corpus’s analyzer if available and matches the
+recorded profile, sentence splitting, and normalization. The analyzer
+version, model, and resources must also match. The debugger analyzes each
+nonempty line separately. An analyzer with its own sentence splitting can
+return several sentences from one line.
 
-An explicitly selected bundle uses morphology and input segmentation. Use
-`--sample-nfc` to normalize those inputs to NFC. A sample with no corpus
-uses the first configured bundle in **Automatic**, then Sudachi or Vibrato
-when no external bundle is registered. Choose an input-segmented analyzer
-to verify catalog examples and counterexamples.
+Choose an analyzer by name to use morphology and treat each line as one
+sentence. Use `--sample-nfc` to normalize those inputs to NFC. When you
+open a sample without a corpus, **Automatic** uses the first configured
+external analyzer, then Sudachi if configured, then Vibrato.
 
 For the NixOS service, set
 `services.lingrep-web.environment.LINGREP_WEB_SAMPLE_ANALYZER_CONFIG` to
 the absolute path of the bundle configuration. For Sudachi, set
 `LINGREP_WEB_SAMPLE_SUDACHI_DICT` in the same environment. The optional
 `LINGREP_WEB_SAMPLE_SUDACHI_RESOURCES` and `LINGREP_WEB_SAMPLE_SUDACHI_SPLIT`
-variables mirror their CLI flags. Set `LINGREP_WEB_SAMPLE_NFC` to `true`
-if the corpus uses NFC. Keep bundle files and the interpreter in a
-service-readable location such as `/var/lib/lingrep` or the Nix store. The
-unit hides home directories.
+variables mirror their CLI flags. Set `LINGREP_WEB_SAMPLE_NFC=true` for
+standalone samples and analyzers selected by name. Keep the bundle and
+interpreter in a service-readable location such as `/var/lib/lingrep` or
+the Nix store. The unit hides home directories.
 
-Opening a corpus sentence starts with its stored tokens and any enhanced
-dependencies. Scoped lookarounds use the corpus's neighboring sentences
-within the same document or division. A hit opened from a current Workbench
-search also uses that search's scope. Pattern edits use the same stored analysis.
-With edited text, scoped lookarounds work inside each sample sentence.
-After a text edit, **Automatic** requires the exact corpus
-analyzer identity when the sample is tied to a corpus. The debugger
-lists any settings that differ from the configured analyzer. Use
-`ling doctor --analyzer-config FILE --corpus ARTIFACT` for a CLI comparison.
-Choose a named analyzer to use a different configuration.
-Restoring the original text in **Automatic** restores the stored analysis.
-For a pretokenized corpus, edit the pattern on stored tokens or choose a
-live analyzer for edited text.
+If **Automatic** cannot find the corpus’s analyzer, the debugger lists
+any settings that differ. Use
+`ling doctor --analyzer-config FILE --corpus ARTIFACT` to compare a bundle
+from the CLI. Choose an analyzer by name to use a different configuration
+or edit text from a pretokenized corpus. Return to **Automatic** and restore
+the original text to use the stored analysis.
+[Use saved corpus sentences](cli-usage-guide.md#catalogs-and-matching)
 
-The server verifies registered bundles at startup and resolves
-corpus-specific settings on first use. Pattern edits reuse the current
-analyzer session. Switching configurations can restart the analyzer.
-Give the service read and execute access to the bundle and interpreter. The TOML file selects executable code, so use
-operator-controlled paths and bundles. Timeout and error messages appear
-under the sample, where you can shorten the text, retry, or choose another
-analyzer.
+Give the service read access to the bundle and execute access to the
+interpreter. The configuration selects executable code, so use paths
+and bundles that you control.
 
 ## Frequencies view
 
@@ -427,12 +417,11 @@ At startup `lingrep-web` checks a declared artifact's manifest and component
 lengths without hashing its contents. Run `ling corpus inspect --verify` for a
 complete check.
 
-When the server opens or builds the current artifact beside a source, its
-logs list other locally executed artifacts for that source name, including
-older formats it recognizes. Each entry includes the apparent size when
-available. The logs also print a `ling corpus prune` preview command with
-`--keep` set to the artifact the server uses. Review the plan and check
-which artifacts other processes use before applying it.
+When the server opens or builds a prepared corpus beside its source, look
+in the logs for other artifacts from that source and their sizes when
+available. The logged `ling corpus prune` command previews cleanup while
+keeping the active artifact. Check which artifacts other processes use
+before applying the plan.
 
 ## Interrupted corpus builds
 

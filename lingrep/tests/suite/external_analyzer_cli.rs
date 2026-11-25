@@ -166,6 +166,182 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
     assert!(String::from_utf8(output.stdout).unwrap().contains("hello"));
 }
 
+fn corpus_adapter_fixture(batch_hook: &str, input: &str) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let adapter = std::fs::read_to_string(
+        repository.join("lingrep-core/tests/fixtures/external_echo_adapter.py"),
+    )
+    .unwrap();
+    let marker = "    elif kind == \"batch_end\":\n";
+    assert!(adapter.contains(marker));
+    std::fs::write(
+        root.join("adapter.py"),
+        adapter.replace(marker, &format!("{marker}{batch_hook}")),
+    )
+    .unwrap();
+    let python = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    std::fs::write(root.join("analyzer.toml"), format!("version = 1\nkind = 'protocol'\npython = '{}'\nentrypoint = 'adapter.py'\nlanguage = 'en'\nschema = [{{ key = 'text', kind = 'scalar' }}]\n", python.trim())).unwrap();
+    std::fs::write(root.join("input.txt"), input).unwrap();
+    directory
+}
+
+fn adapter_corpus_build(root: &std::path::Path) -> Command {
+    let mut command = lingrep_std();
+    command.current_dir(root).args([
+        "corpus",
+        "build",
+        "--analyzer-config",
+        "analyzer.toml",
+        "--batch-sentences",
+        "16",
+        "--progress",
+        "never",
+        "input.txt",
+    ]);
+    command
+}
+
+#[test]
+fn parallel_adapter_workers_preserve_the_prepared_artifact() {
+    let input = (0..48)
+        .map(|index| format!("word{index:02}\n"))
+        .collect::<String>();
+    let fixture = corpus_adapter_fixture(
+        "        print(f'WORKER={os.getpid()}', file=sys.stderr, flush=True)\n",
+        &input,
+    );
+    let root = fixture.path();
+    for (artifact, workers) in [("serial", "1"), ("parallel", "4")] {
+        let run = adapter_corpus_build(root)
+            .args(["--adapter-workers", workers, "--output", artifact])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert!(run.status.success(), "{stderr}");
+        let pids = stderr
+            .lines()
+            .filter(|line| line.contains("WORKER="))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(pids.len(), workers.parse::<usize>().unwrap(), "{stderr}");
+    }
+    let serial = root.join("serial");
+    let parallel = root.join("parallel");
+    let names = |path: &std::path::Path| {
+        std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let components = names(&serial);
+    assert_eq!(components, names(&parallel));
+    for name in components {
+        let left = std::fs::read(serial.join(&name)).unwrap();
+        let right = std::fs::read(parallel.join(&name)).unwrap();
+        if name == "manifest.json" {
+            let content = |bytes: &[u8]| {
+                let mut manifest: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                let timestamp = manifest
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("build_timestamp_unix_seconds");
+                assert!(timestamp.is_some());
+                manifest
+            };
+            assert_eq!(content(&left), content(&right));
+        } else {
+            assert_eq!(left, right, "{name:?}");
+        }
+    }
+}
+
+#[test]
+fn parallel_adapters_share_the_tokenized_byte_limit() {
+    use lingrep_core::token_match::{BoundTokenSentence, TokenSchema};
+
+    let schema = TokenSchema::from_keys(["text"]).unwrap();
+    let projection = schema
+        .bind_projection(schema.keys().iter().cloned())
+        .unwrap();
+    let one = BoundTokenSentence::from_projected_values(&projection, 1, vec![Some("word".into())])
+        .unwrap()
+        .resident_bytes()
+        .unwrap();
+    let limit = (6 * one).to_string();
+    let fixture = corpus_adapter_fixture("", "one\ntwo\nxxx\nyyy\nzzz\nsix\nsev\neig\n");
+    for workers in ["1", "2"] {
+        let run = adapter_corpus_build(fixture.path())
+            .args([
+                "--adapter-workers",
+                workers,
+                "--max-tokenized-bytes",
+                &limit,
+                "--output",
+                "over-budget",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!(run.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("tokenized batch bytes"), "{stderr}");
+        assert!(!fixture.path().join("over-budget").exists());
+    }
+}
+
+#[test]
+fn a_failing_adapter_cancels_its_peer_and_leaves_no_artifact() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let fixture = corpus_adapter_fixture(
+        "        if documents[0]['text'] == 'hang':\n            with open('peer.pid', 'w') as peer:\n                peer.write(str(os.getpid()))\n            time.sleep(60)\n        else:\n            deadline = time.monotonic() + 5\n            while not os.path.exists('peer.pid') and time.monotonic() < deadline:\n                time.sleep(0.01)\n            if os.path.exists('peer.pid'):\n                print('not-json', flush=True)\n",
+        "hang\nfail\n",
+    );
+    let root = fixture.path();
+    let mut child = adapter_corpus_build(root)
+        .args(["--adapter-workers", "2", "--output", "broken"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            unsafe { libc::kill(i32::try_from(child.id()).unwrap(), libc::SIGTERM) };
+            let exit_deadline = Instant::now() + Duration::from_secs(3);
+            while child.try_wait().unwrap().is_none() && Instant::now() < exit_deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if child.try_wait().unwrap().is_none() {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            panic!("adapter failure did not stop its peer");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("external morphology json error"),
+        "{stderr}"
+    );
+    assert!(!root.join("broken").exists());
+    let peer: i32 = std::fs::read_to_string(root.join("peer.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(peer, 0) }, -1);
+}
+
 #[test]
 fn invalid_analyzer_files_and_protocol_failures_publish_no_completion() {
     let directory = tempfile::tempdir().unwrap();

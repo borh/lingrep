@@ -20,8 +20,8 @@ use std::os::unix::process::CommandExt;
 use super::ExecutionLimits;
 use crate::analysis::{
     AnalyzerDescriptor, ExecutionProvenance, ExternalBatchAssembler, ExternalBatchBounds,
-    ExternalComponent, ExternalProtocolError, ExternalRunConfig, ExternalValidatedBatch,
-    SegmentationMode, TextUnit, TextUnitKind,
+    ExternalBatchUsage, ExternalComponent, ExternalProtocolError, ExternalRunConfig,
+    ExternalValidatedBatch, SegmentationMode, TextUnit, TextUnitKind,
 };
 use crate::token_match::{BoundProjection, TokenSchema};
 
@@ -783,12 +783,14 @@ fn manifest_digest(
 #[derive(Clone, Debug)]
 pub struct ExternalAdapterCancellation {
     requested: Arc<AtomicBool>,
+    parent: Option<Arc<AtomicBool>>,
 }
 
 impl ExternalAdapterCancellation {
     pub fn from_flag(flag: &super::CancellationFlag) -> Self {
         Self {
             requested: Arc::clone(&flag.0),
+            parent: None,
         }
     }
 
@@ -796,6 +798,14 @@ impl ExternalAdapterCancellation {
     pub fn new() -> Self {
         Self {
             requested: Arc::new(AtomicBool::new(false)),
+            parent: None,
+        }
+    }
+
+    pub(super) fn for_group(flag: &super::CancellationFlag) -> Self {
+        Self {
+            parent: Some(Arc::clone(&flag.0)),
+            ..Self::new()
         }
     }
 
@@ -805,6 +815,10 @@ impl ExternalAdapterCancellation {
 
     fn is_cancelled(&self) -> bool {
         self.requested.load(Ordering::Acquire)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 }
 
@@ -1294,7 +1308,16 @@ impl ExternalAdapterProcess {
         inputs: Vec<TextUnit>,
         limits: &ExecutionLimits,
     ) -> Result<ExternalValidatedBatch, ExternalProcessError> {
-        let result = self.exchange_batch_inner(inputs, limits);
+        self.exchange_batch_with_usage(inputs, limits, None)
+    }
+
+    pub(super) fn exchange_batch_with_usage(
+        &mut self,
+        inputs: Vec<TextUnit>,
+        limits: &ExecutionLimits,
+        usage: Option<&ExternalBatchUsage>,
+    ) -> Result<ExternalValidatedBatch, ExternalProcessError> {
+        let result = self.exchange_batch_inner(inputs, limits, usage);
         if result.is_err() {
             self.runtime.abort();
         }
@@ -1339,6 +1362,7 @@ impl ExternalAdapterProcess {
         &mut self,
         inputs: Vec<TextUnit>,
         limits: &ExecutionLimits,
+        usage: Option<&ExternalBatchUsage>,
     ) -> Result<ExternalValidatedBatch, ExternalProcessError> {
         if self.runtime.cleaned {
             return Err(ExternalProcessError::Worker(
@@ -1400,7 +1424,15 @@ impl ExternalAdapterProcess {
                 ))
             })?;
         }
-        if inputs.len() > 1 && stage_input_bytes > limits.max_stage_input_bytes {
+        if (inputs.len() > 1 && stage_input_bytes > limits.max_stage_input_bytes)
+            || usage.is_some_and(|usage| {
+                !ExternalBatchUsage::charge(
+                    &usage.input_bytes,
+                    stage_input_bytes,
+                    limits.max_stage_input_bytes,
+                )
+            })
+        {
             return Err(ExternalProtocolError::new_for_execution(
                 "limit",
                 "live inputs exceed max_stage_input_bytes",
@@ -1438,7 +1470,8 @@ impl ExternalAdapterProcess {
             &self.projection,
             self.config.limits(),
             bounds,
-        );
+        )
+        .with_shared_usage(usage);
         let batch = loop {
             let record = self.runtime.receive()?;
             if let Some(batch) = assembler.push_record_bytes(&record)? {

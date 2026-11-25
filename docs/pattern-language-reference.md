@@ -159,7 +159,7 @@ compared, so a word whose first vector is nonzero is near itself at threshold 1.
 `ling neighbors --min-similarity T` lists exactly the values that
 `near WORD >= T` selects, with their similarities.
 
-The file is word2vec text: a value, one space, and the numbers of its vector
+In a word2vec text file, write a value, one space, and the numbers of its vector
 on each line, after an optional `count dimensions` first line. Components must
 be finite; components whose squares overflow or underflow, and squared norms
 that overflow, are rejected. All-zero rows never match. Query words use their
@@ -188,6 +188,12 @@ A `[…]` is normalized to disjunctive normal form. Two budgets apply, each with
 its own diagnostic: `TokenTestTooComplex` reports the branch count, and
 `TokenTestExpansionTooLarge` reports the node count reached while substituting
 `test` references, charged both per token test and across the whole catalog.
+
+With the UniDic CWJ 202512 dictionary, `[unidic.lemmaid=28806]` matches
+猫 by its UniDic lemma ID. The ID is a scalar string from the dictionary and
+can be used as a `summarize` key. Unknown words and entries that lack an ID
+have no `unidic.lemmaid`. Rebuild a prepared corpus to add the field to an
+artifact created before this attribute was available.
 
 ### Attribute modes
 
@@ -479,6 +485,13 @@ for immediate dominance, sisterhood, phrase precedence, c-command, unary
 chains, and variable-length governor paths.
 
 ## Dependency constraints
+
+For a sentence with dependency annotations, a query can use one basic tree
+and one enhanced graph. To compare two annotations of the same sentence,
+run a query against each and join the results by sentence and word ID
+after verifying that the token sequences align.
+[Comparing one query across UD and SUD](paired-treebank-comparison.md) shows
+the alignment checks and the join.
 
 An emitting pattern may close with a `where` clause of comma-separated
 dependency-edge constraints over its named captures:

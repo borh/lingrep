@@ -16,6 +16,13 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+mod packed;
+
+const TEXT_SCHEMA: &str = "lingrep.word-vectors/v1";
+const PACKED_SCHEMA: &str = "lingrep.word-vectors/v2";
+const TEXT_PAYLOAD: &str = "vectors.vec";
+const PACKED_PAYLOAD: &str = "vectors.f64";
+
 /// A cosine similarity in millionths, from -1,000,000 to 1,000,000.
 ///
 /// Similarities are rounded to this precision before comparison.
@@ -100,7 +107,7 @@ pub struct VectorProvenance {
     pub encoding: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BundleManifest {
     schema: String,
@@ -118,7 +125,7 @@ impl BundleManifest {
         };
         let manifest: Self = serde_json::from_reader(io::BufReader::new(file))
             .map_err(|error| invalid(error.to_string()))?;
-        if manifest.schema != "lingrep.word-vectors/v1" {
+        if !matches!(manifest.schema.as_str(), TEXT_SCHEMA | PACKED_SCHEMA) {
             return Err(invalid(format!("unsupported schema {:?}", manifest.schema)));
         }
         if manifest.blake3.len() != 64
@@ -205,7 +212,9 @@ pub struct Scan {
 /// table is open.
 pub struct VectorTable {
     path: PathBuf,
+    payload: PathBuf,
     map: Mmap,
+    packed: Option<packed::Layout>,
     provenance: Option<VectorProvenance>,
     digest: OnceLock<blake3::Hash>,
     answered: Mutex<AnswerCache>,
@@ -224,8 +233,7 @@ struct Chunk {
 }
 
 impl VectorTable {
-    /// Opens a word2vec text file or a bundle directory containing `manifest.json`
-    /// and `vectors.vec`. A bundle's table digest is verified before returning.
+    /// Opens a word2vec text file or a digest-verified vector bundle.
     ///
     /// # Errors
     ///
@@ -235,8 +243,11 @@ impl VectorTable {
             .is_dir()
             .then(|| BundleManifest::read(path))
             .transpose()?;
+        let packed = manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.schema == PACKED_SCHEMA);
         let file_path = if manifest.is_some() {
-            path.join("vectors.vec")
+            path.join(if packed { PACKED_PAYLOAD } else { TEXT_PAYLOAD })
         } else {
             path.to_owned()
         };
@@ -247,7 +258,9 @@ impl VectorTable {
             .map_err(|source| VectorTableError::io(&file_path, source))?;
         let mut table = Self {
             path: path.to_owned(),
+            payload: file_path,
             map,
+            packed: None,
             provenance: None,
             digest: OnceLock::new(),
             answered: Mutex::new(AnswerCache::new()),
@@ -257,9 +270,15 @@ impl VectorTable {
             let actual = table.digest().to_hex();
             if actual.as_str() != manifest.blake3 {
                 return Err(VectorTableError::InvalidBundle {
-                    path: file_path,
+                    path: table.payload.clone(),
                     detail: format!("expected BLAKE3 {}, found {actual}", manifest.blake3),
                 });
+            }
+            if packed {
+                table.packed = Some(
+                    packed::Layout::parse(&table.map)
+                        .map_err(|detail| table.invalid_packed(detail))?,
+                );
             }
             table.provenance = Some(manifest.provenance);
         }
@@ -301,6 +320,30 @@ impl VectorTable {
     /// [`VectorTableError::Malformed`] when a word's row is malformed or
     /// its components or squared norm exceed the supported floating-point range.
     pub fn unit_vectors(&self, words: &[&str]) -> Result<Vec<Option<Vec<f64>>>, VectorTableError> {
+        if let Some(view) = self.packed_view()? {
+            return words
+                .iter()
+                .map(|word| {
+                    let Some(vector) = view.vector(word) else {
+                        return Ok(None);
+                    };
+                    if vector
+                        .iter()
+                        .any(|&value| value != 0.0 && value * value == 0.0)
+                        || !vector
+                            .iter()
+                            .map(|value| value * value)
+                            .sum::<f64>()
+                            .is_finite()
+                    {
+                        return Err(
+                            self.invalid_packed("query vector exceeds the supported numeric range")
+                        );
+                    }
+                    Ok(normalize(vector))
+                })
+                .collect();
+        }
         let found = crate::in_pool(self.pool.as_deref(), || {
             self.chunks()
                 .into_par_iter()
@@ -329,17 +372,7 @@ impl VectorTable {
         })
         .map_err(|error| self.malformed(error))?;
         Ok((0..words.len())
-            .map(|index| {
-                let mut vector = found.iter().find_map(|chunk| chunk[index].clone())?;
-                let norm = vector.iter().map(|x| x * x).sum::<f64>().sqrt();
-                if norm == 0.0 {
-                    return None;
-                }
-                for x in &mut vector {
-                    *x /= norm;
-                }
-                Some(vector)
-            })
+            .map(|index| normalize(found.iter().find_map(|chunk| chunk[index].clone())?))
             .collect())
     }
 
@@ -371,6 +404,11 @@ impl VectorTable {
             return Err(VectorTableError::InvalidQuery(
                 "queries must be nonempty finite vectors of equal dimensions".into(),
             ));
+        }
+        if let Some(view) = self.packed_view()? {
+            let chunks = crate::in_pool(self.pool.as_deref(), || view.scan(queries, &keep))
+                .map_err(|detail| self.invalid_packed(detail))?;
+            return Ok(merge_scan(chunks, queries.len()));
         }
         let chunks = crate::in_pool(self.pool.as_deref(), || {
             self.chunks()
@@ -415,8 +453,7 @@ impl VectorTable {
                         let norm = squares.sqrt();
                         let mut name = None;
                         for (index, dot) in dots.iter().enumerate() {
-                            #[allow(clippy::cast_possible_truncation)]
-                            let similarity = ((dot / norm).clamp(-1.0, 1.0) * ONE).round() as i32;
+                            let similarity = rounded_cosine(*dot, norm);
                             if keep(index, similarity) {
                                 let name = match &name {
                                     Some(name) => name,
@@ -432,24 +469,25 @@ impl VectorTable {
         })
         .map_err(|error| self.malformed(error))?;
 
-        let mut scan = Scan {
-            hits: vec![Vec::new(); queries.len()],
-            values: 0,
-            values_without_vector: 0,
-        };
-        let mut seen: Vec<HashSet<CompactString>> = vec![HashSet::new(); queries.len()];
-        for chunk in chunks {
-            scan.values += chunk.values;
-            scan.values_without_vector += chunk.values_without_vector;
-            for ((hits, seen), found) in scan.hits.iter_mut().zip(&mut seen).zip(chunk.hits) {
-                for hit in found {
-                    if seen.insert(hit.0.clone()) {
-                        hits.push(hit);
-                    }
-                }
-            }
+        Ok(merge_scan(chunks, queries.len()))
+    }
+
+    fn packed_view(&self) -> Result<Option<packed::View<'_>>, VectorTableError> {
+        self.packed
+            .as_ref()
+            .map(|layout| {
+                layout
+                    .view(&self.map)
+                    .ok_or_else(|| self.invalid_packed("invalid packed vector sections"))
+            })
+            .transpose()
+    }
+
+    fn invalid_packed(&self, detail: &str) -> VectorTableError {
+        VectorTableError::InvalidBundle {
+            path: self.payload.clone(),
+            detail: detail.into(),
         }
-        Ok(scan)
     }
 
     fn chunks(&self) -> Vec<(usize, &[u8])> {
@@ -480,15 +518,99 @@ impl VectorTable {
             .count() as u64
             + 1;
         VectorTableError::Malformed {
-            path: if self.provenance.is_some() {
-                self.path.join("vectors.vec")
-            } else {
-                self.path.clone()
-            },
+            path: self.payload.clone(),
             line,
             detail: error.detail,
         }
     }
+}
+
+fn normalize(mut vector: Vec<f64>) -> Option<Vec<f64>> {
+    let norm = vector.iter().map(|value| value * value).sum::<f64>().sqrt();
+    if norm == 0.0 {
+        return None;
+    }
+    for value in &mut vector {
+        *value /= norm;
+    }
+    Some(vector)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn rounded_cosine(dot: f64, norm: f64) -> Millionths {
+    ((dot / norm).clamp(-1.0, 1.0) * ONE).round() as Millionths
+}
+
+fn merge_scan(chunks: Vec<Chunk>, queries: usize) -> Scan {
+    let mut scan = Scan {
+        hits: vec![Vec::new(); queries],
+        values: 0,
+        values_without_vector: 0,
+    };
+    let mut seen = vec![HashSet::new(); queries];
+    for chunk in chunks {
+        scan.values += chunk.values;
+        scan.values_without_vector += chunk.values_without_vector;
+        for ((hits, seen), found) in scan.hits.iter_mut().zip(&mut seen).zip(chunk.hits) {
+            for hit in found {
+                if seen.insert(hit.0.clone()) {
+                    hits.push(hit);
+                }
+            }
+        }
+    }
+    scan
+}
+
+/// Converts an immutable text bundle to a packed bundle in a new directory.
+///
+/// # Errors
+///
+/// Returns an error for invalid input or an unavailable destination.
+pub fn pack_word_vectors(source: &Path, destination: &Path) -> Result<(), VectorTableError> {
+    let table = VectorTable::open(source)?;
+    let provenance = table
+        .provenance()
+        .filter(|_| table.packed.is_none())
+        .ok_or_else(|| VectorTableError::InvalidBundle {
+            path: source.to_owned(),
+            detail: "packing requires a v1 text bundle".into(),
+        })?;
+    let io_error = |source| VectorTableError::io(destination, source);
+    let invalid_destination = || {
+        io_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination must be a new named directory",
+        ))
+    };
+    let mut staging = crate::publication::StagingDirectory::create_beside(destination)
+        .map_err(io_error)?
+        .ok_or_else(invalid_destination)?;
+    let payload = staging.path().join(PACKED_PAYLOAD);
+    let file = File::create(&payload).map_err(io_error)?;
+    packed::write(&table, &payload, io::BufWriter::new(&file))?;
+    file.sync_all().map_err(io_error)?;
+    drop(file);
+    let mut reader = File::open(&payload).map_err(io_error)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(&mut reader).map_err(io_error)?;
+    drop(reader);
+    let manifest = BundleManifest {
+        schema: PACKED_SCHEMA.to_owned(),
+        blake3: hasher.finalize().to_hex().to_string(),
+        provenance: provenance.clone(),
+    };
+    let file = File::create(staging.path().join("manifest.json")).map_err(io_error)?;
+    serde_json::to_writer_pretty(&file, &manifest)
+        .map_err(io::Error::from)
+        .map_err(io_error)?;
+    file.sync_all().map_err(io_error)?;
+    drop(file);
+    staging
+        .publish(destination)
+        .map_err(io::Error::other)
+        .map_err(io_error)?;
+    Ok(())
 }
 
 impl WordVectors for VectorTable {

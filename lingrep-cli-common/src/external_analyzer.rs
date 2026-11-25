@@ -50,6 +50,7 @@ pub struct ExternalPlan {
     adapter_descriptor: AnalyzerDescriptor,
     adapter_schema: TokenSchema,
     command: ExternalAdapterCommand,
+    cpu_backend: bool,
     manifest: VerifiedAdapterManifest,
 }
 
@@ -477,9 +478,16 @@ impl ExternalPlan {
             adapter_descriptor,
             adapter_schema,
             command,
+            cpu_backend: file.backend == "cpu",
             manifest,
         })
     }
+
+    #[must_use]
+    pub const fn uses_cpu_backend(&self) -> bool {
+        self.cpu_backend
+    }
+
     pub fn session(
         &self,
         limits: ExecutionLimits,

@@ -173,7 +173,7 @@ async fn selected_token_returns_grouped_fields_not_a_full_sentence_table() {
     assert_eq!(response.status, StatusCode::OK);
     assert!(response.html.contains("Token inspection"));
     assert!(
-        response.html.contains("18 of 32 fields available"),
+        response.html.contains("18 of 33 fields available"),
         "{}",
         response.html
     );

@@ -11,6 +11,7 @@ authoring reference.
 | --- | --- |
 | [Install](installation.md) | Install script, its options and file locations, manual download, and Nix |
 | [CLI usage](cli-usage-guide.md) | Matching, aggregation, corpus preparation, formats, and machine-output contracts |
+| [Python](python-guide.md) | Tokenization, pattern matching, corpus search, and integration with Polars, spaCy, and Stanza |
 | [TUI](tui-guide.md) | Interactive terminal exploration and pattern editing |
 | [Markdown corpus dialect](markdown-corpus-dialect.md) | Markdown admission, section labels, and selection |
 | [TSV contracts](lingrep-tsv-contracts.md) | Generated current TSV field and ordering contracts |

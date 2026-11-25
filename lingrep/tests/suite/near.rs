@@ -651,9 +651,18 @@ fn bundle_provenance_is_reported_when_using_another_attribute() {
     };
     let (bundled, bundled_matches, notice) = run(&bundle);
     let (bare, bare_matches, _) = run(&payload);
+    let packed = bundle.with_file_name("packed-installation");
+    lingrep_corpus::word_vectors::pack_word_vectors(&bundle, &packed).unwrap();
+    let (packed, packed_matches, _) = run(&packed);
     assert_eq!(bundled_matches, bare_matches);
+    assert_eq!(bundled_matches, packed_matches);
     assert_eq!(bundled["catalog_fingerprint"], bare["catalog_fingerprint"]);
     assert_eq!(bundled["word_vectors"]["provenance"], provenance);
+    assert_eq!(packed["word_vectors"]["provenance"], provenance);
+    assert_ne!(
+        packed["catalog_fingerprint"],
+        bundled["catalog_fingerprint"]
+    );
     assert!(bare["word_vectors"].get("provenance").is_none());
     assert!(
         notice.contains("walking-lemmas") && notice.contains(&digest),

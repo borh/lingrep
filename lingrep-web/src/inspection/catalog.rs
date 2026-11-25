@@ -126,6 +126,16 @@ pub const fn field_meta(attribute: TokenAttributeIndex) -> TokenFieldMeta {
             true,
             "Dictionary lemma",
         ),
+        LemmaId => meta(
+            attribute,
+            "lemmaid",
+            "語彙素ID",
+            "Lemma ID",
+            Lexeme,
+            32,
+            false,
+            "UniDic lexicon lemma identifier",
+        ),
         LForm => meta(
             attribute,
             "lform",
@@ -399,5 +409,5 @@ pub const fn field_meta(attribute: TokenAttributeIndex) -> TokenFieldMeta {
     }
 }
 
-pub static TOKEN_FIELD_CATALOG: LazyLock<[TokenFieldMeta; 32]> =
+pub static TOKEN_FIELD_CATALOG: LazyLock<[TokenFieldMeta; TokenAttributeIndex::COUNT]> =
     LazyLock::new(|| TokenAttributeIndex::ALL.map(field_meta));

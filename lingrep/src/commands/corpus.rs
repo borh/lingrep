@@ -241,7 +241,9 @@ pub(crate) fn ensure_artifact(
         .bind_projection(schema.keys().iter().cloned())
         .map_err(CliError::corpus)?;
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(config.workers)
+        .num_threads(config.adapter_workers.map_or(config.workers, |workers| {
+            workers.min(config.limits.max_stage_sentences)
+        }))
         .build()
         .map_err(|error| CliError::Corpus(format!("failed to create worker pool: {error}")))?;
     let analyzer = resolved_analyzer.into_native_plan();

@@ -140,6 +140,10 @@ evaluates the body from each start position for `stopped` and
 The Sample debugger also explains each definition’s result for sample lines
 without a published match.
 
+For a classroom exercise, ask students to mark the words they expect a
+pattern to match. Use **Test on sample** to check their predictions and
+inspect why an expected match is missing.
+
 Select a match in the Sample debugger to see the element that consumed each
 token, the chain of references to that element, and its tests with the
 observed attribute values. The same explanation pass shows one derivation of
@@ -158,18 +162,17 @@ From a Workbench hit, open the Sample debugger with the corpus sentence and
 the pattern that found it. The link identifies the corpus, sentence, and
 search so it also works in a new tab. If the Workbench has moved on to a
 later search, the link opens the same sentence with the server’s default
-pattern. The debugger uses the stored tokens, schema, and any enhanced
-dependencies, and names the corpus’s analyzer. Scoped lookarounds use
-neighboring sentences in the corpus and respect the current Workbench
-search scope when you open a hit from that search. Use a live analyzer to
-verify catalog examples and counterexamples. In the sentence reader, use
-**Debug sentence** to inspect a sentence without a hit.
+pattern. The debugger uses the corpus’s stored tokens and any enhanced
+dependencies. Scoped lookarounds can check neighboring sentences in the same
+document or division. A hit from the current Workbench search also uses that
+search’s scope. In the sentence reader, use **Debug sentence** to open
+any sentence.
 
-Editing the text uses a live analyzer. **Automatic** uses the corpus's
-analyzer when its configuration is available on the server. Choose another
-analyzer to run a separate analysis if the corpus's analyzer is unavailable.
-The result names the analyzer that ran. See
-[Configure live analysis for the Sample debugger](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
+Edit the text to run live analysis. **Automatic** uses the corpus’s analyzer
+and settings if the server has a matching configuration. To use a different
+configuration or check catalog examples and counterexamples, choose an
+analyzer by name. The results identify the analyzer used.
+[Configure live analysis](deployment-guide.md#configure-live-analysis-for-the-sample-debugger)
 
 A passing counterexample may be unrelated to its definition. To check whether
 it exercises a specific constraint, verification tries to match the sentence
@@ -1295,6 +1298,21 @@ Keep a bundle immutable while it is in use and install revisions in new
 directories. The `neighbors --json` run record includes the table digest and
 any bundle provenance.
 
+For repeated searches over a large vocabulary, pack a v1 text bundle into
+a binary bundle from a lingrep checkout.
+
+```bash
+cargo run --release --locked -p lingrep-corpus --example pack-word-vectors -- \
+  ./vectors-text ./vectors-packed
+ling neighbors --vectors ./vectors-packed --top 20 研究
+```
+
+Use a new output directory. The packed bundle preserves the source
+provenance, similarity scores, and threshold results. If a saved query
+pins the original bundle, keep that bundle to rerun it. To switch bundles,
+select the packed bundle and save the query again. Include the source
+license when redistributing the bundle.
+
 `--min-similarity` keeps the values at or above a cosine, `--top` keeps a
 number of the most similar, and at least one is required. `--name` sets the
 set's name. `--json` reports each value with its similarity (`lingrep.neighbors/v1`).
@@ -2311,22 +2329,25 @@ ling matches --corpus "$ART" --patterns constructions.lx
 ling summarize --corpus "$ART" --patterns constructions.lx
 ```
 
-Use `--segmentation analyzer` with spaCy, GiNZA, or Stanza to prepare or
-cache the boundaries proposed by the analyzer. The artifact records the
-source range and input unit for each output sentence.
-Use `ling explore --corpus "$ART" --patterns constructions.lx` to browse
-matches in the terminal. To edit sample text with the same analyzer, use
-[Workbench's Sample debugger](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
+Use `ling corpus build --adapter-workers 4` to run up to four CPU analyzer
+processes. The default is one. Each process loads its own model, so choose a
+count that fits available memory. A different worker count produces the same
+corpus identity.
+
+With spaCy, GiNZA, or Stanza, pass `--segmentation analyzer` to keep the
+analyzer’s sentence boundaries when you build or cache a corpus. Each
+sentence keeps its range in the original input. Use
+`ling explore --corpus "$ART" --patterns constructions.lx` to browse matches
+in the terminal or open them in Workbench.
 
 ```bash
 LINGREP_WEB_SAMPLE_ANALYZER_CONFIG="$CFG" \
   ling matches --corpus "$ART" --patterns constructions.lx --serve=127.0.0.1:3000
 ```
 
-Open a hit in the Sample debugger. Edit the pattern to test the stored
-tokens, then edit the text to run the configured analyzer. For a corpus
-built with NFC, also set `LINGREP_WEB_SAMPLE_NFC=true`.
-See [live sample configuration](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
+Open a hit in the Sample debugger. Edit the pattern to test stored tokens
+or edit the text to run the analyzer.
+[Configure live analysis](deployment-guide.md#configure-live-analysis-for-the-sample-debugger)
 
 A tokenizer-only Stanza bundle uses `--package tokenize=gsd --package mwt=gsd`
 for French GSD. Add `pos` and `lemma` together to enable morphology.
@@ -2362,7 +2383,7 @@ PyTorch reports MPS available, and `cpu` otherwise. `ling analyzer prepare
 ginza` installs no PyTorch, so its analyzer has `backend = "cpu"`. An analyzer
 with `backend = "mps"` fails at startup when PyTorch is not installed or reports
 MPS unavailable, and never runs on the CPU instead. `lingrep-stanza-setup`
-accepts `cpu`, `cuda` and `rocm`.
+accepts `cpu`, `cuda` and `rocm`. Use `cpu` for Stanza on Apple Silicon.
 
 The spaCy adapter wheel's `electra` and `bert-large` extras use the Transformers
 version constraint from spacy-transformers 1.4 (`transformers<4.53.3`). The
@@ -3095,13 +3116,12 @@ the contracts that command exposes. The contract index does not include every
 JSON Schema; selecting one contract returns its record schema together with
 stream ordering, coverage, pipe, and exit semantics.
 
-Use `doctor --analyzer-config FILE` to verify an external bundle and list its
-settings, semantic identity, and typed token schema. Add `--probe-text TEXT`
-to run the configured analyzer. Use the same `--profile`, `--normalization`,
-and `--segmentation` flags as the corpus build. With `--corpus`, a separate
-comparison reports the settings that differ. A `semantic_identity`
-difference with matching settings can come from the model, resources, or
-implementation. `ling corpus inspect` displays the recorded analyzer settings.
+Use `doctor --analyzer-config FILE` to verify a bundle and see the token
+attributes it supplies. Add `--probe-text TEXT` to test the analyzer.
+Pass `--corpus` to compare with a prepared corpus, using the same
+`--profile`, `--normalization`, and `--segmentation` as the build. If only
+`semantic_identity` differs, check the model, resources, and analyzer
+version. Use `ling corpus inspect` to see the corpus’s recorded settings.
 
 ```bash
 ling doctor --analyzer-config "$CFG" --probe-text '猫が走る。' \

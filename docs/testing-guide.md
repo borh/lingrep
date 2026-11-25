@@ -110,9 +110,8 @@ development check, separate from GitHub CI. Use a real Soranoha plaintext author
 archive during iteration; it exercises catalog metadata and literary text that
 Markdown and constructed fixtures do not cover.
 
-The pin list records the SHA-256 of the full, author, and NDC archives used in
-this repository. Soranoha offers more author archives and bulk downloads for
-main NDC classes and three-digit subclasses.
+Choose a pinned archive for the workflow you are testing. Soranoha also
+offers downloads by author and NDC class.
 [Archive pins](../scripts/soranoha-archives.sha256) ·
 [All downloads](https://soranoha.org/) · [NDC classes](https://soranoha.org/ndc/)
 
@@ -134,10 +133,9 @@ python3 scripts/soranoha_archives.py verify \
   target/soranoha/soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip
 ```
 
-The download URLs serve the current release under fixed names. The helper
-checks the pin before publishing a download or reusing a cached copy. If the
-upstream bytes change, use the cached pinned copy for comparisons. Record a
-new pin and establish a new baseline when moving to another release.
+The helper checks the archive against the pinned checksum before use. If
+Soranoha replaces the download, use a cached copy that still matches.
+Start a fresh benchmark baseline when switching archive releases.
 
 Use Vibrato or Sudachi for full-corpus validation. Use an author or NDC
 archive for smaller runs with external analyzers. For the web and metadata
@@ -150,11 +148,10 @@ python3 scripts/check-soranoha.py target/debug/ling \
 ```
 
 The validation compares the first 20 complete direct and prepared match records,
-verifies artifact components, scans the corpus to build a count table, and checks
-list-valued NDC
-metadata, filtered frequencies, the web search stream, concordance, and Japanese
-XLSX export. It starts and stops its own loopback server and removes its temporary
-artifacts. Existing Markdown and synthetic tests retain their format-specific
+verifies artifact components, and scans the corpus to build a count table.
+It checks list-valued NDC metadata, filtered frequencies, the web search
+stream, concordance, and Japanese XLSX export. It starts and stops its own
+loopback server and removes its temporary artifacts. Existing Markdown and synthetic tests retain their format-specific
 and boundary coverage. For a UI change, also check the changed view in a browser
 using that Soranoha corpus.
 

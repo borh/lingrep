@@ -1267,6 +1267,16 @@ pub struct CorpusBuildArgs {
     #[arg(long = "input-format", value_enum, help_heading = "Input")]
     pub input_format: Option<CorpusFormat>,
 
+    /// External CPU adapter processes to run concurrently (default: one).
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = positive_usize,
+        requires = "analyzer_config",
+        help_heading = "Analysis"
+    )]
+    pub adapter_workers: Option<usize>,
+
     #[command(flatten)]
     pub resources: ResourceArgs,
 
@@ -2294,6 +2304,7 @@ pub struct ExecutionCliConfig {
     pub limits: ExecutionLimits,
     pub max_temp_bytes: u64,
     pub workers: usize,
+    pub adapter_workers: Option<usize>,
     pub progress: ProgressMode,
     pub diagnostic_format: DiagnosticFormat,
     pub(crate) stderr: crate::terminal::RunStderr,
@@ -2622,6 +2633,12 @@ impl Cli {
             ));
         }
 
+        let adapter_workers = match &self.command {
+            Command::Corpus(CorpusArgs {
+                command: CorpusCommand::Build(args),
+            }) => args.adapter_workers,
+            _ => None,
+        };
         Ok(ExecutionCliConfig {
             traversal: TraversalLimits::from(&resources.traversal),
             normalization: resources.normalization.into(),
@@ -2631,6 +2648,7 @@ impl Cli {
             limits,
             max_temp_bytes: resources.max_temp_bytes,
             workers: resources.workers,
+            adapter_workers,
             progress: resources.progress,
             diagnostic_format: self.diagnostic_format(),
             stderr: crate::terminal::RunStderr::new(std::io::stderr()),

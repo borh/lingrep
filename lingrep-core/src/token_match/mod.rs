@@ -69,16 +69,17 @@ pub enum TokenAttributeIndex {
     Norm,
     Surface,
     LexType,
+    LemmaId,
 }
 
 impl TokenAttributeIndex {
     /// The number of attributes, and so the width of a [`TokenInfo`].
-    pub const COUNT: usize = 32;
+    pub const COUNT: usize = 33;
 
     pub const ALL: [Self; Self::COUNT] = [
         Pos1, Pos2, Pos3, Pos4, CType, CForm, LForm, Lemma, Orth, Pron, OrthBase, PronBase, Goshu,
         IType, IForm, FType, FForm, IConType, FConType, Type, Kana, KanaBase, Form, FormBase,
-        AType, AConType, AModType, Pos, Tag, Norm, Surface, LexType,
+        AType, AConType, AModType, Pos, Tag, Norm, Surface, LexType, LemmaId,
     ];
 
     pub const fn pattern_key(self) -> &'static str {
@@ -115,6 +116,7 @@ impl TokenAttributeIndex {
             Norm => "norm",
             Surface => "surface",
             LexType => "lextype",
+            LemmaId => "lemmaid",
         }
     }
 
@@ -195,6 +197,7 @@ impl FromStr for TokenAttributeIndex {
             "norm" => Ok(Norm),
             "surface" => Ok(Surface),
             "lextype" => Ok(LexType),
+            "lemmaid" => Ok(LemmaId),
             _ => Err(()),
         }
     }
@@ -369,6 +372,7 @@ token_attribute_accessors! {
     (norm, set_norm, with_norm) => Norm,
     (surface, set_surface, with_surface) => Surface,
     (lex_type, set_lex_type, with_lex_type) => LexType,
+    (lemma_id, set_lemma_id, with_lemma_id) => LemmaId,
 }
 
 static SURFACE_KEY: std::sync::LazyLock<AttributeKey> =
@@ -604,9 +608,9 @@ mod tests {
 
     #[test]
     fn physical_token_size_matches_the_attribute_count() {
-        assert_eq!(size_of::<TokenInfo>(), 768);
+        assert_eq!(size_of::<TokenInfo>(), 792);
         assert_eq!(size_of::<Option<compact_str::CompactString>>(), 24);
-        assert_eq!(TokenAttributeIndex::ALL.len(), 32);
+        assert_eq!(TokenAttributeIndex::ALL.len(), 33);
     }
 
     /// Every attribute round-trips through the indexed accessors, and setting
@@ -676,7 +680,7 @@ mod tests {
     /// number. This pins it exactly, so a representation change that moved it
     /// could not pass unnoticed.
     #[test]
-    fn residency_estimate_for_a_fixed_sentence_is_unchanged() {
+    fn residency_estimate_counts_inline_token_storage() {
         use crate::execution::estimate_token_info_bytes;
 
         let mut first = TokenInfo::default();
@@ -689,7 +693,7 @@ mod tests {
 
         // Two tokens of inline storage; every value here is short enough to
         // live inline in its `CompactString`, so no heap capacity is counted.
-        assert_eq!(estimate_token_info_bytes(&sentence).unwrap(), 2 * 768);
+        assert_eq!(estimate_token_info_bytes(&sentence).unwrap(), 2 * 792);
     }
 
     #[test]

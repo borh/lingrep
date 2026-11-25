@@ -43,6 +43,21 @@ correctness is the main risk. Characterize and test:
 Trust weakening, concurrency, unsafe code, and caching or freshness changes do
 not qualify for this fast path even when a local benchmark shows a large gain.
 
+### Compare text and packed word-vector bundles
+
+Build optimized baseline and candidate `ling` binaries. Pack the same pinned
+text bundle with the candidate checkout's `pack-word-vectors` example. The
+benchmark compares warm ranked and threshold queries with GNU time.
+
+```bash
+python3 scripts/bench-word-vectors.py baseline/ling candidate/ling \
+  /path/to/text-bundle /path/to/packed-bundle --word 研究
+```
+
+The script verifies that both bundles return the same neighbors and scores.
+It reports timing ratios and confidence intervals.
+[Pack a word-vector bundle](cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
+
 ## Memory and scheduling
 
 The global matcher requirement is bounded memory: do not collect an entire
@@ -188,10 +203,12 @@ and Python 3. The existing
 platforms. Linux defaults to `--affinity 0-7`; macOS defaults to unpinned
 execution because it has no equivalent CPU-affinity API.
 
-Before a comparison, declare an A/A calibration with the same optimized binary
-supplied to both `declare --arm-a` and `--arm-b`. Declare a single block count
-with `--ladder N` and an acceptable wall-time interval with
-`--calibration-wall-tolerance-pct PCT`. For example, `--ladder 6` with
+Before a comparison, run `scripts/perf_campaign.sh new` with
+`--calibration-wall-tolerance-pct PCT` and omit `--baseline`. The script builds
+and freezes one optimized executable from the working tree for both arms.
+With `lingrep-perf declare` directly, pass the same executable to `--arm-a`
+and `--arm-b`. Choose a single block count with `--ladder N`. For example,
+`--ladder 6` with
 `--calibration-wall-tolerance-pct 2` requires the full 95% interval to lie within
 0.98–1.02 after exactly six balanced blocks. Calibration covers the primary
 catalog only.
@@ -252,6 +269,12 @@ the Linux guest, not the Darwin binary.
 Keep the evidence directory on disk. Temporary query output is removed after
 each run, including interrupted runs. Retain the receipts you need, then delete
 the campaign directory to reclaim its frozen binaries, measurements and logs.
+
+## Compare Japanese tokenizers
+
+On a sample of Akutagawa’s writing, MeCab and fugashi split words much like
+Vibrato did. Sudachi mode C produced more differences. Before comparing
+speed, check how each tokenizer splits the same text.
 
 ## Profile CPU time
 

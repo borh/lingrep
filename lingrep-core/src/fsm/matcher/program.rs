@@ -1,3 +1,4 @@
+mod directed;
 mod interpret;
 mod measure;
 
@@ -570,12 +571,17 @@ impl Program {
         let mut observations = measure::Observations::default();
         let mut basic_observation_usable = None;
         let mut earlier = EarlierStarts::default();
+        let directed = directed::Search::for_sentence(self, tokens);
         for start in 0..tokens.len() {
             let mut accepted = Vec::new();
-            let candidates = self.candidates::<
-                PREDICATE_SITE_EVALUATED_TOKEN,
-                PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _
-            >(predicates, tokens, start, assertions);
+            let candidates = if let Some(directed) = &directed {
+                directed.candidates(predicates, start)
+            } else {
+                self.candidates::<
+                    PREDICATE_SITE_EVALUATED_TOKEN,
+                    PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _
+                >(predicates, tokens, start, assertions)
+            };
             for candidate in candidates {
                 // A definition that drops nested matches drops a candidate
                 // that a span published from an earlier start extends past,
@@ -2653,6 +2659,92 @@ mod tests {
 
     thread_local! {
         pub(super) static UNPRUNED_ORACLE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn dependency_gaps_keep_the_latest_capture_with_the_same_end() {
+        let source = r"
+            pattern crossing := (?<h1> [text=a]) []* (?<h2> [text=b]) []*
+                (?<d1> [upos=NOUN]) []* (?<d2> [text=e])
+                where $h1 -[obj]-> $d1, $h2 -[obj]-> $d2.
+            pattern fork := any_order((?<h> [text=a]), (?<l> [text=c]), (?<r> [text=d]))
+                where $h -[obj]-> $l, $h -[obj]-> $r.
+        ";
+        let sentence = concat!(
+            "1\ta\ta\tVERB\t_\t_\t0\troot\t_\t_\n",
+            "2\tb\tb\tVERB\t_\t_\t1\tconj\t_\t_\n",
+            "3\tc\tc\tNOUN\t_\t_\t1\tobj\t_\t_\n",
+            "4\td\td\tNOUN\t_\t_\t1\tobj\t_\t_\n",
+            "5\te\te\tNOUN\t_\t_\t2\tobj\t_\t_\n",
+            "6\tf\tf\tNOUN\t_\t_\t_\tdep\t_\t_\n\n",
+        );
+        let catalog = compile_catalog(
+            PatternSource::named("dependency-gaps.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher;
+        let bound = catalog
+            .bind(&crate::corpus::conllu::token_schema())
+            .unwrap();
+        let read = crate::corpus::conllu::Reader::new(sentence.as_bytes(), "dependency-gaps")
+            .next()
+            .unwrap()
+            .unwrap();
+        let input = BoundSentenceInput::new(
+            read.project(bound.projection()).unwrap(),
+            EnhancedGraphInput::Observation(read.enhanced_graph().clone()),
+        );
+        let directed = bound.find_matches_input(&input).unwrap();
+        UNPRUNED_ORACLE.set(true);
+        let surface = bound.find_matches_input(&input);
+        UNPRUNED_ORACLE.set(false);
+        assert_eq!(directed, surface.unwrap());
+        assert_eq!(directed.len(), 2);
+        let crossing = directed.iter().find(|m| m.pattern == "crossing").unwrap();
+        assert_eq!((crossing.start, crossing.end), (0, 5));
+        let d1 = crossing.captures.iter().find(|c| c.name == "d1").unwrap();
+        assert_eq!((d1.start, d1.end), (3, 4));
+    }
+
+    #[hegel::test(test_cases = 240, derandomize = true)]
+    fn dependency_catalogs_publish_the_surface_evaluator_matches(tc: hegel::TestCase) {
+        let sentence = draw_sentence(&tc);
+        tc.note(&sentence);
+        let mut published = 0;
+        for (name, source) in [
+            (
+                "ud-nonprojectivity.lx",
+                include_str!("../../../../patterns/ud-nonprojectivity.lx"),
+            ),
+            (
+                "ud-subtree-profile.lx",
+                include_str!("../../../../patterns/ud-subtree-profile.lx"),
+            ),
+        ] {
+            let compiled =
+                compile_catalog(PatternSource::named(name, source), CompileLimits::default())
+                    .unwrap()
+                    .matcher;
+            let bound = compiled
+                .bind(&crate::corpus::conllu::token_schema())
+                .unwrap();
+            let read = crate::corpus::conllu::Reader::new(sentence.as_bytes(), name)
+                .next()
+                .unwrap()
+                .unwrap();
+            let input = BoundSentenceInput::new(
+                read.project(bound.projection()).unwrap(),
+                EnhancedGraphInput::Observation(read.enhanced_graph().clone()),
+            );
+            let directed = bound.find_matches_input(&input).unwrap();
+            published += directed.len();
+            UNPRUNED_ORACLE.set(true);
+            let surface = bound.find_matches_input(&input);
+            UNPRUNED_ORACLE.set(false);
+            assert_eq!(directed, surface.unwrap(), "{name}\n{sentence}");
+        }
+        tc.target(published as f64);
     }
 
     const UPOS: [&str; 3] = ["VERB", "NOUN", "NOUN"];

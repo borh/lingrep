@@ -132,11 +132,16 @@ cmd_new() {
     if [ "$(uname -s)" = Linux ]; then affinity=0-7; fi
     local -a declare_args=() target_flags=() catalog_corpora=()
     local template=matches
-    local stream_output=0 digest_affinity=
+    local stream_output=0 digest_affinity= calibration=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --dir) dir=$2; shift 2 ;;
             --baseline) baseline=$2; shift 2 ;;
+            --calibration-wall-tolerance-pct)
+                [ $# -ge 2 ] || die "$1 requires a tolerance"
+                calibration=1; declare_args+=("$1" "$2"); shift 2 ;;
+            --calibration-wall-tolerance-pct=*)
+                calibration=1; declare_args+=("$1"); shift ;;
             --corpus) corpus=$2; shift 2 ;;
             # Override the default prepared artifact for one catalog. The
             # mapping is repeatable and reaches the sealed manifest; `run`
@@ -168,7 +173,15 @@ cmd_new() {
         esac
     done
     [ -n "$dir" ] || die "--dir is required"
-    [ -n "$baseline" ] || die "--baseline REF is required: the arm this change is measured against"
+    if [ "$calibration" -eq 1 ]; then
+        if [ -n "$baseline" ] &&
+            [ "$(git -C "$repo_root" rev-parse --verify --end-of-options "$baseline^{commit}")" != \
+              "$(git -C "$repo_root" rev-parse HEAD)" ]; then
+            die "A/A calibration uses the working tree; omit --baseline or use HEAD"
+        fi
+    else
+        [ -n "$baseline" ] || die "--baseline REF is required: the arm this change is measured against"
+    fi
     [ -n "$corpus" ] || [ -n "$input" ] || die "--corpus ARTIFACT or --input FILE is required"
     [ -e "$dir" ] && die "$dir already exists; a campaign directory is created once"
     if [ -n "$corpus" ] && [ -n "$input" ]; then
@@ -228,25 +241,28 @@ cmd_new() {
     local arm_b
     arm_b=$(freeze_arm "$candidate_source" "$dir/arms")
 
-    # Arm A in a detached worktree, so the baseline is built from what that
-    # ref actually says rather than from a stash or a reverted edit.
-    local worktree="$dir/.baseline-worktree"
-    echo "perf_campaign: building the baseline arm from $baseline" >&2
-    git -C "$repo_root" worktree add --detach "$worktree" "$baseline" >/dev/null
-    BASELINE_WORKTREE=$worktree
-    trap remove_baseline_worktree EXIT
-    local baseline_commit
-    baseline_commit=$(git -C "$worktree" rev-parse --short HEAD)
-    (cd "$worktree" && cargo build --release -p lingrep --quiet)
-    local arm_a
-    arm_a=$(freeze_arm "$worktree/target/release/ling" "$dir/arms")
-    remove_baseline_worktree
-    trap - EXIT
-
     local candidate_commit
     candidate_commit=$(git -C "$repo_root" rev-parse --short HEAD)
-    if ! git -C "$repo_root" diff --quiet; then
+    if ! git -C "$repo_root" diff --quiet HEAD; then
         candidate_commit="$candidate_commit+worktree"
+    fi
+
+    local arm_a baseline_commit
+    if [ "$calibration" -eq 1 ]; then
+        arm_a=$arm_b
+        baseline_commit=$candidate_commit
+    else
+        # Build the baseline from the requested ref, isolated from local edits.
+        local worktree="$dir/.baseline-worktree"
+        echo "perf_campaign: building the baseline arm from $baseline" >&2
+        git -C "$repo_root" worktree add --detach "$worktree" "$baseline" >/dev/null
+        BASELINE_WORKTREE=$worktree
+        trap remove_baseline_worktree EXIT
+        baseline_commit=$(git -C "$worktree" rev-parse --short HEAD)
+        (cd "$worktree" && cargo build --release -p lingrep --quiet)
+        arm_a=$(freeze_arm "$worktree/target/release/ling" "$dir/arms")
+        remove_baseline_worktree
+        trap - EXIT
     fi
 
     # The workload's identity, established once and sealed into the manifest.

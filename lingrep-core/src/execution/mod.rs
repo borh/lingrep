@@ -51,4 +51,6 @@ pub(crate) use windows::{WindowLinks, window_at};
 #[cfg(unix)]
 mod external_session;
 #[cfg(unix)]
-pub use external_session::{ExternalAnalyzerSession, published_descriptor, published_schema};
+pub use external_session::{
+    ExternalAnalyzerLanes, ExternalAnalyzerSession, published_descriptor, published_schema,
+};
