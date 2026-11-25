@@ -255,6 +255,12 @@ positive-only. Positive graph assignments are completed before negative edges
 are checked, so constraint order is not semantic. A matching parallel edge
 falsifies the constraint; other parallel labels are irrelevant.
 
+Use $head -[enhanced + LABELS]-> $dependent for a chain of one or more
+matching edges. Only the endpoints contribute bindings. Parallel edges and
+multiple routes yield one assignment per endpoint pair. A nonempty cycle may
+reach its starting node. Negation tests for absence between bound or derived
+endpoints. Paths take no first, last, or as $edge modifiers.
+
 `as $edge` optionally names the exact enhanced edge. This matters when the
 same endpoints carry parallel labels: an unnamed edge is existential, while a
 named edge publishes one assignment per matching edge. A `key:` may project
@@ -263,8 +269,8 @@ and `$edge.rel`. Published graph bindings use canonical node-name then
 edge-name order, independent of constraint order. Complete enhanced observation
 is mandatory; unavailable or
 incomplete DEPS satisfies neither positive nor negative enhanced constraints.
-Optional graph bindings, generalized anonymous enhanced absence, and enhanced dependency
-paths are not supported.
+Optional graph bindings and generalized anonymous enhanced absence are
+unsupported.
 
 TOKEN TESTS
 

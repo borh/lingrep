@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Find older prepared corpora for the same source in the web server logs.
   The logs include their sizes when available and a cleanup preview that
   keeps the corpus in use by the server.
+- Match paths of one or more enhanced dependency edges, including paths through
+  CoNLL-U empty nodes.
+  [Enhanced graph constraints](docs/pattern-language-reference.md#enhanced-graph-constraints)
 
 ### Changed
 

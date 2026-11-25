@@ -38,9 +38,9 @@ describes.
   producer emit it as a separate namespaced attribute, such as
   `ccg.outer_argument`. Traversal of nested values, structural equality,
   and tests for shared substructures require external analysis.
-- Basic dependency paths support a nonempty chain of edge labels and an optional
-  first or last edge test. Intermediate word predicates, path bindings and
-  enhanced-graph paths are unsupported.
+- Basic and enhanced dependency paths follow a nonempty chain of matching
+  edge labels. Only basic paths accept a separate first or last edge test.
+  Intermediate node predicates and path bindings are unsupported.
 - Zero-length top-level matches are unsupported.
 - [Scoped lookaround](pattern-language-reference.md#lookaround) can test
   neighboring sentences. Use an

@@ -789,7 +789,11 @@ impl Materializer<'_> {
                                 (super::model::DependencyLayer::Basic, _) => {
                                     "basic dependency path"
                                 }
-                                (super::model::DependencyLayer::Enhanced, _) => "enhanced edge",
+                                (
+                                    super::model::DependencyLayer::Enhanced,
+                                    super::model::RelationExtent::Edge,
+                                ) => "enhanced edge",
+                                (super::model::DependencyLayer::Enhanced, _) => "enhanced path",
                             };
                             return Err(self.at(
                                 *span,
@@ -893,7 +897,14 @@ impl Materializer<'_> {
                     self.at(
                         relation.label_span,
                         DiagnosticCode::LimitExceeded,
-                        "basic path labels exceed the generated owned byte limit",
+                        match relation.layer {
+                            super::model::DependencyLayer::Basic => {
+                                "basic path labels exceed the generated owned byte limit"
+                            }
+                            super::model::DependencyLayer::Enhanced => {
+                                "enhanced path labels exceed the generated owned byte limit"
+                            }
+                        },
                     )
                 } else {
                     self.limit("enhanced relation labels exceed the generated owned byte limit")

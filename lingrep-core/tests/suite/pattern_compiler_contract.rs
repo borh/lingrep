@@ -2737,6 +2737,89 @@ fn basic_existence_contradiction_requires_positive_label_containment() {
 }
 
 #[test]
+fn enhanced_paths_match_endpoint_pairs_once_through_parallel_edges_and_cycles() {
+    use lingrep_core::corpus::conllu::{
+        EnhancedGraphObservation, EnhancedNodeId, Reader, token_schema,
+    };
+    use lingrep_core::fsm::{GraphBinding, GraphNodeAttribute};
+    use lingrep_core::token_match::AttributeKey;
+
+    let source = "1\tfirst\tfirst\tNOUN\t_\t_\t0\troot\t0:root|2:chain\t_\n\
+                  1.1\tbridge\tbridge\tPRON\t_\t_\t_\t_\t1:alt|1:chain\t_\n\
+                  2\tsecond\tsecond\tNOUN\t_\t_\t1\tdep\t1.1:chain\t_\n\
+                  3\tthird\tthird\tNOUN\t_\t_\t1\tdep\t1:other\t_\n";
+    let patterns = "set Edges := {alt, chain}.\n\
+        backward := (?<h> [lemma=first]) where (?<e> [node.kind=empty]) -[enhanced + @Edges]-> $h.\n\
+        forward := (?<h> [lemma=first]) where $h -[enhanced + @Edges]-> (?<e> [node.kind=empty]).\n\
+        path := (?<h> [lemma=first]) (?<d> [lemma=second]) where $h -[enhanced + @Edges]-> $d.\n\
+        cycle := (?<h> [lemma=first]) where $h -[enhanced + chain]-> $h.\n\
+        absent := (?<h> [lemma=first]) (?<d> [lemma=second]) where not $h -[enhanced + other]-> $d.\n\
+        blocked := (?<h> [lemma=first]) (?<d> [lemma=second]) where not $h -[enhanced + chain]-> $d.\n\
+        zero := (?<h> [lemma=third]) where $h -[enhanced + *]-> $h.";
+    let matcher = compile_catalog(
+        PatternSource::named("enhanced-paths.lx", patterns),
+        CompileLimits::default(),
+    )
+    .unwrap()
+    .matcher;
+    let bound = matcher.bind(&token_schema()).unwrap();
+    let sentence = Reader::new(std::io::BufReader::new(source.as_bytes()), "enhanced-paths")
+        .next()
+        .unwrap()
+        .unwrap();
+    let words = sentence.project(bound.projection()).unwrap();
+    let run = |observation| {
+        bound
+            .find_matches_input(&BoundSentenceInput::new(
+                words.clone(),
+                EnhancedGraphInput::Observation(observation),
+            ))
+            .unwrap()
+    };
+    let bound_empty = |pattern| {
+        let mut matched = with_captures(full_match(pattern, 0, 1), &[("h", 0, 1)]);
+        matched.graph_bindings = Box::new([GraphBinding::Node {
+            name: "e".into(),
+            node: EnhancedNodeId::Empty {
+                boundary: 1,
+                subindex: 1,
+            },
+            attributes: [
+                ("node.kind", "empty"),
+                ("node.id", "1.1"),
+                ("text", "bridge"),
+                ("lemma", "bridge"),
+                ("upos", "PRON"),
+            ]
+            .into_iter()
+            .map(|(name, value)| GraphNodeAttribute {
+                name: AttributeKey::new(name).unwrap(),
+                value: value.into(),
+            })
+            .collect(),
+        }]);
+        matched
+    };
+    assert_eq!(
+        run(sentence.enhanced_graph().clone()),
+        [
+            bound_empty("backward"),
+            with_captures(full_match("cycle", 0, 1), &[("h", 0, 1)]),
+            bound_empty("forward"),
+            with_captures(full_match("absent", 0, 2), &[("h", 0, 1), ("d", 1, 2)]),
+            with_captures(full_match("path", 0, 2), &[("h", 0, 1), ("d", 1, 2)]),
+        ],
+    );
+    assert!(run(EnhancedGraphObservation::Unavailable).is_empty());
+    assert!(
+        run(EnhancedGraphObservation::Incomplete(
+            sentence.enhanced_graph().graph().unwrap().clone()
+        ))
+        .is_empty()
+    );
+}
+
+#[test]
 fn enhanced_observation_state_filters_only_graph_definitions_in_a_mixed_catalog() {
     let source = "1\truns\trun\tVERB\t_\t_\t0\troot\t0:root\t_\n\
                   1.1\tpro\tpro\tPRON\t_\t_\t_\t_\t1:obj\t_\n";
@@ -6691,9 +6774,9 @@ const RELATION_RESTRICTIONS: &[(&str, DiagnosticCode, &str)] = &[
         "$e",
     ),
     (
-        "$v -[enhanced + obj]-> $w",
+        "$v -[enhanced + obj as $e]-> $w",
         DiagnosticCode::InvalidRelationModifier,
-        "+",
+        "$e",
     ),
     (
         "$v -[obj first nsubj]-> $w",

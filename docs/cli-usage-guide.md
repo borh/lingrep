@@ -2009,6 +2009,11 @@ are positive-only. `patterns/ud-enhanced-argument.lx` is the introductory
 example; `patterns/ud-enhanced-propagation.lx` shows multi-edge and negative
 queries.
 
+`$head -[enhanced + obj|conj]-> $dependent` follows one or more enhanced
+edges with those labels. Several routes between the same endpoints give
+one assignment. Use `not` with already bound or derived endpoints to test
+for absence in complete DEPS.
+
 When the endpoint is the basic HEAD of an already captured dependent, derive
 it without introducing another graph binding:
 

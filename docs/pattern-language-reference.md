@@ -725,7 +725,7 @@ The clause's own diagnostics:
   edge, or after a graph-node binder; `basic_head(…)` in a basic relation; and
   binders at both ends of a basic edge.
 - `InvalidRelationModifier` reports `as $edge` outside a positive enhanced
-  edge, `first` or `last` without `+`, and `+` on an enhanced edge.
+  edge and `first` or `last` outside a basic `+` path.
 - `InvalidQuantifier` reports a count or `as $n` on a relation whose dependent
   is not a token test, a count after `not`, and `as $n` after `not`.
 - `EnhancedGraphBindingUndefined` reports a graph-node binder in a negative
@@ -891,13 +891,22 @@ enhanced observation proves neither presence nor absence.
 `as $edge` optionally binds a name to the exact enhanced edge. Unnamed parallel edges are
 existential, while named parallel edges publish distinct complete assignments.
 
-`not ENDPOINT -[enhanced labels]-> ENDPOINT` is the only negative form: each
+`not ENDPOINT -[enhanced labels]-> ENDPOINT` tests an exact anti-edge. Each
 endpoint must be a named surface/graph binding or a derived `basic_head(...)`,
 and it holds only when no matching edge connects those exact node identities. It
 introduces no node or edge binding; `as`, endpoint binders, `_`, and predicate
 targets are positive-only. Clause order does not affect the result. A matching
 parallel edge falsifies the constraint; parallel edges outside its label set are
 irrelevant.
+
+`$head -[enhanced + LABELS]-> $dependent` follows one or more enhanced
+edges. Every edge must match LABELS. Intermediate nodes may be words or empty
+nodes. Several routes between the same endpoints contribute one assignment.
+A nonempty cycle can reach its starting node. The matcher visits each reachable
+node once per traversal and charges the work against the sentence limit.
+With `not`, the endpoints must already be bound or derived, and complete DEPS
+must show no qualifying route. Neither polarity publishes a path or its
+intermediate nodes. Enhanced paths have no `first`, `last`, or `as $edge` modifiers.
 
 Each assignment is one ordinary consuming `Match`, whose ordered `graph_bindings`
 participates in equality, deduplication, and canonical order. The vector is
@@ -912,7 +921,7 @@ record unkeyable. A named edge projects `$edge.rel`. Complete enhanced
 observation is required for enhanced edges, so unavailable or incomplete DEPS
 satisfies neither polarity.
 
-Graph-only patterns, generalized anonymous enhanced absence, enhanced paths, graph
+Graph-only patterns, generalized anonymous enhanced absence, graph
 rewriting, and graph-node span/render projections are unsupported.
 
 `patterns/ud-enhanced-argument.lx` is the introductory tracked exemplar;

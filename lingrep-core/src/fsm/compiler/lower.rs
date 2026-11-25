@@ -2538,11 +2538,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             ));
         }
         if syntax.enhanced {
-            if let Some(path) = syntax.path {
+            if let (Some(_), Some(edge)) = (syntax.path, syntax.edge) {
                 return Err(self.error(
-                    path,
+                    edge,
                     DiagnosticCode::InvalidRelationModifier,
-                    "an enhanced relation is one edge; `+` paths are basic",
+                    "an enhanced path cannot bind a single edge",
                 ));
             }
             if let Some((boundary, _)) = syntax.boundary {
@@ -2585,7 +2585,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 })
                 .transpose()?;
             return Ok(LoweredRelation::Graph(ParsedEnhancedRelation {
-                extent: RelationExtent::Edge,
+                extent: if syntax.path.is_some() {
+                    RelationExtent::Path
+                } else {
+                    RelationExtent::Edge
+                },
                 layer: DependencyLayer::Enhanced,
                 polarity,
                 head,

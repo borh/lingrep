@@ -310,8 +310,7 @@ pub enum DiagnosticCode {
     /// basic relation; or graph-node binders at both ends of a basic edge.
     InvalidRelationEndpoint,
     /// A `where` relation modifier its relation does not take: `as $edge`
-    /// outside a positive enhanced edge, `first`/`last` without a `+` path,
-    /// or `+` on an enhanced edge.
+    /// outside a positive enhanced edge, or `first`/`last` outside a basic path.
     InvalidRelationModifier,
     LimitExceeded,
     /// An attribute literal outside the label set its file's `labels:` entry

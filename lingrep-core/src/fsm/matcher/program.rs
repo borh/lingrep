@@ -1470,6 +1470,27 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
                 },
             )?;
         }
+    } else if relation.extent == RelationExtent::Path {
+        if let Some(graph) = graph {
+            let head = enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
+            let dependent =
+                enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
+            if (head.is_none() && !matches!(relation.head, RuntimeEnhancedEndpoint::Graph { .. }))
+                || (dependent.is_none()
+                    && !matches!(relation.dependent, RuntimeEnhancedEndpoint::Graph { .. }))
+            {
+                return Ok(assignments);
+            }
+            enhanced_path_pairs(
+                budget,
+                pattern,
+                graph,
+                &relation.labels,
+                head,
+                dependent,
+                |budget, head, dependent| visit(budget, head, dependent, None),
+            )?;
+        }
     } else {
         for edge in layer_edges(&relation.layer, tokens, graph) {
             budget.step(pattern)?;
@@ -1481,6 +1502,97 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
         }
     }
     Ok(assignments)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enhanced_path_pairs(
+    budget: &mut MatchBudget<'_>,
+    pattern: &str,
+    graph: &EnhancedGraph,
+    labels: &RelationLabels<RelationLabel>,
+    head: Option<EnhancedNodeId>,
+    dependent: Option<EnhancedNodeId>,
+    mut visit: impl FnMut(
+        &mut MatchBudget<'_>,
+        EnhancedNodeId,
+        EnhancedNodeId,
+    ) -> Result<(), MatchResourceError>,
+) -> Result<bool, MatchResourceError> {
+    let reverse = head.is_none() && dependent.is_some();
+    let start = head.or(dependent);
+    let target = if reverse { None } else { dependent };
+    let edge_count = graph.edges().len();
+    budget.allocate(
+        pattern,
+        edge_count.saturating_mul(size_of::<(EnhancedNodeId, EnhancedNodeId)>()),
+    )?;
+    let mut adjacency = Vec::with_capacity(edge_count);
+    for edge in graph.edges() {
+        budget.step(pattern)?;
+        if let EnhancedHead::Node(from) = edge.head()
+            && relation_label_matches(labels, edge.relation())
+        {
+            let to = edge.dependent();
+            adjacency.push(if reverse { (to, from) } else { (from, to) });
+        }
+    }
+    let comparisons = adjacency.len().checked_ilog2().unwrap_or(0) as usize + 1;
+    budget.work(pattern, adjacency.len().saturating_mul(comparisons))?;
+    adjacency.sort_unstable();
+    adjacency.dedup();
+    if adjacency.is_empty() {
+        return Ok(false);
+    }
+
+    budget.allocate(
+        pattern,
+        adjacency.len().saturating_mul(size_of::<EnhancedNodeId>()),
+    )?;
+    let mut pending = Vec::with_capacity(adjacency.len());
+    let mut walk = |budget: &mut MatchBudget<'_>, origin| -> Result<bool, MatchResourceError> {
+        let mut visited = BTreeSet::new();
+        let mut found = false;
+        pending.push(origin);
+        while let Some(node) = pending.pop() {
+            budget.work(pattern, comparisons)?;
+            let first = adjacency.partition_point(|(from, _)| *from < node);
+            for &(from, to) in &adjacency[first..] {
+                budget.step(pattern)?;
+                if from != node {
+                    break;
+                }
+                if visited.contains(&to) {
+                    continue;
+                }
+                let before = btree_storage_bytes::<EnhancedNodeId, ()>(visited.len());
+                let after = btree_storage_bytes::<EnhancedNodeId, ()>(visited.len() + 1);
+                budget.allocate(pattern, after.saturating_sub(before))?;
+                visited.insert(to);
+                if target.is_none_or(|target| target == to) {
+                    let (head, dependent) = if reverse { (to, origin) } else { (origin, to) };
+                    visit(budget, head, dependent)?;
+                    if target.is_some() {
+                        return Ok(true);
+                    }
+                    found = true;
+                }
+                pending.push(to);
+            }
+        }
+        Ok(found)
+    };
+    if let Some(start) = start {
+        return walk(budget, start);
+    }
+    let mut previous = None;
+    let mut found = false;
+    for &(origin, _) in &adjacency {
+        if previous != Some(origin) {
+            found |= walk(budget, origin)?;
+            previous = Some(origin);
+        }
+    }
+    Ok(found)
 }
 
 /// Visits matching ancestors only when this dependent has a fully observed chain to a root.
@@ -1662,6 +1774,23 @@ fn enhanced_negative_relations_hold<S: TokenSequence + ?Sized>(
                     Ok(())
                 })?;
             if !observed || found {
+                return Ok(false);
+            }
+            continue;
+        }
+        if relation.extent == RelationExtent::Path {
+            let Some(graph) = graph else {
+                return Ok(false);
+            };
+            if enhanced_path_pairs(
+                budget,
+                pattern,
+                graph,
+                &relation.labels,
+                Some(head),
+                Some(dependent),
+                |_, _, _| Ok(()),
+            )? {
                 return Ok(false);
             }
             continue;
