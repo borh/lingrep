@@ -1287,10 +1287,7 @@ impl SummaryAggregator {
         self.add_group(partition, group.into_owned(), None, 1)
     }
 
-    /// [`Self::add`] `count` times, with the group already owned and its
-    /// routing hash already computed — by a partition worker, off the scan
-    /// thread — so the sharded arm hashes nothing here. The hash must be
-    /// [`shard_hash`] of exactly this group.
+    /// Adds `count` occurrences. Pass the [`shard_hash`] of this partition and group.
     pub(crate) fn add_owned_prehashed(
         &mut self,
         partition: SummaryPartition,

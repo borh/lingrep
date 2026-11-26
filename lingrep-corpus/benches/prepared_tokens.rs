@@ -9,9 +9,7 @@ use std::{path::Path, sync::Arc, time::Instant};
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use lingrep_core::{
-    analysis::{
-        AnalyzerPlan, AnalyzerSession, InputUnitId, NormalizationPolicy, TextUnit, VibratoPlan,
-    },
+    analysis::{AnalyzerPlan, AnalyzerSession, InputUnitId, TextUnit, VibratoPlan},
     corpus::{
         AdmittedCorpusEvent, AdmittedSentence, DiscoveryReport, DocumentId, InventoryStats,
         SentenceId, SourceDocument, TraversalHighWater, TraversalLimits,
@@ -40,14 +38,6 @@ const TOKENS: u64 = SENTENCES as u64;
 const BUILD_SENTENCE: &str = "この研究では、大学院の学生が行った調査の結果について詳しく報告する。";
 const BUILD_SENTENCES: usize = 2_000;
 
-fn analysis_inputs() -> AnalysisInputs {
-    AnalysisInputs::new(
-        ReaderIdentity::from_bytes([1; 32]),
-        AdmissionIdentity::from_bytes([2; 32]),
-        &lingrep_corpus::vibrato_fixture_descriptor(),
-    )
-}
-
 fn matcher() -> lingrep_core::fsm::CompiledCatalog {
     compile_catalog(
         PatternSource::named("noun.lx", "noun := [upos=NOUN]."),
@@ -69,6 +59,8 @@ fn build_artifact(path: &Path) {
 }
 
 fn build_corpus(path: &Path, text: &str, sentences: usize) {
+    let descriptor = lingrep_corpus::vibrato_fixture_descriptor();
+    let normalization = descriptor.normalization();
     let source = SourceDocument {
         ordinal: 0,
         logical_name: "benchmark.md".into(),
@@ -78,7 +70,11 @@ fn build_corpus(path: &Path, text: &str, sentences: usize) {
     };
     let mut builder = CorpusBuilder::begin(
         BuildConfig {
-            analysis: analysis_inputs(),
+            analysis: AnalysisInputs::new(
+                ReaderIdentity::from_bytes([1; 32]),
+                AdmissionIdentity::from_bytes([2; 32]),
+                &descriptor,
+            ),
             analyzer: lingrep_corpus::AnalyzerRecord::vibrato_fixture(),
             dictionary: DictionaryFingerprint::from_bytes([3; 32]),
             trust: lingrep_corpus::TrustClass::LocallyExecuted,
@@ -114,9 +110,13 @@ fn build_corpus(path: &Path, text: &str, sentences: usize) {
             },
         )))
         .unwrap();
-    let plan = VibratoPlan::new(
+    let plan = VibratoPlan::configured(
         lingrep_core::testing::test_tokenizer().clone(),
         std::path::Path::new(&lingrep_core::testing::dictionary_path()),
+        [0; 32],
+        descriptor.profile(),
+        descriptor.segmentation(),
+        normalization,
     )
     .expect("the test dictionary lexicon enumerates");
     let projection = plan
@@ -140,12 +140,8 @@ fn build_corpus(path: &Path, text: &str, sentences: usize) {
             }))
             .unwrap()
             .unwrap();
-        let input = TextUnit::sentence(
-            InputUnitId::new(index as u64),
-            text,
-            NormalizationPolicy::Nfc,
-        )
-        .unwrap();
+        let input =
+            TextUnit::sentence(InputUnitId::new(index as u64), text, normalization).unwrap();
         let mut analyzed = session
             .analyze_bounded_batch(vec![input], &projection)
             .unwrap()

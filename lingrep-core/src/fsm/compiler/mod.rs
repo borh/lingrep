@@ -363,8 +363,6 @@ fn merge(programs: Vec<ParsedProgram>) -> Result<ParsedProgram, CompileError> {
         merged.tests.extend(tests);
         merged.groups.extend(groups);
     }
-    // Reported against the last block and naming the first: the author fixes
-    // the block they added, and the message says where the other one is.
     if let [(_, first), .., (_, last)] = policies.as_slice() {
         return Err(second_policy_block(&merged.sources, *first, *last));
     }

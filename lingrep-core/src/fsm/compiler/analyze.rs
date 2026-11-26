@@ -505,17 +505,13 @@ fn branch_guards(expr: &ExecutionExpr) -> BTreeMap<CaptureId, Vec<BranchGuard>> 
                 }
                 return;
             }
-            // Recorded before descending, so a nested capture inherits its
-            // parent's guards and the two are never exclusive with each
-            // other — which is what keeps `(?<a> (?<b> []))` legal as two
-            // operands naming one token.
+            // Nested captures inherit their parent's alternation guards.
             ExecutionExpr::Capture { id, .. } => {
                 out.insert(*id, guards.clone());
             }
             _ => {}
         }
-        // `{n,1}` and `?` enter their body once, so a branch chosen inside
-        // one is still chosen exactly once.
+        // At most one iteration of an optional body can select a branch.
         let reentrant =
             reentrant || matches!(expr, ExecutionExpr::Repeat { max, .. } if *max != Some(1));
         for child in expr.children() {

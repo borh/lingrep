@@ -7,6 +7,8 @@
 
 use rayon::prelude::*;
 
+use super::runner::publish_ordered;
+
 use crate::execution::{
     CancellationFlag, ExecutionError, MatchSink, SentenceLocation, SinkControl,
 };
@@ -357,21 +359,11 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
             || self.trace.is_some()
             || !self.inner.wants_parallel_records_partition()
         {
-            let mut controls = Vec::with_capacity(found.len());
-            for ((location, sentence), matches) in locations.iter().zip(sentences).zip(found) {
-                if cancel.is_cancelled() {
-                    return Ok((controls, true));
-                }
-                let control = self.push(location, sentence, matches)?;
-                controls.push(control);
-                if matches!(control, SinkControl::StopAfter { .. }) {
-                    return Ok((controls, false));
-                }
-                if cancel.is_cancelled() {
-                    return Ok((controls, true));
-                }
-            }
-            return Ok((controls, false));
+            return publish_ordered(
+                locations.iter().zip(sentences).zip(found),
+                cancel,
+                |((location, sentence), matches)| self.push(location, sentence, matches),
+            );
         }
 
         struct AppliedSentence {

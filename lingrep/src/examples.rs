@@ -297,6 +297,13 @@ static SEMANTICS: &[CommandSemantics] = &[
         },
     },
     CommandSemantics {
+        command: "mine-significance",
+        input_modes: &["mining_bundle"],
+        examples: ExamplePublication::Omitted {
+            reason: "requires a mining bundle with support bitmaps and labels for its units",
+        },
+    },
+    CommandSemantics {
         command: "tokenize",
         input_modes: &["direct", "stdin", "prepared"],
         examples: ExamplePublication::Published(TOKENIZE_EXAMPLES),

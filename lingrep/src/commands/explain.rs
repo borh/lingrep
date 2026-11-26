@@ -35,6 +35,7 @@ pub fn requested(cli: &Cli) -> bool {
         | Command::Table(_)
         | Command::Contrast(_)
         | Command::Mine(_)
+        | Command::MineSignificance(_)
         | Command::Explore(_)
         | Command::Describe(_)
         | Command::Completions(_)

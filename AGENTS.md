@@ -42,9 +42,9 @@ criterion. Do not add performance numbers to this guide.
   gravity is an external analysis example over `ling` JSONL.
   `word_vectors` reads the word-vector file that answers `near` tests and
   `ling neighbors`; both binaries use it, so the two select the same values.
-- `lingrep-cli-common/`: shared clap argument groups reused across the CLI binaries,
-  and the `lingrep.query/v2`, `lingrep.diagnostic/v1` and `lingrep.diff/v1`
-  types that `ling` writes and `lingrep-web` reads.
+- `lingrep-cli-common/`: clap argument groups for both binaries and the
+  `lingrep.query/v2`, `lingrep.diagnostic/v1`, and `lingrep.diff/v1` types
+  that `ling` writes and `lingrep-web` reads.
 - `lingrep-perf/`: campaign tooling for performance work, not a CI feature. The
   counted-work screen and the orchestration half require `--features screen`; do
   not make `lingrep-core`'s `bench-instrumentation` feature unconditional,
@@ -72,8 +72,8 @@ use lingrep_core::fsm::{FsmBuilder, PatternSource};
 let mut builder = FsmBuilder::new();
 builder.add_definition(PatternSource::named("verb.lx", "verb := [upos=VERB]."))?;
 let matcher = builder.build()?.matcher;
-let matches = matcher.find_matches(&tokens);
-# Ok::<(), String>(())
+let matches = matcher.try_find_matches(&tokens)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 For independent sentences, use `SentenceMatcher` with a caller-owned Rayon

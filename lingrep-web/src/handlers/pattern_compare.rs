@@ -309,7 +309,9 @@ const fn level_name(level: Level) -> &'static str {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use crate::handlers::live_summary::tests::{argv_recorder, recorded_argv};
+    #[cfg(target_os = "linux")]
     use serde_json::json;
 
     /// `ling --json diff --level span --examples 4` output for `noun := [upos=NOUN].`

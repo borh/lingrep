@@ -14,14 +14,29 @@ class ProjectionAttribute:
     kind: ValueKind
 
 
+def _decode_projection(value: Any) -> list[ProjectionAttribute]:
+    if not isinstance(value, list):
+        raise ValueError("run_header projection must be an array")
+    projection = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"key", "kind"}:
+            raise ValueError("projection entries must contain exactly key and kind")
+        key = item["key"]
+        kind = item["kind"]
+        if not isinstance(key, str) or kind not in {"scalar", "string_set"}:
+            raise ValueError("projection entry has an invalid key or kind")
+        projection.append(ProjectionAttribute(key, kind))
+    return projection
+
+
 def decode_header(
     value: Mapping[str, Any],
     encoded_bytes: int,
     *,
     family: str,
     provider: str,
-    projection_decoder: Callable[[Any], list[ProjectionAttribute]],
-) -> None:
+    validate_projection: Callable[[Sequence[ProjectionAttribute]], None],
+) -> list[ProjectionAttribute]:
     if value.get("protocol") != "lingrep.external-morphology/v1":
         raise ValueError(f"unsupported protocol {value.get('protocol')!r}")
     required = {
@@ -70,7 +85,8 @@ def decode_header(
         if not isinstance(value[name], str):
             raise ValueError(f"run_header {name} must be a digest string")
         _validate_digest(value[name], name)
-    projection_decoder(value["projection"])
+    projection = _decode_projection(value["projection"])
+    validate_projection(projection)
     limits = _decode_limits(value["protocol_limits"])
     if encoded_bytes > limits["max_record_bytes"]:
         raise ValueError("run_header exceeds its declared max_record_bytes")
@@ -98,6 +114,7 @@ def decode_header(
         for name in ("run_id", "language_policy", "boundary_policy")
     ):
         raise ValueError("run identity or policy exceeds its byte bound")
+    return projection
 
 
 def _component_digest(header: Mapping[str, Any], name: str) -> str:

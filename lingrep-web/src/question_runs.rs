@@ -868,7 +868,7 @@ async fn document_inventory_filtered(
     q: &str,
 ) -> Result<Inventory> {
     let query = q.to_lowercase();
-    let mut start = 0;
+    let mut after = None;
     let mut total = 0u64;
     let mut found = None;
     let mut position = None;
@@ -887,23 +887,18 @@ async fn document_inventory_filtered(
     let mut selected_page_locked = false;
 
     loop {
-        let page = index
-            .documents(pattern, start, 100)
+        let batch = index
+            .document_batch(pattern, after)
             .await
             .map_err(unavailable)?;
-        if page.documents.is_empty() {
-            break;
-        }
+        let Some(last) = batch.last() else { break };
+        after = Some(last.first_sequence);
         let origins = provenance(
             ready,
-            &page
-                .documents
-                .iter()
-                .map(|d| d.first_sentence)
-                .collect::<Vec<_>>(),
+            &batch.iter().map(|d| d.first_sentence).collect::<Vec<_>>(),
         )
         .await?;
-        for (document, origin) in page.documents.iter().zip(origins) {
+        for (document, origin) in batch.iter().zip(origins) {
             let (title, author) = document_labels(origin.as_ref());
             if !format!("{title}\n{author}").to_lowercase().contains(&query) {
                 continue;
@@ -948,10 +943,6 @@ async fn document_inventory_filtered(
             }
             total += 1;
             prior = Some(document.ordinal);
-        }
-        start += page.documents.len() as u64;
-        if start >= page.total {
-            break;
         }
     }
     let resolved = offset
@@ -1764,7 +1755,9 @@ mod tests {
                     metadata: vec![
                         (
                             "title".into(),
-                            MetadataValue::Scalar(MetadataScalar::String(format!("作品_{doc:03}"))),
+                            MetadataValue::Scalar(MetadataScalar::String(format!(
+                                "作品_É{doc:03}"
+                            ))),
                         ),
                         (
                             "author".into(),
@@ -1890,15 +1883,19 @@ mod tests {
         assert_eq!(batched, single);
 
         // 2. Unfiltered and filtered document_inventory cover auto-page jump, clamped offset, unaligned offset, and absent selection.
-        for q in ["", "著者_1"] {
+        for q in ["", "著者_1", "作品_é", "該当なし"] {
             let matching: Vec<u64> = (0..docs as u64)
-                .filter(|d| q.is_empty() || d % 2 == 1)
+                .filter(|d| match q {
+                    "著者_1" => d % 2 == 1,
+                    "該当なし" => false,
+                    _ => true,
+                })
                 .collect();
             let cases = [
                 (None, None),
-                (Some(matching[115]), None),
-                (Some(matching[0]), Some(500)),
-                (Some(matching[10]), Some(25)),
+                (matching.get(115).copied(), None),
+                (matching.first().copied(), Some(500)),
+                (matching.get(10).copied(), Some(25)),
                 (Some(999), None),
                 (Some(999), Some(500)),
             ];

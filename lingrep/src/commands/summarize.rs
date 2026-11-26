@@ -66,23 +66,7 @@ fn summary_pattern<'a>(
         })
 }
 
-trait SummaryEventWriter {
-    fn write_summary(&mut self, pattern: &str, row: &SummaryRow) -> Result<(), ExecutionError>;
-    /// Writes `rows` in order and stops at the first row that fails.
-    fn write_summaries(
-        &mut self,
-        pattern_names: &[&str],
-        rows: &[SummaryRow],
-    ) -> Result<(), ExecutionError> {
-        for row in rows {
-            self.write_summary(summary_pattern(pattern_names, row)?, row)?;
-        }
-        Ok(())
-    }
-    fn write_complete(&mut self, complete: &QueryComplete) -> Result<(), ExecutionError>;
-}
-
-struct MachineSummaryEventWriter<'a, W> {
+struct SummaryOutput<'a, W> {
     writer: &'a mut W,
     scratch: &'a mut Vec<u8>,
     output: OutputMode,
@@ -92,16 +76,42 @@ struct MachineSummaryEventWriter<'a, W> {
 const SUMMARY_PUBLISH_ROWS: usize = 16 * 1024;
 const SUMMARY_SERIALIZE_ROWS: usize = 256;
 
-impl<W: Write> SummaryEventWriter for MachineSummaryEventWriter<'_, W> {
-    fn write_summary(&mut self, pattern: &str, row: &SummaryRow) -> Result<(), ExecutionError> {
+impl<W: Write> SummaryOutput<'_, W> {
+    fn write_summaries(
+        &mut self,
+        pattern_names: &[&str],
+        rows: &[SummaryRow],
+    ) -> Result<(), ExecutionError> {
         match self.output {
-            OutputMode::Jsonl => write_jsonl_buffered(
-                self.writer,
-                self.scratch,
-                &QueryEnvelope::new(QueryEvent::Summary(summary_data(pattern, row))),
-            )
-            .map_err(execution_output_error),
-            OutputMode::Tsv => {
+            OutputMode::Jsonl => {
+                let serialized = self.pool.install(|| {
+                    rows.par_chunks(SUMMARY_SERIALIZE_ROWS)
+                        .map(|rows| {
+                            let mut lines = Vec::new();
+                            for row in rows {
+                                let pattern = summary_pattern(pattern_names, row)?;
+                                serde_json::to_writer(
+                                    &mut lines,
+                                    &QueryEnvelope::new(QueryEvent::Summary(summary_data(
+                                        pattern, row,
+                                    ))),
+                                )
+                                .map_err(|error| execution_output_error(error.into()))?;
+                                lines.push(b'\n');
+                            }
+                            Ok(lines)
+                        })
+                        .collect::<Vec<Result<Vec<u8>, ExecutionError>>>()
+                });
+                for lines in serialized {
+                    self.writer
+                        .write_all(&lines?)
+                        .map_err(execution_output_io)?;
+                }
+                self.writer.flush().map_err(execution_output_io)
+            }
+            OutputMode::Tsv => rows.iter().try_for_each(|row| {
+                let pattern = summary_pattern(pattern_names, row)?;
                 let group = if let Some(width) = row.partition.token_width() {
                     serde_json::json!({
                         "group": summary_data(pattern, row).group,
@@ -121,55 +131,22 @@ impl<W: Write> SummaryEventWriter for MachineSummaryEventWriter<'_, W> {
                     },
                 )
                 .map_err(execution_output_error)
-            }
-            OutputMode::Human => writeln!(
-                self.writer,
-                "{:>8}  {}  {}{}",
-                row.count,
-                sanitize_terminal(pattern),
-                sanitize_terminal(&aggregation_group_display(&row.group)),
-                row.partition
-                    .token_width()
-                    .map_or_else(String::new, |width| format!(" ({width} tokens)"))
-            )
-            .map_err(execution_output_io),
+            }),
+            OutputMode::Human => rows.iter().try_for_each(|row| {
+                let pattern = summary_pattern(pattern_names, row)?;
+                writeln!(
+                    self.writer,
+                    "{:>8}  {}  {}{}",
+                    row.count,
+                    sanitize_terminal(pattern),
+                    sanitize_terminal(&aggregation_group_display(&row.group)),
+                    row.partition
+                        .token_width()
+                        .map_or_else(String::new, |width| format!(" ({width} tokens)"))
+                )
+                .map_err(execution_output_io)
+            }),
         }
-    }
-
-    fn write_summaries(
-        &mut self,
-        pattern_names: &[&str],
-        rows: &[SummaryRow],
-    ) -> Result<(), ExecutionError> {
-        if self.output != OutputMode::Jsonl {
-            for row in rows {
-                self.write_summary(summary_pattern(pattern_names, row)?, row)?;
-            }
-            return Ok(());
-        }
-        let serialized = self.pool.install(|| {
-            rows.par_chunks(SUMMARY_SERIALIZE_ROWS)
-                .map(|rows| {
-                    let mut lines = Vec::new();
-                    for row in rows {
-                        let pattern = summary_pattern(pattern_names, row)?;
-                        serde_json::to_writer(
-                            &mut lines,
-                            &QueryEnvelope::new(QueryEvent::Summary(summary_data(pattern, row))),
-                        )
-                        .map_err(|error| execution_output_error(error.into()))?;
-                        lines.push(b'\n');
-                    }
-                    Ok(lines)
-                })
-                .collect::<Vec<Result<Vec<u8>, ExecutionError>>>()
-        });
-        for lines in serialized {
-            self.writer
-                .write_all(&lines?)
-                .map_err(execution_output_io)?;
-        }
-        self.writer.flush().map_err(execution_output_io)
     }
 
     fn write_complete(&mut self, complete: &QueryComplete) -> Result<(), ExecutionError> {
@@ -201,7 +178,7 @@ fn publish_summary_rows_and_complete(
     top: Option<u64>,
     pattern_names: &[&str],
     mut complete: QueryComplete,
-    writer: &mut impl SummaryEventWriter,
+    writer: &mut SummaryOutput<'_, impl Write>,
 ) -> Result<u64, CliError> {
     let mut batch = Vec::with_capacity(SUMMARY_PUBLISH_ROWS);
     let mut publish = |batch: &mut Vec<SummaryRow>| -> Result<(), ExecutionError> {
@@ -898,7 +875,7 @@ fn publish_finalized<W: Write>(
     extras_context: ExtrasContext<'_>,
     complete: QueryComplete,
     top: Option<u64>,
-    event_writer: &mut MachineSummaryEventWriter<'_, W>,
+    event_writer: &mut SummaryOutput<'_, W>,
 ) -> Result<(), CliError> {
     let pattern_names = extras_context.pattern_names;
     match finalized_output {
@@ -1290,7 +1267,7 @@ pub fn run(
             },
             complete,
             top,
-            &mut MachineSummaryEventWriter {
+            &mut SummaryOutput {
                 writer: &mut writer,
                 scratch: &mut scratch,
                 output,
@@ -2322,116 +2299,79 @@ mod tests {
         assert_eq!(combine_routed_groups(many), expected);
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    enum Attempt {
-        Summary(SummaryData),
-        // Boxed only for size: `QueryComplete` carries every run counter and
-        // resource high-water mark, so it dwarfs a summary row.
-        Complete(Box<QueryComplete>),
+    struct FailAfterLines {
+        output: Vec<u8>,
+        lines_left: usize,
+        rejected_writes: usize,
     }
 
-    #[derive(Clone, Copy)]
-    enum FailAt {
-        Summary(usize),
-        Complete,
-    }
-
-    struct RecordingFailureWriter {
-        fail_at: FailAt,
-        summary_attempts: usize,
-        attempted: Vec<Attempt>,
-        committed: Vec<Attempt>,
-    }
-
-    impl RecordingFailureWriter {
-        fn new(fail_at: FailAt) -> Self {
-            Self {
-                fail_at,
-                summary_attempts: 0,
-                attempted: Vec::new(),
-                committed: Vec::new(),
+    impl Write for FailAfterLines {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.lines_left == 0 {
+                self.rejected_writes += 1;
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
             }
-        }
-    }
-
-    impl SummaryEventWriter for RecordingFailureWriter {
-        fn write_summary(&mut self, pattern: &str, row: &SummaryRow) -> Result<(), ExecutionError> {
-            self.summary_attempts += 1;
-            let attempt = Attempt::Summary(summary_data(pattern, row));
-            self.attempted.push(attempt.clone());
-            if matches!(self.fail_at, FailAt::Summary(index) if index == self.summary_attempts) {
-                return Err(broken_pipe());
+            let mut end = bytes.len();
+            for (index, &byte) in bytes.iter().enumerate() {
+                if byte == b'\n' {
+                    self.lines_left -= 1;
+                    if self.lines_left == 0 {
+                        end = index + 1;
+                        break;
+                    }
+                }
             }
-            self.committed.push(attempt);
-            Ok(())
+            self.output.extend_from_slice(&bytes[..end]);
+            Ok(end)
         }
 
-        fn write_complete(&mut self, complete: &QueryComplete) -> Result<(), ExecutionError> {
-            let attempt = Attempt::Complete(Box::new(complete.clone()));
-            self.attempted.push(attempt.clone());
-            if matches!(self.fail_at, FailAt::Complete) {
-                return Err(broken_pipe());
-            }
-            self.committed.push(attempt);
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
 
     #[test]
-    fn broken_pipe_on_a_summary_row_stops_without_later_rows_or_complete() {
-        let mut finalized = finalized_fixture();
-        let mut writer = RecordingFailureWriter::new(FailAt::Summary(2));
+    fn broken_pipe_on_a_summary_or_completion_keeps_the_written_prefix() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for lines in [1, 3] {
+            let mut writer = FailAfterLines {
+                output: Vec::new(),
+                lines_left: lines,
+                rejected_writes: 0,
+            };
+            let error = publish_summary_rows_and_complete(
+                &mut finalized_fixture(),
+                None,
+                &["authored"],
+                complete_fixture(),
+                &mut SummaryOutput {
+                    writer: &mut writer,
+                    scratch: &mut Vec::new(),
+                    output: OutputMode::Jsonl,
+                    pool: &pool,
+                },
+            )
+            .unwrap_err();
 
-        let error = publish_summary_rows_and_complete(
-            &mut finalized,
-            None,
-            &["authored"],
-            complete_fixture(),
-            &mut writer,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code(), "broken_pipe");
-        assert_eq!(error.termination(), ProcessTermination::Failure);
-        assert_eq!(exit_code(error.termination()), 1);
-        assert_eq!(writer.attempted.len(), 2);
-        assert!(matches!(writer.attempted[0], Attempt::Summary(_)));
-        assert!(matches!(writer.attempted[1], Attempt::Summary(_)));
-        assert_eq!(writer.committed, writer.attempted[..1]);
-        assert!(
-            writer
-                .attempted
-                .iter()
-                .all(|attempt| !matches!(attempt, Attempt::Complete(_)))
-        );
-    }
-
-    #[test]
-    fn broken_pipe_on_complete_keeps_all_rows_and_no_complete() {
-        let mut finalized = finalized_fixture();
-        let mut writer = RecordingFailureWriter::new(FailAt::Complete);
-
-        let error = publish_summary_rows_and_complete(
-            &mut finalized,
-            None,
-            &["authored"],
-            complete_fixture(),
-            &mut writer,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code(), "broken_pipe");
-        assert_eq!(error.termination(), ProcessTermination::Failure);
-        assert_eq!(exit_code(error.termination()), 1);
-        assert_eq!(writer.attempted.len(), 4);
-        assert!(matches!(writer.attempted[3], Attempt::Complete(_)));
-        assert_eq!(writer.committed, writer.attempted[..3]);
-        assert!(
-            writer
-                .committed
-                .iter()
-                .all(|attempt| !matches!(attempt, Attempt::Complete(_)))
-        );
+            assert_eq!(error.code(), "broken_pipe");
+            assert_eq!(error.termination(), ProcessTermination::Failure);
+            assert_eq!(exit_code(error.termination()), 1);
+            assert_eq!(writer.rejected_writes, 1);
+            let envelopes = serde_json::Deserializer::from_slice(&writer.output)
+                .into_iter::<QueryEnvelope>()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(envelopes.len(), lines);
+            for (index, envelope) in envelopes.iter().enumerate() {
+                let QueryEvent::Summary(row) = &envelope.event else {
+                    panic!("expected a summary row");
+                };
+                assert_eq!(row.rank, (index + 1) as u64);
+            }
+        }
     }
 
     fn finalized_fixture() -> crate::summary::FinalizedSummary {
@@ -2463,13 +2403,6 @@ mod tests {
             inventory: None,
             termination: Termination::Eof,
             scope: None,
-        }
-    }
-
-    fn broken_pipe() -> ExecutionError {
-        ExecutionError::Output {
-            kind: io::ErrorKind::BrokenPipe,
-            message: "injected broken pipe".into(),
         }
     }
 }

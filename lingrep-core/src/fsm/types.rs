@@ -566,35 +566,7 @@ pub(crate) enum PatternElement {
 #[derive(Clone, Debug)]
 pub struct Pattern {
     pub name: CompactString,
-    pub(crate) token_specs: Vec<PatternElement>,
     pub metadata: HashMap<CompactString, Value>,
-}
-
-/// Collection of patterns with deterministic iteration order.
-/// Uses IndexMap (not HashMap) to ensure consistent pattern processing
-/// order across runs, which is critical for reproducible results.
-#[derive(Clone)]
-pub(crate) struct Patterns(pub(crate) indexmap::IndexMap<CompactString, Pattern>);
-
-impl Display for Patterns {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (name, pattern) in &self.0 {
-            writeln!(f, "Pattern name: {name}")?;
-            for token_spec in &pattern.token_specs {
-                writeln!(f, "  TokenSpec: {token_spec:?}")?;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl<'a> IntoIterator for &'a Patterns {
-    type Item = (&'a CompactString, &'a Pattern);
-    type IntoIter = indexmap::map::Iter<'a, CompactString, Pattern>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
 }
 
 #[cfg(test)]

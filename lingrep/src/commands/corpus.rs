@@ -16,6 +16,7 @@ use lingrep_core::corpus::{
 use lingrep_core::execution::{CancellationFlag, ExecutionError};
 use lingrep_core::spill::TempBudget;
 use lingrep_core::token_match::{BoundProjection, TokenSchema};
+use lingrep_corpus::build_window::{BuildEntry, read_build_window, replay_build_window};
 use lingrep_corpus::{
     AnalysisInputs, BuildConfig, BuildOutcome, CorpusArtifact, CorpusBuilder,
     DictionaryFingerprint, ObservedSources, ReaderIdentity, ReadingSidecarWriter, Realization,
@@ -323,61 +324,24 @@ pub(crate) fn ensure_artifact(
     // Bound metadata and structural events as well as text, including a run
     // of empty divisions. Shared active division metadata remains bounded by
     // admission independently of this window.
-    let mut window: Vec<(Vec<SourceDocument>, Option<AdmittedCorpusEvent>)> = Vec::new();
+    let mut window = Vec::new();
     let mut reached_end = false;
     let mut stored_sentences = 0_u64;
     while !reached_end {
         if terminal.cancellation().is_cancelled() {
             return Ok(None);
         }
-        window.clear();
-        let mut window_bytes = 0_usize;
-        let mut window_sentences = 0_usize;
-        while window_sentences < config.limits.max_stage_sentences
-            && window.len() < config.limits.max_stage_sentences
-            && window_bytes < config.limits.max_stage_input_bytes
-        {
-            let event = admitted.next().transpose().map_err(build_input_error)?;
-            let drained = admitted.events_mut().take_documents();
-            let metadata_bytes = match event.as_ref() {
-                Some(AdmittedCorpusEvent::DocumentStart { metadata, .. }) => {
-                    lingrep_core::corpus::divisions::validate_metadata(metadata)
-                        .map_err(build_input_error)?
-                }
-                Some(AdmittedCorpusEvent::DivisionStart(division)) => {
-                    lingrep_core::corpus::divisions::validate_metadata(&division.metadata)
-                        .map_err(build_input_error)?
-                }
-                Some(AdmittedCorpusEvent::Sentence(sentence)) => {
-                    lingrep_core::corpus::divisions::validate_metadata(&sentence.metadata)
-                        .map_err(build_input_error)?
-                        + lingrep_core::analysis::AnnotatedText::annotation_bytes(
-                            &sentence.annotations,
-                        )
-                        + sentence
-                            .active_labels
-                            .iter()
-                            .map(|label| label.len() + std::mem::size_of::<String>())
-                            .sum::<usize>()
-                        + serde_json::to_vec(&sentence.structure.observations)
-                            .map_err(|error| CliError::Parse(error.to_string()))?
-                            .len()
-                }
-                _ => 0,
-            };
-            window_bytes = window_bytes
-                .checked_add(metadata_bytes)
-                .ok_or_else(|| CliError::Parse("build metadata byte count overflow".into()))?;
-            if let Some(event) = event.as_ref().and_then(AdmittedCorpusEvent::sentence) {
-                window_sentences += 1;
-                window_bytes += event.text.len();
-            }
-            reached_end = event.is_none();
-            window.push((drained, event));
-            if reached_end {
-                break;
-            }
-        }
+        reached_end = read_build_window(
+            &mut window,
+            config.limits.max_stage_sentences,
+            config.limits.max_stage_input_bytes,
+            || {
+                let event = admitted.next().transpose().map_err(build_input_error)?;
+                let documents = admitted.events_mut().take_documents();
+                Ok((documents, event))
+            },
+            build_input_error,
+        )?;
 
         let analyzed = match session.as_mut() {
             Some(session) => analyze_window(
@@ -391,70 +355,62 @@ pub(crate) fn ensure_artifact(
             None => Vec::new(),
         };
         let mut analyzed = analyzed.into_iter();
-        for (drained, event) in window.drain(..) {
-            for document in drained {
-                builder.register_discovered_source(&document)?;
-                active_physical = Some(document);
-            }
-            let Some(event) = event else {
-                break;
-            };
-            if let AdmittedCorpusEvent::DocumentStart {
-                id, source_name, ..
-            } = &event
-            {
-                let physical = active_physical.as_ref().ok_or_else(|| {
-                    CliError::Corpus("admitted document has no physical source".into())
-                })?;
-                builder.register_admitted_document_from_source(id.get(), source_name, physical)?;
-            }
-            let sentence = event.sentence();
-            let mut analyzed_sentence = sentence
-                .filter(|sentence| sentence.words.is_none())
-                .and_then(|_| analyzed.next());
-            if config.segmentation == SegmentationMode::Analyzer
-                && let (Some(sentence), Some(analyzed)) = (sentence, analyzed_sentence.take())
-            {
-                stored_sentences += analyzed.sentences().len() as u64;
-                builder.push_segmented_input(sentence, analyzed, &projection)?;
-                continue;
-            }
-            let bound_words = sentence.and_then(|sentence| sentence.words.clone());
-            let pending = builder.push_corpus_event(&event)?;
-            if sentence.is_some() {
-                stored_sentences += 1;
-            }
-            match (pending, analyzed_sentence, sentence.zip(bound_words)) {
-                (Some(pending), Some(mut analyzed), _) => {
-                    if let Some(labels) = &mut labels {
-                        let words = labels.project(
-                            pending.location().document_ordinal,
-                            analyzed.input().text(),
-                            analyzed.sentences()[0].words(),
-                            &projection,
-                            config.limits.max_tokenized_bytes,
-                        )?;
-                        analyzed = analyzed
-                            .with_word_projection(words)
-                            .map_err(CliError::corpus)?;
-                    }
-                    pending.push_analyzed_sentence(analyzed, &projection)?;
+        replay_build_window(
+            &mut builder,
+            &mut window,
+            &mut active_physical,
+            CliError::from,
+            || Ok(()),
+            |builder, event| {
+                let sentence = event.sentence();
+                let mut analyzed_sentence = sentence
+                    .filter(|sentence| sentence.words.is_none())
+                    .and_then(|_| analyzed.next());
+                if config.segmentation == SegmentationMode::Analyzer
+                    && let (Some(sentence), Some(analyzed)) = (sentence, analyzed_sentence.take())
+                {
+                    stored_sentences += analyzed.sentences().len() as u64;
+                    builder.push_segmented_input(sentence, analyzed, &projection)?;
+                    return Ok(());
                 }
-                (Some(pending), None, Some((sentence, mut words))) => {
-                    if let Some(labels) = &mut labels {
-                        words = labels.project(
-                            pending.location().document_ordinal,
-                            &sentence.text,
-                            &words,
-                            &projection,
-                            config.limits.max_tokenized_bytes,
-                        )?;
-                    }
-                    pending.push_bound_sentence(words, &projection)?;
+                let bound_words = sentence.and_then(|sentence| sentence.words.clone());
+                let pending = builder.push_corpus_event(&event)?;
+                if sentence.is_some() {
+                    stored_sentences += 1;
                 }
-                _ => {}
-            }
-        }
+                match (pending, analyzed_sentence, sentence.zip(bound_words)) {
+                    (Some(pending), Some(mut analyzed), _) => {
+                        if let Some(labels) = &mut labels {
+                            let words = labels.project(
+                                pending.location().document_ordinal,
+                                analyzed.input().text(),
+                                analyzed.sentences()[0].words(),
+                                &projection,
+                                config.limits.max_tokenized_bytes,
+                            )?;
+                            analyzed = analyzed
+                                .with_word_projection(words)
+                                .map_err(CliError::corpus)?;
+                        }
+                        pending.push_analyzed_sentence(analyzed, &projection)?;
+                    }
+                    (Some(pending), None, Some((sentence, mut words))) => {
+                        if let Some(labels) = &mut labels {
+                            words = labels.project(
+                                pending.location().document_ordinal,
+                                &sentence.text,
+                                &words,
+                                &projection,
+                                config.limits.max_tokenized_bytes,
+                            )?;
+                        }
+                        pending.push_bound_sentence(words, &projection)?;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )?;
         progress.snapshot(move || format!("build pass: stored {stored_sentences} sentences"));
     }
     progress.finish();
@@ -832,7 +788,7 @@ async fn report_artifact(
 
 /// Analyzes every sentence in one read window without changing its text.
 fn analyze_window(
-    window: &[(Vec<SourceDocument>, Option<AdmittedCorpusEvent>)],
+    window: &[BuildEntry],
     active: Option<&SourceDocument>,
     session: &mut impl AnalyzerSession,
     projection: &BoundProjection,

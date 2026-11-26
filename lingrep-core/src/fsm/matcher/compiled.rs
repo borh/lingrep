@@ -26,7 +26,7 @@ use crate::fsm::policy::{
     apply_policy_records, is_hidden,
 };
 use crate::fsm::state_machine::StateMachineData;
-use crate::fsm::types::{Match, Pattern, Patterns};
+use crate::fsm::types::{Match, Pattern};
 use crate::token_match::{AttributeKey, AttributeKind, TokenSequence};
 use compact_str::CompactString;
 use indexmap::IndexMap;
@@ -124,7 +124,7 @@ impl ExecutionMetrics {
 /// Schema-independent immutable catalog data shared across schema bindings.
 #[derive(Clone)]
 struct CatalogStatic {
-    patterns: Patterns,
+    patterns: IndexMap<CompactString, Pattern>,
     lexicons: Option<super::CompiledLexicons>,
     /// Per definition, the capture name at each token position; `None` unless
     /// every execution definition is a run of unconstrained tokens.
@@ -153,7 +153,7 @@ struct CatalogStatic {
 
 /// Complete inputs for constructing an immutable [`CompiledCatalog`] in one step.
 pub(crate) struct CompiledCatalogParts {
-    pub(crate) patterns: Patterns,
+    pub(crate) patterns: IndexMap<CompactString, Pattern>,
     pub(crate) state_machine: StateMachineData,
     pub(crate) assertions: AssertionCatalog,
     pub(crate) anchor_programs: BTreeMap<CompactString, AssertionProgramId>,
@@ -530,9 +530,7 @@ impl CompiledCatalog {
         // for a fragment operand — so only `patterns` is filtered, and the
         // state machine is untouched.
         let mut patterns = parts.patterns;
-        patterns
-            .0
-            .retain(|name, _| !crate::fsm::policy::is_hidden(name));
+        patterns.retain(|name, _| !crate::fsm::policy::is_hidden(name));
 
         let shared = Arc::new(CatalogStatic {
             patterns,
@@ -562,7 +560,7 @@ impl CompiledCatalog {
 
     #[cfg(test)]
     pub(crate) fn from_nfa_for_test(
-        patterns: Patterns,
+        patterns: IndexMap<CompactString, Pattern>,
         state_machine: StateMachineData,
         assertions: AssertionCatalog,
     ) -> Self {
@@ -1191,7 +1189,7 @@ impl CompiledCatalog {
     }
 
     pub fn patterns(&self) -> &IndexMap<CompactString, Pattern> {
-        &self.shared.patterns.0
+        &self.shared.patterns
     }
 
     /// The catalog as token windows, when its published records are exactly
@@ -1207,14 +1205,13 @@ impl CompiledCatalog {
             || self.sentence_filter.is_some()
             || !policy.hidden().is_empty()
             || !policy.program().ops.is_empty()
-            || self.shared.patterns.0.is_empty()
+            || self.shared.patterns.is_empty()
         {
             return None;
         }
         let captures = self.shared.window_captures.as_ref()?;
         self.shared
             .patterns
-            .0
             .keys()
             .map(|name| {
                 let positions = captures.get(name)?;

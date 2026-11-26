@@ -252,8 +252,10 @@ pub enum Command {
     /// The score is G², UCREL's two-cell log-likelihood, reported with each
     /// scope's rate per million tokens and document reach.
     Contrast(ContrastArgs),
-    /// Discover contiguous token sequences in a prepared corpus.
+    /// Discover or count contiguous token sequences in prepared corpora.
     Mine(MineArgs),
+    /// Test a mining bundle's support against stratified label permutations.
+    MineSignificance(MineSignificanceArgs),
     /// Split text into tokens; --json includes linguistic attributes.
     Tokenize(TokenizeArgs),
     /// Count the tokens that carry each attribute.
@@ -1180,13 +1182,29 @@ pub struct TableArgs {
 
 #[derive(Debug, Args)]
 pub struct MineArgs {
-    /// Prepared corpus directory.
-    #[arg(long, value_name = "ARTIFACT")]
-    pub corpus: PathBuf,
+    /// Prepared corpus directory. Repeat to pool corpora in argument order.
+    #[arg(long, value_name = "ARTIFACT", required = true)]
+    pub corpus: Vec<PathBuf>,
 
     /// One scalar token attribute stored in the corpus.
     #[arg(long, value_name = "KEY")]
     pub attribute: String,
+
+    /// Use this scalar attribute for values listed in --lexical-values.
+    #[arg(long, value_name = "KEY", requires = "lexical_values")]
+    pub lexical_attribute: Option<String>,
+
+    /// Scalar attribute qualifying the lexical value in each [qualifier, value] pair.
+    #[arg(long, value_name = "KEY", requires = "lexical_values")]
+    pub lexical_by: Option<String>,
+
+    /// JSONL of exact strings, or [qualifier, value] pairs with --lexical-by.
+    #[arg(long, value_name = "FILE", requires = "lexical_attribute")]
+    pub lexical_values: Option<PathBuf>,
+
+    /// Count these JSONL sequences per unit, using their zero-based line order as IDs.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["bitmaps", "min_support"])]
+    pub sequences: Option<PathBuf>,
 
     /// New directory for the counts and manifest.
     #[arg(long, value_name = "DIRECTORY")]
@@ -1200,17 +1218,21 @@ pub struct MineArgs {
     #[arg(long, default_value_t = 1, value_parser = positive_u64)]
     pub min_support: u64,
 
-    /// Artifact-bound JSONL assigning a support unit to each document ordinal.
+    /// Artifact-bound document-to-unit JSONL. When used, supply one per corpus in order.
     #[arg(long, value_name = "FILE")]
-    pub unit_map: Option<PathBuf>,
+    pub unit_map: Vec<PathBuf>,
+
+    /// JSONL of global support unit ordinals to scan.
+    #[arg(long, value_name = "FILE")]
+    pub include_units: Option<PathBuf>,
 
     /// Include portable Roaring bitmaps of the units containing each sequence.
     #[arg(long)]
     pub bitmaps: bool,
 
-    /// Artifact-bound JSON list of corpus sentence ordinals to skip.
+    /// Artifact-bound JSON of sentence ordinals to skip. When used, supply one per corpus in order.
     #[arg(long, value_name = "FILE")]
-    pub exclude_sentences: Option<PathBuf>,
+    pub exclude_sentences: Vec<PathBuf>,
 
     /// Worker threads for prepared token decoding.
     #[arg(long, default_value_t = default_workers(), value_parser = positive_usize)]
@@ -1219,6 +1241,53 @@ pub struct MineArgs {
     /// Maximum bytes of temporary storage for sort and merge runs.
     #[arg(long, default_value_t = DEFAULT_MAX_TEMP_BYTES, value_parser = positive_u64)]
     pub max_temp_bytes: u64,
+}
+
+#[derive(Debug, Args)]
+pub struct MineSignificanceArgs {
+    /// Mining bundle written with --bitmaps.
+    #[arg(long, value_name = "BUNDLE")]
+    pub bundle: PathBuf,
+
+    /// JSONL with the bundle selection identity and one label and stratum per unit.
+    #[arg(long, value_name = "FILE")]
+    pub unit_labels: PathBuf,
+
+    /// New output directory for scores, permutation maxima, and the manifest.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub output: PathBuf,
+
+    /// Number of within-stratum shuffles.
+    #[arg(long, default_value_t = 999, value_parser = positive_usize)]
+    pub permutations: usize,
+
+    /// Seed for reproducible permutations.
+    #[arg(long, default_value_t = 0)]
+    pub seed: u64,
+
+    /// Family-wise significance level used for the critical values.
+    #[arg(long, default_value_t = 0.05)]
+    pub alpha: f64,
+
+    /// Score used to rank observed presence counts and calibrate the permutation family.
+    #[arg(long, value_enum, default_value_t)]
+    pub statistic: MineStatistic,
+
+    /// Reuse a fixed Pearson III testability cut from 0 to 30 in steps of 0.02.
+    #[arg(long)]
+    pub testability_cut: Option<f64>,
+
+    /// Worker threads for permutation and pattern scoring.
+    #[arg(long, default_value_t = default_workers(), value_parser = positive_usize)]
+    pub workers: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum MineStatistic {
+    #[default]
+    NormalZ,
+    #[value(name = "pearson-iii")]
+    PearsonIii,
 }
 
 #[derive(Debug, Args)]
@@ -2619,6 +2688,7 @@ impl Cli {
             | Command::Table(_)
             | Command::Contrast(_)
             | Command::Mine(_)
+            | Command::MineSignificance(_)
             | Command::Corpus(CorpusArgs {
                 command:
                     CorpusCommand::Inspect(_) | CorpusCommand::Variants(_) | CorpusCommand::Render(_),

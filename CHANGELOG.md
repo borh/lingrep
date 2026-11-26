@@ -10,18 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Discover contiguous token sequences with `ling mine` and count how many
-  documents or source units contain them.
+  documents or source units contain them. Pool prepared corpora in one run
+  and optionally limit the scan to selected units. Use a lexical value list
+  to mix lexical and fallback attributes, or count fixed sequences per unit.
   [Sequence mining](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
+- Use `ling mine-significance` to test candidate support with stratified label
+  permutations and family-wide critical values.
 - Stream stored corpus tokens from Python as Arrow batches, with token
   coordinates, stored sentence flags, and the option to skip or flag sentences
   using the CLI exclusion file.
   [Python guide](docs/python-guide.md#read-tokens-from-a-prepared-corpus)
-- Skip selected prepared sentences in matches, summaries, and window counts
-  with `--exclude-sentences`.
-  [Sentence selection](docs/cli-usage-guide.md#skip-specific-prepared-sentences)
-- Preserve original window positions when excluding sentences with
-  `summarize --by-window N --window-position-basis all-tokens`.
-  [Window counts](docs/cli-usage-guide.md#counting-per-sentence-aligned-token-window)
+- Skip selected prepared sentences with `--exclude-sentences`. For window
+  counts, add `--window-position-basis all-tokens` to keep the original
+  window ordinals. [Sentence selection](docs/cli-usage-guide.md#skip-specific-prepared-sentences)
 - Count published matches by token width with `summarize --by-token-width`.
   [Width counts](docs/cli-usage-guide.md#counting-by-match-width)
 - Import token-aligned labels with `corpus build --token-labels` and use them
@@ -52,9 +53,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Speed up short dependency patterns with unrestricted gaps by following
   the dependency edges between their captures.
+- Rust callers of `CompiledCatalog` can use the fallible `try_*` methods for
+  published matches, enhanced graphs, and sentence explanations. The older
+  methods for those operations and the NFA `Trace` API have been removed.
+  Use `FsmBuilder::add_document` for input that includes catalog declarations.
+- Question-run snapshots and event patches drop `bodies`, `started`,
+  `elapsed`, and `counters`. Diagnostics omit `related_locations` when empty.
 
 ### Fixed
 
+- `ling diff` compares lexicon matches and rejects runs with different
+  sentence exclusion files.
 - Count-table builds store temporary aggregation files beside the output.
   Use a disk-backed destination to keep those files off tmpfs.
 - The Sample debugger uses stored enhanced dependencies and neighboring

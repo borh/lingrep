@@ -5,27 +5,28 @@ Search Japanese text and CoNLL-U treebanks for token patterns over surface form,
 Usage: ling [OPTIONS] <COMMAND>
 
 Commands:
-  matches      Search a corpus and print each match with its context
-  summarize    Count matches per pattern, grouped by matched surface or declared key
-  table        Read per-pattern counts under --where, or one entry's counts per document-metadata value, from a saved count table
-  contrast     Rank each pattern's entries by how differently two document scopes use them, from a saved count table
-  mine         Discover contiguous token sequences in a prepared corpus
-  tokenize     Split text into tokens; --json includes linguistic attributes
-  coverage     Count the tokens that carry each attribute
-  explore      Browse pattern counts and matches in an interactive terminal view
-  serve        Serve the browser interface over one or more corpora
-  corpus       Save analyzed corpora for reuse, inspect them, and list corpus sources
-  check        Validate patterns without reading a corpus; --help lists the syntax
-  neighbors    Print the values nearest a word in a word-vector file as a `set` definition
-  diff         Compare the occurrences of two `ling matches --json` runs over one corpus
-  dictionary   Download a UniDic dictionary for Japanese analysis
-  analyzer     Prepare a Python analyzer in a directory you choose
-  doctor       Check the named dictionary, catalog and prepared corpus
-  describe     Show a command's arguments, examples and output formats
-  contracts    List or show the JSONL and TSV output formats
-  completions  Print a shell completion script
-  manpages     Write a manual page for every command to a directory
-  help         Print this message or the help of the given subcommand(s)
+  matches            Search a corpus and print each match with its context
+  summarize          Count matches per pattern, grouped by matched surface or declared key
+  table              Read per-pattern counts under --where, or one entry's counts per document-metadata value, from a saved count table
+  contrast           Rank each pattern's entries by how differently two document scopes use them, from a saved count table
+  mine               Discover or count contiguous token sequences in prepared corpora
+  mine-significance  Test a mining bundle's support against stratified label permutations
+  tokenize           Split text into tokens; --json includes linguistic attributes
+  coverage           Count the tokens that carry each attribute
+  explore            Browse pattern counts and matches in an interactive terminal view
+  serve              Serve the browser interface over one or more corpora
+  corpus             Save analyzed corpora for reuse, inspect them, and list corpus sources
+  check              Validate patterns without reading a corpus; --help lists the syntax
+  neighbors          Print the values nearest a word in a word-vector file as a `set` definition
+  diff               Compare the occurrences of two `ling matches --json` runs over one corpus
+  dictionary         Download a UniDic dictionary for Japanese analysis
+  analyzer           Prepare a Python analyzer in a directory you choose
+  doctor             Check the named dictionary, catalog and prepared corpus
+  describe           Show a command's arguments, examples and output formats
+  contracts          List or show the JSONL and TSV output formats
+  completions        Print a shell completion script
+  manpages           Write a manual page for every command to a directory
+  help               Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help      Show help

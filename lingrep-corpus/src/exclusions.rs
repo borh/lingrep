@@ -23,7 +23,7 @@ pub struct SentenceExclusions {
 }
 
 impl SentenceExclusions {
-    /// Reads a run-level list bound to the artifact's analysis identity and sentence ordinals.
+    /// Checks the list's analysis identity and each ordinal against the artifact.
     pub fn read(path: &Path, artifact: &CorpusArtifact) -> io::Result<Self> {
         let mut bytes = Vec::new();
         File::open(path)?

@@ -272,9 +272,9 @@ the campaign directory to reclaim its frozen binaries, measurements and logs.
 
 ## Compare Japanese tokenizers
 
-On a sample of Akutagawa’s writing, MeCab and fugashi split words much like
-Vibrato did. Sudachi mode C produced more differences. Before comparing
-speed, check how each tokenizer splits the same text.
+Compare token boundaries before comparing speed. In the Akutagawa sample,
+MeCab and fugashi agreed with Vibrato on nearly every line. Sudachi mode C
+differed on more lines.
 
 ## Profile CPU time
 

@@ -100,8 +100,7 @@ pub enum SpanConvention {
     HalfOpenToken,
 }
 
-/// Corpus information available when a run starts. Direct scans
-/// have no durable identity yet; stdin has only its run-local stream identity.
+/// Corpus identities at run start. Direct scans are pending and stdin has a run-local ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "corpus_kind", rename_all = "snake_case")]
 pub enum RunCorpus {
@@ -123,8 +122,7 @@ pub enum DirectRunState {
     Pending,
 }
 
-/// Corpus information available when a stream completes. This is separate
-/// from `RunCorpus` so impossible availability combinations are unrepresentable.
+/// Corpus identities at completion, including the final coverage of a direct scan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "corpus_kind", rename_all = "snake_case")]
 pub enum CompleteCorpus {
@@ -278,22 +276,16 @@ pub struct QueryRun {
     pub dictionary_identity: String,
     pub reader_identity: String,
     pub token_schema_identity: String,
-    /// The token attributes this run publishes, sorted by schema key.
-    ///
-    /// A consumer reading a file later distinguishes "this run did not publish
-    /// `kana`" from "these tokens had no `kana`" by this list and nothing else.
+    /// Published token attributes in schema-key order, including attributes absent on individual tokens.
     pub published_attributes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_source_metadata: Vec<String>,
     pub ordering: MatchOrder,
     pub span_convention: SpanConvention,
-    /// Whether this run publishes character offsets.
+    /// Whether the run supplies offsets into normalized analysis text.
     ///
-    /// The `published_attributes` distinction one level up: a consumer reading
-    /// a file later tells "this run never had offsets" from "this record's
-    /// sentence withdrew them" by this flag and `counters.offsets_omitted`, and
-    /// by nothing else. Offsets address normalized analysis text; words sharing
-    /// a surface token carry the enclosing surface range.
+    /// Individual records can lack offsets, as counted by `counters.offsets_omitted`.
+    /// Words sharing a surface token carry its full range.
     pub char_offsets: bool,
     pub requested_context: u64,
     pub requested_limit: Option<u64>,
@@ -307,14 +299,7 @@ pub struct QueryRun {
     pub traversal_limits: TraversalLimits,
     pub inventory: Option<InventoryStats>,
     pub worker_count: u64,
-    /// Present only on a sampled run, so an unsampled run stays
-    /// byte-identical under `lingrep.query/v2` — the same rule
-    /// [`ScopeReport`] follows.
-    ///
-    /// Every count a sampled run publishes is a count over the sample. A
-    /// consumer that cannot see this field cannot tell an estimate from a
-    /// census, which is why the declaration travels with the results rather
-    /// than in whatever invoked them.
+    /// Present for sampled runs, whose counts describe the selected sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<SampleReport>,
     /// Present for `--overlaps keep` or `--overlaps longest`, even when the
@@ -399,17 +384,7 @@ pub struct SourceSpan {
     pub end: u64,
 }
 
-/// A half-open range of Unicode code points within the sentence's own text.
-///
-/// Distinct from [`SourceSpan`], which carries half-open token ordinals on a
-/// match and `.lx` byte offsets on a definition. The struct name carries the
-/// unit (`CharSpan`), and origin is declared on the `run` record beside
-/// `span_convention`.
-///
-/// Code points rather than UTF-8 bytes because every consumer this exists for
-/// counts characters. On an all-BMP corpus the two are indistinguishable from
-/// UTF-16 units as well, which is why the conversion is pinned by a non-BMP
-/// fixture rather than a Japanese one.
+/// A half-open range of Unicode code points within the sentence's analysis text.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -450,18 +425,7 @@ pub struct TokenEvidence {
     pub attributes: TokenAttributes,
 }
 
-/// The token attributes a run publishes.
-///
-/// One value carries both obligations: it is what the `run` record declares in
-/// `published_attributes`, and it is what publication filters each token by. A
-/// single value is the point — two independently computed "what this run
-/// publishes" sets that drifted apart would produce records the declaration
-/// cannot explain.
-///
-/// It is also what keeps direct and prepared runs publishing **equal**
-/// evidence. A prepared run's tokens already carry only the projection, so the
-/// filter is a no-op; a direct run tokenizes everything, so the filter is what
-/// narrows it to the same set.
+/// The attributes declared on the run record and selected for token evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedProjection {
     attributes: Vec<AttributeKey>,
@@ -504,10 +468,7 @@ impl PublishedProjection {
     }
 }
 
-/// A token's attribute value in the query wire protocol.
-///
-/// Uses [`CompactString`] so short scalar values and string-set elements fit
-/// inline without heap allocations.
+/// A string or array of strings in the query protocol.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum ProtocolAttributeValue {
@@ -515,14 +476,7 @@ pub enum ProtocolAttributeValue {
     StringSet(#[schemars(with = "Vec<String>")] Vec<CompactString>),
 }
 
-/// A token's attributes, in the exact JSON object shape a
-/// `BTreeMap<String, ProtocolAttributeValue>` produces.
-///
-/// Entries are stored as a single sorted `Vec<(CompactString, ProtocolAttributeValue)>`
-/// rather than a `BTreeMap` of heap `String`s, so publishing a token does one
-/// contiguous allocation and keeps short attribute keys and values inline.
-/// Construction from a [`PublishedProjection`] inherits its already-sorted key
-/// order without re-sorting per token.
+/// A token's attributes, serialized as a JSON object in key order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TokenAttributes(Vec<(CompactString, ProtocolAttributeValue)>);
 
@@ -638,9 +592,7 @@ impl TokenAttributes {
         Self(entries)
     }
 
-    /// Builds from explicit pairs, for tests and non-token callers.
-    ///
-    /// Sorts, because a caller's order is not the schema's.
+    /// Sorts attributes by key and keeps the last value for each duplicate key.
     #[must_use]
     pub fn from_pairs<I, V>(pairs: I) -> Self
     where
@@ -829,86 +781,106 @@ pub struct TagField {
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct MatchData {
-    pub sequence: u64,
-    pub pattern: String,
-    pub span: SourceSpan,
-    /// Sentence-local annotation IDs enclosing the complete published match.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub span_ids: Vec<u64>,
-    /// Sentence-local annotation IDs with exactly the published boundaries, grouped by layer.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub whole_span_ids: BTreeMap<String, Vec<u64>>,
-    /// The published span's code-point range in the sentence text.
-    ///
-    /// Absent when the run cannot supply offsets at all — see the `run`
-    /// record's `char_offsets` declaration — and when this record's sentence
-    /// withdrew them, which `counters.offsets_omitted` counts. The two are
-    /// different facts and a consumer distinguishes them by those two fields.
-    ///
-    /// It tracks whatever span the record publishes, so a `detach`, a
-    /// `drop_edge` or a `truncate_before` moves it: offsets are a projection of
-    /// the span, not an independent record of where the match once was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub char_span: Option<CharSpan>,
-    /// The record's captures — **whose meaning depends on the publication
-    /// mode**.
-    ///
-    /// By default these are the *post-rewrite survivors*: a `policy` block's
-    /// `detach`, and the `drop_edge` and `truncate_before` transforms, all
-    /// rewrite the published span, and a capture that leaves it is dropped,
-    /// never clamped. A capture present in the raw match can therefore
-    /// be absent here.
-    /// Under `--raw-matches` these are the raw match's captures verbatim.
-    ///
-    /// A consumer that reads a default run's captures as raw match coordinates
-    /// will mis-parse transformed records. Raw captures are obtained by asking
-    /// for the raw stream; `counters.captures_dropped` is what makes the
-    /// difference countable rather than silent.
-    pub captures: Vec<Capture>,
-    /// Named enhanced graph assignments in canonical binding-kind/name order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub graph_bindings: Vec<GraphBinding>,
-    /// Distinct joint assignments for this match, in raw sentence token coordinates.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(schema_with = "interpretations_schema")]
-    pub interpretations: Vec<lingrep_core::fsm::Interpretation>,
-    pub corpus_sentence_ordinal: u64,
-    pub source_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "source_metadata_schema")]
-    pub source_metadata: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
-    pub document_ordinal: u64,
-    pub document_sentence_ordinal: u64,
-    pub surface: String,
-    pub tokens: Vec<TokenEvidence>,
-    pub left_context: Option<Vec<TokenEvidence>>,
-    pub right_context: Option<Vec<TokenEvidence>>,
-    /// The rendered unit, present only when the pattern's transform ran a
-    /// `join`. Distinct from `surface`, which stays the published span's
-    /// own text: a substitution changes the unit and not the span.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unit: Option<String>,
-    /// The projected key, in declared order.
-    ///
-    /// Absent both when the pattern declares no `key:` and when it declares one
-    /// this record could not satisfy — the second is counted in
-    /// `counters.records_unkeyed`. Absence is never published as an empty
-    /// value, which would silently co-group unrelated records downstream.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<Vec<ProtocolKeyField>>,
-    /// Authored lexicon member and the projections that recognized it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lexical: Option<LexicalMatchData>,
-    /// Derived annotations, in catalog order. A tag whose source was
-    /// absent is omitted rather than emitted empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<TagField>,
-    /// The sentence and the words the match rests on, present only under
-    /// `matches --evidence`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<MatchEvidence>,
+#[doc(hidden)]
+#[macro_export]
+macro_rules! define_match_data {
+    (
+        $(#[$record:meta])*
+        $visibility:vis struct $name:ident $(<$lifetime:lifetime>)? {
+            text: $text:ty;
+            span_ids: $span_ids:ty, $span_ids_empty:literal;
+            whole_span_ids: $whole_span_ids:ty;
+            captures: $captures:ty;
+            graph_bindings: $graph_bindings:ty, $graph_bindings_empty:literal;
+            $(#[$interpretations_schema:meta])*
+            interpretations: $interpretations:ty, $interpretations_empty:literal;
+            $(#[$source_metadata_schema:meta])*
+            source_metadata: $source_metadata:ty;
+            tokens: $tokens:ty;
+            key: $key:ty;
+            lexical: $lexical:ty;
+            tags: $tags:ty, $tags_empty:literal;
+        }
+    ) => {
+        $(#[$record])*
+        $visibility struct $name $(<$lifetime>)? {
+            pub sequence: u64,
+            pub pattern: $text,
+            pub span: $crate::protocol::query::SourceSpan,
+            /// Sentence-local annotation IDs enclosing the complete published match.
+            #[serde(default, skip_serializing_if = $span_ids_empty)]
+            pub span_ids: $span_ids,
+            /// Sentence-local annotation IDs with exactly the published boundaries, grouped by layer.
+            #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+            pub whole_span_ids: $whole_span_ids,
+            /// Code-point range of the published span after rewrites, when offsets are available.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub char_span: Option<$crate::protocol::query::CharSpan>,
+            /// Captures retained after publication, or all raw captures with `--raw-matches`.
+            ///
+            /// Span rewrites omit captures outside the published span and leave retained coordinates intact.
+            pub captures: $captures,
+            /// Named enhanced graph assignments in canonical binding-kind/name order.
+            #[serde(default, skip_serializing_if = $graph_bindings_empty)]
+            pub graph_bindings: $graph_bindings,
+            /// Distinct joint assignments for this match, in raw sentence token coordinates.
+            #[serde(default, skip_serializing_if = $interpretations_empty)]
+            $(#[$interpretations_schema])*
+            pub interpretations: $interpretations,
+            pub corpus_sentence_ordinal: u64,
+            pub source_name: $text,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            $(#[$source_metadata_schema])*
+            pub source_metadata: $source_metadata,
+            pub document_ordinal: u64,
+            pub document_sentence_ordinal: u64,
+            pub surface: $text,
+            pub tokens: $tokens,
+            pub left_context: Option<$tokens>,
+            pub right_context: Option<$tokens>,
+            /// The rendered unit, present only when the pattern's transform ran a
+            /// `join`. Distinct from `surface`, which stays the published span's
+            /// own text: a substitution changes the unit and not the span.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub unit: Option<$text>,
+            /// Projected fields in declaration order.
+            ///
+            /// Omitted when no key was declared or when the projection failed.
+            /// `counters.records_unkeyed` counts failed projections.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub key: $key,
+            /// Authored lexicon member and the projections that recognized it.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub lexical: $lexical,
+            /// Derived annotations, in catalog order. A tag whose source was
+            /// absent is omitted rather than emitted empty.
+            #[serde(default, skip_serializing_if = $tags_empty)]
+            pub tags: $tags,
+            /// The sentence and the words the match rests on, present only under
+            /// `matches --evidence`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub evidence: Option<$crate::protocol::query::MatchEvidence>,
+        }
+    };
+}
+
+define_match_data! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct MatchData {
+        text: String;
+        span_ids: Vec<u64>, "Vec::is_empty";
+        whole_span_ids: BTreeMap<String, Vec<u64>>;
+        captures: Vec<Capture>;
+        graph_bindings: Vec<GraphBinding>, "Vec::is_empty";
+        #[schemars(schema_with = "interpretations_schema")]
+        interpretations: Vec<lingrep_core::fsm::Interpretation>, "Vec::is_empty";
+        #[schemars(schema_with = "source_metadata_schema")]
+        source_metadata: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>;
+        tokens: Vec<TokenEvidence>;
+        key: Option<Vec<ProtocolKeyField>>;
+        lexical: Option<LexicalMatchData>;
+        tags: Vec<TagField>, "Vec::is_empty";
+    }
 }
 
 /// The words a match's relation judgment rests on, readable without the
@@ -1098,31 +1070,13 @@ pub struct RunCounters {
     pub tokens_scanned: u64,
     pub matches_found: u64,
     pub records_emitted: u64,
-    /// Records dropped from keyed output because a declared `key:` capture did
-    /// not participate in the match.
-    ///
-    /// Additive and skipped when zero, so a catalog declaring no key is
-    /// byte-identical to before. Present because a dropped row must be
-    /// countable: silently omitting it would make a partial result look
-    /// complete.
+    /// Records with a declared `key:` whose projection failed. Omitted when zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub records_unkeyed: u64,
-    /// Captures dropped because a span rewrite removed the tokens they covered.
-    ///
-    /// Additive and skipped when zero. Present because the published `captures`
-    /// field is mode-dependent: without a count, a consumer comparing a default
-    /// run against a raw one sees captures vanish with no evidence that policy,
-    /// rather than matching, is what removed them.
+    /// Captures omitted after a span rewrite. Omitted when zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub captures_dropped: u64,
-    /// Records published without character offsets on a run that otherwise
-    /// supplies them.
-    ///
-    /// Additive and skipped when zero. A run that declares `char_offsets:
-    /// false` never increments it — that absence is the declaration's, not a
-    /// per-record fact — so a nonzero count means specifically that some
-    /// sentences withdrew offsets while others kept them, which for CoNLL-U is
-    /// a `# text` comment its own rows do not reconstruct.
+    /// Records without offsets in a run with `char_offsets: true`. Omitted when zero.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub offsets_omitted: u64,
 }
@@ -1214,37 +1168,15 @@ pub struct QueryComplete {
     pub committed_prefix: Option<CommittedPrefix>,
     pub inventory: Option<InventoryStats>,
     pub termination: Termination,
-    /// Present only on a scoped run, so an unscoped run stays byte-identical
-    /// under `lingrep.query/v2`.
+    /// Present when the run applies a scope clause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeReport>,
 }
 
-/// The `lingrep.query/v2` fields whose value legitimately differs between two
-/// runs of the same catalog over the same input.
-///
-/// Establishing that a change publishes the same records is how every
-/// performance campaign discharges the output-parity requirement of
-/// `docs/PERFORMANCE_REQUIREMENTS.md`, and a stream cannot be compared
-/// byte-for-byte until these are neutralized. The list belongs beside the schema
-/// rather than in whatever script is doing the comparing: it is a property of
-/// what the current contract publishes, so a field added to a later contract is noticed here
-/// instead of silently defeating a parity check.
-///
-/// Three entries, each earned: `run_id` identifies the run and appears on
-/// `run` and on every diagnostic; `elapsed_millis` is wall-clock and appears
-/// on `complete`; `temporary_storage_bytes` is a resource high-water mark
-/// whose exact value can vary with parallel spill scheduling. None changes the
-/// records a run publishes.
+/// Run metadata that parity checks ignore under `lingrep.query/v2`.
 pub const RUN_VARIANT_FIELDS: [&str; 3] = ["run_id", "elapsed_millis", "temporary_storage_bytes"];
 
-/// Replaces every [`RUN_VARIANT_FIELDS`] value in `event` with null, in place.
-///
-/// Matches by key name at any depth, because `run_id` is nested one level
-/// under `data` on a `run` record and two under a diagnostic's. A key that
-/// shares one of these names and does not vary per run is replaced too, so add
-/// an entry only for a field whose value differs between otherwise identical
-/// runs.
+/// Replaces values for [`RUN_VARIANT_FIELDS`] keys with null at any object depth.
 pub fn normalize_run_variance(event: &mut serde_json::Value) {
     match event {
         serde_json::Value::Object(fields) => {

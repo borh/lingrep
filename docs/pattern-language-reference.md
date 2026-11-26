@@ -92,10 +92,9 @@ Rebuild count tables for matcher revision `lingrep-core-matcher/v3`. Through
 
 ## Reserved names
 
-Keywords are contextual: a word is reserved only where it begins a construct.
-Every word is a legal bare definition name, so `schema := [].` and
-`group := [].` compile, and a legal bracketed value, such as `[text=where]`.
-A keyword is reserved in these positions:
+Keywords are reserved only in the positions where they introduce syntax.
+Use them as bare definition names, as in `schema := [].` and `group := [].`,
+or as values in token tests such as `[text=where]`.
 
 - In an expression, `preceded_by`, `not_preceded_by`, `followed_by`,
   `not_followed_by`, `any_order`, and `same_as` begin their construct, so
@@ -902,11 +901,11 @@ irrelevant.
 `$head -[enhanced + LABELS]-> $dependent` follows one or more enhanced
 edges. Every edge must match LABELS. Intermediate nodes may be words or empty
 nodes. Several routes between the same endpoints contribute one assignment.
-A nonempty cycle can reach its starting node. The matcher visits each reachable
-node once per traversal and charges the work against the sentence limit.
-With `not`, the endpoints must already be bound or derived, and complete DEPS
-must show no qualifying route. Neither polarity publishes a path or its
-intermediate nodes. Enhanced paths have no `first`, `last`, or `as $edge` modifiers.
+A nonempty cycle can reach its starting node. Traversal counts against the
+sentence's graph-work limit. With `not`, supply bound or derived endpoints.
+The constraint holds only with complete DEPS and no qualifying route. Paths
+publish endpoint bindings only and accept no `first`, `last`, or `as $edge`
+modifier.
 
 Each assignment is one ordinary consuming `Match`, whose ordered `graph_bindings`
 participates in equality, deduplication, and canonical order. The vector is
@@ -921,8 +920,8 @@ record unkeyable. A named edge projects `$edge.rel`. Complete enhanced
 observation is required for enhanced edges, so unavailable or incomplete DEPS
 satisfies neither polarity.
 
-Graph-only patterns, generalized anonymous enhanced absence, graph
-rewriting, and graph-node span/render projections are unsupported.
+Unsupported features include graph-only patterns, anonymous enhanced absence,
+graph rewriting, and span or render projections for graph nodes.
 
 `patterns/ud-enhanced-argument.lx` is the introductory tracked exemplar;
 `patterns/ud-enhanced-propagation.lx` exercises multi-edge propagation,
@@ -1198,10 +1197,10 @@ pattern noun := [upos=NOUN].
 | `split` | the Sudachi split mode, `"A"`, `"B"`, or `"C"` |
 | `segmentation` | a list of `"input"` and `"analyzer"`, the `--segmentation` values the catalog admits |
 
-An omitted field admits every value, and each field appears at most once in an
-entry. A run whose loaded Vibrato dictionary no entry admits prints
-`warning[dictionary_binding_mismatch]`; the declaration never changes matching
-or the exit status.
+Omit a field to admit any value for it. Specify each field at most once per
+entry. If no entry admits the loaded Vibrato dictionary, the CLI reports
+`warning[dictionary_binding_mismatch]`. Matching and the exit status are
+independent of this diagnostic.
 
 ## Label sets
 

@@ -836,7 +836,7 @@ fn view_playground_widget(f: &mut Frame, model: &Model, area: Rect) {
         PlaygroundResult::Failed(error) => format!("Error: {}", sanitize_terminal(error)),
         PlaygroundResult::Pending(_) => "Running…".to_string(),
         PlaygroundResult::Idle => "No matches yet".to_string(),
-        PlaygroundResult::Matched(matches) if matches.is_empty() => "No matches yet".to_string(),
+        PlaygroundResult::Matched(matches) if matches.is_empty() => "No matches".to_string(),
         PlaygroundResult::Matched(matches) => matches
             .iter()
             .map(|matched| {
@@ -1066,7 +1066,7 @@ mod tests {
             (
                 "matched nothing",
                 vec![submit(), complete(0, vec![])],
-                "No matches yet",
+                "No matches",
             ),
             ("failed", vec![submit(), failed(0)], "Error: bad pattern"),
             (

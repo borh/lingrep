@@ -61,6 +61,116 @@ fn of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 #[test]
+fn diff_accepts_published_lexicon_matches() {
+    let directory = tempfile::tempdir().unwrap();
+    let catalog = directory.path().join("lexicon.lx");
+    std::fs::write(&catalog, r#"lexicon words by [text] := {"新聞"}."#).unwrap();
+    let result = lingrep_without_dictionary()
+        .args([
+            "--json",
+            "matches",
+            "--input-format",
+            "conllu",
+            "--patterns",
+        ])
+        .arg(catalog)
+        .arg(fixture("psycholinguistics.conllu"))
+        .output()
+        .unwrap();
+    assert_success(&result);
+    let stream = directory.path().join("lexicon.jsonl");
+    std::fs::write(&stream, result.stdout).unwrap();
+    let events = diff(&stream, &stream, &["--level", "record"]);
+    let definition = of(&events, "definition")[0];
+    assert_eq!(definition["a"], "words");
+    assert_eq!(definition["b"], "words");
+    assert!(definition["shared"].as_u64().unwrap() > 0);
+    assert_eq!(of(&events, "complete")[0]["differences_found"], false);
+}
+
+#[test]
+fn a_definition_rename_preserves_records_under_the_same_output_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let before = matches(
+        directory.path(),
+        "before.jsonl",
+        "output_name: \"published\"\npattern before := (?<n> [upos=NOUN]).",
+        &[],
+    );
+    let after = matches(
+        directory.path(),
+        "after.jsonl",
+        "output_name: \"published\"\npattern after := (?<n> [upos=NOUN]).",
+        &[],
+    );
+    let events = diff(&before, &after, &["--level", "record"]);
+    let definition = of(&events, "definition")[0];
+    assert_eq!(definition["a"], "published");
+    assert_eq!(definition["b"], "published");
+    assert!(definition["shared"].as_u64().unwrap() > 0);
+    assert_eq!(of(&events, "complete")[0]["differences_found"], false);
+}
+
+#[test]
+fn diff_requires_the_same_prepared_sentence_exclusions() {
+    let directory = tempfile::tempdir().unwrap();
+    let corpus = directory.path().join("fixture.lingcorpus");
+    let built = lingrep_without_dictionary()
+        .args(["corpus", "build", "--input-format", "conllu", "--output"])
+        .arg(&corpus)
+        .arg(fixture("psycholinguistics.conllu"))
+        .output()
+        .unwrap();
+    assert_success(&built);
+    let artifact = lingrep_corpus::CorpusArtifact::open(&corpus).unwrap();
+    let exclusions = |name: &str, ordinal: u64| {
+        let path = directory.path().join(name);
+        std::fs::write(
+            &path,
+            json!({
+                "analysis_identity": artifact.analysis_identity().to_string(),
+                "sentence_ordinals": [ordinal],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        path
+    };
+    let first = exclusions("first.json", 0);
+    let second = exclusions("second.json", 1);
+    let run = |name: &str, exclusions: Option<&Path>| {
+        let mut command = lingrep_without_dictionary();
+        command
+            .args(["--json", "matches", "--pattern", BASE, "--corpus"])
+            .arg(&corpus);
+        if let Some(exclusions) = exclusions {
+            command.arg("--exclude-sentences").arg(exclusions);
+        }
+        let output = command.output().unwrap();
+        assert_success(&output);
+        let stream = directory.path().join(name);
+        std::fs::write(&stream, output.stdout).unwrap();
+        stream
+    };
+    let a = run("a.jsonl", Some(&first));
+    let b = run("b.jsonl", Some(&second));
+    let full = run("full.jsonl", None);
+    for other in [&b, &full] {
+        let refused = lingrep_without_dictionary()
+            .args(["--json", "diff"])
+            .args([&a, other])
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("--exclude-sentences"));
+    }
+    let repeat = run("repeat.jsonl", Some(&first));
+    let events = diff(&a, &repeat, &[]);
+    assert_eq!(of(&events, "run")[0]["coverage"]["sentences_scanned"], 5);
+    assert_eq!(of(&events, "complete")[0]["differences_found"], false);
+}
+
+#[test]
 fn records_that_differ_only_in_captures_are_shared_spans_and_distinct_records() {
     let directory = tempfile::tempdir().unwrap();
     let a = matches(directory.path(), "a.jsonl", BASE, &[]);

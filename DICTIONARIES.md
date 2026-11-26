@@ -52,8 +52,8 @@ same license.
 `nix build .#vibrato-dict-cwj` (through `.#vibrato-dict-kinsei-bungo`) and the
 aggregate `.#vibrato-dictionaries` download the same release files, so their
 `share/vibrato/*.dic` outputs are identical to what `ling dictionary install`
-writes. Nix downloads from GitHub and falls back to the project homepage
-when needed. Both downloads must match the same checksum.
+writes. Nix tries GitHub first and the project homepage if that download
+fails. Both archives must match the pinned checksum.
 [GitHub CWJ archive](https://github.com/borh/lingrep/releases/download/unidic-202512/unidic-cwj-202512.dic.zst) ·
 [Homepage CWJ archive](https://nlp.lang.osaka-u.ac.jp/lingrep/releases/download/unidic-202512/unidic-cwj-202512.dic.zst)
 

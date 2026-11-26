@@ -16,7 +16,7 @@ pub(crate) struct StateMachineData {
 ///
 /// Empty input yields a machine with no states, not just a start state.
 pub(crate) fn lower<'a>(
-    patterns: impl IntoIterator<Item = (&'a CompactString, &'a Pattern)>,
+    patterns: impl IntoIterator<Item = (&'a CompactString, &'a PatternElement)>,
 ) -> StateMachineData {
     let mut patterns = patterns.into_iter().peekable();
     if patterns.peek().is_none() {
@@ -26,25 +26,19 @@ pub(crate) fn lower<'a>(
         transitions: vec![Vec::new()],
         final_pattern: vec![None],
     };
-    for (name, pattern) in patterns {
-        machine.add_pattern(name, pattern);
+    for (name, element) in patterns {
+        machine.add_pattern(name, element);
     }
     machine
 }
 
 impl StateMachineData {
-    fn add_pattern(&mut self, name: &CompactString, pattern: &Pattern) {
+    fn add_pattern(&mut self, name: &CompactString, element: &PatternElement) {
         // A dedicated start keeps different patterns' initial transitions independent.
         let pattern_start_state = self.allocate_state();
         self.add_epsilon(0, pattern_start_state);
 
-        let element = if pattern.token_specs.len() == 1 {
-            pattern.token_specs[0].clone()
-        } else {
-            PatternElement::And(pattern.token_specs.clone())
-        };
-
-        for state in self.lower_element(&element, pattern_start_state) {
+        for state in self.lower_element(element, pattern_start_state) {
             self.mark_final(state, name);
         }
     }
@@ -156,17 +150,6 @@ mod tests {
         }
     }
 
-    fn pattern(name: &str, element: PatternElement) -> (CompactString, Pattern) {
-        (
-            CompactString::from(name),
-            Pattern {
-                name: CompactString::from(name),
-                token_specs: vec![element],
-                metadata: Default::default(),
-            },
-        )
-    }
-
     #[test]
     fn empty_input_has_no_states() {
         assert_eq!(lower([]), StateMachineData::default());
@@ -174,13 +157,11 @@ mod tests {
 
     #[test]
     fn a_sequence_allocates_states_in_order_and_accepts_its_last() {
-        let (name, pattern) = pattern(
-            "p",
-            PatternElement::And(vec![
-                PatternElement::TokenSpec(spec("NOUN")),
-                PatternElement::TokenSpec(spec("VERB")),
-            ]),
-        );
+        let name = CompactString::from("p");
+        let pattern = PatternElement::And(vec![
+            PatternElement::TokenSpec(spec("NOUN")),
+            PatternElement::TokenSpec(spec("VERB")),
+        ]);
         assert_eq!(
             lower([(&name, &pattern)]),
             StateMachineData {

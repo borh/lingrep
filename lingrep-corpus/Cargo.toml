@@ -13,6 +13,8 @@ bytemuck = "1.25"
 compact_str.workspace = true
 futures = "0.3"
 libc = "0.2"
+libm = "0.2"
+spec_math = "0.1.6"
 libsqlite3-sys = "=0.39.1"
 memmap2 = "0.9.5"
 rayon.workspace = true

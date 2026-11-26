@@ -17,38 +17,11 @@ use std::collections::HashMap;
 /// constant without its own evidence.
 const MIN_DISPATCH_GROUPS: usize = 2;
 
-/// Catalog-authored value to postings offset.
-///
-/// [`FastBuild`] is the matcher's established hasher, but the rationale on
-/// its definition — keys are state ids rather than strings — does not apply here,
-/// because these keys are strings. A stronger one does: every key comes from
-/// the compiled catalog, so corpus input can neither grow this map nor choose
-/// its keys. It holds at most one entry per literal the catalog wrote, and a
-/// lookup that misses simply contributes nothing.
+/// Maps compiled catalog literals to postings offsets. Corpus tokens only query the map.
 type ValueMap = HashMap<CompactString, u32, FastBuild>;
 
-/// Compile-time `token value -> candidate group` index over a spawn table.
-///
-/// The executor otherwise evaluates every group's predicate at every token —
-/// measured at 40.953 predicate calls per token on the researcher catalog,
-/// almost all of which fail. This index answers "which groups could possibly
-/// match here?" from the token's own attribute values first.
-///
-/// Each group contributes its canonical finite-positive atom to exactly one
-/// attribute's map, so postings drawn from different attributes are disjoint.
-/// That is what makes the runtime merge a plain OR: no deduplication, no merge
-/// order, and no ordering restoration.
-///
-/// Set bits are iterated ascending, which visits groups in their existing table
-/// order and so keeps the dispatched path a strict filter over the undispatched
-/// sequence. That is an argument convenience rather than a requirement: no
-/// observable distinguishes the orders, because the frontier is a
-/// [`StateSet`](super::exec::StateSet) and accepted transitions are compared
-/// as a multiset. A mutation to descending iteration accordingly passes every test,
-/// which is the expected result and not a gap in them.
-///
-/// Groups with no finite-positive atom cannot be discriminated and join
-/// [`always`](Self::always), which is OR'd in unconditionally.
+/// Indexes each group under one finite-positive atom so attribute postings are disjoint.
+/// Groups without such an atom remain candidates at every position.
 #[derive(Clone)]
 pub(crate) struct SpawnDispatch {
     /// Indexed canonical attributes in key order, each with its own value map.

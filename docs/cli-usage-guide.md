@@ -9,6 +9,8 @@ ling matches
 ling summarize
 ling table
 ling contrast
+ling mine
+ling mine-significance
 ling tokenize
 ling coverage
 ling explore
@@ -440,11 +442,11 @@ ling --json matches --corpus natsume.lingcorpus --evidence --limit all \
 ling diff before.jsonl after.jsonl
 ```
 
-Without `--a-pattern` and `--b-pattern`, every pattern name both runs define is
-compared with itself, which compares two revisions of a catalog; a name only
-one run defines is listed with its record count. `--a-pattern NAME --b-pattern
-NAME` compares two definitions, and both files may be one run of a catalog that
-defines both.
+Without `--a-pattern` and `--b-pattern`, the comparison pairs patterns and
+lexicons by published name. Names that appear in only one run are listed with
+their record counts. `--a-pattern NAME --b-pattern NAME` compares two named
+definitions. You can use the same file for both sides if it includes both
+definitions.
 
 `--level` states what identifies an occurrence within its sentence, and the
 report repeats it:
@@ -462,11 +464,11 @@ The report gives the number of sentences compared and either the one-sided
 totals or `no difference in N sentences scanned` at the selected level. If a
 run stops at `--limit`, compare prepared-corpus runs so both record the
 analysis identity before the scan. The comparison ends before the sentence
-where the first run stopped. With matching `--sample` or `--where` options,
-the comparison covers the selected sentences.
+where the first run stopped. Use the same `--sample` and `--where` options
+and the same `--exclude-sentences` file for both runs when selecting sentences.
 
 `ling diff` exits with status 2 if a file lacks a completion record, either
-run uses `--retain`, or the runs differ in corpus, analysis, sample, or scope.
+run uses `--retain`, or the runs differ in corpus, analysis, or sentence selection.
 Use two direct runs or two prepared runs because a direct and a prepared run
 of the same files have different analysis identities.
 `--examples N` sets how many one-sided occurrences are listed per definition
@@ -1066,9 +1068,9 @@ ling mine --corpus corpus.lingcorpus --attribute upos --max-width 5 \
 ling contracts lingrep.mine/v1
 ```
 
-`mine` counts sequences from one to five tokens over one scalar attribute
-stored in a prepared corpus. It uses the exact stored values. A missing value
-or a sentence boundary breaks the sequence. Each starting position counts,
+`mine` counts sequences from one to five tokens using exact values of scalar
+attributes stored in every input corpus. By default it reads one attribute.
+A missing projected value or a sentence boundary breaks the sequence. Each starting position counts,
 including overlaps. Support is the number of distinct units with an occurrence,
 and `--min-support` filters on that count.
 
@@ -1090,13 +1092,31 @@ least one document. For example, the following file groups documents 0 and 2.
 0
 ```
 
-The output directory is published after the scan and sort complete.
-`--max-temp-bytes` limits temporary sort and merge runs. The bundle contains
-the following files.
+Repeat `--corpus` to pool support across prepared corpora.
+
+```bash
+ling mine --corpus first.lingcorpus --corpus second.lingcorpus \
+  --attribute lemma --min-support 10 --bitmaps --output pooled.lingmine
+```
+
+Each corpus's unit ordinals start after the full unit ranges of the preceding
+corpora, including units with no hits. `--min-support` applies to the pooled
+counts. If you use `--unit-map` or `--exclude-sentences`, supply one file per
+corpus in the same order. Each unit map groups documents within one corpus.
+
+Pass `--include-units FILE` to scan only the listed units. Write one
+zero-based global unit ordinal per JSONL line. Bitmap indices keep their
+original ordinals. In the manifest, `unit_count` is the full index size and
+`included_units.count` is the number selected.
+
+After scanning and sorting, `mine` publishes the output directory.
+`--max-temp-bytes` limits temporary sort and merge runs.
 
 - `manifest.json` records the artifact and selection identities, scope,
   unit count, limits, and each component's byte length and BLAKE3 digest.
   With `--json`, stdout carries the same `lingrep.mine/v1` record.
+  A pooled manifest lists each input identity and its document and unit
+  ranges in `corpora`. Its top-level input identities describe the ordered pool.
 - `patterns.jsonl` contains one object per retained sequence, ordered
   lexicographically by its `values` array of UTF-8 strings. Each object
   includes `occurrences` and `support`.
@@ -1104,13 +1124,133 @@ the following files.
   Roaring bitmaps. Each pattern's `bitmap` field gives its byte `offset` and
   length in `bytes`. The bitmap contains exactly `support` unit ordinals,
   each below `unit_count`.
-- With `--unit-map`, `units.u32le` stores one little-endian unit ordinal per
-  document ordinal. Without this component, bitmap ordinals are document
-  ordinals.
+- With `--unit-map`, `units.u32le` stores one little-endian global unit ordinal
+  per global document ordinal. Without this component, bitmap ordinals are
+  global document ordinals.
 
 Verify component sizes and digests before reading rows. Lexical keys can
 contain source text, and bitmaps reveal which units contain a sequence.
 Check the corpus's sharing terms before publishing a bundle.
+
+#### Mix lexical values with another attribute
+
+Set `--attribute` to the fallback attribute. Pass `--lexical-attribute` and
+`--lexical-values` to use a different attribute for selected tokens. The values
+file contains one JSON string per line, such as `"の"` or `"て"`.
+
+```bash
+ling mine --corpus corpus.lingcorpus --attribute unidic.pos1 \
+  --lexical-attribute lemma --lexical-values closed-class.jsonl \
+  --min-support 10 --bitmaps --output mixed.lingmine
+```
+
+Each token uses its lexical value if that value appears in the list.
+Otherwise it uses the fallback attribute, including when the lexical value is
+missing. The output row's `lexical_mask` has bit zero set for a lexical first
+token, bit one for a lexical second token, and so on. Sequences with the same
+strings and different masks count separately. The manifest records the lexical
+attribute and the list's digest. Mixed rows sort by value and then by
+projection at each position, with the fallback first on ties.
+
+To distinguish homographs, add `--lexical-by unidic.pos1` and use JSONL pairs
+such as `["助詞","が"]`. The first string is the value of `--lexical-by` and
+the second is the value of `--lexical-attribute`. Both must match on the same
+token to use its lexical value. For example, a conjunction with lemma `が`
+uses the fallback attribute unless its own pair is listed. The manifest
+records the qualifying attribute and the pair file's digest.
+
+#### Count selected sequences by unit
+
+```bash
+ling mine --corpus corpus.lingcorpus --attribute lemma \
+  --sequences selected.jsonl --output counts.lingmine
+```
+
+Write one row per sequence in `selected.jsonl`, for example
+`{"values":["の","ため"]}`. For a mixed projection, supply the same projection
+options and include `lexical_mask` in every row, even when it is zero. You can
+use rows from `patterns.jsonl` directly or select a subset. Each sequence
+must be unique and within `--max-width`.
+
+The output contains `unit_counts.jsonl`, with one
+`{"sequence_id":0,"unit":42,"count":3}` row per nonzero count. Sequence IDs are
+zero-based line numbers in the input. Rows sort by sequence ID and then unit
+ordinal. Absent sequences emit zero rows. The manifest identifies the input
+list by its digest and row count. Keep that file to resolve the IDs.
+
+The counter uses the same corpus order, unit maps, included units, sentence
+exclusions, and overlapping-window counts as discovery. Supply the same
+options to reproduce a discovery run's counts.
+
+#### Test support with stratified label permutations
+
+Use a bundle created with `--bitmaps`, with candidates selected independently
+of the labels being tested. Supply one label and one stratum per unit in
+ascending global unit order. The first line holds the bundle's
+`selection_identity`. For a run restricted by `--include-units`, supply exactly
+those units.
+
+```jsonl
+{"selection_identity":"<mining selection identity>"}
+{"unit":0,"label":"a","stratum":"short"}
+{"unit":1,"label":"b","stratum":"short"}
+```
+
+```bash
+ling mine-significance --bundle mixed.lingmine --unit-labels labels.jsonl \
+  --permutations 999 --seed 827 --alpha 0.05 --output mixed-significance
+```
+
+Each permutation shuffles labels within strata and retains their counts in
+each stratum. Use strata in which labels are exchangeable under the null. For each sequence and label, the test standardizes the observed
+number of units with the sequence using the mean and variance of the sum of
+stratum-specific hypergeometric counts. The observed row gives the presence
+count, standardized score `z`, and one-sided normal tail `p`. A zero-variance
+score has `z: null` and `p: 1.0`. Use the permutation maxima for inference.
+The normal tail is an approximation and can be inaccurate for small counts.
+
+- `observed.jsonl` has one row per candidate in the original
+  `patterns.jsonl` order, identified by zero-based `pattern_id`.
+- `permutations.jsonl` contains each shuffle's maximum `z` by label and across
+  the complete family of labels and sequences. A null maximum means there
+  were no variable scores in that family.
+- `manifest.json` lists the labels in score-array order, in order of first
+  appearance in the unit file. It includes the inputs, seed, number of
+  permutations, component digests, and critical values at `--alpha`.
+  A score must exceed the critical value to pass. Use the overall critical
+  value when selecting across labels. A null critical value means no finite
+  cutoff was estimated.
+
+For a finite observed score, its permutation-adjusted p-value is
+`(1 + number of maxima at least as large as the observed score) / (1 + number
+of permutations)`. The test skips a score calculation when the largest
+possible presence count under the fixed stratum margins cannot change that
+permutation's maximum. Every candidate still receives an observed score.
+
+Use `--statistic pearson-iii` for the continuity-corrected Pearson type III
+approximation. It fits a shifted or reflected gamma to the first three
+cumulants of the stratified count, using a normal tail when the absolute
+skewness is below 0.002. The upper tail uses the observed count minus 0.5. Counts at or below
+the mean after correction have `p: 1.0` and a zero enrichment score.
+The `score` field is `-log10(max(p, 1e-300))` and `maximum_score` applies the
+same calculation to the largest count the stratum margins permit.
+
+This mode calibrates one family across all labels. It tests attainable-score
+cuts from 0 to 30 in steps of 0.02 and records the first cut whose permutation
+critical value is at most the cut, or 30 if none qualifies. The permutation
+maxima are rounded to binary32 for this calibration. A hypothesis is testable
+if its `maximum_score` is at least the manifest's `testability_cut`. Select
+testable hypotheses whose observed `score` exceeds `critical_overall`.
+`testable_by_label` gives counts in manifest label order. The per-label
+maxima and critical values are null in this mode. Each run requires at least
+one permutation rank at the requested alpha. Pass `--testability-cut` to
+reuse a cut from a prior calibration for the same family. Call the command
+separately for each candidate family.
+
+The command supports 2 to 64 labels, up to 10,000 permutations, and up to
+512 MiB of cached label assignments. The cache uses two bytes per unit per
+permutation. Pattern rows and support bitmaps stream in bounded batches.
+`ling contracts lingrep.mine-significance/v1` describes the manifest.
 
 ### Saving per-document counts: count tables
 
@@ -1661,9 +1801,10 @@ label, the run reports a warning, because one catalog can run over several corpo
 
 Pass `--exclude-sentences FILE` to `matches` or `summarize`, including
 `summarize --by-window`. The JSON file lists zero-based
-`corpus_sentence_ordinal` values from the artifact. Copy the analysis
-identity from `ling corpus inspect --json` to bind the list to that
-artifact.
+`corpus_sentence_ordinal` values from the artifact. Copy its analysis
+identity from `ling corpus inspect --json` into the file. The identity covers
+the source and analysis settings. Keep the file with the artifact whose
+sentence order it uses.
 
 ```json
 {"analysis_identity":"<artifact analysis identity>","sentence_ordinals":[12,45]}
@@ -2783,15 +2924,14 @@ The headerless UTF-8 TSV has four columns in this order.
 | End | Exclusive Unicode code-point offset |
 | Label | A nonempty literal value |
 
-Use document order and start offset to sort the rows. Offsets address
-each document's normalized, admitted sentences concatenated without an
-inserted separator, so convert external byte, XML, or edition-specific
-offsets before importing. Use input segmentation. One row labels a token
-only if its extent equals the span of exactly one token. Several rows
-can assign different values to that token. The build reports matched,
-partial, and unmatched rows on stderr. Partial rows overlap a token
-without matching a single token exactly. Unmatched rows have no
-observed overlap in the sentence where their span starts.
+Sort the rows by document ordinal and then by start offset. Use input
+segmentation. To calculate offsets, concatenate each document's admitted,
+normalized sentences without inserting separators. Convert byte, XML, or
+edition-specific offsets before importing. A row applies only if its span
+equals one token's span. Several rows can label the same token. The build
+reports matched, partial, and unmatched rows on stderr. A partial row
+overlaps a token without matching its span exactly. An unmatched row has
+no token overlap in the sentence where its span starts.
 
 The label file contributes to the new artifact's analysis identity.
 Use that artifact with `ling matches`, `ling summarize`, or the Python

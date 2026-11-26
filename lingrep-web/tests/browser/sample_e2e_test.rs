@@ -17,6 +17,7 @@ use thirtyfour::prelude::*;
 use tokio::net::TcpListener;
 
 use crate::frequency_e2e_test::{driver, observed, two_frames, wait_for};
+use crate::layout_e2e_test::emulate_color_scheme;
 
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../suite/v6_support.rs"]
@@ -352,6 +353,7 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
                  getComputedStyle(document.body).backgroundColor, \
                  document.querySelector('[data-theme-toggle]').getAttribute('aria-label')]";
     let result: WebDriverResult<()> = async {
+        emulate_color_scheme(&driver.cdp(), "light").await?;
         driver.goto(&served.base).await?;
         wait_for(&driver, RESULTS, "the sample page").await?;
         observed(

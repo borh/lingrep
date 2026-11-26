@@ -2,7 +2,7 @@
 
 use super::diagnostic::DiagnosticSeverity;
 use crate::fsm::state_machine::{StateMachineData, lower};
-use crate::fsm::{AttrValueType, Pattern, PatternElement, Patterns, SymbolicAttrValue, TokenSpec};
+use crate::fsm::{AttrValueType, Pattern, PatternElement, SymbolicAttrValue, TokenSpec};
 use compact_str::CompactString;
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -18,7 +18,7 @@ use super::model::{
 use crate::fsm::AssertionOccurrenceId;
 
 pub(super) struct NfaOutput {
-    pub(super) patterns: Patterns,
+    pub(super) patterns: IndexMap<CompactString, Pattern>,
     pub(super) state_machine: StateMachineData,
     pub(super) expansion_work: usize,
     pub(super) generated_owned_bytes: usize,
@@ -76,84 +76,69 @@ impl<'a> CompatibilityLowerer<'a> {
     }
 
     fn lower(mut self, execution: &[ExecutionDefinition]) -> Result<NfaOutput, CompileError> {
-        let mut patterns = Patterns(IndexMap::with_capacity(self.program.definitions.len()));
+        let mut patterns = IndexMap::with_capacity(self.program.definitions.len());
         let evaluated = execution
             .iter()
             .filter(|definition| definition.capability.evaluates_whole_definition())
             .map(|definition| definition.name.clone())
             .collect::<HashSet<_>>();
-        let mut nfa_patterns = HashSet::new();
+        let mut recognition_inputs = Vec::new();
 
         for definition in &self.program.definitions {
             if !definition.is_ordinary_pattern() {
                 continue;
             }
-            // Contributes no states to the recognition machine: it is
-            // recognized by an `EvaluatedPlan` instead. The entry is still
-            // inserted so the definition keeps its place and metadata in the
-            // published catalog.
-            if evaluated.contains(&definition.name) {
-                patterns.0.insert(
-                    definition.name.clone(),
-                    Pattern {
-                        name: definition.name.clone(),
-                        token_specs: Vec::new(),
-                        metadata: project_metadata(&definition.metadata),
+            if !evaluated.contains(&definition.name) {
+                let source_label = self.program.sources.source_label(definition.source);
+                let lowered = self.lower_expr(
+                    definition
+                        .expr()
+                        .expect("ordinary patterns have expressions"),
+                    definition.id,
+                    &source_label,
+                )?;
+
+                // Lowering allocates one private start state and one
+                // global-start epsilon transition for every top-level pattern.
+                self.charge(
+                    NfaCost {
+                        states: checked_add(lowered.cost.states, 1, &source_label)?,
+                        transitions: checked_add(lowered.cost.transitions, 1, &source_label)?,
+                        finals: lowered.cost.finals,
+                        ..NfaCost::default()
                     },
-                );
-                continue;
+                    &source_label,
+                )?;
+
+                // Charge every source-derived owned clone made after compatibility
+                // lowering before the catalog or state-machine builder allocates it.
+                // Fixed state/transition structures are bounded by their count
+                // budgets; this dimension covers their variable-sized payloads.
+                let deferred_owned_bytes = generated_output_owned_bytes(
+                    definition.name.as_str(),
+                    &definition.metadata,
+                    lowered.cost,
+                    &source_label,
+                )?;
+                self.charge_generated_owned_bytes(deferred_owned_bytes, &source_label)?;
+
+                recognition_inputs.push((&definition.name, lowered.element));
             }
-            let source_label = self.program.sources.source_label(definition.source);
-            let lowered = self.lower_expr(
-                definition
-                    .expr()
-                    .expect("ordinary patterns have expressions"),
-                definition.id,
-                &source_label,
-            )?;
-
-            // Lowering allocates one private start state and one
-            // global-start epsilon transition for every top-level pattern.
-            self.charge(
-                NfaCost {
-                    states: checked_add(lowered.cost.states, 1, &source_label)?,
-                    transitions: checked_add(lowered.cost.transitions, 1, &source_label)?,
-                    finals: lowered.cost.finals,
-                    ..NfaCost::default()
-                },
-                &source_label,
-            )?;
-
-            // Charge every source-derived owned clone made after compatibility
-            // lowering before the catalog or state-machine builder allocates it.
-            // Fixed state/transition structures are bounded by their count
-            // budgets; this dimension covers their variable-sized payloads.
-            let deferred_owned_bytes = generated_output_owned_bytes(
-                definition.name.as_str(),
-                &definition.metadata,
-                lowered.cost,
-                &source_label,
-            )?;
-            self.charge_generated_owned_bytes(deferred_owned_bytes, &source_label)?;
-
-            patterns.0.insert(
+            patterns.insert(
                 definition.name.clone(),
                 Pattern {
                     name: definition.name.clone(),
-                    token_specs: vec![lowered.element],
                     metadata: project_metadata(&definition.metadata),
                 },
             );
-            nfa_patterns.insert(definition.name.clone());
         }
 
         // Construction starts only after every definition has lowered and the
         // complete generated-NFA budget has been accepted.
         let data = lower(
-            patterns
-                .0
+            recognition_inputs
                 .iter()
-                .filter(|(name, _)| nfa_patterns.contains(*name)),
+                .map(|(name, element)| (*name, element)),
         );
 
         debug_assert_eq!(
@@ -647,9 +632,8 @@ fn generated_output_owned_bytes(
     cost: NfaCost,
     source_label: &Arc<str>,
 ) -> Result<usize, CompileError> {
-    // The final catalog owns a one-element token-spec vector. Its compatibility
-    // tree is then cloned once by lowering before each consuming
-    // transition receives its own TokenSpec payload clone.
+    // Preserve the existing conservative charge for the temporary recognition
+    // input and the transition payloads, including the former extra tree copy.
     let mut bytes = size_of::<PatternElement>();
     bytes = checked_owned_add(bytes, cost.element_owned_bytes, source_label)?;
     bytes = checked_owned_add(bytes, cost.transition_owned_bytes, source_label)?;

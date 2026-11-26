@@ -31,6 +31,7 @@ pub fn get(id: ContractId) -> ContractSpec {
         ContractId::Prune => prune::contract(),
         ContractId::Manpages => manpages::contract(),
         ContractId::Mine => mining::contract(),
+        ContractId::MineSignificance => mining::significance_contract(),
         ContractId::MatchesTsv => crate::output::matches_contract(),
         ContractId::EvidenceTsv => crate::output::evidence_contract(),
         ContractId::SummarizeTsv => crate::output::summarize_contract(),

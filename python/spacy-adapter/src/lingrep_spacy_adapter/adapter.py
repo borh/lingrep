@@ -347,7 +347,7 @@ def serve(
     if first is None:
         raise ValueError("missing run_header")
     header, header_bytes = first
-    _decode_header(header, header_bytes)
+    projection = _decode_header(header, header_bytes)
     profile = header["profile"]
     segmentation = header["segmentation"]
     if profile not in {"tokenize", "morphology"}:
@@ -355,7 +355,6 @@ def serve(
     if segmentation not in {"input", "analyzer"}:
         raise ValueError(f"unsupported segmentation mode {segmentation!r}")
     limits = _decode_limits(header.get("protocol_limits"))
-    projection = _decode_projection(header.get("projection"))
     if len(projection) > limits["max_schema_keys"] or any(
         len(attribute.key.encode("utf-8")) > limits["max_schema_key_bytes"]
         for attribute in projection
@@ -867,29 +866,15 @@ def _plain_config(value: Any) -> Any:
     return value
 
 
-def _decode_projection(value: Any) -> list[ProjectionAttribute]:
-    if not isinstance(value, list):
-        raise ValueError("run_header projection must be an array")
-    projection = []
-    for item in value:
-        if not isinstance(item, dict) or set(item) != {"key", "kind"}:
-            raise ValueError("projection entries must contain exactly key and kind")
-        key = item["key"]
-        kind = item["kind"]
-        if not isinstance(key, str) or kind not in {"scalar", "string_set"}:
-            raise ValueError("projection entry has an invalid key or kind")
-        projection.append(ProjectionAttribute(key, kind))
-    _validate_projection(projection)
-    return projection
-
-
-def _decode_header(value: Mapping[str, Any], encoded_bytes: int) -> None:
-    _decode_protocol_header(
+def _decode_header(
+    value: Mapping[str, Any], encoded_bytes: int
+) -> list[ProjectionAttribute]:
+    return _decode_protocol_header(
         value,
         encoded_bytes,
         family="external",
         provider="spaCy",
-        projection_decoder=_decode_projection,
+        validate_projection=_validate_projection,
     )
 
 

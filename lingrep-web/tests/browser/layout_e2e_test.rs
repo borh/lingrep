@@ -1684,7 +1684,7 @@ return 'pending';
     ))
 }
 
-async fn emulate_color_scheme(tools: &Cdp, scheme: &str) -> WebDriverResult<()> {
+pub(super) async fn emulate_color_scheme(tools: &Cdp, scheme: &str) -> WebDriverResult<()> {
     tools
         .send_raw(
             "Emulation.setEmulatedMedia",

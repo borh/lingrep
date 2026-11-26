@@ -151,9 +151,8 @@ The validation compares the first 20 complete direct and prepared match records,
 verifies artifact components, and scans the corpus to build a count table.
 It checks list-valued NDC metadata, filtered frequencies, the web search
 stream, concordance, and Japanese XLSX export. It starts and stops its own
-loopback server and removes its temporary artifacts. Existing Markdown and synthetic tests retain their format-specific
-and boundary coverage. For a UI change, also check the changed view in a browser
-using that Soranoha corpus.
+loopback server and removes its temporary artifacts. For a UI change, also
+check the affected view in a browser using that corpus.
 
 The check uses Vibrato unless analyzer options follow `--`. The script passes
 them unchanged to the direct `ling matches` run and to `ling corpus build`, so

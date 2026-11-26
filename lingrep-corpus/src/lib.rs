@@ -33,6 +33,7 @@
 //! ```
 
 mod artifact;
+pub mod build_window;
 mod count_table;
 mod mapped_index;
 pub mod mining;

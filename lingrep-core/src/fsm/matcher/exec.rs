@@ -411,9 +411,6 @@ where
             }
         }
 
-        // The processed frontier is replaced by its successors. Swapping
-        // rather than moving keeps both buffers' capacity for the next
-        // position.
         std::mem::swap(&mut current_states, &mut closed_buf);
     }
     scratch.frontier = current_states;
@@ -440,9 +437,7 @@ where
     Ok(filtered)
 }
 
-/// Zero-width position assertion, evaluated identically by the spawn
-/// table's condition mask and by `epsilon_closure` — the two paths the
-/// differential characterization holds equivalent.
+/// Evaluates the same zero-width assertions as the spawn table's condition mask.
 #[inline(always)]
 fn assertion_holds_at<S: TokenSequence + ?Sized, A: AssertionLookup>(
     assertion: &CompiledPositionAssertion,

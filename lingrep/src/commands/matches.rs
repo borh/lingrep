@@ -66,42 +66,21 @@ struct BorrowedMatchEnvelope<'a> {
     data: BorrowedMatchData<'a>,
 }
 
-#[derive(Serialize)]
-struct BorrowedMatchData<'a> {
-    sequence: u64,
-    pattern: &'a str,
-    span: SourceSpan,
-    #[serde(skip_serializing_if = "BorrowedSpanIds::is_empty")]
-    span_ids: BorrowedSpanIds<'a>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    whole_span_ids: BTreeMap<&'a str, Vec<u64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    char_span: Option<ProtocolCharSpan>,
-    captures: BorrowedCaptures<'a>,
-    #[serde(skip_serializing_if = "BorrowedGraphBindings::is_empty")]
-    graph_bindings: BorrowedGraphBindings<'a>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    interpretations: &'a [lingrep_core::fsm::Interpretation],
-    corpus_sentence_ordinal: u64,
-    source_name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_metadata: Option<&'a serde_json::Map<String, serde_json::Value>>,
-    document_ordinal: u64,
-    document_sentence_ordinal: u64,
-    surface: &'a str,
-    tokens: BorrowedTokenSlice<'a>,
-    left_context: Option<BorrowedTokenSlice<'a>>,
-    right_context: Option<BorrowedTokenSlice<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unit: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key: Option<BorrowedKeyFields<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lexical: Option<BorrowedLexicalMatch<'a>>,
-    #[serde(skip_serializing_if = "BorrowedTags::is_empty")]
-    tags: BorrowedTags<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    evidence: Option<MatchEvidence>,
+lingrep_cli_common::define_match_data! {
+    #[derive(Serialize)]
+    struct BorrowedMatchData<'a> {
+        text: &'a str;
+        span_ids: BorrowedSpanIds<'a>, "BorrowedSpanIds::is_empty";
+        whole_span_ids: BTreeMap<&'a str, Vec<u64>>;
+        captures: BorrowedCaptures<'a>;
+        graph_bindings: BorrowedGraphBindings<'a>, "BorrowedGraphBindings::is_empty";
+        interpretations: &'a [lingrep_core::fsm::Interpretation], "<[_]>::is_empty";
+        source_metadata: Option<&'a serde_json::Map<String, serde_json::Value>>;
+        tokens: BorrowedTokenSlice<'a>;
+        key: Option<BorrowedKeyFields<'a>>;
+        lexical: Option<BorrowedLexicalMatch<'a>>;
+        tags: BorrowedTags<'a>, "BorrowedTags::is_empty";
+    }
 }
 
 struct BorrowedSpanIds<'a> {
@@ -1072,8 +1051,7 @@ struct DirectMatchSink<'a, W> {
     scratch: Vec<u8>,
     /// Reused surface text buffer for streaming JSONL publication.
     surface_scratch: String,
-    /// Present under `--evidence`: the attributes the run projected before
-    /// evidence widened it; see [`protocol_graph_binding`].
+    /// The original attribute projection, present when `--evidence` adds fields.
     evidence: Option<Vec<lingrep_core::token_match::AttributeKey>>,
     endings: Option<super::ending_report::EndingReport>,
     retention: Option<MatchRetention>,

@@ -15,8 +15,8 @@ use crate::protocol::diff::{
     RunSide, Side, Span, UnpairedDefinition,
 };
 use crate::protocol::query::{
-    Capture, CompleteCorpus, DefinitionBody, DirectCompletion, GraphBinding, GraphNodeId,
-    MatchData, QueryComplete, QueryEvent, QueryMode, QueryRun, SourceSpan,
+    Capture, CompleteCorpus, DirectCompletion, GraphBinding, GraphNodeId, MatchData, QueryComplete,
+    QueryEvent, QueryMode, QueryRun, SourceSpan,
 };
 use crate::protocol::{ProtocolError, parse_query_jsonl, write_jsonl};
 use lingrep_cli_common::SafeText;
@@ -109,15 +109,13 @@ fn read_stream(path: &Path, label: &str) -> Result<Stream, CliError> {
             QueryEvent::Definition(definition) => {
                 // Records carry the published name, which several
                 // definitions can share.
-                if matches!(definition.body, DefinitionBody::Pattern { .. }) {
-                    let name = definition
-                        .metadata
-                        .get("output_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&definition.name);
-                    if !patterns.iter().any(|known| known == name) {
-                        patterns.push(name.to_owned());
-                    }
+                let name = definition
+                    .metadata
+                    .get("output_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&definition.name);
+                if !patterns.iter().any(|known| known == name) {
+                    patterns.push(name.to_owned());
                 }
             }
             QueryEvent::Match(data) => {
@@ -168,9 +166,6 @@ fn record(data: MatchData) -> Result<Record, serde_json::Error> {
             GraphBinding::Measure { .. } | GraphBinding::Count { .. } => None,
         });
     let roles = captures.chain(bindings).collect();
-    // A capture's path begins with its definition's name, which differs
-    // between two definitions that publish the same record.
-    let prefix = format!("{}/", data.pattern);
     let compared = MatchData {
         sequence: 0,
         pattern: String::new(),
@@ -192,8 +187,8 @@ fn record(data: MatchData) -> Result<Record, serde_json::Error> {
                 char_span: None,
                 hygienic_path: capture
                     .hygienic_path
-                    .strip_prefix(&prefix)
-                    .unwrap_or(&capture.hygienic_path)
+                    .split_once('/')
+                    .map_or(capture.hygienic_path.as_str(), |(_, path)| path)
                     .to_owned(),
                 ..capture.clone()
             })
@@ -333,6 +328,12 @@ fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String
     if (corpus, &a.complete.scope, &a.run.sample) != (b_corpus, &b.complete.scope, &b.run.sample) {
         return Err(
             "A and B differ in corpus, analysis, --where scope or --sample; compare runs over the same corpus and selection"
+                .into(),
+        );
+    }
+    if a.run.sentence_exclusions != b.run.sentence_exclusions {
+        return Err(
+            "A and B differ in --exclude-sentences; use the same exclusion file for both runs"
                 .into(),
         );
     }

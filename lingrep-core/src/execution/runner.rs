@@ -191,6 +191,28 @@ impl SinkControl {
 /// counting-shard clamp, and the choice is measured, not derived.
 pub const PARTITION_PUBLICATION_WIDTH: usize = 8;
 
+pub(super) fn publish_ordered<T, E>(
+    items: impl ExactSizeIterator<Item = T>,
+    cancel: &CancellationFlag,
+    mut push: impl FnMut(T) -> Result<SinkControl, E>,
+) -> Result<(Vec<SinkControl>, bool), E> {
+    let mut controls = Vec::with_capacity(items.len());
+    for item in items {
+        if cancel.is_cancelled() {
+            return Ok((controls, true));
+        }
+        let control = push(item)?;
+        controls.push(control);
+        if matches!(control, SinkControl::StopAfter { .. }) {
+            return Ok((controls, false));
+        }
+        if cancel.is_cancelled() {
+            return Ok((controls, true));
+        }
+    }
+    Ok((controls, false))
+}
+
 /// Receives complete canonical matches for one ordered sentence.
 pub trait MatchSink {
     /// Failure returned by this sink before the execution boundary.
@@ -282,21 +304,11 @@ pub trait MatchSink {
         found: &[Vec<Match>],
         cancel: &CancellationFlag,
     ) -> Result<(Vec<SinkControl>, bool), Self::Error> {
-        let mut controls = Vec::with_capacity(found.len());
-        for ((location, sentence), matches) in locations.iter().zip(sentences).zip(found) {
-            if cancel.is_cancelled() {
-                return Ok((controls, true));
-            }
-            let control = self.push(location, sentence, matches)?;
-            controls.push(control);
-            if matches!(control, SinkControl::StopAfter { .. }) {
-                return Ok((controls, false));
-            }
-            if cancel.is_cancelled() {
-                return Ok((controls, true));
-            }
-        }
-        Ok((controls, false))
+        publish_ordered(
+            locations.iter().zip(sentences).zip(found),
+            cancel,
+            |((location, sentence), records)| self.push(location, sentence, records),
+        )
     }
 
     /// Publishes derived records for one partition in sentence order.
@@ -313,21 +325,11 @@ pub trait MatchSink {
         records: Vec<Vec<PublishedRecord>>,
         cancel: &CancellationFlag,
     ) -> Result<(Vec<SinkControl>, bool), Self::Error> {
-        let mut controls = Vec::with_capacity(records.len());
-        for ((location, sentence), records) in locations.iter().zip(sentences).zip(records) {
-            if cancel.is_cancelled() {
-                return Ok((controls, true));
-            }
-            let control = self.push_records(location, sentence, records)?;
-            controls.push(control);
-            if matches!(control, SinkControl::StopAfter { .. }) {
-                return Ok((controls, false));
-            }
-            if cancel.is_cancelled() {
-                return Ok((controls, true));
-            }
-        }
-        Ok((controls, false))
+        publish_ordered(
+            locations.iter().zip(sentences).zip(records),
+            cancel,
+            |((location, sentence), records)| self.push_records(location, sentence, records),
+        )
     }
 
     /// Finalizes one complete logical publication batch.

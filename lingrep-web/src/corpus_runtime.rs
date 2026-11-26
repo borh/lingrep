@@ -20,6 +20,7 @@ use lingrep_core::{
     spill::TempBudget,
     token_match::{TokenAttributeIndex, TokenInfoSentence},
 };
+use lingrep_corpus::build_window::{BuildEntry, read_build_window, replay_build_window};
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisIdentity, AnalysisInputs, BuildConfig, CorpusArtifact,
     CorpusBuilder, CorpusError, DictionaryFingerprint, IdentityError, ObservedSources,
@@ -35,16 +36,9 @@ use crate::server_context::ServerContext;
 
 const ARTIFACT_TEMP_BUDGET: u64 = 64 * 1024 * 1024 * 1024;
 
-/// Admitted sentences read before a build analyzes and replays them.
-///
-/// Matches `lingrep_core::execution::DEFAULT_MAX_STAGE_SENTENCES`, and bounds the
-/// same thing: how much admitted text and analysis a build holds at once.
-const BUILD_WINDOW_SENTENCES: usize = 2_048;
+const BUILD_WINDOW_EVENTS: usize = lingrep_core::execution::DEFAULT_MAX_STAGE_SENTENCES;
 
-/// Admitted sentence bytes read before a build analyzes and replays them.
-///
-/// Matches `lingrep_core::execution::DEFAULT_MAX_STAGE_INPUT_BYTES`.
-const BUILD_WINDOW_BYTES: usize = 128 * 1024;
+const BUILD_WINDOW_BYTES: usize = lingrep_core::execution::DEFAULT_MAX_STAGE_INPUT_BYTES;
 pub const CORPUS_DECODE_CHUNK: usize = 128;
 
 /// Resolves a server reader configuration from the supplied format and Markdown options.
@@ -1191,6 +1185,26 @@ fn adopt_declared_artifact(
     Ok((identity, artifact, provenance, None))
 }
 
+fn read_web_build_window(
+    events: &mut AdmittedCorpus<ArtifactCorpusEvents>,
+    documents: &DiscoveredDocuments,
+    window: &mut Vec<BuildEntry>,
+) -> Result<bool, CacheFailureCategory> {
+    read_build_window(
+        window,
+        BUILD_WINDOW_EVENTS,
+        BUILD_WINDOW_BYTES,
+        || {
+            let event = events
+                .next()
+                .transpose()
+                .map_err(classify(CacheFailureCategory::Corpus, "read corpus event"))?;
+            Ok((documents.drain()?, event))
+        },
+        |error| classify(CacheFailureCategory::Corpus, "measure corpus event")(error),
+    )
+}
+
 fn build_artifact(
     inner: &RuntimeInner,
     destination: &Path,
@@ -1260,28 +1274,10 @@ fn build_artifact(
     // The reader's interleaving is buffered along with its events, so a
     // drained source still registers exactly where it did before; only the
     // tokenizing half moved off this thread.
-    let mut window: Vec<(Vec<SourceDocument>, Option<AdmittedCorpusEvent>)> = Vec::new();
+    let mut window = Vec::new();
     let mut reached_end = false;
     while !reached_end {
-        window.clear();
-        let mut window_sentences = 0_usize;
-        let mut window_bytes = 0_usize;
-        while window_sentences < BUILD_WINDOW_SENTENCES && window_bytes < BUILD_WINDOW_BYTES {
-            let event = events
-                .next()
-                .transpose()
-                .map_err(classify(CacheFailureCategory::Corpus, "read corpus event"))?;
-            let drained = documents.drain()?;
-            if let Some(sentence) = event.as_ref().and_then(AdmittedCorpusEvent::sentence) {
-                window_sentences += 1;
-                window_bytes += sentence.text.len();
-            }
-            reached_end = event.is_none();
-            window.push((drained, event));
-            if reached_end {
-                break;
-            }
-        }
+        reached_end = read_web_build_window(&mut events, &documents, &mut window)?;
 
         let inputs = window
             .iter()
@@ -1306,67 +1302,51 @@ fn build_artifact(
         }
         .into_iter();
 
-        for (drained, event) in window.drain(..) {
-            for document in drained {
-                builder
-                    .register_discovered_source(&document)
-                    .map_err(classify(
-                        CacheFailureCategory::Cache,
-                        "register discovered V1 source",
-                    ))?;
-                active_physical = Some(document);
-            }
-            let Some(event) = event else {
-                break;
-            };
-            if inner.context.builds_stopping() {
-                return Err(stopped("push V1 corpus event"));
-            }
-            if let AdmittedCorpusEvent::DocumentStart {
-                id, source_name, ..
-            } = &event
-            {
-                let physical = active_physical
-                    .as_ref()
-                    .ok_or(CacheFailureCategory::Corruption)?;
-                builder
-                    .register_admitted_document_from_source(id.get(), source_name, physical)
-                    .map_err(classify(
-                        CacheFailureCategory::Cache,
-                        "register admitted V1 document",
-                    ))?;
-            }
-            let sentence = if event.sentence().is_some() {
-                Some(analyzed.next().ok_or(CacheFailureCategory::Corruption)?)
-            } else {
-                None
-            };
-            let pending = builder.push_corpus_event(&event).map_err(classify(
-                CacheFailureCategory::Cache,
-                "push V1 corpus event",
-            ))?;
-            if let (Some(pending), Some(analyzed)) = (pending, sentence) {
-                pending
-                    .push_analyzed_sentence(analyzed, &projection)
-                    .map_err(classify(
-                        CacheFailureCategory::Cache,
-                        "push V1 tokenized sentence",
-                    ))?;
-            }
-            if unit_index.is_multiple_of(1_024) {
-                let mut lifecycle = inner.lifecycle.blocking_lock();
-                if let CacheLifecycle::Building { rebuild, .. } = *lifecycle {
-                    inner.transition(
-                        &mut lifecycle,
-                        CacheLifecycle::Building {
-                            rebuild,
-                            lines_processed: unit_index + 1,
-                        },
-                    );
+        replay_build_window(
+            &mut builder,
+            &mut window,
+            &mut active_physical,
+            |error| classify(CacheFailureCategory::Cache, "register V1 source")(error),
+            || {
+                if inner.context.builds_stopping() {
+                    return Err(stopped("push V1 corpus event"));
                 }
-            }
-            unit_index += 1;
-        }
+                Ok(())
+            },
+            |builder, event| {
+                let sentence = if event.sentence().is_some() {
+                    Some(analyzed.next().ok_or(CacheFailureCategory::Corruption)?)
+                } else {
+                    None
+                };
+                let pending = builder.push_corpus_event(&event).map_err(classify(
+                    CacheFailureCategory::Cache,
+                    "push V1 corpus event",
+                ))?;
+                if let (Some(pending), Some(analyzed)) = (pending, sentence) {
+                    pending
+                        .push_analyzed_sentence(analyzed, &projection)
+                        .map_err(classify(
+                            CacheFailureCategory::Cache,
+                            "push V1 tokenized sentence",
+                        ))?;
+                }
+                if unit_index.is_multiple_of(1_024) {
+                    let mut lifecycle = inner.lifecycle.blocking_lock();
+                    if let CacheLifecycle::Building { rebuild, .. } = *lifecycle {
+                        inner.transition(
+                            &mut lifecycle,
+                            CacheLifecycle::Building {
+                                rebuild,
+                                lines_processed: unit_index + 1,
+                            },
+                        );
+                    }
+                }
+                unit_index += 1;
+                Ok(())
+            },
+        )?;
     }
     let report = finish_discovery(&documents, &report)?;
     let finished = builder.finish_expected_analysis(report, expected_analysis, || {
@@ -1530,6 +1510,46 @@ pub(crate) fn test_ready_corpus(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_windows_bound_heading_only_markdown() {
+        for (heading, count) in [
+            ("# Heading\n".to_owned(), BUILD_WINDOW_EVENTS),
+            (format!("# {}\n", "字".repeat(1_024)), 100),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            fs::write(directory.path().join("sections.md"), heading.repeat(count)).unwrap();
+            let (mut events, documents, _) = ArtifactCorpusEvents::new(
+                directory.path(),
+                CorpusReadConfig::Markdown(default_markdown()),
+                SourceObservation::new(),
+                DEFAULT_MAX_INPUT_RECORD_BYTES,
+            )
+            .unwrap();
+            let mut window = Vec::new();
+            assert!(!read_web_build_window(&mut events, &documents, &mut window).unwrap());
+            assert!(window.len() <= BUILD_WINDOW_EVENTS);
+            if count < BUILD_WINDOW_EVENTS {
+                assert!(window.len() < count);
+            }
+
+            let mut headings = 0;
+            let mut reached_end = false;
+            loop {
+                headings += window
+                    .iter()
+                    .filter(|(_, event)| {
+                        matches!(event, Some(AdmittedCorpusEvent::DivisionStart(_)))
+                    })
+                    .count();
+                if reached_end {
+                    break;
+                }
+                reached_end = read_web_build_window(&mut events, &documents, &mut window).unwrap();
+            }
+            assert_eq!(headings, count);
+        }
+    }
 
     /// `lingrep-web` and `ling corpus build` must address one JSONL root once.
     ///

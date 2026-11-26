@@ -57,6 +57,7 @@ contract_ids! {
     Manpages => "lingrep.manpages/v1",
     MatchesTsv => "lingrep.matches-tsv/v1",
     Mine => "lingrep.mine/v1",
+    MineSignificance => lingrep_corpus::mining::significance::SCHEMA,
     Neighbors => "lingrep.neighbors/v1",
     ProtocolContract => "lingrep.protocol-contract/v1",
     Prune => "lingrep.prune/v1",

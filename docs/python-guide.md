@@ -74,12 +74,12 @@ names for the two sentence coordinates are `corpus_sentence_ordinal` and
 stored boolean sentence field as `@sentence.review`. Missing values become
 null. The iterator can only read sentences present in the artifact.
 
-Pass `exclude_sentences="exclude.json"` to use the same
-[artifact-bound exclusion list](cli-usage-guide.md#skip-specific-prepared-sentences)
-as `ling summarize --exclude-sentences`. By default, the iterator skips the
+Pass `exclude_sentences="exclude.json"` to use the same file as
+`ling summarize --exclude-sentences`. By default, the iterator skips the
 listed sentences and preserves the original ordinals. Set
 `exclusion_mode="flag"` to keep all rows and add a boolean
 `sentence_excluded` column.
+[Sentence exclusion files](cli-usage-guide.md#skip-specific-prepared-sentences)
 
 The default attributes, `surface` and `lemma`, carry corpus text. Pass
 `attributes=[]` for positions and any requested sentence flags only. The caller
@@ -134,9 +134,9 @@ publication policy. Pass `Ling(path)` to select the executable by path. Use
 and `search(corpus=...)` for a prepared artifact. `source_metadata=` accepts
 the CLI's selectors. Set `analyzer_config=` to the path of an analyzer
 configuration file.
-When the stream ends, `results.diagnostics` holds the warnings `ling` reported,
-each also raised as a Python warning. A failed run raises `SearchError`, a
-`subprocess.CalledProcessError` whose message includes the reported errors.
+After iteration, `results.diagnostics` contains the warnings from `ling`.
+The Python package also emits them through `warnings`. A failed run raises
+`SearchError`, a `subprocess.CalledProcessError` that includes the reported errors.
 
 ## Export token tables with Arrow
 

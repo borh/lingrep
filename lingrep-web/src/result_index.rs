@@ -425,19 +425,29 @@ impl ResultIndex {
             .await
             .map_err(database)?;
         let rows = sqlx::query("SELECT document, first_sequence, first_sentence, matches FROM documents WHERE pattern = ? ORDER BY first_sequence LIMIT ? OFFSET ?").bind(pattern.index() as i64).bind(limit.clamp(1, 100) as i64).bind(integer(offset)?).fetch_all(&self.pool).await.map_err(database)?;
-        let documents = rows
-            .into_iter()
-            .map(|row| ResultDocument {
-                ordinal: row.get::<i64, _>("document") as u64,
-                first_sequence: row.get::<i64, _>("first_sequence") as u64,
-                first_sentence: row.get::<i64, _>("first_sentence") as u64,
-                matches: row.get::<i64, _>("matches") as u64,
-            })
-            .collect();
+        let documents = rows.into_iter().map(result_document).collect();
         Ok(DocumentPage {
             documents,
             total: total as u64,
         })
+    }
+
+    /// Returns up to 100 documents after the exclusive first-occurrence sequence.
+    pub(crate) async fn document_batch(
+        &self,
+        pattern: PatternKey,
+        after: Option<u64>,
+    ) -> Result<Vec<ResultDocument>, ResultIndexError> {
+        let rows = sqlx::query(
+            "SELECT document, first_sequence, first_sentence, matches FROM documents WHERE pattern = ? AND first_sequence > ? ORDER BY first_sequence LIMIT ?",
+        )
+        .bind(pattern.index() as i64)
+        .bind(after.map_or(Ok(-1), integer)?)
+        .bind(100_i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database)?;
+        Ok(rows.into_iter().map(result_document).collect())
     }
 
     pub async fn document_count(&self, pattern: PatternKey) -> Result<u64, ResultIndexError> {
@@ -462,12 +472,7 @@ impl ResultIndex {
         .fetch_optional(&self.pool)
         .await
         .map_err(database)?;
-        Ok(row.map(|row| ResultDocument {
-            ordinal: row.get::<i64, _>("document") as u64,
-            first_sequence: row.get::<i64, _>("first_sequence") as u64,
-            first_sentence: row.get::<i64, _>("first_sentence") as u64,
-            matches: row.get::<i64, _>("matches") as u64,
-        }))
+        Ok(row.map(result_document))
     }
 
     /// Returns `(position, previous_document, next_document)` in `first_sequence` order
@@ -551,6 +556,15 @@ fn scope(
         query.push(" AND document = ").push_bind(integer(document)?);
     }
     Ok(())
+}
+
+fn result_document(row: sqlx::sqlite::SqliteRow) -> ResultDocument {
+    ResultDocument {
+        ordinal: row.get::<i64, _>("document") as u64,
+        first_sequence: row.get::<i64, _>("first_sequence") as u64,
+        first_sentence: row.get::<i64, _>("first_sentence") as u64,
+        matches: row.get::<i64, _>("matches") as u64,
+    }
 }
 
 fn occurrence(row: sqlx::sqlite::SqliteRow) -> Result<ResultOccurrence, ResultIndexError> {
