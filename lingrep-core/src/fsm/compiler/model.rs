@@ -1467,7 +1467,7 @@ impl ExecutionExpr {
     /// Whether running this body ever consults a general lookaround.
     ///
     /// Asked of **every** materialized execution definition, including the
-    /// `ExecutionCapability::Plain` ones that build no plan at all. Restricting
+    /// `ExecutionRoute::Dense` ones that build no plan at all. Restricting
     /// it to the capture and span-equality definitions would be correct only
     /// because `DenseMachine::queries_lookaround` covers `Plain` — and that
     /// cross-half reasoning is what asking each executor about its own input
@@ -1500,44 +1500,13 @@ impl ExecutionExpr {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExecutionCapability {
-    Plain,
-    Captures,
-    SpanEquality,
-    Intersection,
-    AnyOrder,
-    /// A definition whose `where` clause constrains dependency edges between
-    /// its captures, and which needs no other whole-definition capability.
-    ///
-    /// A definition that *also* uses `same_as` or `&` keeps that capability —
-    /// the routing question has one answer either way, and the relation
-    /// constraints live on the definition, applied by the program wherever
-    /// its candidates are enumerated.
-    Relations,
-}
-
-impl ExecutionCapability {
-    /// Whether the tree evaluator recognizes the whole definition, rather than
-    /// the dense machine recognizing it.
-    ///
-    /// The question `compiler::nfa` and `matcher::compiled` both have to answer,
-    /// asked once here so the two cannot drift: the first routes such a
-    /// definition around the recognition NFA, and the second must then build the
-    /// plan that recognizes it instead. A variant added to one side and not the
-    /// other yields a pattern that is in the catalog and matches nothing.
-    ///
-    /// [`Self::Captures`] is **not** one of these. There the dense machine
-    /// accepts the span and a program replays it only to recover bindings.
-    /// [`Self::Relations`] **is**: the relation filter must see every
-    /// candidate span, and the dense sink has already kept only the longest
-    /// span per start by the time captures exist — a failing longer candidate
-    /// would invisibly shadow a passing shorter one.
-    pub(crate) const fn evaluates_whole_definition(self) -> bool {
-        match self {
-            Self::SpanEquality | Self::Intersection | Self::AnyOrder | Self::Relations => true,
-            Self::Plain | Self::Captures => false,
-        }
-    }
+pub(crate) enum ExecutionRoute {
+    Dense,
+    /// The dense NFA recognizes the span. A program replays it to recover bindings.
+    CaptureReplay,
+    /// The program enumerates candidates and applies their constraints before
+    /// the longest-span policy can discard shorter candidates.
+    WholeDefinition,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1595,7 +1564,7 @@ pub(crate) struct ExecutionDefinition {
     pub(crate) span_constraints: Box<[SpanConstraint]>,
     pub(crate) name: CompactString,
     pub(crate) expr: ExecutionExpr,
-    pub(crate) capability: ExecutionCapability,
+    pub(crate) route: ExecutionRoute,
     /// The `where` clause's edge constraints, with operands resolved to the
     /// capture identities of the materialized expression. Empty for a
     /// definition without a clause.

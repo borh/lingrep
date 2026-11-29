@@ -694,113 +694,92 @@
                 touch "$out"
               '';
 
+          stanzaModelVersion = "1.14.0";
           stanzaResources = pkgs.fetchurl {
-            url = "https://raw.githubusercontent.com/stanfordnlp/stanza-resources/9e22b9943b68a0c83bf9187131992825c1a3c829/resources_1.14.0.json";
+            url = "https://raw.githubusercontent.com/stanfordnlp/stanza-resources/9e22b9943b68a0c83bf9187131992825c1a3c829/resources_${stanzaModelVersion}.json";
             hash = "sha256-TkHB3xUhRvom7QwAagj+6npguzQUu21X29okrS48uZw=";
-          };
-          stanzaFrGsdTokenize = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-fr/resolve/v1.14.0/models/tokenize/gsd.pt";
-            hash = "sha256-XZEEdS8AkkYyS3dYHGBfvuuGGgsIV1YqI/CykbZKY3s=";
-          };
-          stanzaFrGsdMwt = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-fr/resolve/v1.14.0/models/mwt/gsd.pt";
-            hash = "sha256-+ElJ0sDqKomuY5xlD+vxItOLEWnyg6oZLPKTW2w9/QY=";
-          };
-          stanzaFrGsdPos = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-fr/resolve/v1.14.0/models/pos/gsd_nocharlm.pt";
-            hash = "sha256-BcFb1lk/fWTQrf8VXillZp8x/Uv3791IEl4D5Xp36Ak=";
-          };
-          stanzaFrGsdLemma = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-fr/resolve/v1.14.0/models/lemma/gsd_nocharlm.pt";
-            hash = "sha256-wNTiUjmc8n5GJx1OBudFVnkAp4V/Qb5Vqx1FH3Ct910=";
-          };
-          stanzaFrConll17Pretrain = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-fr/resolve/v1.14.0/models/pretrain/conll17.pt";
-            hash = "sha256-yMRWwaSPujLUq4J659P+xARX9Y6tfhl3tiZ6/DdHSjw=";
-          };
-          stanzaJaGsdTokenize = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-ja/resolve/v1.14.0/models/tokenize/gsd.pt";
-            hash = "sha256-nyOGdgvzN/QFycBxQ9hnoe4ApPetpMiLkavtW5Q9wHg=";
-          };
-          stanzaJaGsdPos = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-ja/resolve/v1.14.0/models/pos/gsd_nocharlm.pt";
-            hash = "sha256-RhtFTR+cqzakVUwtStP2Mr7KLtuC/kaSgYLHqUaKnYQ=";
-          };
-          stanzaJaGsdLemma = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-ja/resolve/v1.14.0/models/lemma/gsd_nocharlm.pt";
-            hash = "sha256-vmgfsxlLDRUgCqE5pCjudqWAC84BQGORpijTAyiMxhQ=";
-          };
-          stanzaJaConll17Pretrain = pkgs.fetchurl {
-            url = "https://huggingface.co/stanfordnlp/stanza-ja/resolve/v1.14.0/models/pretrain/conll17.pt";
-            hash = "sha256-6w/4g9jGJLU8u5DqAE3ZM+ShcAr+Hu6jlZCQpO8FWgo=";
           };
           stanzaProfilePython = pkgs.python314.withPackages (pythonPackages: [
             pythonPackages.blake3
           ]);
-          stanzaModelFrGsdMorphology =
-            pkgs.runCommand "stanza-model-fr-gsd-morphology-1.14.0"
+          stanzaModel =
+            language: models:
+            let
+              files = lib.mapAttrs (
+                processor:
+                { package, hash }:
+                pkgs.fetchurl {
+                  url = "https://huggingface.co/stanfordnlp/stanza-${language}/resolve/v${stanzaModelVersion}/models/${processor}/${package}.pt";
+                  inherit hash;
+                }
+              ) models;
+              packages = lib.mapAttrs (_: model: model.package) (builtins.removeAttrs models [ "pretrain" ]);
+            in
+            pkgs.runCommand "stanza-model-${language}-gsd-morphology-${stanzaModelVersion}"
               {
                 nativeBuildInputs = [ stanzaProfilePython ];
               }
               ''
-                model="$out/share/stanza/fr-gsd-morphology"
-                mkdir -p "$model/fr"/{tokenize,mwt,pos,lemma,pretrain}
+                model="$out/share/stanza/${language}-gsd-morphology"
+                mkdir -p "$model"
                 cp ${stanzaResources} "$model/resources.json"
-                cp ${stanzaFrGsdTokenize} "$model/fr/tokenize/gsd.pt"
-                cp ${stanzaFrGsdMwt} "$model/fr/mwt/gsd.pt"
-                cp ${stanzaFrGsdPos} "$model/fr/pos/gsd_nocharlm.pt"
-                cp ${stanzaFrGsdLemma} "$model/fr/lemma/gsd_nocharlm.pt"
-                cp ${stanzaFrConll17Pretrain} "$model/fr/pretrain/conll17.pt"
-                PYTHONPATH=${./python/stanza-adapter/src}:${./python/adapter-protocol/src} python - "$model" <<'PY'
+                ${lib.concatMapAttrsStringSep "\n" (
+                  processor: file:
+                  ''install -Dm644 ${file} "$model/${language}/${processor}/${models.${processor}.package}.pt"''
+                ) files}
+                PYTHONPATH=${./python/stanza-adapter/src}:${./python/adapter-protocol/src} python - "$model" ${lib.escapeShellArg language} ${lib.escapeShellArg (builtins.toJSON packages)} <<'PYTHON'
+                import json
                 import sys
                 from pathlib import Path
                 from lingrep_stanza_adapter.bundle import canonical_json, declared_model_profile
 
-                profile = declared_model_profile(
-                    language="fr",
-                    packages={
-                        "tokenize": "gsd",
-                        "mwt": "gsd",
-                        "pos": "gsd_nocharlm",
-                        "lemma": "gsd_nocharlm",
-                    },
-                )
-                (Path(sys.argv[1]) / "lingrep-stanza-model.json").write_bytes(
+                model, language, packages = sys.argv[1:]
+                profile = declared_model_profile(language=language, packages=json.loads(packages))
+                (Path(model) / "lingrep-stanza-model.json").write_bytes(
                     canonical_json(profile) + b"\n"
                 )
-                PY
+                PYTHON
               '';
-          stanzaModelJaGsdMorphology =
-            pkgs.runCommand "stanza-model-ja-gsd-morphology-1.14.0"
-              {
-                nativeBuildInputs = [ stanzaProfilePython ];
-              }
-              ''
-                model="$out/share/stanza/ja-gsd-morphology"
-                mkdir -p "$model/ja"/{tokenize,pos,lemma,pretrain}
-                cp ${stanzaResources} "$model/resources.json"
-                cp ${stanzaJaGsdTokenize} "$model/ja/tokenize/gsd.pt"
-                cp ${stanzaJaGsdPos} "$model/ja/pos/gsd_nocharlm.pt"
-                cp ${stanzaJaGsdLemma} "$model/ja/lemma/gsd_nocharlm.pt"
-                cp ${stanzaJaConll17Pretrain} "$model/ja/pretrain/conll17.pt"
-                PYTHONPATH=${./python/stanza-adapter/src}:${./python/adapter-protocol/src} python - "$model" <<'PY'
-                import sys
-                from pathlib import Path
-                from lingrep_stanza_adapter.bundle import canonical_json, declared_model_profile
-
-                profile = declared_model_profile(
-                    language="ja",
-                    packages={
-                        "tokenize": "gsd",
-                        "pos": "gsd_nocharlm",
-                        "lemma": "gsd_nocharlm",
-                    },
-                )
-                (Path(sys.argv[1]) / "lingrep-stanza-model.json").write_bytes(
-                    canonical_json(profile) + b"\n"
-                )
-                PY
-              '';
+          stanzaModelFrGsdMorphology = stanzaModel "fr" {
+            tokenize = {
+              package = "gsd";
+              hash = "sha256-XZEEdS8AkkYyS3dYHGBfvuuGGgsIV1YqI/CykbZKY3s=";
+            };
+            mwt = {
+              package = "gsd";
+              hash = "sha256-+ElJ0sDqKomuY5xlD+vxItOLEWnyg6oZLPKTW2w9/QY=";
+            };
+            pos = {
+              package = "gsd_nocharlm";
+              hash = "sha256-BcFb1lk/fWTQrf8VXillZp8x/Uv3791IEl4D5Xp36Ak=";
+            };
+            lemma = {
+              package = "gsd_nocharlm";
+              hash = "sha256-wNTiUjmc8n5GJx1OBudFVnkAp4V/Qb5Vqx1FH3Ct910=";
+            };
+            pretrain = {
+              package = "conll17";
+              hash = "sha256-yMRWwaSPujLUq4J659P+xARX9Y6tfhl3tiZ6/DdHSjw=";
+            };
+          };
+          stanzaModelJaGsdMorphology = stanzaModel "ja" {
+            tokenize = {
+              package = "gsd";
+              hash = "sha256-nyOGdgvzN/QFycBxQ9hnoe4ApPetpMiLkavtW5Q9wHg=";
+            };
+            pos = {
+              package = "gsd_nocharlm";
+              hash = "sha256-RhtFTR+cqzakVUwtStP2Mr7KLtuC/kaSgYLHqUaKnYQ=";
+            };
+            lemma = {
+              package = "gsd_nocharlm";
+              hash = "sha256-vmgfsxlLDRUgCqE5pCjudqWAC84BQGORpijTAyiMxhQ=";
+            };
+            pretrain = {
+              package = "conll17";
+              hash = "sha256-6w/4g9jGJLU8u5DqAE3ZM+ShcAr+Hu6jlZCQpO8FWgo=";
+            };
+          };
           stanzaModelSmoke = pkgs.runCommand "stanza-model-fr-gsd-morphology-smoke" { } ''
             model=${stanzaModelFrGsdMorphology}/share/stanza/fr-gsd-morphology
             test -s "$model/resources.json"

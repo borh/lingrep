@@ -237,6 +237,16 @@ impl Sentence {
         Ok(pythonize::pythonize(py, &spans)?)
     }
 
+    fn _char_offsets(&self) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+        (0..self.words.len())
+            .map(|index| {
+                self.words
+                    .char_span(index)
+                    .map_or((None, None), |span| (Some(span.start), Some(span.end)))
+            })
+            .unzip()
+    }
+
     fn _is_set(&self, key: &str) -> PyResult<bool> {
         Ok(self
             .ordinal(key)?

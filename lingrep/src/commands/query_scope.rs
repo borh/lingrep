@@ -99,15 +99,10 @@ pub(crate) fn document_values(
         .strip_prefix("@document.")
         .expect("--by-metadata names a @document key");
     let mut documents = Vec::new();
-    let mut cursor = 0;
-    loop {
-        let page = provenance.block_on(provenance.view().document_metadata_page(cursor))?;
-        if page.is_empty() {
-            return Ok(documents);
-        }
+    let mut pages = provenance.view().document_metadata_pages();
+    while let Some(page) = provenance.block_on(pages.next_page())? {
         for row in page {
             let end = row.first_sentence + row.sentence_count;
-            cursor = end;
             let metadata = lingrep_corpus::scope_resolution::document_metadata(&row)
                 .map_err(|error| CliError::Corpus(error.message))?;
             let values = match metadata.iter().find(|(candidate, _)| candidate == name) {
@@ -127,6 +122,7 @@ pub(crate) fn document_values(
             documents.push((row.document_id.get(), row.first_sentence..end, values));
         }
     }
+    Ok(documents)
 }
 
 pub(crate) fn read_sentence_exclusions(

@@ -245,6 +245,8 @@ pub(crate) enum SourceProfile {
     TokenStream,
     /// `matches`, `summarize` and `summarize --by-window`.
     Matching(QueryMode),
+    /// `matches` without a result limit.
+    FullMatches,
     /// `ling explore` scans.
     Interactive,
 }
@@ -255,15 +257,20 @@ impl SourceProfile {
     fn prepared_oversized_admission(self) -> TokenizedAdmission {
         match self {
             Self::TokenStream | Self::Interactive => TokenizedAdmission::Fail,
-            Self::Matching(_) => TokenizedAdmission::Omit,
+            Self::Matching(_) | Self::FullMatches => TokenizedAdmission::Omit,
         }
     }
 
     /// Whether a direct Markdown root skips an oversized sentence and fails
     /// after the run instead of stopping at it.
     fn skips_oversized_direct_markdown(self) -> bool {
-        self == Self::Matching(QueryMode::Matches)
+        matches!(self, Self::Matching(QueryMode::Matches) | Self::FullMatches)
     }
+}
+
+pub(crate) enum SourceSentences<'a> {
+    All(Option<SourceMetadataProjection>),
+    Candidates(&'a SentenceFilter),
 }
 
 /// Options governing how an [`OpenedCorpus`] opens its sentence stream.
@@ -272,11 +279,10 @@ pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) projection: BoundProjection,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
     pub(crate) exclude_sentences: Option<&'a Path>,
-    pub(crate) metadata_projection: Option<SourceMetadataProjection>,
+    pub(crate) sentences: SourceSentences<'a>,
     pub(crate) lookaround_divisions: Vec<compact_str::CompactString>,
     pub(crate) char_offsets: bool,
     pub(crate) block_sample: Option<CorpusSample>,
-    pub(crate) sentence_filter: Option<&'a SentenceFilter>,
     pub(crate) needs_provenance: bool,
     pub(crate) decode_pool: Option<Arc<ThreadPool>>,
     /// Attached to a prepared source; a direct source does not read it.
@@ -292,11 +298,10 @@ impl CorpusSourceSpec<'_> {
             projection,
             scope_clause: None,
             exclude_sentences: None,
-            metadata_projection: None,
+            sentences: SourceSentences::All(None),
             lookaround_divisions: Vec::new(),
             char_offsets: true,
             block_sample: None,
-            sentence_filter: None,
             needs_provenance: false,
             decode_pool: None,
             cancellation: None,
@@ -306,7 +311,7 @@ impl CorpusSourceSpec<'_> {
     fn needs_prepared_provenance(&self) -> bool {
         self.needs_provenance
             || self.scope_clause.is_some()
-            || self.metadata_projection.is_some()
+            || matches!(self.sentences, SourceSentences::All(Some(_)))
             || !self.lookaround_divisions.is_empty()
     }
 }
@@ -588,14 +593,16 @@ fn prepared_sentence_stream(
     admission: SentenceAdmission,
     excluded: Option<Arc<roaring::RoaringTreemap>>,
 ) -> Result<PreparedSentenceSource, CliError> {
-    let source = match (&spec.metadata_projection, spec.sentence_filter) {
-        (Some(metadata), _) => artifact.bound_sentence_source_with_metadata(
+    let source = match &spec.sentences {
+        SourceSentences::All(Some(metadata)) => artifact.bound_sentence_source_with_metadata(
             &spec.projection,
             metadata.clone(),
             Arc::clone(provenance.expect("metadata projection opened provenance")),
         )?,
-        (None, Some(filter)) => artifact.filtered_sentence_source(&spec.projection, filter)?,
-        (None, None) => artifact.bound_sentence_source(&spec.projection)?,
+        SourceSentences::Candidates(filter) => {
+            artifact.filtered_sentence_source(&spec.projection, filter)?
+        }
+        SourceSentences::All(None) => artifact.bound_sentence_source(&spec.projection)?,
     };
     let source = if spec.lookaround_divisions.is_empty() {
         source
@@ -742,7 +749,7 @@ pub(crate) fn open_direct_sentence_stream(
         );
         let source = source_from_events(scoped(AdmittedCorpus::new(events), spec.scope_clause));
         return Ok((
-            Box::new(with_direct_options(source, spec, config)),
+            Box::new(with_direct_options(source, format, spec, config)),
             DirectReadObservation::Stdin(observation),
         ));
     };
@@ -760,22 +767,60 @@ pub(crate) fn open_direct_sentence_stream(
             source_from_events(admitted)
         };
     Ok((
-        Box::new(with_direct_options(source, spec, config)),
+        Box::new(with_direct_options(source, format, spec, config)),
         DirectReadObservation::Filesystem(diagnostics),
     ))
 }
 
 fn with_direct_options<I>(
-    source: DirectSentenceSource<I>,
+    source: DirectSentenceSource<AdmittedCorpus<I>>,
+    format: CorpusFormat,
     spec: CorpusSourceSpec<'_>,
     config: &ExecutionCliConfig,
-) -> DirectSentenceSource<I> {
+) -> DirectSentenceSource<AdmittedCorpus<I>> {
+    let metadata = match spec.sentences {
+        SourceSentences::All(metadata) => metadata,
+        SourceSentences::Candidates(_) => None,
+    };
+    let batch_across_documents = spec.profile == SourceProfile::FullMatches
+        && format == CorpusFormat::Jsonl
+        && config.workers > 1
+        && matches!(
+            config.analyzer,
+            AnalyzerCliConfig::Vibrato | AnalyzerCliConfig::Sudachi { .. }
+        )
+        && metadata.is_none();
     source
+        .with_ordered_documents()
+        .with_cross_document_batches(batch_across_documents)
         .with_normalization(config.normalization)
         .with_segmentation(config.segmentation)
         .with_projection(spec.projection)
-        .with_source_metadata(spec.metadata_projection)
+        .with_source_metadata(metadata)
         .with_lookaround_divisions(spec.lookaround_divisions)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SentenceVisits {
+    All,
+    Candidates,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum QuerySampling {
+    None,
+    Sentences(CorpusSample),
+    Blocks(CorpusSample),
+}
+
+impl QuerySampling {
+    pub(crate) fn new(sample: Option<CorpusSample>, blocks: bool) -> Self {
+        match sample {
+            Some(sample) if blocks => Self::Blocks(sample),
+            Some(sample) => Self::Sentences(sample),
+            None => Self::None,
+        }
+    }
 }
 
 /// Typed specification for opening a matching-query session (`matches`,
@@ -787,11 +832,11 @@ pub(crate) struct MatchingQuerySpec<'a> {
     pub(crate) projection: QueryProjection<'a>,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
     pub(crate) exclude_sentences: Option<&'a Path>,
-    pub(crate) mode: QueryMode,
+    pub(crate) profile: SourceProfile,
     pub(crate) char_offsets: bool,
     pub(crate) metadata_projection: Option<SourceMetadataProjection>,
-    pub(crate) block_sample: Option<CorpusSample>,
-    pub(crate) allow_selective: bool,
+    pub(crate) sampling: QuerySampling,
+    pub(crate) sentence_visits: SentenceVisits,
     pub(crate) needs_provenance: bool,
 }
 
@@ -808,6 +853,7 @@ pub(crate) struct MatchingQuerySession {
     pub(crate) run: QueryRunFacts,
     pub(crate) scope: QueryScope,
     pub(crate) provenance: Option<Arc<BlockingProvenance>>,
+    sentence_sample: Option<CorpusSample>,
 }
 
 pub(crate) enum MatchingRunOutcome {
@@ -848,7 +894,7 @@ impl MatchingQuerySession {
                 "--exclude-sentences requires --corpus or --cache".into(),
             ));
         }
-        if spec.block_sample.is_some() && spec.selected_corpus.is_none() {
+        if matches!(spec.sampling, QuerySampling::Blocks(_)) && spec.selected_corpus.is_none() {
             return Err(CliError::InvalidArgs(
                 "--sample-blocks requires --corpus".into(),
             ));
@@ -871,17 +917,32 @@ impl MatchingQuerySession {
             }
             _ => None,
         };
+        let sentences = match bound.sentence_filter() {
+            Some(filter)
+                if spec.sentence_visits == SentenceVisits::Candidates
+                    && matches!(spec.sampling, QuerySampling::None)
+                    && spec.scope_clause.is_none()
+                    && spec.metadata_projection.is_none() =>
+            {
+                SourceSentences::Candidates(filter)
+            }
+            _ => SourceSentences::All(spec.metadata_projection),
+        };
+        let (sentence_sample, block_sample) = match spec.sampling {
+            QuerySampling::None => (None, None),
+            QuerySampling::Sentences(sample) => (Some(sample), None),
+            QuerySampling::Blocks(sample) => (None, Some(sample)),
+        };
         let resolved = opened.into_source(
             CorpusSourceSpec {
-                profile: SourceProfile::Matching(spec.mode),
+                profile: spec.profile,
                 projection: bound.projection().clone(),
                 scope_clause: spec.scope_clause,
                 exclude_sentences: spec.exclude_sentences,
-                metadata_projection: spec.metadata_projection,
+                sentences,
                 lookaround_divisions: division_kinds,
                 char_offsets: spec.char_offsets,
-                block_sample: spec.block_sample,
-                sentence_filter: bound.sentence_filter().filter(|_| spec.allow_selective),
+                block_sample,
                 needs_provenance: spec.needs_provenance,
                 decode_pool: Some(Arc::clone(&pool)),
                 cancellation: Some(terminal.cancellation().clone()),
@@ -899,6 +960,7 @@ impl MatchingQuerySession {
                 run: resolved.run,
                 scope: resolved.scope,
                 provenance: resolved.provenance,
+                sentence_sample,
             },
             token_reader,
         ))
@@ -908,7 +970,6 @@ impl MatchingQuerySession {
     /// tracking tokenized-batch high-water bytes and honoring scope admission.
     pub(crate) fn execute<S>(
         self,
-        sentence_sample: Option<CorpusSample>,
         publication: impl Into<Publication>,
         config: &ExecutionCliConfig,
         terminal: &TerminalArbiter,
@@ -943,7 +1004,7 @@ impl MatchingQuerySession {
                 admission,
                 publication: publication.into(),
             },
-            SampledSentences::new(&mut source, sentence_sample),
+            SampledSentences::new(&mut source, self.sentence_sample),
             &self.pool,
             terminal.cancellation(),
             sink,

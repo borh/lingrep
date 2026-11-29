@@ -112,14 +112,16 @@ impl Maxima {
                 self.maxima.into_iter().map(f64::from).collect(),
             );
         }
-        for values in self.maxima.chunks_exact_mut(CUT_COUNT) {
+        for values in self.maxima.as_chunks_mut::<CUT_COUNT>().0 {
             for index in (0..LAST_CUT).rev() {
                 values[index] = values[index].max(values[index + 1]);
             }
         }
         let maxima_at = |index: usize| {
             self.maxima
-                .chunks_exact(CUT_COUNT)
+                .as_chunks::<CUT_COUNT>()
+                .0
+                .iter()
                 .map(|row| f64::from(row[index]))
                 .collect::<Vec<_>>()
         };
@@ -134,7 +136,9 @@ impl Maxima {
         }
         let counts = self
             .hypotheses
-            .chunks_exact(CUT_COUNT)
+            .as_chunks::<CUT_COUNT>()
+            .0
+            .iter()
             .map(|label| label[first..].iter().sum())
             .collect();
         (cut(first), counts, maxima_at(first))

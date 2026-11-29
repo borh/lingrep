@@ -62,8 +62,16 @@ class Tokenizer:
                    query: str | Query | CompiledQuery) -> Iterator[list[RawMatch]]:
         """Yield one list of raw matches per sentence, analyzing only the attributes the query reads."""
         _reject_single_string(sentences)
-        compiled = query if isinstance(query, CompiledQuery) else as_query(query).compile()
+        compiled = self._compile_query(query)
         return (hits for batch in _batches(sentences) for hits in compiled._batch(self._engine, batch))
+
+    def _compile_query(self, query: str | Query | CompiledQuery) -> CompiledQuery:
+        schema = self.schema
+        if isinstance(query, CompiledQuery):
+            if query.schema != schema:
+                raise ValueError("query was compiled for a different token schema")
+            return query
+        return as_query(query).compile(schema)
 
 
 def attribute_names(attributes: Sequence[str]) -> tuple[str, ...]:

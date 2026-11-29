@@ -13,7 +13,8 @@ use std::sync::Arc;
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::{
-    BoundExpr, BoundProgram, DefinitionId, ExecutionDefinition, Metadata, SourceSpan,
+    BoundExpr, BoundProgram, DefinitionId, ExecutionDefinition, ExecutionRoute, Metadata,
+    SourceSpan,
 };
 use crate::fsm::AssertionOccurrenceId;
 
@@ -79,7 +80,7 @@ impl<'a> CompatibilityLowerer<'a> {
         let mut patterns = IndexMap::with_capacity(self.program.definitions.len());
         let evaluated = execution
             .iter()
-            .filter(|definition| definition.capability.evaluates_whole_definition())
+            .filter(|definition| definition.route == ExecutionRoute::WholeDefinition)
             .map(|definition| definition.name.clone())
             .collect::<HashSet<_>>();
         let mut recognition_inputs = Vec::new();

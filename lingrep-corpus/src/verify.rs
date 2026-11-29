@@ -155,29 +155,47 @@ impl CorpusArtifact {
         let mut connection = SqliteConnection::connect_with(&options)
             .await
             .map_err(database)?;
-        let mut rows = sqlx::query(
-            "SELECT sentence_id, document_id FROM sentence_provenance ORDER BY sentence_id",
+        let has_noninteger_ids: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM sentence_provenance
+                WHERE typeof(sentence_id) <> 'integer' OR typeof(document_id) <> 'integer'
+             )",
         )
-        .fetch(&mut connection);
+        .fetch_one(&mut connection)
+        .await
+        .map_err(database)?;
+        // The provenance open proves that these ranges tile the sentence rows
+        // and that every sentence names its range's document.
+        let statement = if has_noninteger_ids {
+            "SELECT sentence_id, document_id, 1 AS sentence_count
+             FROM sentence_provenance ORDER BY sentence_id"
+        } else {
+            "SELECT first_sentence AS sentence_id, document_id, sentence_count
+             FROM document_metadata ORDER BY first_sentence"
+        };
+        let mut rows = sqlx::query(statement).fetch(&mut connection);
         let mut ordinal = 0_u64;
         while let Some(row) = rows.try_next().await.map_err(database)? {
-            let location = locations.sentence(ordinal)?;
             let sqlite_sentence = sqlite_u64(&row, "sentence_id")?;
             let sqlite_document = sqlite_u64(&row, "document_id")?;
-            if sqlite_sentence != ordinal || sqlite_document != location.document_id.get() {
-                return Err(CorpusError::VerificationMismatch {
-                    component: "locations.v1/provenance.sqlite",
-                    sentence_ordinal: Some(ordinal),
-                    message: "dense and SQLite sentence documents differ".into(),
-                });
+            let count = sqlite_u64(&row, "sentence_count")?;
+            if sqlite_sentence != ordinal {
+                return Err(location_document_mismatch(ordinal));
             }
-            ordinal = ordinal
-                .checked_add(1)
-                .ok_or_else(|| CorpusError::VerificationMismatch {
-                    component: "locations.v1/provenance.sqlite",
-                    sentence_ordinal: None,
-                    message: "location row count overflow".into(),
-                })?;
+            for _ in 0..count {
+                let location = locations.sentence(ordinal)?;
+                if sqlite_document != location.document_id.get() {
+                    return Err(location_document_mismatch(ordinal));
+                }
+                ordinal =
+                    ordinal
+                        .checked_add(1)
+                        .ok_or_else(|| CorpusError::VerificationMismatch {
+                            component: "locations.v1/provenance.sqlite",
+                            sentence_ordinal: None,
+                            message: "location row count overflow".into(),
+                        })?;
+            }
         }
         drop(rows);
         connection.close().await.map_err(database)?;
@@ -189,6 +207,14 @@ impl CorpusArtifact {
             });
         }
         Ok(())
+    }
+}
+
+fn location_document_mismatch(ordinal: u64) -> CorpusError {
+    CorpusError::VerificationMismatch {
+        component: "locations.v1/provenance.sqlite",
+        sentence_ordinal: Some(ordinal),
+        message: "dense and SQLite sentence documents differ".into(),
     }
 }
 

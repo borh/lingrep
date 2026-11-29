@@ -1152,6 +1152,45 @@ async fn structural_corruption_cannot_be_interpreted_as_absence() {
 }
 
 #[tokio::test]
+async fn document_metadata_cursor_visits_each_document_across_a_full_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("provenance.sqlite");
+    let mut writer = ProvenanceWriter::create(&path, &[]).await.unwrap();
+    for ordinal in 0..520 {
+        writer
+            .push_sentence(
+                &location(ordinal, "documents.jsonl", ordinal / 2, ordinal % 2),
+                &rich(),
+            )
+            .await
+            .unwrap();
+    }
+    writer.finish(analysis_identity()).await.unwrap();
+    let view = ProvenanceView::open(&path, &analysis_identity())
+        .await
+        .unwrap();
+    let mut pages = view.document_metadata_pages();
+
+    for expected in [0..256, 256..260] {
+        let page = pages.next_page().await.unwrap().unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|row| (
+                    row.document_id.get(),
+                    row.first_sentence,
+                    row.sentence_count
+                ))
+                .collect::<Vec<_>>(),
+            expected
+                .map(|ordinal| (ordinal + 11, ordinal * 2, 2))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(pages.next_page().await.unwrap().is_none());
+    assert!(pages.next_page().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn metadata_pages_bound_bytes_as_well_as_row_counts() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
@@ -1182,7 +1221,8 @@ async fn metadata_pages_bound_bytes_as_well_as_row_counts() {
     let view = ProvenanceView::open(&path, &analysis_identity())
         .await
         .unwrap();
-    let documents = view.document_metadata_page(0).await.unwrap();
+    let mut document_pages = view.document_metadata_pages();
+    let documents = document_pages.next_page().await.unwrap().unwrap();
     assert_eq!(documents.len(), 6);
     assert!(
         documents
@@ -1191,7 +1231,15 @@ async fn metadata_pages_bound_bytes_as_well_as_row_counts() {
             .sum::<usize>()
             <= 4 * 1024 * 1024
     );
-    assert_eq!(view.document_metadata_page(6).await.unwrap().len(), 4);
+    let remaining = document_pages.next_page().await.unwrap().unwrap();
+    assert_eq!(
+        remaining
+            .iter()
+            .map(|row| row.first_sentence)
+            .collect::<Vec<_>>(),
+        [6, 7, 8, 9]
+    );
+    assert!(document_pages.next_page().await.unwrap().is_none());
     assert_eq!(view.sentence_metadata_page(0).await.unwrap().len(), 6);
     assert_eq!(view.scope_metadata_page(0, false).await.unwrap().len(), 6);
     let error = view
@@ -1497,6 +1545,14 @@ async fn open_reports_each_division_sweep_defect_at_any_sentence() {
         ),
         (
             "UPDATE sentence_provenance SET document_id=12 WHERE sentence_id=12",
+            Err(OUTSIDE),
+        ),
+        (
+            "UPDATE sentence_provenance SET document_id=11,division_ids_json='[0]' WHERE sentence_id=6",
+            Err(OUTSIDE),
+        ),
+        (
+            "UPDATE sentence_provenance SET document_id=12 WHERE sentence_id>=12",
             Err(OUTSIDE),
         ),
         (

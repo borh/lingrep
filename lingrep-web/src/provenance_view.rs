@@ -1,12 +1,9 @@
 //! Pure display projection over provenance composed by `lingrep-corpus`.
 
 use std::collections::BTreeSet;
-use std::ops::ControlFlow;
 
 use lingrep_core::corpus::{MetadataScalar, MetadataValue};
-use lingrep_corpus::{
-    ActiveRegion, CorpusError, DocumentMetadataRow, ProvenanceView, SentenceProvenance,
-};
+use lingrep_corpus::{ActiveRegion, SentenceProvenance};
 
 /// One metadata key and its ordered display values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,45 +109,6 @@ fn metadata_display_value(value: serde_json::Value) -> String {
     match value {
         serde_json::Value::String(value) => value,
         value => serde_json::to_string(&value).expect("JSON value serialization is infallible"),
-    }
-}
-
-/// Failure while stepping through document metadata pages.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum MetadataPageError {
-    #[error(transparent)]
-    Corpus(#[from] CorpusError),
-    #[error("document metadata cursor did not advance")]
-    NonMonotonicCursor,
-}
-
-/// Steps monotonically through every [`DocumentMetadataRow`] page in
-/// `provenance`, stopping early when `visit` returns [`ControlFlow::Break`].
-pub(crate) async fn for_each_document_metadata_page<T, E, F>(
-    provenance: &ProvenanceView,
-    mut on_page_error: impl FnMut(MetadataPageError) -> E,
-    mut visit: F,
-) -> Result<Option<T>, E>
-where
-    F: FnMut(Vec<DocumentMetadataRow>) -> Result<ControlFlow<T>, E>,
-{
-    let mut cursor = 0u64;
-    loop {
-        let before = cursor;
-        let page = provenance
-            .document_metadata_page(cursor)
-            .await
-            .map_err(|error| on_page_error(MetadataPageError::Corpus(error)))?;
-        let Some(last) = page.last() else {
-            return Ok(None);
-        };
-        cursor = last.first_sentence.saturating_add(last.sentence_count);
-        if let ControlFlow::Break(found) = visit(page)? {
-            return Ok(Some(found));
-        }
-        if cursor <= before {
-            return Err(on_page_error(MetadataPageError::NonMonotonicCursor));
-        }
     }
 }
 

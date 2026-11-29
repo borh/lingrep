@@ -673,32 +673,27 @@ async fn load_documents(runtime: &CorpusRuntime) -> Result<CorpusDocuments, Stri
     let budget = Arc::new(TempBudget::new(MAX_TEMP_BYTES));
     let mut writer =
         documents::Writer::new(Arc::clone(&budget)).map_err(|error| error.to_string())?;
-    crate::provenance_view::for_each_document_metadata_page(
-        &view,
-        |error| error.to_string(),
-        |page| {
-            for row in page {
-                let metadata = match row.metadata_json.as_deref() {
-                    None => Metadata::default(),
-                    Some(raw) => serde_json::from_str::<serde_json::Value>(raw)
-                        .map_err(|error| error.to_string())
-                        .and_then(|value| {
-                            metadata_from_json(value, "prepared document metadata")
-                                .map_err(|error| error.to_string())
-                        })?,
-                };
-                writer
-                    .push(
-                        row.document_id.get(),
-                        row.first_sentence..row.first_sentence + row.sentence_count,
-                        &metadata,
-                    )
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(std::ops::ControlFlow::<()>::Continue(()))
-        },
-    )
-    .await?;
+    let mut pages = view.document_metadata_pages();
+    while let Some(page) = pages.next_page().await.map_err(|error| error.to_string())? {
+        for row in page {
+            let metadata = match row.metadata_json.as_deref() {
+                None => Metadata::default(),
+                Some(raw) => serde_json::from_str::<serde_json::Value>(raw)
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        metadata_from_json(value, "prepared document metadata")
+                            .map_err(|error| error.to_string())
+                    })?,
+            };
+            writer
+                .push(
+                    row.document_id.get(),
+                    row.first_sentence..row.first_sentence + row.sentence_count,
+                    &metadata,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+    }
     let store = Arc::new(writer.finish().map_err(|error| error.to_string())?);
     tokio::task::yield_now().await;
     let mut reader = store.reader().map_err(|error| error.to_string())?;

@@ -54,6 +54,32 @@ export function scopeDocuments(items) {
   return phrase(runs.at(-1).any ? "views.scope_documents_any_last" : "views.scope_documents", { conditions });
 }
 
+export function countTablePair(meta, selection) {
+  return meta.pairs.find((pair) => pair.corpus === selection.corpus && pair.catalog === selection.catalog);
+}
+
+/** Fill the address defaults and report whether the selection can be queried. */
+export function resolveCountTableSelection(meta, selection, { preferTableDefault = false } = {}) {
+  const first = meta.pairs[0];
+  if (!first) return { state: t("views.no_tables") };
+  if (selection.bad) return { state: t("views.reason_address") };
+
+  selection.corpus ??= first.corpus;
+  const corpus = meta.pairs.find((pair) => pair.corpus === selection.corpus);
+  selection.catalog ??= (corpus ?? first).catalog;
+  const pair = countTablePair(meta, selection);
+  if (!pair) {
+    return { state: t("views.unavailable", { catalog: selection.catalog, corpus: corpus?.corpus_name ?? selection.corpus }) };
+  }
+
+  const defaultPattern = preferTableDefault ? pair.default_pattern : null;
+  selection.pattern ??= defaultPattern ?? pair.patterns[0]?.name ?? null;
+  if (!pair.patterns.some((pattern) => pattern.name === selection.pattern)) {
+    return { state: t("views.unknown_pattern", { pattern: selection.pattern, catalog: selection.catalog }), sentence: true };
+  }
+  return { sentence: true, query: true };
+}
+
 const REASONS = {
   section: "views.reason_section",
   sentence: "views.reason_sentence",

@@ -45,8 +45,8 @@ pub fn resolve_scope(
     >,
 ) -> Result<ScopeResolution, ScopeResolutionError> {
     let index = LabelIndex::build(spans);
-    let mut by_sentence = clause.names_sections() || clause.requires_sentence_values();
-    let mut reads_sentence_metadata = clause.requires_sentence_values();
+    let reads_sentence_metadata = clause.requires_sentence_values();
+    let by_sentence = clause.names_sections() || reads_sentence_metadata;
     let mut sentence_metadata = sentence_metadata.into_iter().peekable();
     let mut admitted = RoaringTreemap::new();
     let mut admitted_documents = RoaringTreemap::new();
@@ -54,9 +54,6 @@ pub fn resolve_scope(
     let mut sentences = ScopeUniverse::default();
     for row in rows {
         let row = row?;
-        let document_reads_sentences = clause.requires_sentence_values();
-        reads_sentence_metadata |= document_reads_sentences;
-        by_sentence |= document_reads_sentences;
         let overflow = |_| ScopeResolutionError {
             document_id: Some(row.document_id),
             message: "scope accounting overflowed".to_owned(),
@@ -85,7 +82,7 @@ pub fn resolve_scope(
                 for ordinal in row.first_sentence..end {
                     let mut sentence_values = Metadata::default();
                     let mut structure = std::sync::Arc::default();
-                    while document_reads_sentences
+                    while reads_sentence_metadata
                         && let Some(value) = sentence_metadata.next_if(|value| {
                             value.as_ref().map_or(true, |(id, _, _)| *id <= ordinal)
                         })
@@ -264,32 +261,23 @@ pub fn resolve_prepared_scope(
         next = ordinal + 1;
         Some(Ok((ordinal, metadata, structure)))
     });
+    let mut document_pages = view.document_metadata_pages();
     let mut document_page = Vec::new().into_iter();
-    let mut document_next = 0;
-    let mut documents_finished = false;
     let documents = std::iter::from_fn(|| {
-        if documents_finished {
-            return None;
+        if let Some(row) = document_page.next() {
+            return Some(Ok(row));
         }
-        if document_page.len() == 0 {
-            match runtime.block_on(view.document_metadata_page(document_next)) {
-                Ok(rows) if rows.is_empty() => {
-                    documents_finished = true;
-                    return None;
-                }
-                Ok(rows) => document_page = rows.into_iter(),
-                Err(error) => {
-                    documents_finished = true;
-                    return Some(Err(ScopeResolutionError {
-                        document_id: None,
-                        message: error.to_string(),
-                    }));
-                }
+        match runtime.block_on(document_pages.next_page()) {
+            Ok(Some(rows)) => {
+                document_page = rows.into_iter();
+                document_page.next().map(Ok)
             }
+            Ok(None) => None,
+            Err(error) => Some(Err(ScopeResolutionError {
+                document_id: None,
+                message: error.to_string(),
+            })),
         }
-        let row = document_page.next()?;
-        document_next = row.first_sentence + row.sentence_count;
-        Some(Ok(row))
     });
     let resolution = resolve_scope(clause, documents, &spans, sentence_metadata)
         .map_err(PreparedScopeError::Resolution)?;

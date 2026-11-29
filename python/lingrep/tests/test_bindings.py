@@ -1,10 +1,11 @@
 import json
 import subprocess
+import sys
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
-from lingrep import Ling, Query, Tokenizer
+from lingrep import Ling, Query, SearchError, SearchResults, Tokenizer
 
 
 def span(start, end):
@@ -80,10 +81,59 @@ class BindingsTest(unittest.TestCase):
                 self.assertEqual(list(run), expected)
                 self.assertEqual(run.completion["coverage"], "full")
 
+    def test_catalog_filename_starting_with_a_dash(self):
+        with TemporaryDirectory() as directory:
+            Path(directory, "-nouns.lx").write_text("noun := [upos=NOUN].", encoding="utf-8")
+            subprocess.run([sys.executable, "-c", """
+from lingrep import Ling, Query
+
+ling = Ling()
+query = Query.from_file("-nouns.lx")
+ling.check(query)
+with ling.search(query, text="猫") as results:
+    assert [hit["surface"] for hit in results] == ["猫"]
+"""], cwd=directory, check=True)
+
+    def test_search_rejects_invalid_streams_without_publishing_completion(self):
+        def event(kind, data, *, end="\n"):
+            return json.dumps({"schema": "lingrep.query/v2", "type": kind, "data": data}) + end
+
+        run = event("run", {"mode": "matches"})
+        complete = event("complete", {"coverage": "full"})
+        for output, error in (
+            (run + run + complete, "duplicate ling run"),
+            (event("run", {"mode": "summarize"}) + complete, "expected ling matches"),
+            (run + event("summary", {}) + complete, "unexpected ling query record"),
+            (run + event("match", {}) + event("definition", {}) + complete,
+             "unexpected ling definition"),
+            (run + complete + complete, "unexpected record after completion"),
+            (run + event("match", []) + complete, "expected a JSON object"),
+            (run + complete.rstrip("\n"), "unterminated"),
+        ):
+            with self.subTest(error=error), TemporaryFile() as stderr:
+                with subprocess.Popen([sys.executable, "-c", f"print({output!r}, end='')"],
+                                      stdout=subprocess.PIPE, stderr=stderr) as proc:
+                    results = SearchResults(proc, stderr)
+                    with self.assertRaisesRegex(ValueError, error):
+                        list(results)
+                    self.assertIsNone(results.completion)
+
     def test_failed_search(self):
         with self.assertRaisesRegex(subprocess.CalledProcessError, r"Syntax: missing `\]` \(inline.lx:1:"):
             with Ling().search("[", text="猫") as run:
                 list(run)
+
+    def test_failed_search_preserves_stderr_with_an_invalid_diagnostic_location(self):
+        diagnostic = json.dumps({"schema": "lingrep.diagnostic/v1", "type": "diagnostic",
+                                 "data": {"code": "failure", "message": "cannot read", "location": 1}})
+        script = f"import sys; print({diagnostic!r}, file=sys.stderr); sys.exit(2)"
+        with TemporaryFile() as stderr:
+            with subprocess.Popen([sys.executable, "-c", script],
+                                  stdout=subprocess.PIPE, stderr=stderr) as proc:
+                with self.assertRaisesRegex(SearchError, "failure: cannot read") as error:
+                    list(SearchResults(proc, stderr))
+        self.assertEqual(error.exception.returncode, 2)
+        self.assertEqual(error.exception.stderr, diagnostic + "\n")
 
     def test_search_collects_the_warnings_ling_reports(self):
         with self.assertWarnsRegex(UserWarning, "attribute_unavailable"):

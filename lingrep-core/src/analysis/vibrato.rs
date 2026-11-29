@@ -329,25 +329,48 @@ fn normalized_lemma(lemma: &CompactString) -> CompactString {
     }
 }
 
+const LAST_ATTRIBUTE_COLUMN: usize = TokenAttributeIndex::AModType as usize;
+const LEMMA_ID_COLUMN: usize = 28;
+
+fn feature_field_count(requested: &[bool; TokenAttributeIndex::COUNT]) -> usize {
+    use TokenAttributeIndex::{Lemma, LemmaId, Norm, Orth, Pos, Pos4, Tag};
+
+    if requested[LemmaId as usize] {
+        return LEMMA_ID_COLUMN + 1;
+    }
+    let selected = requested[..=LAST_ATTRIBUTE_COLUMN]
+        .iter()
+        .rposition(|&selected| selected)
+        .map_or(0, |index| index + 1);
+    let derived = if requested[Pos as usize] {
+        Orth as usize + 1
+    } else if requested[Norm as usize] {
+        Lemma as usize + 1
+    } else if requested[Tag as usize] {
+        Pos4 as usize + 1
+    } else {
+        0
+    };
+    selected.max(derived)
+}
+
 // Vibrato retains UniDic's CSV quoting, including comma fields such as
 // `","` and lexemes such as `1,2-ジクロロエタン`.
-fn for_each_feature_field(feature: &str, mut visit: impl FnMut(usize, &str)) {
+fn for_each_feature_field(feature: &str, field_count: usize, mut visit: impl FnMut(usize, &str)) {
     if !feature.contains('"') {
-        for (i, field) in feature.split(',').enumerate() {
+        for (i, field) in feature.split(',').take(field_count).enumerate() {
             visit(i, field);
         }
         return;
     }
     let mut rest = feature;
-    let mut i = 0;
-    loop {
+    for i in 0..field_count {
         let (field, remainder) = next_feature_field(rest);
         visit(i, field.as_ref());
         let Some(remainder) = remainder else {
             return;
         };
         rest = remainder;
-        i += 1;
     }
 }
 
@@ -384,6 +407,7 @@ pub fn featurize(token: &Token, next_token: Option<&Token>) -> TokenInfo {
         token,
         next_token,
         &[true; TokenAttributeIndex::COUNT],
+        LEMMA_ID_COLUMN + 1,
         token.surface(),
     ))
 }
@@ -407,6 +431,7 @@ fn featurize_selected(
     token: &Token,
     next_token: Option<&Token>,
     requested: &[bool; TokenAttributeIndex::COUNT],
+    field_count: usize,
     surface: &str,
 ) -> [Option<CompactString>; TokenAttributeIndex::COUNT] {
     use TokenAttributeIndex::{
@@ -421,13 +446,14 @@ fn featurize_selected(
     let needs_tag = requested[Tag as usize] || needs_pos;
     let needs_lemma = requested[Lemma as usize] || requested[Norm as usize];
 
-    for_each_feature_field(token.feature(), |i, field| {
+    for_each_feature_field(token.feature(), field_count, |i, field| {
         let index = match i {
-            0..=26 => TokenAttributeIndex::ALL[i],
+            0..=LAST_ATTRIBUTE_COLUMN => TokenAttributeIndex::ALL[i],
             // UniDic's feature record ends with the entry ID (lid) and lemma ID.
-            28 if token.lex_type() != LexType::Unknown
-                && !field.is_empty()
-                && field.bytes().all(|byte| byte.is_ascii_digit()) =>
+            LEMMA_ID_COLUMN
+                if token.lex_type() != LexType::Unknown
+                    && !field.is_empty()
+                    && field.bytes().all(|byte| byte.is_ascii_digit()) =>
             {
                 LemmaId
             }
@@ -617,6 +643,7 @@ fn for_each_folded_token(
     let token_count = worker.num_tokens();
     let unchanged = view.text() == source;
     let mut source_bytes = CodePointCursor::new(source);
+    let field_count = feature_field_count(requested);
     for index in 0..token_count {
         let token = worker.token(index);
         let range = if unchanged {
@@ -637,7 +664,8 @@ fn for_each_folded_token(
         let surface = source
             .get(range.clone())
             .expect("mapped token ranges lie on character boundaries");
-        let token_values = featurize_selected(&token, next_token.as_ref(), requested, surface);
+        let token_values =
+            featurize_selected(&token, next_token.as_ref(), requested, field_count, surface);
         visit(range, token_values);
     }
 }
@@ -709,6 +737,21 @@ mod tests {
             Some("VERB")
         );
         assert!(projection.ordinal(TokenAttributeIndex::Surface).is_none());
+
+        let complete = tokenize("食べ", &tokenizer);
+        for attribute in TokenAttributeIndex::ALL {
+            let projection = schema
+                .bind_projection([attribute])
+                .expect("the current schema provides the requested value");
+            let sentence = tokenize_bound("食べ", &tokenizer, &projection)
+                .expect("bound tokenization fits resource accounting");
+            let token = sentence.token(0).expect("one token is produced");
+            assert_eq!(
+                token.get(projection.ordinal(attribute).unwrap()),
+                complete[0].get(attribute).map(CompactString::as_str),
+                "{attribute:?}"
+            );
+        }
     }
 
     #[test]
@@ -964,7 +1007,7 @@ mod tests {
     fn feature_fields_matches_the_csv_semantics_the_dictionary_was_built_with() {
         let fields = |record| {
             let mut out = Vec::new();
-            for_each_feature_field(record, |_, field| out.push(field.to_owned()));
+            for_each_feature_field(record, usize::MAX, |_, field| out.push(field.to_owned()));
             out
         };
 
@@ -985,6 +1028,12 @@ mod tests {
         assert_eq!(fields(""), [""]);
         // An unterminated quote takes the rest rather than failing.
         assert_eq!(fields(r#"a,"unterminated,b"#), ["a", "unterminated,b"]);
+
+        let mut prefix = Vec::new();
+        for_each_feature_field(r#"a,"he said ""hi""",b"#, 2, |_, field| {
+            prefix.push(field.to_owned());
+        });
+        assert_eq!(prefix, ["a", r#"he said "hi""#]);
     }
 
     /// A feature record may quote a field that contains a comma — UniDic does

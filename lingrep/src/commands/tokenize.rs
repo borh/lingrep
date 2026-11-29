@@ -10,7 +10,7 @@ use lingrep_core::execution::{
 use super::CommandOutcome;
 use super::conllu_export::{self, ConlluExport};
 use super::query_completion::FilesystemCompletion;
-use super::query_resolution::{CorpusSourceSpec, OpenedCorpus, SourceProfile};
+use super::query_resolution::{CorpusSourceSpec, OpenedCorpus, SourceProfile, SourceSentences};
 use super::query_support::{
     execution_output_error, execution_output_io, random_id, token_evidence, with_run_id,
 };
@@ -168,7 +168,7 @@ pub fn run(
     let mut stream = opened
         .into_source(
             CorpusSourceSpec {
-                metadata_projection: metadata,
+                sentences: SourceSentences::All(metadata),
                 ..CorpusSourceSpec::new(SourceProfile::TokenStream, bound_projection.clone())
             },
             config,

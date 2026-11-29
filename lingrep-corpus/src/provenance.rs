@@ -716,7 +716,6 @@ impl PendingSentence {
     }
 }
 
-/// Immutable read view of rich sentence metadata.
 /// One document's identity, sentence span, and stored frontmatter.
 ///
 /// The frontmatter is returned **as stored**, unparsed: the scope language's
@@ -729,6 +728,38 @@ pub struct DocumentMetadataRow {
     pub first_sentence: u64,
     pub sentence_count: u64,
     pub metadata_json: Option<String>,
+}
+
+/// A bounded walk through a prepared corpus's document metadata in sentence order.
+pub struct DocumentMetadataPages<'a> {
+    view: &'a ProvenanceView,
+    next: Option<u64>,
+}
+
+impl DocumentMetadataPages<'_> {
+    /// Reads the next page, retaining no document rows between calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a page cannot be read or its last range does not
+    /// advance the cursor.
+    pub async fn next_page(&mut self) -> Result<Option<Vec<DocumentMetadataRow>>, CorpusError> {
+        let Some(first) = self.next else {
+            return Ok(None);
+        };
+        let page = self.view.document_metadata_page(first).await?;
+        let Some(last) = page.last() else {
+            self.next = None;
+            return Ok(None);
+        };
+        self.next = Some(
+            last.first_sentence
+                .checked_add(last.sentence_count)
+                .filter(|&end| end > first)
+                .ok_or_else(|| invalid("document metadata cursor did not advance"))?,
+        );
+        Ok(Some(page))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -754,6 +785,7 @@ pub struct SentenceReadingRanges {
 // CROSS JOIN keeps the hit's bounded membership list before primary-key lookups.
 const READING_PARAGRAPHS_QUERY: &str = "SELECT d.division_id,d.document_id,d.first_sentence,d.end_sentence FROM sentence_provenance sp CROSS JOIN json_each(sp.division_ids_json) ids CROSS JOIN divisions d WHERE sp.sentence_id=? AND d.division_id=ids.value AND d.kind='paragraph' ORDER BY d.division_id LIMIT ?";
 
+/// Immutable read view of rich sentence metadata.
 pub struct ProvenanceView {
     pool: SqlitePool,
     analysis_identity: AnalysisIdentity,
@@ -1527,11 +1559,33 @@ impl ProvenanceView {
         let mut sweep = DivisionSweep::default();
         let mut sentence = 0u64;
         let mut last_read: Option<(u64, String)> = None;
+        let mut document_end = None;
         loop {
-            let rows=sqlx::query("SELECT sp.sentence_id,prev.sentence_id AS previous_id,sp.document_id,CASE WHEN length(sp.division_ids_json)<=6146 THEN sp.division_ids_json END AS division_ids_json,dm.first_sentence,dm.sentence_count FROM sentence_provenance sp LEFT JOIN sentence_provenance prev ON prev.sentence_id=sp.sentence_id-1 LEFT JOIN document_metadata dm ON dm.document_id=sp.document_id WHERE sp.sentence_id>=? AND (prev.sentence_id IS NULL OR prev.document_id IS NOT sp.document_id OR prev.division_ids_json IS NOT sp.division_ids_json OR dm.document_id IS NULL OR sp.sentence_id<dm.first_sentence OR sp.sentence_id-dm.first_sentence>=dm.sentence_count) ORDER BY sp.sentence_id LIMIT 1024")
-                .bind(sqlite_integer(sentence,"sentence ID")?).fetch_all(&self.pool).await.map_err(database)?;
+            let rows = sqlx::query(
+                "WITH boundaries AS MATERIALIZED (
+                    SELECT sp.sentence_id, prev.sentence_id AS previous_id, sp.document_id,
+                           CASE WHEN length(sp.division_ids_json)<=6146
+                                THEN sp.division_ids_json END AS division_ids_json
+                    FROM sentence_provenance sp
+                    LEFT JOIN sentence_provenance prev ON prev.sentence_id=sp.sentence_id-1
+                    WHERE sp.sentence_id>=? AND (
+                        prev.sentence_id IS NULL OR prev.document_id IS NOT sp.document_id
+                        OR prev.division_ids_json IS NOT sp.division_ids_json
+                    )
+                    ORDER BY sp.sentence_id LIMIT 1024
+                )
+                SELECT boundaries.*, dm.first_sentence, dm.sentence_count
+                FROM boundaries LEFT JOIN document_metadata dm
+                     ON dm.document_id=boundaries.document_id
+                ORDER BY boundaries.sentence_id",
+            )
+            .bind(sqlite_integer(sentence, "sentence ID")?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(database)?;
             let at_end = rows.is_empty();
             let positions = if at_end {
+                validate_document_run_end(self.sentence_count, document_end)?;
                 vec![(self.sentence_count, None, None)]
             } else {
                 rows.into_iter()
@@ -1546,7 +1600,8 @@ impl ProvenanceView {
                                 component: COMPONENT,
                             });
                         }
-                        validate_document_membership(&row, sentence)?;
+                        validate_document_run_end(sentence, document_end)?;
+                        document_end = Some(document_membership_end(&row, sentence)?);
                         Ok((
                             sentence,
                             Some(sqlite_u64(
@@ -1759,6 +1814,14 @@ impl ProvenanceView {
                 ))
             })
             .collect()
+    }
+
+    /// Walks the document metadata pages from the start of the corpus.
+    pub const fn document_metadata_pages(&self) -> DocumentMetadataPages<'_> {
+        DocumentMetadataPages {
+            view: self,
+            next: Some(0),
+        }
     }
 
     /// Reads at most 256 document rows at or after `first_sentence`.
@@ -3565,21 +3628,25 @@ async fn validate_document_tiling(
     Ok(())
 }
 
-fn validate_document_membership(
+fn document_membership_end(
     row: &sqlx::sqlite::SqliteRow,
     sentence: u64,
-) -> Result<(), CorpusError> {
+) -> Result<u64, CorpusError> {
     let start: Option<i64> = row.try_get("first_sentence").map_err(database)?;
     let count: Option<i64> = row.try_get("sentence_count").map_err(database)?;
     let start = start.ok_or_else(|| verification("sentence has no document metadata"))?;
     let count = count.ok_or_else(|| verification("sentence has no document range"))?;
-    let contains = u64::try_from(start).is_ok_and(|start| {
-        u64::try_from(count)
-            .ok()
-            .and_then(|count| start.checked_add(count))
-            .is_some_and(|end| (start..end).contains(&sentence))
-    });
-    if !contains {
+    u64::try_from(start)
+        .ok()
+        .filter(|&start| start <= sentence)
+        .zip(u64::try_from(count).ok())
+        .and_then(|(start, count)| start.checked_add(count))
+        .filter(|&end| sentence < end)
+        .ok_or_else(|| verification("sentence is outside its document metadata range"))
+}
+
+fn validate_document_run_end(next: u64, document_end: Option<u64>) -> Result<(), CorpusError> {
+    if document_end.is_some_and(|end| next > end) {
         return Err(verification(
             "sentence is outside its document metadata range",
         ));

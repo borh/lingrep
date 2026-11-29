@@ -4,9 +4,10 @@ use std::io;
 use std::sync::Arc;
 
 use lingrep_core::analysis::{
-    InputUnitId, NormalizationPolicy, SegmentationMode, TextUnit, TextUnitKind,
+    InputUnitId, JapaneseSegmentationPolicy, NormalizationPolicy, SegmentationMode, TextUnit,
+    TextUnitKind,
 };
-use lingrep_core::corpus::{AdmittedCorpusEvent, DiscoveryError};
+use lingrep_core::corpus::{AdmittedCorpus, AdmittedCorpusEvent, DiscoveryError};
 use lingrep_core::execution::{
     BoundSentenceInput, BoundedRecordError, EnhancedGraphInput, ExecutionBatch, ExecutionError,
     ExecutionLimits, ExecutionSentence, SentenceBatchSource, SentenceLocation,
@@ -87,11 +88,13 @@ enum OversizedSentenceDisposition {
 }
 
 /// Converts shared admitted corpus events into location-bearing bounded text
-/// batches. A document end is a physical batch boundary, allowing a result
-/// limit to stop before discovering the next document.
+/// batches. By default, a document end closes its batch so a result limit
+/// can stop before discovering the next document.
 pub struct DirectSentenceSource<I> {
     events: I,
     pending: Option<DirectSentence>,
+    batch_across_documents: bool,
+    ordered_documents: bool,
     current_source: Option<(lingrep_core::corpus::DocumentId, Arc<str>)>,
     source_metadata_projection: Option<lingrep_core::corpus::SourceMetadataProjection>,
     lookaround_division_kinds: Box<[compact_str::CompactString]>,
@@ -123,7 +126,21 @@ impl DirectSentence {
     }
 }
 
+impl<I> DirectSentenceSource<AdmittedCorpus<I>> {
+    #[must_use]
+    pub(crate) fn with_ordered_documents(mut self) -> Self {
+        self.ordered_documents = true;
+        self
+    }
+}
+
 impl<I> DirectSentenceSource<I> {
+    #[must_use]
+    pub(crate) fn with_cross_document_batches(mut self, enabled: bool) -> Self {
+        self.batch_across_documents = enabled;
+        self
+    }
+
     #[must_use]
     pub fn with_source_metadata(
         mut self,
@@ -171,6 +188,10 @@ pub(super) enum TerminalFailure {
         limit: usize,
         source_name: Option<String>,
     },
+    SegmentSentenceLimit {
+        actual: usize,
+        limit: usize,
+    },
     InputRecordTooLarge {
         source_name: String,
         record_ordinal: u64,
@@ -204,6 +225,10 @@ impl TerminalFailure {
                 actual: *actual,
                 limit: *limit,
                 source_name: source_name.clone(),
+            },
+            Self::SegmentSentenceLimit { actual, limit } => ExecutionError::InvalidLimit {
+                field: "source_batch_sentences",
+                message: format!("source returned {actual} sentences; limit is {limit}"),
             },
             Self::InputRecordTooLarge {
                 source_name,
@@ -249,6 +274,8 @@ fn source_from_events_with_disposition<I>(
     DirectSentenceSource {
         events,
         pending: None,
+        batch_across_documents: false,
+        ordered_documents: false,
         current_source: None,
         source_metadata_projection: None,
         lookaround_division_kinds: Box::default(),
@@ -276,6 +303,10 @@ impl<I> SentenceBatchSource for DirectSentenceSource<I>
 where
     I: Iterator<Item = io::Result<AdmittedCorpusEvent>>,
 {
+    fn text_document_ids_are_ordered(&self) -> bool {
+        self.ordered_documents
+    }
+
     fn wants_lookahead(&self) -> bool {
         // A direct run reports `basis: ObservedPrefix`, so how far this reader
         // got is published. Reading ahead of a stop would move that count.
@@ -292,6 +323,10 @@ where
         limits.validate()?;
 
         let mut batch: Vec<DirectSentence> = Vec::new();
+        let batch_segments =
+            self.batch_across_documents && self.segmentation == SegmentationMode::Analyzer;
+        let mut staged_sentences = 0usize;
+        let mut staged_bytes = 0usize;
         let mut raw_bytes = 0usize;
         loop {
             let sentence = match self.pending.take() {
@@ -446,7 +481,7 @@ where
                         }
                         self.current_source = None;
                         self.document_metadata = Default::default();
-                        if !batch.is_empty() {
+                        if !self.batch_across_documents && !batch.is_empty() {
                             break;
                         }
                         None
@@ -509,26 +544,70 @@ where
                 self.terminal_failure = Some(failure);
                 break;
             }
-            let annotation_bytes = match &sentence.value {
-                DirectSentenceValue::Text(unit) => {
-                    lingrep_core::analysis::AnnotatedText::annotation_bytes(unit.annotations())
-                }
-                DirectSentenceValue::Bound(_) => 0,
+            let text_unit = match &sentence.value {
+                DirectSentenceValue::Text(unit) => Some(unit),
+                DirectSentenceValue::Bound(_) => None,
             };
-            let next_bytes = raw_bytes
-                .checked_add(sentence_bytes.saturating_add(annotation_bytes))
+            let annotation_bytes = text_unit.map_or(0, |unit| {
+                lingrep_core::analysis::AnnotatedText::annotation_bytes(unit.annotations())
+            });
+            let raw_charge = sentence_bytes.saturating_add(annotation_bytes);
+            let next_raw_bytes = raw_bytes
+                .checked_add(raw_charge)
                 .ok_or(ExecutionError::ResourceAccounting)?;
-            if !batch.is_empty()
-                && (batch.len() == limits.max_stage_sentences
-                    || next_bytes > limits.max_stage_input_bytes
-                    || batch[0].is_bound() != sentence.is_bound())
-            {
-                self.pending = Some(sentence);
-                break;
-            }
-            raw_bytes = next_bytes;
+            let batch_full = if batch_segments && let Some(unit) = text_unit {
+                let input_bytes = sentence_bytes.max(unit.len());
+                let oversized_unit = input_bytes > limits.max_sentence_bytes;
+                let analyzed_sentences = if oversized_unit {
+                    1
+                } else {
+                    JapaneseSegmentationPolicy::V1.sentence_count(unit).max(1)
+                };
+                if analyzed_sentences > limits.max_stage_sentences {
+                    let failure = TerminalFailure::SegmentSentenceLimit {
+                        actual: analyzed_sentences,
+                        limit: limits.max_stage_sentences,
+                    };
+                    if batch.is_empty() {
+                        let error = failure.execution_error();
+                        self.terminal_failure = Some(failure);
+                        return Err(error);
+                    }
+                    self.terminal_failure = Some(failure);
+                    break;
+                }
+                let next_sentences = staged_sentences
+                    .checked_add(analyzed_sentences)
+                    .ok_or(ExecutionError::ResourceAccounting)?;
+                let next_bytes = staged_bytes
+                    .checked_add(input_bytes.saturating_add(annotation_bytes))
+                    .ok_or(ExecutionError::ResourceAccounting)?;
+                if !batch.is_empty()
+                    && (next_sentences > limits.max_stage_sentences
+                        || next_bytes > limits.max_stage_input_bytes
+                        || oversized_unit
+                        || batch[0].is_bound())
+                {
+                    self.pending = Some(sentence);
+                    break;
+                }
+                staged_bytes = next_bytes;
+                staged_sentences = next_sentences;
+                staged_sentences == limits.max_stage_sentences || oversized_unit
+            } else {
+                if !batch.is_empty()
+                    && (batch.len() == limits.max_stage_sentences
+                        || next_raw_bytes > limits.max_stage_input_bytes
+                        || batch[0].is_bound() != sentence.is_bound())
+                {
+                    self.pending = Some(sentence);
+                    break;
+                }
+                batch.len() + 1 == limits.max_stage_sentences
+            };
+            raw_bytes = next_raw_bytes;
             batch.push(sentence);
-            if batch.len() == limits.max_stage_sentences {
+            if batch_full {
                 break;
             }
         }

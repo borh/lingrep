@@ -15,7 +15,8 @@ use serde::{Serialize, Serializer};
 use super::CommandOutcome;
 use super::query_completion::FilesystemCompletion;
 use super::query_resolution::{
-    MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection,
+    MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection, QuerySampling,
+    SentenceVisits, SourceProfile,
 };
 use super::query_scope::parse_scope;
 use super::query_support::{
@@ -683,14 +684,22 @@ pub fn run(
             },
             scope_clause: scope_clause.as_ref(),
             exclude_sentences: args.exclude_sentences.as_deref(),
-            mode: QueryMode::Matches,
+            profile: if plan.limit.is_none()
+                && (config.segmentation != lingrep_core::analysis::SegmentationMode::Analyzer
+                    || sample.is_none())
+            {
+                SourceProfile::FullMatches
+            } else {
+                SourceProfile::Matching(QueryMode::Matches)
+            },
             char_offsets: true,
             metadata_projection: plan.metadata_projection.clone(),
-            block_sample: sample.filter(|_| args.sample.blocks),
-            allow_selective: args.ending_report.is_none()
-                && plan.limit.is_none()
-                && sample.is_none()
-                && scope_clause.is_none(),
+            sampling: QuerySampling::new(sample, args.sample.blocks),
+            sentence_visits: if args.ending_report.is_some() || plan.limit.is_some() {
+                SentenceVisits::All
+            } else {
+                SentenceVisits::Candidates
+            },
             needs_provenance: false,
         },
         config,
@@ -776,7 +785,6 @@ pub fn run(
             ));
         }
         let completed = match session.execute(
-            sample.filter(|_| !args.sample.blocks),
             publication(selection, args.trace_policy),
             config,
             terminal,

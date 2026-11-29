@@ -16,7 +16,12 @@ use super::spawn_dispatch::SpawnAtomOperator;
 pub(crate) struct PredicateId(u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct RegexId(u32);
+pub(crate) enum CompiledRegex {
+    NonNewline,
+    Engine(u32),
+}
+
+const NON_NEWLINE_REGEX: &str = ".+";
 
 #[derive(Clone)]
 pub(crate) struct CompiledAttribute {
@@ -73,8 +78,8 @@ pub(crate) enum CompiledValue {
     SetNotHasAny(Box<[CompactString]>),
     Contains(CompactString),
     NotContains(CompactString),
-    Regex(RegexId),
-    NotRegex(RegexId),
+    Regex(CompiledRegex),
+    NotRegex(CompiledRegex),
 }
 
 #[derive(Clone)]
@@ -1165,17 +1170,21 @@ impl PredicateCatalog {
         }
     }
 
-    fn intern_regex(&mut self, regex: &regex::Regex) -> RegexId {
+    fn intern_regex(&mut self, regex: &regex::Regex) -> CompiledRegex {
+        if regex.as_str() == NON_NEWLINE_REGEX {
+            return CompiledRegex::NonNewline;
+        }
         if let Some(index) = self
             .regexes
             .iter()
             .position(|candidate| candidate.as_str() == regex.as_str())
         {
-            return RegexId(u32::try_from(index).expect("regex index fits in u32"));
+            return CompiledRegex::Engine(u32::try_from(index).expect("regex index fits in u32"));
         }
 
-        let id =
-            RegexId(u32::try_from(self.regexes.len()).expect("regex catalog length fits in u32"));
+        let id = CompiledRegex::Engine(
+            u32::try_from(self.regexes.len()).expect("regex catalog length fits in u32"),
+        );
         self.regexes.push(regex.clone());
         id
     }
@@ -1185,7 +1194,11 @@ impl PredicateCatalog {
         PredicateEvaluator { catalog: self }.matches(id, token)
     }
 
-    fn regex_is_match(&self, id: RegexId, text: &str) -> bool {
+    fn regex_is_match(&self, regex: CompiledRegex, text: &str) -> bool {
+        let CompiledRegex::Engine(index) = regex else {
+            return text.bytes().any(|byte| byte != b'\n');
+        };
+        let index = usize::try_from(index).expect("u32 regex index fits in usize");
         LOCAL_REGEXES.with(|local| {
             let mut local = local.borrow_mut();
             if !local
@@ -1199,10 +1212,10 @@ impl PredicateCatalog {
             if local.regexes.len() < self.regexes.len() {
                 local.regexes.resize_with(self.regexes.len(), || None);
             }
-            let slot = &mut local.regexes[id.index()];
+            let slot = &mut local.regexes[index];
             if slot.is_none() {
                 *slot = Some(
-                    regex::Regex::new(self.regexes[id.index()].as_str())
+                    regex::Regex::new(self.regexes[index].as_str())
                         .expect("catalog regex was compiled with Regex::new"),
                 );
             }
@@ -1400,11 +1413,9 @@ impl CompiledAttribute {
                 (CompiledValue::NotContains(left), AttrValueType::NotContains(right)) => {
                     left == right
                 }
-                (CompiledValue::Regex(id), AttrValueType::Regex(right)) => {
-                    regexes[id.index()].as_str() == right.as_str()
-                }
-                (CompiledValue::NotRegex(id), AttrValueType::NotRegex(right)) => {
-                    regexes[id.index()].as_str() == right.as_str()
+                (CompiledValue::Regex(left), AttrValueType::Regex(right))
+                | (CompiledValue::NotRegex(left), AttrValueType::NotRegex(right)) => {
+                    left.source(regexes) == right.as_str()
                 }
                 _ => false,
             }
@@ -1442,10 +1453,14 @@ impl PredicateId {
     }
 }
 
-impl RegexId {
-    #[inline]
-    fn index(self) -> usize {
-        usize::try_from(self.0).expect("u32 regex id fits in usize")
+impl CompiledRegex {
+    fn source(self, regexes: &[regex::Regex]) -> &str {
+        match self {
+            Self::NonNewline => NON_NEWLINE_REGEX,
+            Self::Engine(index) => {
+                regexes[usize::try_from(index).expect("u32 regex index fits in usize")].as_str()
+            }
+        }
     }
 }
 
@@ -1846,6 +1861,34 @@ mod tests {
                 "a complemented atom must intern separately from every uncomplemented match \
                  mode, including its own uncomplemented counterpart"
             );
+        }
+    }
+
+    #[test]
+    fn dot_plus_regex_matches_the_engine_for_unicode_newlines_and_missing_values() {
+        let regex = regex::Regex::new(".+").unwrap();
+        let positive = [attr(
+            TokenAttributeIndex::Orth,
+            AttrValueType::Regex(regex.clone()),
+        )];
+        let negative = [attr(
+            TokenAttributeIndex::Orth,
+            AttrValueType::NotRegex(regex.clone()),
+        )];
+        let mut catalog = PredicateCatalog::default();
+        let positive_id = catalog.intern(&positive);
+        let negative_id = catalog.intern(&negative);
+        assert_eq!(catalog.intern(&positive), positive_id);
+        assert_eq!(catalog.intern(&negative), negative_id);
+        assert_ne!(positive_id, negative_id);
+        let mut token = TokenInfo::default();
+        assert!(!catalog.matches(positive_id, &token));
+        assert!(!catalog.matches(negative_id, &token));
+        for value in ["", "\n", "\n\n", "\r", "\r\n", "猫", "\n猫\n", "\u{2028}"] {
+            token.set(TokenAttributeIndex::Orth, value.into());
+            let expected = regex.is_match(value);
+            assert_eq!(catalog.matches(positive_id, &token), expected, "{value:?}");
+            assert_eq!(catalog.matches(negative_id, &token), !expected, "{value:?}");
         }
     }
 

@@ -4,11 +4,11 @@ use std::io::Write as _;
 
 use super::*;
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("lingrep-perf-orchestrate-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch directory");
-    dir
+fn scratch(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(name)
+        .tempdir()
+        .expect("scratch directory")
 }
 
 fn write(path: &Path, contents: &str) {
@@ -23,9 +23,9 @@ fn the_output_digest_ignores_exactly_the_run_variant_fields() {
     // owns the schema, and this pins that it is the list being applied.
     let dir = scratch("output-digest");
     let (first, second, third) = (
-        dir.join("a.jsonl"),
-        dir.join("b.jsonl"),
-        dir.join("c.jsonl"),
+        dir.path().join("a.jsonl"),
+        dir.path().join("b.jsonl"),
+        dir.path().join("c.jsonl"),
     );
     write(
         &first,
@@ -60,7 +60,7 @@ fn key_order_does_not_change_the_output_digest() {
     // Re-encoding is what makes this true, and it is why the digest is not
     // simply a hash of the bytes.
     let dir = scratch("key-order");
-    let (first, second) = (dir.join("a.jsonl"), dir.join("b.jsonl"));
+    let (first, second) = (dir.path().join("a.jsonl"), dir.path().join("b.jsonl"));
     write(&first, "{\"b\":[{\"d\":4,\"c\":3}],\"a\":1}\n");
     write(&second, "{\"a\":1,\"b\":[{\"c\":3,\"d\":4}]}\n");
     assert_eq!(
@@ -74,7 +74,7 @@ fn non_json_output_is_refused_rather_than_hashed_verbatim() {
     // Hashing raw bytes would work — and would silently compare unnormalized
     // output, which is the failure mode, not a fallback.
     let dir = scratch("not-jsonl");
-    let path = dir.join("out.tsv");
+    let path = dir.path().join("out.tsv");
     write(&path, "a\tb\tc\n");
     assert!(matches!(
         output_digest(&path),
@@ -88,8 +88,8 @@ fn the_exec_fingerprint_moves_when_an_input_is_edited_under_an_unchanged_argv() 
     // command line identical; without the observed digests the manifest would
     // prove nothing.
     let dir = scratch("fingerprint");
-    let binary = dir.join("ling");
-    let catalog = dir.join("patterns.lx");
+    let binary = dir.path().join("ling");
+    let catalog = dir.path().join("patterns.lx");
     write(&binary, "pretend-binary");
     write(&catalog, "pattern a := [].");
 
@@ -119,7 +119,7 @@ fn the_exec_fingerprint_moves_when_an_input_is_edited_under_an_unchanged_argv() 
 #[test]
 fn the_exec_fingerprint_moves_with_the_machine_and_with_affinity() {
     let dir = scratch("fingerprint-machine");
-    let binary = dir.join("ling");
+    let binary = dir.path().join("ling");
     write(&binary, "pretend-binary");
     let argv = vec!["matches".to_owned()];
     let env: Vec<String> = Vec::new();
@@ -201,7 +201,7 @@ fn machine() -> Machine {
 #[test]
 fn a_calibration_over_a_prepared_corpus_seals_only_the_primary_mapping() {
     let dir = scratch("calibration-prepared-corpus");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let mut plan = declaration(vec![TemplateArg::Catalog, TemplateArg::Corpus], &binary);
     plan.calibration_wall_tolerance_pct = Some(2.0);
@@ -221,7 +221,6 @@ fn a_calibration_over_a_prepared_corpus_seals_only_the_primary_mapping() {
             .map(String::as_str),
         Some("corpus.lingcorpus")
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A manifest that is valid enough to carry a workload. Only the workload is
@@ -286,7 +285,11 @@ fn the_shared_fingerprint_is_identical_across_arms_and_the_exec_one_is_not() {
     // output parity is not a substitute: different inputs can yield identical
     // matches at very different cost.
     let dir = scratch("shared-fingerprint");
-    let (arm_a, arm_b, catalog) = (dir.join("vs-a"), dir.join("vs-b"), dir.join("patterns.lx"));
+    let (arm_a, arm_b, catalog) = (
+        dir.path().join("vs-a"),
+        dir.path().join("vs-b"),
+        dir.path().join("patterns.lx"),
+    );
     write(&arm_a, "arm-a");
     write(&arm_b, "arm-b");
     write(&catalog, "pattern a := [].");
@@ -338,7 +341,7 @@ fn the_shared_fingerprint_is_identical_across_arms_and_the_exec_one_is_not() {
 #[test]
 fn a_declared_workload_that_moved_is_refused() {
     let dir = scratch("workload-moved");
-    let corpus = dir.join("corpus.jsonl");
+    let corpus = dir.path().join("corpus.jsonl");
     write(&corpus, "{\"sentences\":[\"a\"]}\n");
     let path = corpus.to_string_lossy().into_owned();
     let declared = workload_input(&path, crate::campaign::WorkloadKind::File).expect("identity");
@@ -502,7 +505,7 @@ fn declaration(template: Vec<TemplateArg>, binary: &Path) -> Declaration {
 #[test]
 fn two_campaigns_measuring_different_commands_do_not_share_a_seal() {
     let dir = scratch("sealed-command-digest");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
 
     let digest = |limit: &str| {
@@ -533,7 +536,7 @@ fn two_campaigns_measuring_different_commands_do_not_share_a_seal() {
 #[test]
 fn a_campaign_that_seals_no_command_is_refused_at_declare() {
     let dir = scratch("unsealed-command");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     assert!(
         matches!(
@@ -563,7 +566,7 @@ fn prepared_workload(path: &str) -> crate::campaign::WorkloadInput {
 #[test]
 fn a_per_catalog_corpus_mapping_is_sealed_into_the_reconstructed_command() {
     let dir = scratch("per-catalog-corpus");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let morphology = "morphology.lingcorpus";
     let dependencies = "dependencies.lingcorpus";
@@ -602,7 +605,7 @@ fn a_per_catalog_corpus_mapping_is_sealed_into_the_reconstructed_command() {
 #[test]
 fn a_corpus_hole_requires_a_declared_mapping_for_every_catalog() {
     let dir = scratch("missing-catalog-corpus");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let mut declaration = declaration(vec![TemplateArg::Corpus], &binary);
     declaration.workload = vec![prepared_workload("morphology.lingcorpus")];
@@ -619,7 +622,7 @@ fn a_corpus_hole_requires_a_declared_mapping_for_every_catalog() {
 #[test]
 fn a_catalog_corpus_must_be_an_authenticated_prepared_workload() {
     let dir = scratch("undeclared-catalog-corpus");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let declaration = declaration(vec![TemplateArg::Corpus], &binary);
 
@@ -632,7 +635,7 @@ fn a_catalog_corpus_must_be_an_authenticated_prepared_workload() {
 #[test]
 fn every_declared_prepared_workload_must_be_used_by_the_corpus_mapping() {
     let dir = scratch("unused-prepared-workload");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let mut declaration = declaration(vec![TemplateArg::Corpus], &binary);
     declaration.workload = vec![
@@ -650,7 +653,7 @@ fn every_declared_prepared_workload_must_be_used_by_the_corpus_mapping() {
 #[test]
 fn a_catalog_mapping_without_a_corpus_hole_is_refused() {
     let dir = scratch("mapping-without-hole");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let declaration = declaration(vec![TemplateArg::Catalog], &binary);
 
@@ -665,11 +668,11 @@ fn a_catalog_mapping_without_a_corpus_hole_is_refused() {
 #[test]
 fn a_run_whose_command_contradicts_the_seal_is_refused() {
     let dir = scratch("command-differs");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
-    let output = dir.join("run.jsonl");
+    let output = dir.path().join("run.jsonl");
     write(&output, "{\"type\":\"complete\",\"records\":0}\n");
-    let path = dir.join("campaign.json");
+    let path = dir.path().join("campaign.json");
 
     let template = vec![
         TemplateArg::Literal("matches".to_owned()),
@@ -739,11 +742,11 @@ fn a_run_whose_command_contradicts_the_seal_is_refused() {
 #[test]
 fn a_run_at_a_pool_width_the_campaign_does_not_seal_is_refused() {
     let dir = scratch("worker-count-differs");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
-    let output = dir.join("run.jsonl");
+    let output = dir.path().join("run.jsonl");
     write(&output, "{\"type\":\"complete\",\"records\":0}\n");
-    let path = dir.join("campaign.json");
+    let path = dir.path().join("campaign.json");
 
     let campaign = declare(declaration(
         vec![TemplateArg::Literal("matches".to_owned())],
@@ -849,7 +852,7 @@ fn occupancy_is_the_mean_ratio_against_the_sealed_pool() {
 #[test]
 fn a_streamed_digest_equals_the_digest_of_the_same_bytes_on_disk() {
     let dir = scratch("stream-digest");
-    let path = dir.join("run.jsonl");
+    let path = dir.path().join("run.jsonl");
     let text = "{\"type\":\"run\",\"data\":{\"run_id\":\"one\",\"published\":7}}\n\
                 \n\
                 {\"type\":\"match\",\"data\":{\"start\":0}}\n\
@@ -863,7 +866,7 @@ fn a_streamed_digest_equals_the_digest_of_the_same_bytes_on_disk() {
 
     // And the run-variant fields are still what is being neutralized, on both.
     let varied = text.replace("\"one\"", "\"two\"").replace("1234", "999999");
-    let other = dir.join("other.jsonl");
+    let other = dir.path().join("other.jsonl");
     write(&other, &varied);
     assert_eq!(output_digest(&other).expect("digests"), from_file);
     assert_eq!(
@@ -881,16 +884,16 @@ fn a_file_digest_splits_lines_on_lf_or_crlf_and_numbers_a_bad_line() {
         "{\"type\":\"match\",\"data\":{\"start\":0}}",
         "{\"type\":\"match\",\"data\":{\"start\":3}}",
     ];
-    let lf = dir.join("lf.jsonl");
+    let lf = dir.path().join("lf.jsonl");
     write(&lf, &format!("{}\n\n{}\n", records[0], records[1]));
-    let crlf = dir.join("crlf.jsonl");
+    let crlf = dir.path().join("crlf.jsonl");
     write(&crlf, &format!("{}\r\n\r\n{}", records[0], records[1]));
     assert_eq!(
         output_digest(&crlf).expect("digests"),
         output_digest(&lf).expect("digests")
     );
 
-    let bad = dir.join("bad.jsonl");
+    let bad = dir.path().join("bad.jsonl");
     write(
         &bad,
         &format!("{}\r\n\nnot json\n{}\n", records[0], records[1]),
@@ -973,7 +976,7 @@ fn an_output_digest_that_is_not_one_is_refused() {
 #[test]
 fn calibration_seals_the_tolerance_and_only_the_primary_catalog() {
     let dir = scratch("calibration-plan");
-    let binary = dir.join("arm");
+    let binary = dir.path().join("arm");
     write(&binary, "binary");
     let mut plan = declaration(vec![TemplateArg::Catalog], &binary);
     plan.calibration_wall_tolerance_pct = Some(2.0);
@@ -993,5 +996,4 @@ fn calibration_seals_the_tolerance_and_only_the_primary_catalog() {
     let mut changed = campaign.manifest.clone();
     changed.calibration_wall_tolerance_pct = Some(3.0);
     assert_ne!(changed.digest().unwrap(), campaign.manifest_digest);
-    std::fs::remove_dir_all(dir).unwrap();
 }

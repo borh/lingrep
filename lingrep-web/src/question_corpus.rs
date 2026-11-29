@@ -609,14 +609,8 @@ async fn scan_metadata_summary(
     provenance: &lingrep_corpus::ProvenanceView,
 ) -> Result<MetadataSummaryOutcome, lingrep_corpus::CorpusError> {
     let mut summary = MetadataSummary::default();
-    let mut cursor = 0u64;
-    loop {
-        let before = cursor;
-        let page = provenance.document_metadata_page(cursor).await?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        cursor = last.first_sentence.saturating_add(last.sentence_count);
+    let mut pages = provenance.document_metadata_pages();
+    while let Some(page) = pages.next_page().await? {
         let (updated, status) = tokio::task::spawn_blocking(move || {
             for row in page {
                 let Ok(value) = serde_json::from_str(row.metadata_json.as_deref().unwrap_or("{}"))
@@ -638,9 +632,6 @@ async fn scan_metadata_summary(
             return Ok(Err(message));
         }
         summary = updated;
-        if cursor <= before {
-            return Err(unreadable_metadata("the document cursor did not advance"));
-        }
     }
     Ok(Ok(Arc::new(summary.into_cached())))
 }

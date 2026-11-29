@@ -1427,6 +1427,55 @@ async fn an_event_after_a_sentence_without_its_tokens_fails() {
 }
 
 #[tokio::test]
+async fn rejected_sentence_tokens_leave_the_artifact_unpublishable() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("rejected-tokens.lingcorpus");
+    let source = source_document(0, "a.md", 0, false);
+    let mut builder = CorpusBuilder::begin(build_config(), &destination).unwrap();
+    builder.register_source_document(&source).unwrap();
+    let observation = builder.source_observation();
+    observation.begin_source(&source.logical_name).unwrap();
+    observation.update_source_bytes(b"alpha").unwrap();
+    observation.end_source().unwrap();
+    builder
+        .push_corpus_event(&document_start(0, "a.md"))
+        .unwrap();
+    builder.push_corpus_event(&paragraph_start(0)).unwrap();
+    let pending = builder
+        .push_corpus_event(&sentence(0, 0, 0))
+        .unwrap()
+        .unwrap();
+
+    let schema = conllu::token_schema();
+    let projection = schema
+        .bind_projection([AttributeKey::new("lemma").unwrap()])
+        .unwrap();
+    let words = BoundTokenSentence::project(&projection, &[]).unwrap();
+    let error = pending.push_bound_sentence(words, &projection).unwrap_err();
+    assert!(
+        error.to_string().contains("complete stored schema"),
+        "{error}"
+    );
+
+    let Err(error) = builder.push_corpus_event(&paragraph_end(0)) else {
+        panic!("the paragraph end was accepted after rejecting its tokens");
+    };
+    assert!(
+        error.to_string().contains("tokenized sentence must follow"),
+        "{error}"
+    );
+    let Err(error) = builder.finish(discovery_for(&[source])) else {
+        panic!("the builder published an incomplete artifact");
+    };
+    assert!(
+        error.to_string().contains("incomplete structural state"),
+        "{error}"
+    );
+    assert!(!destination.exists());
+    assert!(staging_entries(directory.path()).is_empty());
+}
+
+#[tokio::test]
 async fn sentence_provenance_rejects_unbound_and_differently_bound_views() {
     let directory = tempfile::tempdir().unwrap();
     let first_root = build_two_document_artifact(directory.path()).await;
@@ -1559,6 +1608,38 @@ async fn verify_rejects_rehashed_sqlite_owner_mutation() {
         artifact.verify_integrity().await,
         Err(CorpusError::VerificationMismatch {
             component: "provenance.sqlite",
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn verification_compares_dense_owners_with_valid_sqlite_ranges() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = build_two_document_artifact(directory.path()).await;
+    let options = SqliteConnectOptions::new().filename(root.join("provenance.sqlite"));
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::raw_sql(
+        "UPDATE sentence_provenance SET document_id=1-document_id;
+         UPDATE divisions SET document_id=1-document_id;
+         UPDATE division_observations SET document_id=-1-document_id;
+         UPDATE division_observations SET document_id=2+document_id;
+         UPDATE document_metadata SET document_id=-1-document_id;
+         UPDATE document_metadata SET document_id=2+document_id;",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+    rewrite_component_fact(&root, "provenance.sqlite", true);
+
+    let artifact = CorpusArtifact::open(&root).unwrap();
+    artifact.provenance_view().await.unwrap();
+    assert!(matches!(
+        artifact.verify_integrity().await,
+        Err(CorpusError::VerificationMismatch {
+            component: "locations.v1/provenance.sqlite",
+            sentence_ordinal: Some(0),
             ..
         })
     ));

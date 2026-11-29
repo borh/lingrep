@@ -9,6 +9,11 @@ pub enum JapaneseSegmentationPolicy {
 }
 
 impl JapaneseSegmentationPolicy {
+    #[must_use]
+    pub fn sentence_count(self, unit: &TextUnit) -> usize {
+        sentence_boundaries(unit.text()).count()
+    }
+
     /// Returns ordered UTF-8 byte ranges without copying admitted text.
     pub fn sentence_ranges(self, unit: &TextUnit) -> Result<Box<[SourceRange]>, AnalysisError> {
         sentence_boundaries(unit.text())

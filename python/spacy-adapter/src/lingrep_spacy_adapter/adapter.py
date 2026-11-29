@@ -5,7 +5,6 @@ import importlib.metadata
 import platform
 import socket
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Any,
@@ -15,57 +14,17 @@ from typing import (
 )
 
 from lingrep_adapter_protocol import (
+    BatchResponse,
+    LoadedPipeline,
+    RunHandshake,
+    serve_batches,
+)
+from lingrep_adapter_protocol import (
     ProjectionAttribute as ProjectionAttribute,
-)
-from lingrep_adapter_protocol import (
-    _component_digest as _component_digest,
-)
-from lingrep_adapter_protocol import (
-    _decode_batch_begin as _decode_batch_begin,
-)
-from lingrep_adapter_protocol import (
-    _decode_batch_end as _decode_batch_end,
-)
-from lingrep_adapter_protocol import (
-    _decode_document as _decode_document,
-)
-from lingrep_adapter_protocol import (
-    _decode_limits as _decode_limits,
-)
-from lingrep_adapter_protocol import (
-    _emit_record as _emit_record,
-)
-from lingrep_adapter_protocol import (
-    _encode_record as _encode_record,
 )
 from lingrep_adapter_protocol import (
     _json_string_size as _json_string_size,
 )
-from lingrep_adapter_protocol import (
-    _read_record as _read_record,
-)
-from lingrep_adapter_protocol import (
-    _read_required_record as _read_required_record,
-)
-from lingrep_adapter_protocol import (
-    _required_int as _required_int,
-)
-from lingrep_adapter_protocol import (
-    _unique_object as _unique_object,
-)
-from lingrep_adapter_protocol import (
-    _validate_digest as _validate_digest,
-)
-from lingrep_adapter_protocol import (
-    _validate_json_string_allocations as _validate_json_string_allocations,
-)
-from lingrep_adapter_protocol import (
-    _write_record as _write_record,
-)
-from lingrep_adapter_protocol import (
-    decode_header as _decode_protocol_header,
-)
-from lingrep_adapter_protocol.resources import adapter_semantics_digest
 
 from .bundle import (
     BUNSETU_KEY,
@@ -145,17 +104,6 @@ UD_FEATURE_NAMES = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class LoadedPipeline:
-    pipeline: Any
-    runtime: str
-    language: str
-    boundary_policy: str
-    schema: tuple[ProjectionAttribute, ...]
-    component_closure: tuple[dict[str, str], ...]
-    output_config_digest: str
-
-
 class MorphLike(Protocol):
     def to_dict(self) -> Mapping[str, Any]: ...
 
@@ -221,9 +169,10 @@ def iter_analyzed_sentences(
 
     _validate_projection(projection)
     offsets = _utf8_boundaries(doc.text)
+    text_length = len(offsets) - 1
     if segmentation == "input":
         units: Iterable[tuple[int, int, Iterable[TokenLike]]] = [
-            (0, len(doc.text), doc)
+            (0, text_length, doc)
         ]
     elif segmentation == "analyzer":
         units = (
@@ -233,7 +182,7 @@ def iter_analyzed_sentences(
         raise ValueError(f"unsupported segmentation mode {segmentation!r}")
 
     for start_char, end_char, tokens in units:
-        if not 0 <= start_char <= end_char <= len(doc.text):
+        if not 0 <= start_char <= end_char <= text_length:
             raise ValueError("spaCy sentence range lies outside the admitted text")
         surface_ranges = []
         values: list[Any] = []
@@ -342,200 +291,44 @@ def serve(
 
     if batch_size <= 0:
         raise ValueError("batch size must be positive")
-    _validate_digest(lock_digest, "lock digest")
-    first = _read_record(stdin, 1 << 20)
-    if first is None:
-        raise ValueError("missing run_header")
-    header, header_bytes = first
-    projection = _decode_header(header, header_bytes)
-    profile = header["profile"]
-    segmentation = header["segmentation"]
-    if profile not in {"tokenize", "morphology"}:
-        raise ValueError(f"unsupported extraction profile {profile!r}")
-    if segmentation not in {"input", "analyzer"}:
-        raise ValueError(f"unsupported segmentation mode {segmentation!r}")
-    limits = _decode_limits(header.get("protocol_limits"))
-    if len(projection) > limits["max_schema_keys"] or any(
-        len(attribute.key.encode("utf-8")) > limits["max_schema_key_bytes"]
-        for attribute in projection
-    ):
-        raise ValueError("projection exceeds its key count or byte bound")
-    if profile == "tokenize" and projection != [ProjectionAttribute("text", "scalar")]:
-        raise ValueError("tokenize profile supports only the scalar text projection")
-    if limits["max_record_bytes"] > 1 << 30:
-        raise ValueError("max_record_bytes exceeds the adapter safety ceiling")
-
+    handshake = RunHandshake.read(
+        stdin,
+        family="external",
+        provider="spaCy",
+        lock_digest=lock_digest,
+        validate_projection=_validate_projection,
+    )
+    projection = handshake.projection
+    profile = handshake.profile
+    segmentation = handshake.segmentation
     if load_pipeline is None:
-        if header["implementation_digest"] != adapter_semantics_digest(
-            ADAPTER_SEMANTICS_REVISION
-        ):
-            raise ValueError(
-                "run_header implementation digest does not name adapter semantics "
-                f"{ADAPTER_SEMANTICS_REVISION}; use the lingrep release that "
-                "prepared this analyzer"
-            )
-        actual_resource_digest = resource_manifest_digest(Path(model_root), Path.cwd())
-        if actual_resource_digest != header["resource_manifest_digest"]:
-            raise ValueError(
-                "spaCy model root does not match the declared resource manifest"
-            )
+        handshake.verify_implementation(ADAPTER_SEMANTICS_REVISION)
+        handshake.verify_resource_manifest(
+            resource_manifest_digest(Path(model_root), Path.cwd()), "model root"
+        )
     loader = load_pipeline or load_spacy_pipeline
     loaded = loader(model_root, backend, profile, segmentation)
-    if loaded.language != header["language_policy"]:
-        raise ValueError("loaded spaCy language differs from language_policy")
-    if loaded.boundary_policy != header["boundary_policy"]:
-        raise ValueError("loaded spaCy boundary producer differs from boundary_policy")
-    expected_closure = [
-        {
-            "name": "adapter-command",
-            "digest": _component_digest(header, "adapter-command"),
-        },
-        *loaded.component_closure,
-    ]
-    expected_closure.sort(key=lambda component: component["name"])
-    if header["component_closure"] != expected_closure:
-        raise ValueError("loaded spaCy component closure differs from run_header")
-    if header["output_config_digest"] != loaded.output_config_digest:
-        raise ValueError("loaded spaCy output configuration differs from run_header")
-    produced_schema = list(loaded.schema)
-    if len(produced_schema) > limits["max_schema_keys"] or any(
-        len(attribute.key.encode("utf-8")) > limits["max_schema_key_bytes"]
-        for attribute in produced_schema
-    ):
-        raise ValueError("produced spaCy schema exceeds its count or key byte bound")
-    produced_by_key = {attribute.key: attribute for attribute in produced_schema}
-    if any(produced_by_key.get(attribute.key) != attribute for attribute in projection):
-        raise ValueError(
-            "requested projection is unavailable from the spaCy model profile"
-        )
+    handshake.write_ready(
+        stdout,
+        loaded,
+        backend=backend,
+        batch_size=batch_size,
+        profile_name="spaCy model profile",
+    )
     pipeline = loaded.pipeline
-    ready = {
-        "record": "run_ready",
-        "run_id": header["run_id"],
-        "family": header["family"],
-        "profile": profile,
-        "segmentation": segmentation,
-        "normalization": header["normalization"],
-        "language_policy": header["language_policy"],
-        "boundary_policy": header["boundary_policy"],
-        "implementation_digest": header["implementation_digest"],
-        "resource_manifest_digest": header["resource_manifest_digest"],
-        "projection_policy_digest": header["projection_policy_digest"],
-        "alignment_policy_digest": header["alignment_policy_digest"],
-        "component_closure": header["component_closure"],
-        "output_config_digest": loaded.output_config_digest,
-        "schema": [
-            {"key": attribute.key, "kind": attribute.kind}
-            for attribute in produced_schema
-        ],
-        "returned_projection": header["projection"],
-        "capabilities": [profile],
-        "execution": {
-            "backend": backend,
-            "runtime": loaded.runtime,
-            "lock_digest": lock_digest,
-            "workers": 1,
-            "batch_size": batch_size,
-        },
-    }
-    _emit_record(stdout, ready, limits["max_record_bytes"])
 
-    next_batch_id = 0
-    last_input_id: int | None = None
-    while True:
-        begin_record = _read_record(stdin, limits["max_record_bytes"])
-        if begin_record is None:
-            return
-        begin, request_bytes = begin_record
-        batch_id, document_count = _decode_batch_begin(begin)
-        if batch_id != next_batch_id:
-            raise ValueError("batch identities must be contiguous")
-        if not 0 < document_count <= limits["max_documents_per_batch"]:
-            raise ValueError("document count exceeds the protocol bound")
-
-        documents = []
-        for ordinal in range(document_count):
-            document_record = _read_required_record(
-                stdin, limits["max_record_bytes"], "document"
-            )
-            document, encoded_bytes = document_record
-            request_bytes += encoded_bytes
-            if request_bytes > limits["max_request_batch_bytes"]:
-                raise ValueError("request batch exceeds max_request_batch_bytes")
-            _decode_document(document)
-            if _required_int(document, "batch_id") != batch_id:
-                raise ValueError("document batch identity mismatch")
-            if _required_int(document, "document_ordinal") != ordinal:
-                raise ValueError("document ordinals must be contiguous")
-            input_id = _required_int(document, "input_id")
-            if last_input_id is not None and input_id <= last_input_id:
-                raise ValueError("input identities must be globally increasing")
-            last_input_id = input_id
-            expected_kind = "sentence" if segmentation == "input" else "segment"
-            if document.get("kind") != expected_kind:
-                raise ValueError("document kind differs from segmentation mode")
-            if not isinstance(document.get("text"), str):
-                raise ValueError("document text must be a string")
-            documents.append(document)
-
-        end, encoded_bytes = _read_required_record(
-            stdin, limits["max_record_bytes"], "batch_end"
-        )
-        request_bytes += encoded_bytes
-        if request_bytes > limits["max_request_batch_bytes"]:
-            raise ValueError("request batch exceeds max_request_batch_bytes")
-        if _decode_batch_end(end) != batch_id:
-            raise ValueError("invalid batch_end record")
-
-        response_bytes = 0
-        sentence_counts = []
+    def write_batch(documents: list[dict[str, Any]], response: BatchResponse) -> None:
         texts = [document["text"] for document in documents]
         docs = pipeline.pipe(texts, batch_size=batch_size)
-        produced = 0
-        for ordinal, (document, doc) in enumerate(zip(documents, docs, strict=True)):
-            produced += 1
+        for document, doc in zip(documents, docs, strict=True):
             if doc.text != document["text"]:
                 raise ValueError("spaCy changed the admitted document text")
-            sentence_count = 0
-            for sentence_ordinal, sentence in enumerate(
-                iter_analyzed_sentences(
-                    doc,
-                    projection,
-                    segmentation,
-                    min(
-                        limits["max_record_bytes"],
-                        limits["max_response_batch_bytes"] - response_bytes,
-                    ),
-                )
-            ):
-                sentence_count += 1
-                record = {
-                    "record": "sentence",
-                    "batch_id": batch_id,
-                    "document_ordinal": ordinal,
-                    "input_id": document["input_id"],
-                    "sentence_ordinal": sentence_ordinal,
-                    **sentence,
-                    "warnings": [],
-                }
-                remaining = limits["max_response_batch_bytes"] - response_bytes
-                encoded = _encode_record(
-                    record, min(limits["max_record_bytes"], remaining)
-                )
-                _write_record(stdout, encoded)
-                response_bytes += len(encoded)
-            sentence_counts.append(sentence_count)
-        if produced != document_count:
-            raise ValueError("spaCy returned the wrong document count")
-        complete = {
-            "record": "batch_complete",
-            "batch_id": batch_id,
-            "sentence_counts": sentence_counts,
-        }
-        remaining = limits["max_response_batch_bytes"] - response_bytes
-        encoded = _encode_record(complete, min(limits["max_record_bytes"], remaining))
-        _write_record(stdout, encoded)
-        next_batch_id += 1
+            sentences = iter_analyzed_sentences(
+                doc, projection, segmentation, response.record_limit
+            )
+            response.write_document(document["input_id"], sentences)
+
+    serve_batches(stdin, stdout, handshake.limits, segmentation, write_batch)
 
 
 def load_spacy_pipeline(
@@ -864,18 +657,6 @@ def _plain_config(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_plain_config(item) for item in value]
     return value
-
-
-def _decode_header(
-    value: Mapping[str, Any], encoded_bytes: int
-) -> list[ProjectionAttribute]:
-    return _decode_protocol_header(
-        value,
-        encoded_bytes,
-        family="external",
-        provider="spaCy",
-        validate_projection=_validate_projection,
-    )
 
 
 def _json_value_size(value: Any) -> int:

@@ -12,18 +12,20 @@ import unittest
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
+from lingrep_adapter_protocol import (
+    _decode_batch_begin,
+    _decode_batch_end,
+    _decode_document,
+    _encode_record,
+)
 from lingrep_adapter_protocol.resources import adapter_semantics_digest
 
 from lingrep_spacy_adapter.adapter import (
     ADAPTER_SEMANTICS_REVISION,
     LoadedPipeline,
     ProjectionAttribute,
-    _decode_batch_begin,
-    _decode_batch_end,
-    _decode_document,
-    _encode_record,
     analyze_document,
     default_spacy_backend,
     initialize_spacy_backend,
@@ -200,7 +202,16 @@ class AdapterMappingTests(unittest.TestCase):
         self.assertEqual(sentences, expected)
 
     def test_analyzer_mode_uses_pipeline_sentence_ranges(self) -> None:
-        sentences = analyze_document(japanese_doc(), projection(), "analyzer")
+        doc = japanese_doc()
+        with patch.object(
+            FakeDoc,
+            "text",
+            create=True,
+            new_callable=PropertyMock,
+            return_value=doc.text,
+        ) as text:
+            sentences = analyze_document(doc, projection(), "analyzer")
+        text.assert_called_once_with()
         expected = json.loads(
             (Path(__file__).parent / "fixtures" / "analysis.json").read_text()
         )["analyzer"]

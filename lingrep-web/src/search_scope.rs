@@ -120,6 +120,31 @@ impl Default for WireSearchScope {
     }
 }
 
+impl WireSearchScope {
+    fn normalize_clause(mut self) -> Self {
+        self.clause = self
+            .clause
+            .map(|clause| clause.trim().to_owned())
+            .filter(|clause| !clause.is_empty());
+        self
+    }
+
+    fn into_scope(self) -> Result<SearchScope, &'static str> {
+        if let Some(document) = self.document {
+            if self.included_sections.is_some() || !self.include_unlabelled || self.clause.is_some()
+            {
+                return Err("Invalid search scope.");
+            }
+            return Ok(SearchScope::Document(document));
+        }
+        Ok(SearchScope::filter(
+            self.included_sections,
+            self.include_unlabelled,
+            self.clause,
+        ))
+    }
+}
+
 #[derive(Serialize)]
 struct WireSearchScopeRef<'a> {
     included_sections: Option<&'a [String]>,
@@ -158,23 +183,10 @@ impl Serialize for SearchScope {
 
 impl<'de> Deserialize<'de> for SearchScope {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = WireSearchScope::deserialize(deserializer)?;
-        let clause = wire
-            .clause
-            .map(|clause| clause.trim().to_owned())
-            .filter(|clause| !clause.is_empty());
-        let selects_every_section = wire.included_sections.is_none() && wire.include_unlabelled;
-        if let Some(document) = wire.document {
-            if !(selects_every_section && clause.is_none()) {
-                return Err(serde::de::Error::custom("Invalid search scope."));
-            }
-            return Ok(Self::Document(document));
-        }
-        Ok(Self::filter(
-            wire.included_sections,
-            wire.include_unlabelled,
-            clause,
-        ))
+        WireSearchScope::deserialize(deserializer)?
+            .normalize_clause()
+            .into_scope()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -221,10 +233,7 @@ impl SearchScope {
             labels.sort();
             labels.dedup();
         }
-        wire.clause = wire
-            .clause
-            .map(|clause| clause.trim().to_owned())
-            .filter(|clause| !clause.is_empty());
+        let wire = wire.normalize_clause();
         if let Some(clause) = &wire.clause {
             if clause.len() > 65_536 {
                 return Err("Invalid search scope.".into());
@@ -236,18 +245,7 @@ impl SearchScope {
                 )
             })?;
         }
-        let selects_every_section = wire.included_sections.is_none() && wire.include_unlabelled;
-        if let Some(document) = wire.document {
-            if !(selects_every_section && wire.clause.is_none()) {
-                return Err("Invalid search scope.".into());
-            }
-            return Ok(Self::Document(document));
-        }
-        Ok(Self::filter(
-            wire.included_sections,
-            wire.include_unlabelled,
-            wire.clause,
-        ))
+        wire.into_scope().map_err(str::to_owned)
     }
 
     pub fn included_sections(&self) -> Option<&[String]> {
@@ -381,28 +379,25 @@ fn resolve_document(
     provenance: &ProvenanceView,
     runtime: &tokio::runtime::Handle,
 ) -> Result<ResolvedScope, ResolveError> {
-    let found = runtime.block_on(crate::provenance_view::for_each_document_metadata_page(
-        provenance,
-        |error| match error {
-            crate::provenance_view::MetadataPageError::Corpus(error) => {
-                ResolveError::Corpus(error.to_string())
-            }
-            crate::provenance_view::MetadataPageError::NonMonotonicCursor => {
-                ResolveError::Unanswerable("This corpus has no such document.".into())
-            }
-        },
-        |rows| {
-            if let Some(row) = rows.iter().find(|row| row.document_id.get() == document) {
-                return Ok(std::ops::ControlFlow::Break(ResolvedScope {
+    runtime.block_on(async {
+        let mut pages = provenance.document_metadata_pages();
+        while let Some(page) = pages
+            .next_page()
+            .await
+            .map_err(|error| ResolveError::Corpus(error.to_string()))?
+        {
+            if let Some(row) = page.iter().find(|row| row.document_id.get() == document) {
+                return Ok(ResolvedScope {
                     clause: None,
                     admission: SentenceAdmission::Documents(std::iter::once(document).collect()),
                     excluded_sentences: provenance.sentence_count() - row.sentence_count,
-                }));
+                });
             }
-            Ok(std::ops::ControlFlow::Continue(()))
-        },
-    ))?;
-    found.ok_or_else(|| ResolveError::Unanswerable("This corpus has no such document.".into()))
+        }
+        Err(ResolveError::Unanswerable(
+            "This corpus has no such document.".into(),
+        ))
+    })
 }
 
 #[derive(Default)]
@@ -463,6 +458,32 @@ mod tests {
                 "serde Deserialize must also reject {combined}"
             );
         }
+    }
+
+    #[test]
+    fn form_validation_preserves_the_wire_conversion_contract() {
+        let document = r#"{"document":5,"clause":"   "}"#;
+        assert_eq!(
+            SearchScope::parse(Some(document)).unwrap(),
+            serde_json::from_str::<SearchScope>(document).unwrap()
+        );
+
+        let filter = r#"{"included_sections":["b","a","b"],"clause":" @section = a "}"#;
+        let form = SearchScope::parse(Some(filter)).unwrap();
+        let wire: SearchScope = serde_json::from_str(filter).unwrap();
+        assert_eq!(form.clause(), Some("@section = a"));
+        assert_eq!(form.clause(), wire.clause());
+        assert_eq!(form.labels(), ["a", "b"]);
+        assert_eq!(wire.labels(), ["b", "a", "b"]);
+
+        let invalid = r#"{"clause":" invalid "}"#;
+        assert!(
+            SearchScope::parse(Some(invalid))
+                .unwrap_err()
+                .starts_with("The scope clause is not valid at byte ")
+        );
+        let wire: SearchScope = serde_json::from_str(invalid).unwrap();
+        assert_eq!(wire.clause(), Some("invalid"));
     }
 
     #[test]

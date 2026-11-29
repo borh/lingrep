@@ -7,14 +7,17 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from lingrep_stanza_adapter.adapter import (
-    LoadedPipeline,
-    ProjectionAttribute,
+from lingrep_adapter_protocol import (
     _decode_batch_begin,
     _decode_batch_end,
     _decode_document,
     _encode_record,
     _read_record,
+)
+
+from lingrep_stanza_adapter.adapter import (
+    LoadedPipeline,
+    ProjectionAttribute,
     serve,
 )
 

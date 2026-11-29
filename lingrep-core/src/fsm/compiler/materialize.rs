@@ -6,8 +6,8 @@ use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
-    BoundExpr, BoundProgram, CaptureDeclId, CaptureId, DefinitionId, ExecutionCapability,
-    ExecutionDefinition, ExecutionExpr, RelationLabels, RelationTarget, SourceSpan, SpanConstraint,
+    BoundExpr, BoundProgram, CaptureDeclId, CaptureId, DefinitionId, ExecutionDefinition,
+    ExecutionExpr, ExecutionRoute, RelationLabels, RelationTarget, SourceSpan, SpanConstraint,
     SpanOperand, SpanPosition,
 };
 use crate::fsm::AssertionOccurrenceId;
@@ -163,7 +163,7 @@ pub(crate) fn materialize_program(
             )?,
             name: definition.name.clone(),
             expr,
-            capability: ExecutionCapability::Plain,
+            route: ExecutionRoute::Dense,
             relations,
             enhanced_relations,
             node_constraints,

@@ -178,7 +178,11 @@ fn encode_recorded_block(
     if raw.len() as u64 > MAX_BLOCK_RAW_BYTES {
         return Err(invalid("encoded block exceeds its raw bound"));
     }
-    let stored = zstd::bulk::compress(&raw, 3)
+    let stored = zstd::bulk::Compressor::new(5)
+        .and_then(|mut compressor| {
+            compressor.set_parameter(zstd::zstd_safe::CParameter::HashLog(17))?;
+            compressor.compress(&raw)
+        })
         .map_err(|error| invalid(format!("block compression failed: {error}")))?;
     Ok(EncodedBlock {
         residency,
@@ -750,8 +754,8 @@ impl TokenReader {
         self.decode_bound_ordinals_reusing(ordinals, projection, char_offsets, pool, &mut None)
     }
 
-    /// Decodes like [`Self::decode_bound_ordinals`], taking a block from `last`
-    /// when it holds that block and leaving the last block decoded serially in it.
+    /// Decodes like [`Self::decode_bound_ordinals`] and carries a partially read
+    /// trailing block in `last` for the next batch.
     fn decode_bound_ordinals_reusing(
         &self,
         ordinals: &[u64],
@@ -784,53 +788,57 @@ impl TokenReader {
                 .collect::<Result<Vec<_>, CorpusError>>()?;
             blocks.push((entry, locals));
         }
-        let decode = |(entry, locals): &(DirectoryEntry, Vec<usize>)| {
-            let raw = self.load_block(*entry)?;
-            decode_block(
+        let incoming = last.take();
+        let block_count = blocks.len();
+        let decode = |((entry, locals), cached, keep): (
+            (DirectoryEntry, Vec<usize>),
+            Option<LoadedBlock>,
+            bool,
+        )| {
+            let (raw, index) = match cached {
+                Some(loaded) if loaded.first_sentence == entry.first_sentence => {
+                    (loaded.raw, Some(loaded.index))
+                }
+                _ => (self.load_block(entry)?, None),
+            };
+            let (sentences, built) = decode_block_indexed(
                 &raw,
-                *entry,
+                entry,
                 &self.schema,
                 projection,
-                locals,
+                &locals,
                 char_offsets,
                 None,
-            )
-        };
-        let decoded = match pool.filter(|_| blocks.len() > 1) {
-            Some(pool) => pool.install(|| blocks.par_iter().map(decode).collect::<Vec<_>>()),
-            None => blocks
-                .iter()
-                .map(|(entry, locals)| {
-                    let (raw, index) = match last.take() {
-                        Some(loaded) if loaded.first_sentence == entry.first_sentence => {
-                            (loaded.raw, Some(loaded.index))
-                        }
-                        _ => (self.load_block(*entry)?, None),
-                    };
-                    let (sentences, built) = decode_block_indexed(
-                        &raw,
-                        *entry,
-                        &self.schema,
-                        projection,
-                        locals,
-                        char_offsets,
-                        None,
-                        index.as_ref(),
-                    )?;
-                    if let Some(index) = built.or(index) {
-                        *last = Some(LoadedBlock {
-                            first_sentence: entry.first_sentence,
-                            raw,
-                            index,
-                        });
-                    }
-                    Ok(sentences)
+                index.as_ref(),
+            )?;
+            let loaded = if keep && (locals[locals.len() - 1] as u64 + 1) < entry.sentence_count {
+                built.or(index).map(|index| LoadedBlock {
+                    first_sentence: entry.first_sentence,
+                    raw,
+                    index,
                 })
-                .collect(),
+            } else {
+                None
+            };
+            Ok::<_, CorpusError>((sentences, loaded))
+        };
+        let mut incoming = incoming;
+        let work = blocks
+            .into_iter()
+            .enumerate()
+            .map(|(i, block)| (block, incoming.take(), i + 1 == block_count));
+        let decoded = match pool.filter(|_| block_count > 1) {
+            Some(pool) => {
+                let work = work.collect::<Vec<_>>();
+                pool.install(|| work.into_par_iter().map(decode).collect::<Vec<_>>())
+            }
+            None => work.map(decode).collect(),
         };
         let mut output = Vec::with_capacity(ordinals.len());
         for block in decoded {
-            output.extend(block?);
+            let (sentences, loaded) = block?;
+            output.extend(sentences);
+            *last = loaded;
         }
         self.decoded_sentences
             .fetch_add(output.len(), Ordering::Relaxed);
@@ -1355,6 +1363,32 @@ impl PreparedSentenceSource {
         self.cancel = Some(cancel);
         self
     }
+    pub(crate) fn plan_candidates(
+        &mut self,
+        index: &Arc<crate::postings::PostingIndex>,
+        filter: &lingrep_core::fsm::SentenceFilter,
+    ) -> Result<(), CorpusError> {
+        self.candidates = index.intersect_candidates(filter, |mut ordinals, limit| {
+            let mut bytes = 0_u64;
+            while let Some(&first) = ordinals.first() {
+                let Ok((_, block)) = self.reader.block_for_sentence(first) else {
+                    return false;
+                };
+                bytes = bytes.saturating_add(block.stored_len);
+                if bytes >= limit {
+                    return false;
+                }
+                let end = block.first_sentence + block.sentence_count;
+                ordinals = &ordinals[ordinals.partition_point(|ordinal| *ordinal < end)..];
+            }
+            true
+        });
+        if self.candidates.is_none() {
+            self.candidates = index.candidates(filter)?;
+        }
+        Ok(())
+    }
+
     pub fn decoded_block_count(&self) -> usize {
         self.reader.decoded_block_count()
     }
@@ -2145,6 +2179,62 @@ fn sentence_token_ranges(
     Ok(ranges)
 }
 
+enum DecodedCells {
+    Scalars(Vec<Option<CompactString>>),
+    Mixed(Vec<ProjectedAttributeValue>),
+}
+
+impl DecodedCells {
+    fn new(projection: &BoundProjection, tokens: usize, cells: usize) -> Self {
+        if !projection.contains_sets() {
+            return Self::Scalars(vec![None; cells]);
+        }
+        let mut values = vec![ProjectedAttributeValue::missing_scalar(); cells];
+        for ordinal in 0..projection.len() {
+            if projection.kind(AttributeOrdinal::new(ordinal as u8))
+                == Some(AttributeKind::StringSet)
+            {
+                for token in 0..tokens {
+                    values[token * projection.len() + ordinal] =
+                        ProjectedAttributeValue::StringSet(Vec::new());
+                }
+            }
+        }
+        Self::Mixed(values)
+    }
+
+    fn store_scalar(&mut self, index: usize, value: Option<CompactString>) {
+        match self {
+            Self::Scalars(values) => values[index] = value,
+            Self::Mixed(values) => values[index] = ProjectedAttributeValue::Scalar(value),
+        }
+    }
+
+    fn store_set(&mut self, index: usize, set: Vec<CompactString>) -> Result<(), CorpusError> {
+        let Self::Mixed(values) = self else {
+            return Err(invalid("selected set is absent from the projection"));
+        };
+        values[index] = ProjectedAttributeValue::StringSet(set);
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        projection: &BoundProjection,
+        tokens: usize,
+    ) -> Result<BoundTokenSentence, CorpusError> {
+        match self {
+            Self::Scalars(values) => {
+                BoundTokenSentence::from_projected_values(projection, tokens, values)
+            }
+            Self::Mixed(values) => {
+                BoundTokenSentence::from_projected_attribute_values(projection, tokens, values)
+            }
+        }
+        .map_err(|_| invalid("decoded values disagree with projection"))
+    }
+}
+
 /// Decodes the `locals` of a block. Without `index`, every record of the block
 /// is read and validated and the index of that scan is returned; with the
 /// index of an earlier scan of the same bytes, only the selected sentences'
@@ -2207,22 +2297,10 @@ fn decode_block_indexed(
                 .ok_or_else(|| invalid("projected cell count overflow"))?;
             Ok((
                 ranges[*local].clone(),
-                vec![ProjectedAttributeValue::missing_scalar(); cells],
+                DecodedCells::new(projection, ranges[*local].len(), cells),
             ))
         })
         .collect::<Result<Vec<_>, CorpusError>>()?;
-    for (selected_index, (_, values)) in selected.iter_mut().enumerate() {
-        for ordinal in 0..projection.len() {
-            if projection.kind(AttributeOrdinal::new(ordinal as u8))
-                == Some(AttributeKind::StringSet)
-            {
-                for token in 0..ranges[locals[selected_index]].len() {
-                    values[token * projection.len() + ordinal] =
-                        ProjectedAttributeValue::string_set(std::iter::empty::<CompactString>());
-                }
-            }
-        }
-    }
     let mut cursor = tables.annotations_offset;
     let mut offsets = Vec::with_capacity(locals.len());
     let mut annotations = Vec::with_capacity(locals.len());
@@ -2331,6 +2409,19 @@ fn decode_block_indexed(
     // move forward.
     let mut owner_cursor = 0_usize;
     let mut cell_offsets = Vec::new();
+    let all_scalar = schema
+        .attributes()
+        .iter()
+        .all(|attribute| attribute.kind() == AttributeKind::Scalar);
+    let row_bytes = schema.attributes().len() * 4;
+    let scalar_columns =
+        (all_scalar && max_selected_bytes.is_none() && !projection.contains_sets()).then(|| {
+            requested
+                .iter()
+                .enumerate()
+                .filter_map(|(stored, projected)| projected.map(|projected| (stored, projected)))
+                .collect::<Vec<_>>()
+        });
     let token_runs = match index {
         Some(index) => locals
             .iter()
@@ -2352,10 +2443,48 @@ fn decode_block_indexed(
             }
             let owner = (owner_cursor < selected.len() && selected[owner_cursor].0.start <= token)
                 .then_some(owner_cursor);
+            let row = all_scalar
+                .then(|| raw.get(cursor..cursor + row_bytes))
+                .flatten()
+                .map(|row| row.as_chunks::<4>().0);
+            if let (Some(row), Some(columns)) = (row, &scalar_columns) {
+                if row
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
+                    .max()
+                    .unwrap_or_default() as usize
+                    > strings.len()
+                {
+                    return Err(invalid("invalid scalar string id"));
+                }
+                if let Some(local_index) = owner {
+                    let (range, cells) = &mut selected[local_index];
+                    let DecodedCells::Scalars(values) = cells else {
+                        return Err(invalid("scalar-only projection has mixed decoded cells"));
+                    };
+                    let start = (token - range.start) * projection.len();
+                    let values = &mut values[start..start + projection.len()];
+                    for &(stored, projected) in columns {
+                        let id = u32::from_le_bytes(row[stored]);
+                        if id != 0 {
+                            values[projected] = Some(CompactString::new(strings[id as usize - 1]));
+                        }
+                    }
+                }
+                cursor += row_bytes;
+                continue;
+            }
             for (stored, attribute) in schema.attributes().iter().enumerate() {
                 match attribute.kind() {
                     AttributeKind::Scalar => {
-                        let id = read_u32_at(raw, &mut cursor)?;
+                        let id = match row {
+                            Some(row) => {
+                                cursor += 4;
+                                u32::from_le_bytes(row[stored])
+                            }
+                            None => read_u32_at(raw, &mut cursor)?,
+                        };
                         if id as usize > strings.len() {
                             return Err(invalid("invalid scalar string id"));
                         }
@@ -2370,12 +2499,10 @@ fn decode_block_indexed(
                                 }
                             }
                             let start = selected[local_index].0.start;
-                            selected[local_index].1
-                                [(token - start) * projection.len() + projected] = if id == 0 {
-                                ProjectedAttributeValue::missing_scalar()
-                            } else {
-                                ProjectedAttributeValue::scalar(strings[id as usize - 1])
-                            };
+                            selected[local_index].1.store_scalar(
+                                (token - start) * projection.len() + projected,
+                                (id != 0).then(|| CompactString::new(strings[id as usize - 1])),
+                            );
                         }
                     }
                     AttributeKind::StringSet => {
@@ -2407,9 +2534,9 @@ fn decode_block_indexed(
                         }
                         if let Some((projected, local_index)) = selected_cell {
                             let start = selected[local_index].0.start;
-                            selected[local_index].1
-                                [(token - start) * projection.len() + projected] =
-                                ProjectedAttributeValue::StringSet(set);
+                            selected[local_index]
+                                .1
+                                .store_set((token - start) * projection.len() + projected, set)?;
                         }
                     }
                 }
@@ -2433,9 +2560,9 @@ fn decode_block_indexed(
         .zip(offsets)
         .zip(annotations)
         .map(|(((range, values), offsets), annotations)| {
-            BoundTokenSentence::from_projected_attribute_values(projection, range.len(), values)
-                .map(|sentence| sentence.with_char_offsets(offsets))
-                .map_err(|_| invalid("decoded values disagree with projection"))?
+            values
+                .finish(projection, range.len())?
+                .with_char_offsets(offsets)
                 .with_spans(annotations)
                 .map_err(invalid)
         })
@@ -3019,6 +3146,16 @@ mod tests {
             );
             assert_eq!(source.decoded_block_count(), decoded_blocks, "{range:?}");
         }
+        let all_ordinals = (0..ordinal).collect::<Vec<_>>();
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        );
+        let mut parallel = open(None).with_decode_pool(pool);
+        assert_eq!(drain(&mut parallel, 257), all_ordinals);
+        assert_eq!(parallel.decoded_block_count(), blocks.len());
         let original = std::fs::read(&path).unwrap();
         for selected in [false, true] {
             let block = blocks

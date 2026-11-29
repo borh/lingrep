@@ -19,7 +19,7 @@ use super::resource::{MatchBudget, MatchResourceError, OutputBudget, compact_hea
 use super::spawn_candidate_metrics::SpawnCandidateAccumulator;
 use crate::corpus::conllu::{EnhancedGraph, EnhancedGraphObservation};
 use crate::fsm::ProgramStats;
-use crate::fsm::compiler::model::{ExecutionCapability, ExecutionDefinition, ExecutionExpr};
+use crate::fsm::compiler::model::{ExecutionDefinition, ExecutionExpr, ExecutionRoute};
 use crate::fsm::explanation::{ExplainedMatch, SentenceExplanation};
 use crate::fsm::policy::{
     AnchorPositions, AnchorSetDigest, KeyTarget, NestingClaim, PatternPolicy, PolicyStats,
@@ -449,7 +449,7 @@ impl CompiledCatalog {
         let capture_names = parts
             .execution
             .iter()
-            .filter(|definition| definition.capability == ExecutionCapability::Captures)
+            .filter(|definition| definition.route == ExecutionRoute::CaptureReplay)
             .map(|definition| definition.name.clone())
             .collect::<Vec<_>>();
         let dense = DenseMachine::build(parts.state_machine, &capture_names, &mut predicates);
@@ -479,19 +479,16 @@ impl CompiledCatalog {
         let mut capture_plans = vec![None; dense.pattern_count()].into_boxed_slice();
         let mut evaluated = Vec::new();
         for definition in parts.execution {
-            match definition.capability {
-                ExecutionCapability::Plain => {}
-                ExecutionCapability::Captures => {
+            match definition.route {
+                ExecutionRoute::Dense => {}
+                ExecutionRoute::CaptureReplay => {
                     let index = dense
                         .pattern_index(&definition.name)
                         .expect("every capture definition is indexed");
                     capture_plans[index.get()] =
                         Some(CapturePlan(Program::new(definition, &mut predicates)));
                 }
-                ExecutionCapability::SpanEquality
-                | ExecutionCapability::Intersection
-                | ExecutionCapability::AnyOrder
-                | ExecutionCapability::Relations => {
+                ExecutionRoute::WholeDefinition => {
                     evaluated.push(EvaluatedPlan(Program::new(definition, &mut predicates)));
                 }
             }
@@ -950,6 +947,20 @@ impl CompiledCatalog {
         A: AssertionLookup,
         O: MatchObserver,
     {
+        if tokens.len() >= 256
+            && self.evaluated_plans.is_empty()
+            && self.lexicons().is_empty()
+            && let Some(filter) = &self.sentence_filter
+            && let [clause] = filter.clauses()
+            && clause.len() == 2
+            && clause.iter().any(|term| {
+                !(0..tokens.len())
+                    .any(|index| tokens.scalar_key(index, term.attribute()) == Some(term.value()))
+            })
+        {
+            run.budget.output.check()?;
+            return Ok(Vec::new());
+        }
         let nfa_timer = run.observer.begin_phase();
         let spans = exec::try_find_matches_dense(
             run.budget.output,
@@ -2133,6 +2144,32 @@ mod tests {
         assert_eq!(metrics.dense_main_transition_predicate_calls, 1);
         assert_eq!(metrics.dense_predicate_calls, 1);
         assert_eq!(metrics.spawn_predicate_calls, 1);
+    }
+
+    #[cfg(feature = "bench-instrumentation")]
+    #[test]
+    fn instrumentation_absent_required_literal_avoids_dense_attempts_on_a_long_run() {
+        let matcher = compile_for_test("late-failure.lx", "pattern run := [text=a]+ [text=z].");
+        let mut tokens = vec![token("a", "X"); 512];
+        let (matches, metrics) = matcher.find_matches_with_execution_metrics(&tokens);
+        assert!(matches.is_empty());
+        assert!(metrics.dense_main_transition_predicate_calls < 8192);
+        tokens.push(token("z", "X"));
+        let matches = matcher.find_matches(&tokens);
+        assert_eq!(
+            matches,
+            (0..512)
+                .map(|start| super::Match {
+                    pattern: "run".into(),
+                    start,
+                    end: 513,
+                    captures: Box::default(),
+                    graph_bindings: Box::default(),
+                    interpretations: Box::default(),
+                    lexical: None,
+                })
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

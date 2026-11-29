@@ -112,6 +112,19 @@ fn regular_foundations(c: &mut Criterion) {
         compile("p := [text~/^(?:ある|有る|あり|有り|あっ|有っ|あら|有ら)$/]."),
         &finite,
     );
+    let repeated = vec![row(&[("text", "a")]); 1_000];
+    bench_case(
+        &mut group,
+        "repeat_missing_suffix",
+        compile("p := [text=a]+ [text=z]."),
+        &repeated,
+    );
+    bench_case(
+        &mut group,
+        "repeat_many_acceptances",
+        compile("p := [text=a]+."),
+        &repeated,
+    );
     group.finish();
 }
 

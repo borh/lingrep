@@ -663,26 +663,18 @@ fn export_documents(
         }),
     )?;
     let mut documents = 0;
-    let mut next = 0;
+    let mut pages = reader.view().document_metadata_pages();
     loop {
         if terminal.cancellation().is_cancelled() {
             return Ok(CommandOutcome::Cancelled);
         }
-        let page = reader.block_on(reader.view().document_metadata_page(next))?;
-        if page.is_empty() {
+        let Some(page) = reader.block_on(pages.next_page())? else {
             break;
-        }
+        };
         for document in page {
             if terminal.cancellation().is_cancelled() {
                 return Ok(CommandOutcome::Cancelled);
             }
-            next = document
-                .first_sentence
-                .checked_add(document.sentence_count)
-                .filter(|end| *end > next)
-                .ok_or_else(|| {
-                    CliError::Corpus("table document metadata has an invalid sentence range".into())
-                })?;
             let id = document.document_id.get();
             if !admits(id) {
                 continue;

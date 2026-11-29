@@ -90,10 +90,10 @@ pub use identity::{
 pub use lingrep_core::corpus::{DocumentId, SentenceId};
 pub use lingrep_core::execution::SentenceLocation;
 pub use provenance::{
-    ActiveRegion, BlockOn, BlockingProvenance, DivisionMetadataRow, DocumentMetadataRow,
-    MAX_SECTION_LABELS, ParagraphRange, ProvenanceView, RegionSpanRow, RichSentenceMetadata,
-    RichSentenceProvenance, SectionCoverage, SentenceReadingRanges, StoredSentenceAnalysis,
-    StoredSurfaceAlignment,
+    ActiveRegion, BlockOn, BlockingProvenance, DivisionMetadataRow, DocumentMetadataPages,
+    DocumentMetadataRow, MAX_SECTION_LABELS, ParagraphRange, ProvenanceView, RegionSpanRow,
+    RichSentenceMetadata, RichSentenceProvenance, SectionCoverage, SentenceReadingRanges,
+    StoredSentenceAnalysis, StoredSurfaceAlignment,
 };
 pub use scope_resolution::{
     PreparedScopeError, ScopeResolution, ScopeResolutionError, resolve_prepared_scope,

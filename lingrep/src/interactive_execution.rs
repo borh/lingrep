@@ -705,6 +705,7 @@ mod tests {
     ) -> Vec<(u64, lingrep_core::fsm::Match)> {
         use crate::commands::query_resolution::{
             MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection,
+            QuerySampling, SentenceVisits,
         };
         let compiled = lingrep_core::fsm::compile_catalog(
             lingrep_core::fsm::PatternSource::named("equivalence.lx", source),
@@ -731,11 +732,11 @@ mod tests {
                 },
                 scope_clause: None,
                 exclude_sentences: None,
-                mode: crate::protocol::query::QueryMode::Matches,
+                profile: SourceProfile::Matching(crate::protocol::query::QueryMode::Matches),
                 char_offsets: true,
                 metadata_projection: None,
-                block_sample: None,
-                allow_selective: true,
+                sampling: QuerySampling::None,
+                sentence_visits: SentenceVisits::Candidates,
                 needs_provenance: false,
             },
             &config,
@@ -745,7 +746,6 @@ mod tests {
         let mut sink = RecordedMatches::default();
         let outcome = session
             .execute(
-                None,
                 PolicySelection::Apply,
                 &config,
                 &terminal,

@@ -1,7 +1,7 @@
 import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places } from "./numbers.js";
-import { api, conditionText, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, scopeDocuments, showCorpus } from "./views.js";
+import { api, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
 
 const PAGE = 100;
 const LINES = 50;
@@ -209,8 +209,8 @@ export function mountFrequency(root) {
   });
   let profile = null, lined = null, plan = {}, preview = null, previewed = null, anchor = null, lastEntry = null, depth = 0;
 
-  const pair = () => meta.pairs.find((p) => p.corpus === s.corpus && p.catalog === s.catalog);
-  const dims = () => (pair() ? meta.dimensions[pair().corpus] ?? [] : []);
+  const pair = () => countTablePair(meta, s);
+  const dims = () => (pair() ? meta.dimensions[s.corpus] ?? [] : []);
   const dim = (key) => dims().find((d) => d.key === key);
   const keyName = (key) => meta.labels?.[key]?.[currentLocale()] ?? fieldName(key);
   const shownKeys = () => picker.shownKeys();
@@ -224,22 +224,6 @@ export function mountFrequency(root) {
     commit: (_scope, key, w) => set({ w: { ...s.w, [key]: w } }),
     render: renderSentence,
   });
-
-  function resolve() {
-    if (!meta.pairs.length) return { state: t("views.no_tables") };
-    if (s.bad) return { state: t("views.reason_address") };
-    const first = meta.pairs[0];
-    s.corpus ??= first.corpus;
-    s.catalog ??= (meta.pairs.find((p) => p.corpus === s.corpus) ?? first).catalog;
-    const p = pair();
-    if (!p) {
-      const name = meta.pairs.find((x) => x.corpus === s.corpus)?.corpus_name ?? s.corpus;
-      return { state: t("views.unavailable", { catalog: s.catalog, corpus: name }) };
-    }
-    s.pattern ??= p.default_pattern ?? p.patterns[0]?.name ?? null;
-    if (!p.patterns.some((x) => x.name === s.pattern)) return { state: t("views.unknown_pattern", { pattern: s.pattern, catalog: s.catalog }), sentence: true };
-    return { sentence: true, query: true };
-  }
 
   function persist() {
     const entries = stateEntries(s);
@@ -942,7 +926,7 @@ export function mountFrequency(root) {
   const params = () => ({ corpus: s.corpus, catalog: s.catalog, pattern: s.pattern, w: s.where == null ? conditions() : undefined, where: s.where ?? undefined, sort: s.sort, q: s.q, k: Object.keys(keyEquals()).length ? JSON.stringify(keyEquals()) : undefined, limit: PAGE });
 
   function renderAll() {
-    const r = resolve();
+    const r = resolveCountTableSelection(meta, s, { preferTableDefault: true });
     openMachinery();
     stateEl.textContent = r.state ?? queryMessage?.() ?? "";
     if (r.sentence) renderSentence();
@@ -967,7 +951,7 @@ export function mountFrequency(root) {
     queryMessage = null;
     paging.cancel();
     if (!keepSentence) answer = null;
-    const r = keepSentence ? resolve() : renderAll();
+    const r = keepSentence ? resolveCountTableSelection(meta, s, { preferTableDefault: true }) : renderAll();
     showCorpus(root, meta, s.corpus);
     picker.reloadValues();
     if (!r.query) return;

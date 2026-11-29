@@ -496,19 +496,11 @@ pub struct CorpusBuilder {
     enhanced_writer: Option<EnhancedWriter>,
     location_writer: LocationWriter,
     provenance_writer: ProvenanceHandle,
-    pending_source: Option<RegisteredDocument>,
-    current_document: Option<CurrentDocument>,
-    active_divisions: std::collections::BTreeMap<
-        lingrep_core::corpus::DivisionId,
-        Arc<lingrep_core::corpus::Division>,
-    >,
-    division_observations:
-        std::collections::BTreeMap<String, lingrep_core::corpus::DivisionObservation>,
+    document: DocumentBuildState,
     logical_token_schema: TokenSchema,
     physical_projection: BoundProjection,
     physical_token_schema: TokenSchemaIdentity,
     sentence_count: u64,
-    stored_sentence_count: u64,
     token_count: u64,
     /// Sentences the caller truncated to fit its sentence limit, accumulated
     /// here so the manifest records what the build actually admitted rather
@@ -593,12 +585,31 @@ struct RegisteredDocument {
     external_target: bool,
 }
 
+enum DocumentBuildState {
+    BetweenDocuments,
+    Registered(RegisteredDocument),
+    Open(CurrentDocument),
+}
+
+impl DocumentBuildState {
+    fn open_mut(&mut self) -> Option<&mut CurrentDocument> {
+        match self {
+            Self::Open(document) => Some(document),
+            Self::BetweenDocuments | Self::Registered(_) => None,
+        }
+    }
+}
+
 struct CurrentDocument {
     id: crate::DocumentId,
     ordinal: u64,
     source_name: Arc<str>,
     metadata_json: Option<String>,
     next_sentence: u64,
+    awaiting_tokens: bool,
+    active_divisions:
+        BTreeMap<lingrep_core::corpus::DivisionId, Arc<lingrep_core::corpus::Division>>,
+    division_observations: BTreeMap<String, lingrep_core::corpus::DivisionObservation>,
 }
 
 impl CorpusBuilder {
@@ -715,15 +726,11 @@ impl CorpusBuilder {
             enhanced_writer,
             location_writer,
             provenance_writer,
-            pending_source: None,
-            current_document: None,
-            active_divisions: Default::default(),
-            division_observations: Default::default(),
+            document: DocumentBuildState::BetweenDocuments,
             logical_token_schema,
             physical_projection,
             physical_token_schema,
             sentence_count: 0,
-            stored_sentence_count: 0,
             token_count: 0,
             sentence_truncation: None,
             staging,
@@ -888,7 +895,7 @@ impl CorpusBuilder {
         &mut self,
         source: &SourceDocument,
     ) -> Result<(), CorpusError> {
-        if self.pending_source.is_some() || self.current_document.is_some() {
+        if !matches!(self.document, DocumentBuildState::BetweenDocuments) {
             return Err(invalid_builder(
                 "source documents must be registered immediately before DocumentStart",
             ));
@@ -921,7 +928,7 @@ impl CorpusBuilder {
             .begin_source(&source.logical_name)?;
         self.registered.observation.end_source()?;
         self.registered.documents += 1;
-        self.pending_source = Some(RegisteredDocument {
+        self.document = DocumentBuildState::Registered(RegisteredDocument {
             ordinal: source.ordinal,
             logical_name: source.logical_name.clone(),
             target_group_ordinal: source.target_group_ordinal,
@@ -983,7 +990,7 @@ impl CorpusBuilder {
         &mut self,
         event: &AdmittedCorpusEvent,
     ) -> Result<Option<PendingSentence<'_>>, CorpusError> {
-        if self.stored_sentence_count != self.sentence_count {
+        if matches!(&self.document, DocumentBuildState::Open(doc) if doc.awaiting_tokens) {
             return Err(invalid_builder(
                 "tokenized sentence must follow its admitted sentence",
             ));
@@ -994,13 +1001,14 @@ impl CorpusBuilder {
                 source_name,
                 metadata,
             } => {
-                if self.current_document.is_some() {
+                if matches!(self.document, DocumentBuildState::Open(_)) {
                     return Err(invalid_builder("nested document start"));
                 }
-                let registered = self
-                    .pending_source
-                    .take()
-                    .ok_or(CorpusError::SourceInventoryMismatch)?;
+                let DocumentBuildState::Registered(registered) =
+                    std::mem::replace(&mut self.document, DocumentBuildState::BetweenDocuments)
+                else {
+                    return Err(CorpusError::SourceInventoryMismatch);
+                };
                 if registered.logical_name != *source_name
                     || registered.ordinal != self.admitted.documents
                 {
@@ -1019,36 +1027,41 @@ impl CorpusBuilder {
                     .admitted
                     .max_target_multiplicity
                     .max(target_multiplicity);
-                self.current_document = Some(CurrentDocument {
+                self.document = DocumentBuildState::Open(CurrentDocument {
                     id: *id,
                     ordinal: registered.ordinal,
                     source_name: Arc::from(source_name.as_str()),
                     metadata_json: metadata_json(metadata)?,
                     next_sentence: 0,
+                    awaiting_tokens: false,
+                    active_divisions: BTreeMap::new(),
+                    division_observations: BTreeMap::new(),
                 });
                 self.admitted.documents += 1;
                 Ok(None)
             }
             AdmittedCorpusEvent::DivisionStart(division) => {
                 let document = self
-                    .current_document
-                    .as_ref()
+                    .document
+                    .open_mut()
                     .ok_or_else(|| invalid_builder("division outside document"))?;
                 if division.document_id != document.id
-                    || self.active_divisions.contains_key(&division.id)
+                    || document.active_divisions.contains_key(&division.id)
                     || division
                         .parent_id
-                        .is_some_and(|parent| !self.active_divisions.contains_key(&parent))
+                        .is_some_and(|parent| !document.active_divisions.contains_key(&parent))
                 {
                     return Err(invalid_builder(
                         "invalid division identity, owner or parent",
                     ));
                 }
-                self.active_divisions
+                document
+                    .active_divisions
                     .insert(division.id, Arc::clone(division));
-                if !self.division_observations.contains_key(&division.kind) {
+                if !document.division_observations.contains_key(&division.kind) {
                     let observation = lingrep_core::corpus::DivisionObservation::Observed;
-                    self.division_observations
+                    document
+                        .division_observations
                         .insert(division.kind.clone(), observation.clone());
                     self.provenance_writer.structure_event(
                         AdmittedCorpusEvent::DivisionObservation {
@@ -1062,11 +1075,15 @@ impl CorpusBuilder {
                 Ok(None)
             }
             AdmittedCorpusEvent::DivisionEnd { id } => {
-                if self
+                let document = self
+                    .document
+                    .open_mut()
+                    .ok_or_else(|| invalid_builder("invalid division close"))?;
+                if document
                     .active_divisions
                     .values()
                     .any(|division| division.parent_id == Some(*id))
-                    || self.active_divisions.remove(id).is_none()
+                    || document.active_divisions.remove(id).is_none()
                 {
                     return Err(invalid_builder("invalid division close"));
                 }
@@ -1078,16 +1095,15 @@ impl CorpusBuilder {
                 kind,
                 observation,
             } => {
-                if self
-                    .current_document
-                    .as_ref()
-                    .is_none_or(|document| document.id != *document_id)
-                {
-                    return Err(invalid_builder(
-                        "structural observation outside its document",
-                    ));
-                }
-                self.division_observations
+                let document = self
+                    .document
+                    .open_mut()
+                    .filter(|document| document.id == *document_id)
+                    .ok_or_else(|| {
+                        invalid_builder("structural observation outside its document")
+                    })?;
+                document
+                    .division_observations
                     .insert(kind.clone(), observation.clone());
                 self.provenance_writer.structure_event(event.clone())?;
                 Ok(None)
@@ -1100,18 +1116,15 @@ impl CorpusBuilder {
                     .map(Some)
             }
             AdmittedCorpusEvent::DocumentEnd { id } => {
-                if self
-                    .current_document
-                    .as_ref()
-                    .is_none_or(|document| document.id != *id)
-                {
-                    return Err(invalid_builder("invalid document end"));
-                }
-                if !self.active_divisions.is_empty() {
+                let document = self
+                    .document
+                    .open_mut()
+                    .filter(|document| document.id == *id)
+                    .ok_or_else(|| invalid_builder("invalid document end"))?;
+                if !document.active_divisions.is_empty() {
                     return Err(invalid_builder("document ended with open divisions"));
                 }
-                self.division_observations.clear();
-                self.current_document = None;
+                self.document = DocumentBuildState::BetweenDocuments;
                 Ok(None)
             }
         }
@@ -1124,8 +1137,8 @@ impl CorpusBuilder {
         document_sentence_ordinal: u64,
     ) -> Result<PendingSentence<'_>, CorpusError> {
         let document = self
-            .current_document
-            .as_mut()
+            .document
+            .open_mut()
             .ok_or_else(|| invalid_builder("sentence outside document"))?;
         if document.id != sentence.document_id
             || document.next_sentence != document_sentence_ordinal
@@ -1143,8 +1156,8 @@ impl CorpusBuilder {
         };
         let rich = RichSentenceMetadata {
             structure: Arc::new(lingrep_core::corpus::StructuralContext {
-                observations: self.division_observations.clone(),
-                divisions: self.active_divisions.values().cloned().collect(),
+                observations: document.division_observations.clone(),
+                divisions: document.active_divisions.values().cloned().collect(),
             }),
             region_labels: sentence.active_labels.clone(),
             metadata_json: document.metadata_json.clone(),
@@ -1172,6 +1185,7 @@ impl CorpusBuilder {
             (None, None) => None,
         };
         document.next_sentence += 1;
+        document.awaiting_tokens = true;
         self.sentence_count += 1;
         Ok(PendingSentence {
             builder: self,
@@ -1194,9 +1208,8 @@ impl CorpusBuilder {
                 "analysis does not belong to the admitted segment",
             ));
         }
-        if self.stored_sentence_count != self.sentence_count
-            || self.current_document.as_ref().map(|document| document.id)
-                != Some(admitted.document_id)
+        if !matches!(&self.document, DocumentBuildState::Open(document)
+            if !document.awaiting_tokens && document.id == admitted.document_id)
         {
             return Err(invalid_builder("invalid admitted segment order"));
         }
@@ -1207,8 +1220,8 @@ impl CorpusBuilder {
                 ));
             }
             let ordinal = self
-                .current_document
-                .as_ref()
+                .document
+                .open_mut()
                 .ok_or_else(|| invalid_builder("segment outside document"))?
                 .next_sentence;
             let record = AnalysisRecord::extract_sentence(self.sentence_count, &input, &sentence)?;
@@ -1218,14 +1231,17 @@ impl CorpusBuilder {
         Ok(())
     }
 
-    fn add_stored_sentence(&mut self, token_count: usize) -> Result<(), CorpusError> {
+    fn complete_sentence(&mut self, token_count: usize) -> Result<(), CorpusError> {
         let token_count = u64::try_from(token_count)
             .map_err(|_| invalid_builder("token count does not fit u64"))?;
         self.token_count = self
             .token_count
             .checked_add(token_count)
             .ok_or_else(|| invalid_builder("token count overflow"))?;
-        self.stored_sentence_count += 1;
+        self.document
+            .open_mut()
+            .expect("a pending sentence belongs to an open document")
+            .awaiting_tokens = false;
         Ok(())
     }
 
@@ -1289,10 +1305,7 @@ impl CorpusBuilder {
             external_targets: self.registered.external_targets,
         };
         let admitted_inventory_digest = self.registered.digest.finish();
-        if self.pending_source.is_some()
-            || self.current_document.is_some()
-            || self.stored_sentence_count != self.sentence_count
-        {
+        if !matches!(self.document, DocumentBuildState::BetweenDocuments) {
             return Err(invalid_builder(
                 "builder ended with incomplete structural state",
             ));
@@ -1430,7 +1443,7 @@ impl PendingSentence<'_> {
     /// Writes the sentence's tokens in the physical token schema.
     pub fn push_tokenized_sentence(self, tokens: &[TokenInfo]) -> Result<(), CorpusError> {
         self.builder.token_writer.push_sentence(tokens)?;
-        self.builder.add_stored_sentence(tokens.len())
+        self.builder.complete_sentence(tokens.len())
     }
 
     /// Writes one validated native-analysis sentence in its complete typed schema.
@@ -1472,7 +1485,7 @@ impl PendingSentence<'_> {
         self.builder.provenance_writer.attach(record)?;
         let token_count = words.len();
         self.builder.token_writer.push_bound_sentence(words)?;
-        self.builder.add_stored_sentence(token_count)
+        self.builder.complete_sentence(token_count)
     }
 
     /// Writes one pretokenized sentence in the artifact's complete schema.
@@ -1505,7 +1518,7 @@ impl PendingSentence<'_> {
                 invalid_builder("pretokenized sentence cannot project to physical storage")
             })?;
         builder.token_writer.push_bound_sentence(physical_words)?;
-        builder.add_stored_sentence(token_count)
+        builder.complete_sentence(token_count)
     }
 }
 
@@ -1750,7 +1763,7 @@ impl CorpusArtifact {
     ) -> Result<PreparedSentenceSource, CorpusError> {
         let mut source = self.bound_sentence_source(projection)?;
         if let Some(index) = &self.postings {
-            source.candidates = index.candidates(filter)?;
+            source.plan_candidates(index, filter)?;
         }
         Ok(source)
     }

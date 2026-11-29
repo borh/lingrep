@@ -525,14 +525,16 @@ impl Program {
                     continue;
                 }
                 let mut counts = Vec::new();
-                let relations_hold = self.relations_hold(
-                    predicates,
-                    &candidate,
-                    tokens,
-                    &mut basic_observation_usable,
-                    &mut counts,
-                );
-                if !relations_hold {
+                // Directed search checks each edge when its second capture is placed.
+                if directed.is_none()
+                    && !self.relations_hold(
+                        predicates,
+                        &candidate,
+                        tokens,
+                        &mut basic_observation_usable,
+                        &mut counts,
+                    )
+                {
                     continue;
                 }
                 if span_probes > 0 {
@@ -2211,14 +2213,34 @@ fn evaluate<
         RuntimeExpr::Sequence(expressions) => {
             let mut candidates = vec![candidate];
             for expression in expressions {
-                candidates = candidates
-                    .into_iter()
-                    .flat_map(|candidate| {
-                        evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+                if let RuntimeExpr::Token(predicate) = expression {
+                    candidates.retain_mut(|candidate| {
+                        let matched = candidate.position < tokens.len()
+                            && predicates.matches_at_site::<TOKEN_SITE, _>(
+                                *predicate,
+                                tokens,
+                                candidate.position,
+                            );
+                        #[cfg(feature = "bench-instrumentation")]
+                        predicates.record_candidates(usize::from(matched), usize::from(matched));
+                        candidate.position += usize::from(matched);
+                        matched
+                    });
+                } else {
+                    candidates = match <[Candidate; 1]>::try_from(candidates) {
+                        Ok([candidate]) => evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
                             expression, predicates, tokens, candidate, assertions,
-                        )
-                    })
-                    .collect();
+                        ),
+                        Err(candidates) => candidates
+                            .into_iter()
+                            .flat_map(|candidate| {
+                                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+                                    expression, predicates, tokens, candidate, assertions,
+                                )
+                            })
+                            .collect(),
+                    };
+                }
                 if candidates.is_empty() {
                     break;
                 }
@@ -2296,15 +2318,11 @@ fn evaluate<
             relations,
         } => {
             let start = candidate.position;
-            evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+            let mut captured = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
                 expr, predicates, tokens, candidate, assertions,
-            )
-            .into_iter()
-            .map(|mut candidate| {
+            );
+            captured.retain_mut(|candidate| {
                 candidate.slots[id.index()] = Some((start, candidate.position));
-                candidate
-            })
-            .filter(|candidate| {
                 relations.iter().all(|relation| {
                     let RuntimeRelationTarget::Captured {
                         capture: dependent,
@@ -2323,8 +2341,8 @@ fn evaluate<
                         _ => true,
                     }
                 })
-            })
-            .collect()
+            });
+            captured
         }
         RuntimeExpr::SameAs {
             capture,
@@ -2439,6 +2457,28 @@ fn repeat<
     assertions: &mut A,
 ) -> Vec<Candidate> {
     let ceiling = max.unwrap_or(tokens.len().saturating_add(1));
+    if let RuntimeExpr::Token(predicate) = expr {
+        let mut count = 0;
+        while count < ceiling
+            && initial.position + count < tokens.len()
+            && predicates.matches_at_site::<TOKEN_SITE, _>(
+                *predicate,
+                tokens,
+                initial.position + count,
+            )
+        {
+            count += 1;
+        }
+        #[cfg(feature = "bench-instrumentation")]
+        predicates.record_candidates(count, count);
+        return (min..=count)
+            .rev()
+            .map(|count| Candidate {
+                position: initial.position + count,
+                ..initial.clone()
+            })
+            .collect();
+    }
     let mut levels = vec![vec![initial]];
     for _ in 0..ceiling {
         let next = levels
@@ -2492,6 +2532,13 @@ fn repeat<
 /// unmeasurable: five catalogs publishing 400k records are byte-identical and
 /// inside run-to-run noise, and the counted-work screen does not move.
 fn deduplicate(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    if candidates.len() < 2
+        || candidates
+            .windows(2)
+            .all(|pair| pair[0].position > pair[1].position)
+    {
+        return candidates;
+    }
     let mut seen = BTreeSet::new();
     candidates
         .into_iter()

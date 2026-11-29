@@ -258,7 +258,7 @@ where
     }
 
     output.check()?;
-    let mut sink = MatchSink::with_output(output);
+    let mut sink = MatchSink::with_output(output, tokens.len());
 
     let mut scratch = ExecScratch::take_for_call(dense);
 
@@ -640,18 +640,26 @@ mod filter_tests {
             .collect::<Vec<_>>();
 
         for subset in 0..(1usize << candidates.len()) {
-            let input = candidates
+            let mut input = candidates
                 .iter()
                 .enumerate()
                 .filter(|(index, _)| subset & (1 << index) != 0)
                 .map(|(_, candidate)| *candidate)
                 .collect::<Vec<_>>();
-            assert_eq!(
-                super::super::emit::filter_spans(input.clone(), &super::OutputBudget::default())
-                    .unwrap(),
-                quadratic_reference(input),
-                "subset {subset:#x}"
-            );
+            let expected = quadratic_reference(input.clone());
+            input.sort_unstable_by_key(|span| span.end);
+            for sentence_len in [8, 512] {
+                let budget = super::OutputBudget::default();
+                let mut sink = super::MatchSink::with_output(&budget, sentence_len);
+                for span in &input {
+                    sink.emit(span.pattern, span.start, span.end).unwrap();
+                }
+                assert_eq!(
+                    sink.finish().unwrap(),
+                    expected,
+                    "subset {subset:#x}, sentence length {sentence_len}"
+                );
+            }
         }
     }
 }

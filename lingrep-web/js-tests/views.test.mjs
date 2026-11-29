@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { currentLocale, initI18n } from "../assets/i18n.js";
-import { api, conditionText, fieldName, phrase, reasonText, scopeDocuments } from "../assets/views.js";
+import { currentLocale, initI18n, t } from "../assets/i18n.js";
+import { api, conditionText, fieldName, phrase, reasonText, resolveCountTableSelection, scopeDocuments } from "../assets/views.js";
 
 async function useJapanese() {
   globalThis.localStorage = { getItem: () => "ja", setItem() {} };
@@ -93,4 +93,35 @@ test("server error recovery guidance uses the active locale", async () => {
   await useJapanese();
   globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ code: "server_error", error: "English fallback" }) });
   await assert.rejects(api("frequency", {}), { message: "リクエストを完了できませんでした。もう一度お試しください。再び失敗する場合は、サーバー管理者にログの確認を依頼してください。" });
+});
+
+test("count table selection preserves explicit addresses and each view's default", () => {
+  const meta = {
+    pairs: [{
+      corpus: "cwj",
+      corpus_name: "CWJ",
+      catalog: "speech",
+      patterns: [{ name: "first" }, { name: "recommended" }],
+      default_pattern: "recommended",
+    }],
+  };
+  const compare = {};
+  const frequency = {};
+  const ready = { sentence: true, query: true };
+  assert.deepEqual(resolveCountTableSelection(meta, compare), ready);
+  assert.deepEqual(compare, { corpus: "cwj", catalog: "speech", pattern: "first" });
+  assert.deepEqual(resolveCountTableSelection(meta, frequency, { preferTableDefault: true }), ready);
+  assert.deepEqual(frequency, { corpus: "cwj", catalog: "speech", pattern: "recommended" });
+  assert.deepEqual(resolveCountTableSelection(meta, compare, { preferTableDefault: true }), ready);
+  assert.equal(compare.pattern, "first");
+
+  assert.deepEqual(resolveCountTableSelection(meta, { ...compare, pattern: "missing" }), {
+    state: t("views.unknown_pattern", { pattern: "missing", catalog: "speech" }),
+    sentence: true,
+  });
+  assert.deepEqual(resolveCountTableSelection(meta, { corpus: "cwj", catalog: "missing" }), {
+    state: t("views.unavailable", { catalog: "missing", corpus: "CWJ" }),
+  });
+  assert.deepEqual(resolveCountTableSelection(meta, { bad: true }), { state: t("views.reason_address") });
+  assert.deepEqual(resolveCountTableSelection({ pairs: [] }, {}), { state: t("views.no_tables") });
 });

@@ -881,7 +881,7 @@ mod tests {
             ("patterns/npv-collocation.lx", (5, 171, 168, 14, 4, 0)),
             // Direct-edge constraints plus matching dependent token
             // predicates prune impossible assignments before relation checks.
-            ("patterns/passive-agent-dep.lx", (5, 68, 68, 0, 0, 0)),
+            ("patterns/passive-agent-dep.lx", (5, 24, 24, 0, 0, 0)),
             // The committed dependency witnesses carry neither `Voice=Pass`,
             // `aux:pass`, nor the Japanese passive auxiliary lemma. The six
             // relation-bearing arms still walk their one-token heads here;
@@ -889,7 +889,7 @@ mod tests {
             // Markdown/GiNZA and UD artifacts.
             (
                 "patterns/passive-oblique-realization.lx",
-                (5, 324, 324, 0, 0, 0),
+                (5, 284, 284, 0, 0, 0),
             ),
             ("patterns/portable-content-words.lx", (17, 34, 17, 0, 0, 0)),
             ("patterns/reduplication.lx", (21, 146, 146, 0, 0, 0)),
@@ -920,7 +920,7 @@ mod tests {
             // assertions: the extra walk is the boundary sweep, paid on the
             // catalog's cheapest definition.
             ("patterns/comment-register.lx", (5, 382, 352, 0, 0, 0)),
-            ("patterns/ud-dependency.lx", (5, 216, 212, 0, 0, 0)),
+            ("patterns/ud-dependency.lx", (5, 134, 130, 0, 0, 0)),
             // Enhanced-graph execution uses the same five committed CoNLL-U
             // witnesses. They exercise assignment enumeration without
             // publishing a catalog record on this Japanese fixture.
@@ -933,16 +933,14 @@ mod tests {
                 "patterns/ud-enhanced-propagation.lx",
                 (5, 238, 238, 0, 0, 0),
             ),
-            // Four surface-order variants expose the current cost of spelling
-            // crossing graph edges through linear capture assignment.
-            ("patterns/ud-nonprojectivity.lx", (5, 582, 499, 0, 0, 0)),
+            ("patterns/ud-nonprojectivity.lx", (5, 0, 0, 0, 0, 0)),
             // Two one-token head classifiers over anonymous positive/negative
             // edge existence. The five fixture verbs partition one-for-one.
             ("patterns/ud-object-realization.lx", (5, 181, 179, 0, 0, 0)),
             // Three fork and six chain linearizations are the deliberate
             // workload for a future dependency-join execution plan.
-            ("patterns/ud-subtree-profile.lx", (5, 623, 522, 0, 0, 0)),
-            ("patterns/ud-valency.lx", (5, 304, 295, 0, 0, 0)),
+            ("patterns/ud-subtree-profile.lx", (5, 181, 139, 0, 0, 0)),
+            ("patterns/ud-valency.lx", (5, 98, 96, 0, 0, 0)),
             ("patterns/wo-predicate-dep.lx", (5, 101, 101, 0, 0, 0)),
         ]);
         let mut expected_publication = std::collections::BTreeMap::from([

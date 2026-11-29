@@ -23,19 +23,14 @@ pub(super) async fn inspect_metadata(
     for key in view.sentence_metadata_keys().await? {
         field(&mut sentences, &key);
     }
-    let mut cursor = 0;
-    loop {
-        let page = view.document_metadata_page(cursor).await?;
-        if page.is_empty() {
-            break;
-        }
+    let mut document_pages = view.document_metadata_pages();
+    while let Some(page) = document_pages.next_page().await? {
         for row in page {
-            cursor = row.first_sentence + row.sentence_count;
             documents.units += 1;
             observe(&mut documents, row.metadata_json.as_deref())?;
         }
     }
-    cursor = 0;
+    let mut cursor = 0;
     loop {
         let page = view.sentence_metadata_page(cursor).await?;
         if page.is_empty() {

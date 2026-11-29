@@ -12,7 +12,7 @@
 use std::{cell::Cell, collections::BTreeSet, sync::LazyLock};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use unicode_normalization::{
     IsNormalized, UnicodeNormalization, char as unicode_char, is_nfc_quick,
 };
@@ -293,15 +293,26 @@ impl ViewFold {
     /// surface. Dictionary order and duplicates do not affect the result.
     #[must_use]
     pub fn from_dictionary_surfaces(surfaces: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        const UNSEEN: u8 = 0;
+        const ORDINARY: u8 = 1;
+        const CHECK_SURFACE: u8 = 2;
         let mut candidates = BTreeSet::new();
-        let mut surface_chars = FxHashSet::default();
+        let mut surface_chars = vec![UNSEEN; char::MAX as usize + 1];
         for surface in surfaces {
             let surface = surface.as_ref();
-            surface_chars.extend(surface.chars());
-            if surface
-                .chars()
-                .any(|c| is_variation_selector(c) || singleton_target(c).is_some())
-            {
+            let mut needs_candidate_check = false;
+            for c in surface.chars() {
+                let state = &mut surface_chars[c as usize];
+                if *state == UNSEEN {
+                    *state = if is_variation_selector(c) || singleton_target(c).is_some() {
+                        CHECK_SURFACE
+                    } else {
+                        ORDINARY
+                    };
+                }
+                needs_candidate_check |= *state == CHECK_SURFACE;
+            }
+            if needs_candidate_check {
                 let form = fold_cells(surface, Keep::AllSingletons).text();
                 if form.chars().any(|c| singleton_target(c).is_some())
                     && form.chars().next().is_some_and(starts_chunk)
@@ -313,9 +324,8 @@ impl ViewFold {
         candidates.retain(|form: &String| {
             let mut chars = form.chars();
             match (chars.next(), chars.next()) {
-                (Some(only), None) => {
-                    singleton_target(only).is_some_and(|target| !surface_chars.contains(&target))
-                }
+                (Some(only), None) => singleton_target(only)
+                    .is_some_and(|target| surface_chars[target as usize] == UNSEEN),
                 _ => true,
             }
         });

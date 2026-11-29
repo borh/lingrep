@@ -40,6 +40,9 @@ lingrep = { path = "../lingrep", optional = true }
 # here rather than shelling out makes it per-run by construction.
 lingrep-corpus = { path = "../lingrep-corpus", optional = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
 

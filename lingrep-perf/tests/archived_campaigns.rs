@@ -84,7 +84,8 @@ fn an_archived_campaign_renders_its_archived_report() {
 
 #[test]
 fn fixed_block_estimate_rejects_short_samples_and_reports_known_ratio() {
-    let path = std::env::temp_dir().join(format!("ling-estimate-{}.json", std::process::id()));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("estimate.json");
     for (input, valid) in [
         ("[[10,10,11,11],[20,20,22,22],[30,30,33,33]]", true),
         ("[[10,10,11,11]]", false),
@@ -104,15 +105,12 @@ fn fixed_block_estimate_rejects_short_samples_and_reports_known_ratio() {
             assert_eq!(result["blocks"], 3);
         }
     }
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn comparison_cli_reports_missing_matching_and_changed_calibration() {
     use lingrep_perf::calibration::{CalibrationReference, MeasurementRig};
-    let directory =
-        std::env::temp_dir().join(format!("ling-calibration-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let mut comparison = read(&archived()[0].1);
     comparison.manifest.measurement_rig = Some(MeasurementRig {
         hostname: "minimal".to_owned(),
@@ -144,10 +142,10 @@ fn comparison_cli_reports_missing_matching_and_changed_calibration() {
         }
     };
     seal(&mut calibration);
-    let evidence = directory.join("calibration.json");
+    let evidence = directory.path().join("calibration.json");
     std::fs::write(&evidence, serde_json::to_vec(&calibration).unwrap()).unwrap();
     let reference = CalibrationReference::from_file(&evidence).unwrap();
-    let campaign_path = directory.join("comparison.json");
+    let campaign_path = directory.path().join("comparison.json");
     for (linked, expected) in [
         (false, "calibration: missing"),
         (true, "calibration: matched"),
@@ -179,5 +177,4 @@ fn comparison_cli_reports_missing_matching_and_changed_calibration() {
         String::from_utf8_lossy(&output.stdout)
             .contains("Calibration: unqualified: calibration evidence changed")
     );
-    std::fs::remove_dir_all(directory).unwrap();
 }

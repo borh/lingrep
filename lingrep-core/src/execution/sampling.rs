@@ -163,6 +163,10 @@ impl<S: SentenceBatchSource> SentenceBatchSource for SampledSentences<S> {
         }
     }
 
+    fn text_document_ids_are_ordered(&self) -> bool {
+        self.inner.text_document_ids_are_ordered()
+    }
+
     fn wants_lookahead(&self) -> bool {
         // Delegated, never answered here: this wrapper does not change whether
         // how far the source read is observable, and the trait's own

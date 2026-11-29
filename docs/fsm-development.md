@@ -9,7 +9,7 @@ in [pattern-language-reference.md](pattern-language-reference.md).
 The public matcher has one atomic compiler/runtime boundary:
 
 ```text
-lingrep patterns source → compile_catalog → CompileOutput → CompiledCatalog → capability dispatch
+lingrep patterns source → compile_catalog → CompileOutput → CompiledCatalog → matcher dispatch
 ```
 
 `compile_catalog` strictly lowers one complete document, binds its definition graph,
@@ -107,22 +107,18 @@ independent semantic oracle.
 
 ## Which executor recognizes a definition
 
-`ExecutionCapability` selects the recognizer, and
-`ExecutionCapability::evaluates_whole_definition` determines whether
-the tree evaluator recognizes the whole definition. `compiler::nfa` routes such a
-definition around the recognition NFA, and `matcher::compiled` builds the plan
-that recognizes it instead; a capability handled on one side and not the other
-yields a pattern that is in the catalog and matches nothing.
+`ExecutionRoute` records how each ordinary definition is recognized. Both
+`compiler::nfa` and `matcher::compiled` use that route to build the recognizer.
 
-| Capability | Recognized by |
+| Route | Recognized by |
 |---|---|
-| `Plain` | dense NFA |
-| `Captures` | dense NFA; a program replays the accepted span to recover bindings |
-| `SpanEquality`, `Intersection`, `AnyOrder`, `Relations` | `Program` (tree evaluator) |
+| `Dense` | dense NFA |
+| `CaptureReplay` | dense NFA, with a program that replays the accepted span to recover bindings |
+| `WholeDefinition` | `Program` (tree evaluator), which handles span equality, intersection, any-order groups, and constraints on candidates |
 
 A Boolean token test (`&`, `|`, `!`, parentheses, and a named `test`
-reference inside `[…]`) adds no capability. It is normalized to disjunctive
-normal form at bind time, before capability selection: a multi-branch DNF
+reference inside `[…]`) is normalized to disjunctive normal form at bind
+time. A multi-branch DNF
 becomes a `BoundExpr::Alternation` of `BoundExpr::Token`s, and a single-branch
 one, including `!` over a single atom, stays one `BoundExpr::Token`. An
 intersection-free, capture-free definition using `|` and `!` is therefore still

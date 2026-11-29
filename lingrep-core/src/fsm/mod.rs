@@ -1,4 +1,4 @@
-//! lingrep patterns matching with an explicit build phase and capability dispatch.
+//! lingrep patterns matching with an explicit build phase and matcher dispatch.
 //!
 //! [`FsmBuilder`] accepts named lingrep patterns definitions and produces an immutable
 //! [`CompiledCatalog`]. Plain recognition uses the NFA; observable captures and

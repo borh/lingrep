@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use super::CommandOutcome;
 use super::query_completion::FilesystemCompletion;
 use super::query_resolution::{
-    MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection,
+    MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection, QuerySampling,
+    SentenceVisits, SourceProfile,
 };
 use super::query_scope::{document_values, parse_scope};
 use super::query_support::{
@@ -309,8 +310,14 @@ impl<'a> SummarizeMode<'a> {
         }
     }
 
-    fn allows_selective(&self) -> bool {
-        matches!(self, Self::Corpus)
+    fn sentence_visits(&self) -> SentenceVisits {
+        match self {
+            Self::Corpus => SentenceVisits::Candidates,
+            Self::ByDocument { .. }
+            | Self::BySection
+            | Self::ByMetadata { .. }
+            | Self::WriteTable { .. } => SentenceVisits::All,
+        }
     }
 
     fn needs_provenance(&self) -> bool {
@@ -1039,13 +1046,11 @@ pub fn run(
             },
             scope_clause: scope_clause.as_ref(),
             exclude_sentences: args.exclude_sentences.as_deref(),
-            mode: QueryMode::Summarize,
+            profile: SourceProfile::Matching(QueryMode::Summarize),
             char_offsets: needs_surface_offsets(args, &compiled),
             metadata_projection: mode.metadata_projection().cloned(),
-            block_sample: sample.filter(|_| args.sample.blocks),
-            // A sentence the posting index skips still counts toward its
-            // document's admitted tokens.
-            allow_selective: sample.is_none() && scope_clause.is_none() && mode.allows_selective(),
+            sampling: QuerySampling::new(sample, args.sample.blocks),
+            sentence_visits: mode.sentence_visits(),
             needs_provenance: mode.needs_provenance(),
         },
         config,
@@ -1132,7 +1137,6 @@ pub fn run(
         // `summarize` has no `--raw-matches`: a summary of the raw stream
         // would count records the catalog does not publish.
         let outcome = match session.execute(
-            sample.filter(|_| !args.sample.blocks),
             publication(PolicySelection::Apply, args.trace_policy),
             config,
             terminal,

@@ -323,6 +323,11 @@ pub trait SentenceBatchSource {
         limits: &ExecutionLimits,
     ) -> Result<Option<ExecutionBatch>, ExecutionError>;
 
+    /// Whether document IDs in text batches are nondecreasing across the stream.
+    fn text_document_ids_are_ordered(&self) -> bool {
+        false
+    }
+
     /// Declares whether the executor may run this source one batch ahead of
     /// publication, on its own thread.
     ///
@@ -352,6 +357,10 @@ impl<S: SentenceBatchSource + ?Sized> SentenceBatchSource for Box<S> {
         (**self).next_batch(limits)
     }
 
+    fn text_document_ids_are_ordered(&self) -> bool {
+        (**self).text_document_ids_are_ordered()
+    }
+
     fn wants_lookahead(&self) -> bool {
         (**self).wants_lookahead()
     }
@@ -363,6 +372,10 @@ impl<S: SentenceBatchSource + ?Sized> SentenceBatchSource for &mut S {
         limits: &ExecutionLimits,
     ) -> Result<Option<ExecutionBatch>, ExecutionError> {
         (**self).next_batch(limits)
+    }
+
+    fn text_document_ids_are_ordered(&self) -> bool {
+        (**self).text_document_ids_are_ordered()
     }
 
     fn wants_lookahead(&self) -> bool {

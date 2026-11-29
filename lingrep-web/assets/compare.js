@@ -2,7 +2,7 @@ import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places, significant } from "./numbers.js";
 import { hashHolds, shortForms, validConditions } from "./frequency.js";
-import { api, conditionText, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, scopeDocuments, showCorpus } from "./views.js";
+import { api, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
 
 const PAGE = 100;
 const SCOPES = ["where", "versus"];
@@ -61,8 +61,8 @@ export function mountCompare(root) {
     paging.cancel();
   };
 
-  const pair = () => meta.pairs.find((p) => p.corpus === s.corpus && p.catalog === s.catalog);
-  const dims = () => (pair() ? meta.dimensions[pair().corpus] ?? [] : []);
+  const pair = () => countTablePair(meta, s);
+  const dims = () => (pair() ? meta.dimensions[s.corpus] ?? [] : []);
   const dim = (key) => dims().find((d) => d.key === key);
   const keyName = (key) => meta.labels?.[key]?.[currentLocale()] ?? fieldName(key);
   const conds = (scope) => s[CONDITIONS[scope]];
@@ -77,19 +77,6 @@ export function mountCompare(root) {
     commit: (scope, key, w) => set({ [CONDITIONS[scope]]: { ...conds(scope), [key]: w } }),
     render: renderSentence,
   });
-  function resolve() {
-    if (!meta.pairs.length) return { state: t("views.no_tables") };
-    if (s.bad) return { state: t("views.reason_address") };
-    const first = meta.pairs[0];
-    s.corpus ??= first.corpus;
-    s.catalog ??= (meta.pairs.find((p) => p.corpus === s.corpus) ?? first).catalog;
-    const p = pair();
-    if (!p) return { state: t("views.unavailable", { catalog: s.catalog, corpus: meta.pairs.find((x) => x.corpus === s.corpus)?.corpus_name ?? s.corpus }) };
-    s.pattern ??= p.patterns[0]?.name ?? null;
-    if (!p.patterns.some((x) => x.name === s.pattern)) return { state: t("views.unknown_pattern", { pattern: s.pattern, catalog: s.catalog }), sentence: true };
-    return { sentence: true, query: true };
-  }
-
   function persist() {
     const entries = stateEntries(s);
     if (!hashHolds(location.hash, entries)) history.pushState(null, "", `#${new URLSearchParams(entries)}`);
@@ -315,7 +302,7 @@ export function mountCompare(root) {
 
   async function load() {
     const mine = ++gen;
-    const r = resolve();
+    const r = resolveCountTableSelection(meta, s);
     showCorpus(root, meta, s.corpus);
     stateEl.textContent = r.state ?? "";
     if (r.sentence) renderSentence();
@@ -374,7 +361,7 @@ export function mountCompare(root) {
     load();
   });
   const relocalize = () => {
-    const r = resolve();
+    const r = resolveCountTableSelection(meta, s);
     stateEl.textContent = r.state ?? stateEl.textContent;
     if (r.sentence) renderSentence();
     renderScopes();

@@ -13,7 +13,8 @@ use lingrep_corpus::PreparedTokenReader;
 use super::CommandOutcome;
 use super::query_completion::FilesystemCompletion;
 use super::query_resolution::{
-    MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection,
+    MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection, QuerySampling,
+    SentenceVisits, SourceProfile,
 };
 use super::query_support::{
     Finished, execution_output_error, execution_output_io, finish_run, with_run_id,
@@ -70,11 +71,11 @@ pub(super) fn run(
             },
             scope_clause: None,
             exclude_sentences: args.exclude_sentences.as_deref(),
-            mode: QueryMode::Summarize,
+            profile: SourceProfile::Matching(QueryMode::Summarize),
             char_offsets: false,
             metadata_projection: None,
-            block_sample: None,
-            allow_selective: false,
+            sampling: QuerySampling::None,
+            sentence_visits: SentenceVisits::All,
             needs_provenance: false,
         },
         config,
@@ -126,7 +127,6 @@ pub(super) fn run(
             presentation.snapshot(move || format!("matched {sentences} sentences"));
         };
         let outcome = session.execute(
-            None,
             Publication::from(PolicySelection::Apply),
             config,
             terminal,

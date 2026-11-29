@@ -1,10 +1,10 @@
 from collections.abc import Callable, Iterable, Iterator, Sequence
 import json
+from typing import cast
 
 import polars as pl
 
 from . import CompiledQuery, Query, Tokenizer, attribute_names
-from .query import as_query
 
 _span = pl.Struct({"start": pl.UInt32, "end": pl.UInt32})
 _capture = pl.Struct({"name": pl.String, "hygienic_path": pl.String,
@@ -17,14 +17,32 @@ _hits = pl.List(pl.Struct({
 }))
 
 
+def _series_builder(dtype: pl.DataType) -> Callable[[list[object]], pl.Series]:
+    if isinstance(dtype, pl.List) and isinstance(dtype.inner, pl.Struct):
+        try:
+            import pyarrow as pa
+        except ModuleNotFoundError as error:
+            if error.name != "pyarrow":
+                raise
+        else:
+            if hasattr(pa, "string_view"):
+                arrow_type = pl.Series([], dtype=dtype).to_arrow(
+                    compat_level=pl.CompatLevel.newest(),
+                ).type
+                return lambda rows: cast(pl.Series, pl.from_arrow(pa.array(rows, type=arrow_type)))
+    return lambda rows: pl.Series(rows, dtype=dtype)
+
+
 def _map_sentences(text: pl.Expr, dtype: pl.DataType,
                    process: Callable[[Iterable[str]], Iterator[object]]) -> pl.Expr:
+    build_series = _series_builder(dtype)
+
     def batch(series: pl.Series) -> pl.Series:
         if series.dtype not in (pl.String, pl.Null):
             raise TypeError(f"expected a string column, got {series.dtype}")
         rows = series.to_list()
         results = process(row for row in rows if row is not None)
-        return pl.Series([None if row is None else next(results) for row in rows], dtype=dtype)
+        return build_series([None if row is None else next(results) for row in rows])
 
     return text.map_batches(batch, return_dtype=dtype, is_elementwise=True)
 
@@ -61,7 +79,7 @@ def tokenize(text: pl.Expr, *, tokenizer: Tokenizer,
 
 def matches(text: pl.Expr, query: str | Query | CompiledQuery, *, tokenizer: Tokenizer) -> pl.Expr:
     """Return sentence-local matches for a query compiled against the tokenizer's schema."""
-    compiled = query if isinstance(query, CompiledQuery) else as_query(query).compile(tokenizer.schema)
+    compiled = tokenizer._compile_query(query)
 
     def search(sentences: Iterable[str]) -> Iterator[object]:
         for hits in tokenizer.match_pipe(sentences, compiled):

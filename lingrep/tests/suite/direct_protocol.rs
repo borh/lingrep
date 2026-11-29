@@ -2279,6 +2279,151 @@ fn completed_filesystem_run_moves_identity_from_pending_to_known() {
 }
 
 #[test]
+fn full_parallel_jsonl_matching_batches_short_documents() {
+    let directory = TempDir::new().unwrap();
+    let corpus = directory.path().join("sentences.jsonl");
+    std::fs::write(
+        &corpus,
+        concat!(
+            "{\"sentences\":[\"猫。\"]}\n",
+            "{\"sentences\":[\"犬。\"]}\n",
+            "{\"sentences\":[\"鳥。\"]}\n",
+        ),
+    )
+    .unwrap();
+
+    let args = ["--batch-sentences", "2", "--batch-raw-bytes", "12"];
+    let serial = run_direct(&corpus, &[&args[..], &["--workers", "1"]].concat());
+    let parallel = run_direct(&corpus, &[&args[..], &["--workers", "4"]].concat());
+    let limited = run_direct(
+        &corpus,
+        &[&args[..], &["--workers", "4", "--limit", "1"]].concat(),
+    );
+
+    for output in [&serial, &parallel, &limited] {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        validate_query_jsonl(&output.stdout).unwrap();
+    }
+    assert_eq!(match_events(&parallel), match_events(&serial));
+    let events = parse_jsonl(&parallel.stdout);
+    let completion = &events.last().unwrap()["data"];
+    assert_eq!(completion["counters"]["documents_admitted"], 3);
+    assert_eq!(completion["resources"]["staged_raw_bytes"], 12);
+
+    let events = parse_jsonl(&limited.stdout);
+    let completion = &events.last().unwrap()["data"];
+    assert_eq!(completion["coverage"], "prefix");
+    assert_eq!(completion["counters"]["documents_admitted"], 1);
+    assert_eq!(completion["resources"]["staged_raw_bytes"], 6);
+}
+
+#[test]
+fn analyzer_segmented_jsonl_batches_charge_each_output_sentence() {
+    let directory = TempDir::new().unwrap();
+    let corpus = directory.path().join("sentences.jsonl");
+    std::fs::write(
+        &corpus,
+        concat!(
+            "{\"sentences\":[\"猫。犬。\",\"小さな鳥。\"]}\n",
+            "{\"sentences\":[\"大きな牛。\"]}\n",
+            "{\"sentences\":[\"魚。\"]}\n",
+        ),
+    )
+    .unwrap();
+
+    let args = ["--segmentation", "analyzer", "--batch-raw-bytes", "64"];
+    let serial = run_direct(
+        &corpus,
+        &[&args[..], &["--workers", "1", "--batch-sentences", "8"]].concat(),
+    );
+    let parallel = run_direct(
+        &corpus,
+        &[&args[..], &["--workers", "4", "--batch-sentences", "2"]].concat(),
+    );
+    let limited = run_direct(
+        &corpus,
+        &[
+            &args[..],
+            &["--workers", "4", "--batch-sentences", "8", "--limit", "1"],
+        ]
+        .concat(),
+    );
+
+    for output in [&serial, &parallel, &limited] {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        validate_query_jsonl(&output.stdout).unwrap();
+    }
+    assert_eq!(match_events(&parallel), match_events(&serial));
+
+    let events = parse_jsonl(&parallel.stdout);
+    let completion = &events.last().unwrap()["data"];
+    assert_eq!(completion["counters"]["documents_admitted"], 3);
+    assert_eq!(completion["counters"]["sentences_admitted"], 5);
+    assert_eq!(completion["resources"]["staged_raw_bytes"], 30);
+
+    let events = parse_jsonl(&limited.stdout);
+    let completion = &events.last().unwrap()["data"];
+    assert_eq!(completion["coverage"], "prefix");
+    assert_eq!(completion["counters"]["documents_admitted"], 1);
+}
+
+#[test]
+fn analyzer_segmented_jsonl_preserves_limit_failures_after_the_prefix() {
+    let directory = TempDir::new().unwrap();
+    let corpus = directory.path().join("oversized.jsonl");
+
+    for (segment, extra, code, message) in [
+        (
+            "犬。鳥。牛。",
+            &["--batch-sentences", "2"][..],
+            "execution",
+            "source returned 3 sentences; limit is 2",
+        ),
+        (
+            "\u{0344}。犬。",
+            &[
+                "--normalization",
+                "nfc",
+                "--max-sentence-bytes",
+                "11",
+                "--batch-sentences",
+                "1",
+            ],
+            "sentence_too_large",
+            "13 bytes; the limit is 11 bytes",
+        ),
+    ] {
+        std::fs::write(
+            &corpus,
+            format!("{{\"sentences\":[\"猫。\"]}}\n{{\"sentences\":[\"{segment}\"]}}\n"),
+        )
+        .unwrap();
+        let args = ["--segmentation", "analyzer", "--workers", "4"];
+        let output = run_direct(&corpus, &[&args[..], extra].concat());
+
+        assert_eq!(output.status.code(), Some(1));
+        let events = parse_jsonl(&output.stdout);
+        assert!(!events.iter().any(|event| event["type"] == "complete"));
+        assert!(!match_events(&output).is_empty());
+        let diagnostic = parse_jsonl(&output.stderr);
+        assert!(diagnostic.iter().any(|event| {
+            event["data"]["code"] == code
+                && event["data"]["message"]
+                    .as_str()
+                    .is_some_and(|value| value.contains(message))
+        }));
+    }
+}
+
+#[test]
 fn direct_pattern_events_and_analysis_identity_are_invariant_to_worker_and_batch_choices() {
     let directory = TempDir::new().unwrap();
     let corpus = directory.path().join("sentences.txt");

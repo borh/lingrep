@@ -21,19 +21,23 @@ def token_batches(sentences: Iterable[Sentence], *, attributes: Sequence[str] = 
         raise ValueError("attribute names must be unique and distinct from position columns")
     columns: list[list[object]] = [[] for _ in names]
     schema = None
+    kinds = None
     emitted = False
     for index, sentence in enumerate(sentences):
-        types = [pa.uint64()] + [pa.uint32()] * 3 + [
-            pa.list_(pa.string()) if sentence._is_set(k) else pa.string() for k in keys]
-        current = pa.schema(zip(names, types))
-        if schema is not None and current != schema:
+        current_kinds = tuple(sentence._is_set(key) for key in keys)
+        if kinds is None:
+            kinds = current_kinds
+            types = [pa.uint64()] + [pa.uint32()] * 3 + [
+                pa.list_(pa.string()) if is_set else pa.string() for is_set in kinds
+            ]
+            schema = pa.schema(zip(names, types))
+        elif current_kinds != kinds:
             raise ValueError("sentence column kinds differ within the stream")
-        schema = current
-        spans = sentence.char_spans
+        starts, ends = sentence._char_offsets()
         columns[0].extend([index] * len(sentence))
         columns[1].extend(range(len(sentence)))
-        columns[2].extend(span["start"] if span else None for span in spans)
-        columns[3].extend(span["end"] if span else None for span in spans)
+        columns[2].extend(starts)
+        columns[3].extend(ends)
         for key, column in zip(keys, columns[len(positions):]):
             column.extend(sentence.column(key))
         if len(columns[0]) >= 8192:

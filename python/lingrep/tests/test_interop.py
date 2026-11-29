@@ -6,6 +6,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from lingrep import Query, Schema, Sentence, Tokenizer, from_spacy, from_stanza, token_batches
 
@@ -190,6 +191,33 @@ class InteropTest(unittest.TestCase):
             tokenize(pl.col("text"), tokenizer=tok, attributes=["bogus"])
         self.assertEqual(plan.collect()["tokens"].to_list(), [None, [], expected])
 
+    @unittest.skipUnless(available("pyarrow", "polars"), "requires PyArrow and Polars")
+    def test_polars_arrow_and_polars_only_results_match(self):
+        import polars as pl
+        import pyarrow as pa
+        from polars.testing import assert_frame_equal
+        from lingrep.polars_expr import matches, tokenize
+
+        tok = Tokenizer()
+        frame = pl.LazyFrame({"text": ["🍣 猫が眠る。", "", None]})
+
+        def plan():
+            return frame.select(
+                hits=matches(pl.col("text"), "noun := (?<noun> [upos=NOUN]).", tokenizer=tok),
+                tokens=tokenize(pl.col("text"), tokenizer=tok, attributes=["char_end", "lemma"]),
+                surfaces=tokenize(pl.col("text"), tokenizer=tok),
+            )
+
+        with patch.dict("sys.modules", {"pyarrow": None}):
+            fallback = plan().collect()
+        with patch.object(pl, "from_arrow", wraps=pl.from_arrow) as from_arrow:
+            accelerated = plan().collect()
+        if hasattr(pa, "string_view"):
+            from_arrow.assert_called()
+        else:
+            from_arrow.assert_not_called()
+        assert_frame_equal(accelerated, fallback)
+
     def test_vibrato_rejects_a_query_compiled_for_another_sentence_schema(self):
         sentence = Sentence._from_projection("猫", Schema._from_fields([("text", False)]), ["猫"],
                                              [(0, 3)], [(0, 1)], 1)
@@ -197,9 +225,39 @@ class InteropTest(unittest.TestCase):
         self.assertEqual([hit["span"] for hit in query.find_matches(sentence)], [{"start": 0, "end": 1}])
         tok = Tokenizer()
         with self.assertRaisesRegex(ValueError, "different token schema"):
-            list(tok.match_pipe(["猫"], query))
+            tok.match_pipe([], query)
         with self.assertRaisesRegex(ValueError, "different token schema"):
             query.find_matches(tok.analyze("猫"))
+
+    @unittest.skipUnless(available("polars"), "requires Polars")
+    def test_polars_rejects_a_mismatched_query_before_execution(self):
+        import polars as pl
+        from lingrep.polars_expr import matches
+
+        query = Query("[text=猫].").compile(Schema._from_fields([("text", False)]))
+        with self.assertRaisesRegex(ValueError, "different token schema"):
+            matches(pl.col("text"), query, tokenizer=Tokenizer())
+
+    @unittest.skipUnless(available("pyarrow"), "requires PyArrow")
+    def test_arrow_export_checks_column_kinds_after_empty_sentences(self):
+        import pyarrow as pa
+
+        key = "feat.Number"
+        set_schema = Schema._from_fields([(key, True)])
+        empty = Sentence._from_projection("", set_schema, [], [], [], 0)
+        word = Sentence._from_projection("a", set_schema, [["Sing"]], [(0, 1)], [(0, 1)], 1)
+        scalar = Sentence._from_projection(
+            "a", Schema._from_fields([(key, False)]), ["Sing"], [(0, 1)], [(0, 1)], 1,
+        )
+        [batch] = token_batches([empty, word], attributes=[key])
+        self.assertEqual(batch.schema.field(key).type, pa.list_(pa.string()))
+        self.assertEqual(batch.column("sentence_index").to_pylist(), [1])
+        self.assertEqual(batch.column(key).to_pylist(), [["Sing"]])
+        [empty_batch] = token_batches([empty], attributes=[key])
+        self.assertEqual(empty_batch.schema, batch.schema)
+        self.assertEqual(empty_batch.num_rows, 0)
+        with self.assertRaisesRegex(ValueError, "column kinds differ"):
+            list(token_batches([empty, scalar], attributes=[key]))
 
     @unittest.skipUnless(available("pyarrow", "polars"), "requires PyArrow and Polars")
     def test_polars_preserves_token_and_sentence_coordinates(self):

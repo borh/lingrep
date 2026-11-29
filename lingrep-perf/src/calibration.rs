@@ -173,10 +173,8 @@ mod tests {
 
     #[test]
     fn calibration_reference_checks_all_rig_fields_and_immutable_evidence() {
-        let directory =
-            std::env::temp_dir().join(format!("ling-calibration-reference-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("calibration.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("calibration.json");
         let mut evidence = calibration();
         evidence.manifest.warmup_runs_per_arm = Some(1);
         evidence.manifest.measurement_rig = Some(MeasurementRig {
@@ -301,6 +299,5 @@ mod tests {
         );
         std::fs::remove_file(&path).unwrap();
         assert!(assess(&comparison).to_string().contains("unqualified:"));
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }

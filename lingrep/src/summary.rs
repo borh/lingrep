@@ -11,11 +11,12 @@ use std::thread::JoinHandle;
 
 use compact_str::CompactString;
 use crossbeam_channel::{Receiver, Sender};
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use lingrep_core::execution::CancellationFlag;
 use lingrep_core::fsm::{LexicalProjectedKeyField, LexicalProjectedKeyValue, ProjectedKeyField};
 use lingrep_core::spill::{SortedDrain, SortedRunCounts, SpillPolicy, TempBudget};
 use lingrep_core::test_scale::ScaleKnob;
+use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::query::{
@@ -1151,8 +1152,30 @@ impl SpillLayout {
 /// catalogs that motivated sharding the inline phase is a fraction of a
 /// percent of the scan.
 enum ScanMode {
-    Inline(BTreeMap<(SummaryPartition, OwnedAggregationInput), usize>),
+    Inline(IndexMap<InlineKey, usize, FxBuildHasher>),
     Sharded(ShardPool),
+}
+
+/// An inline tally key that hashes as its routing hash.
+struct InlineKey {
+    hash: u64,
+    partition: SummaryPartition,
+    group: OwnedAggregationInput,
+}
+
+impl PartialEq for InlineKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+            && self.partition.cmp(&other.partition) == Ordering::Equal
+            && self.group == other.group
+    }
+}
+impl Eq for InlineKey {}
+
+impl Hash for InlineKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
 }
 
 /// Scan-phase exact counts, sharded by group hash across a small pool of
@@ -1222,7 +1245,7 @@ impl SummaryAggregator {
         budget: TempBudget,
     ) -> Self {
         Self {
-            mode: ScanMode::Inline(BTreeMap::new()),
+            mode: ScanMode::Inline(IndexMap::default()),
             resident_key_limit,
             merge_fan_in,
             shard_count: shards.max(1),
@@ -1266,8 +1289,15 @@ impl SummaryAggregator {
                 batch: Vec::with_capacity(AGGREGATION_BATCH_KEYS),
             });
         }
-        for ((partition, group), count) in tallies {
-            let hash = shard_hash(partition, &group);
+        for (
+            InlineKey {
+                hash,
+                partition,
+                group,
+            },
+            count,
+        ) in tallies
+        {
             let index = (hash % pool.shards.len() as u64) as usize;
             let shard = &mut pool.shards[index];
             shard.batch.push((partition, group, count));
@@ -1311,7 +1341,14 @@ impl SummaryAggregator {
     ) -> io::Result<()> {
         match &mut self.mode {
             ScanMode::Inline(tallies) => {
-                let count = tallies.entry((partition, group)).or_insert(0);
+                let hash = hash.unwrap_or_else(|| shard_hash(partition, &group));
+                let count = tallies
+                    .entry(InlineKey {
+                        hash,
+                        partition,
+                        group,
+                    })
+                    .or_insert(0);
                 *count = count
                     .checked_add(added)
                     .ok_or_else(|| io::Error::other("summary count overflow"))?;

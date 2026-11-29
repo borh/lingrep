@@ -177,8 +177,9 @@ tokens = sentences.with_columns(tokens=tokenize(
 ```
 
 Omit `attributes` for a list of surfaces. Supplying it gives one struct per
-token. `char_start` and `char_end` are half-open Python string offsets into
-that row's sentence. `matches` accepts a pattern string, a `Query` or a
+token. With a PyArrow version that supports string views, token and match
+structs are converted to Polars in batches through Arrow. The `char_start` and
+`char_end` fields are half-open Python string offsets into that row's sentence. `matches` accepts a pattern string, a `Query` or a
 `CompiledQuery`, compiles once for the expression, and analyzes only the
 attributes the query reads. Spans are `{start, end}` structs of `UInt32`.
 

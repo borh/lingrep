@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::model::{
-    CaptureId, ExecutionCapability, ExecutionDefinition, ExecutionEnhancedEndpoint, ExecutionExpr,
-    ExecutionRelation, RelationLabel, RelationLabels, RelationPolarity, RelationStem,
-    RelationTarget, SourceRegistry, SourceSpan,
+    CaptureId, ExecutionDefinition, ExecutionEnhancedEndpoint, ExecutionExpr, ExecutionRelation,
+    ExecutionRoute, RelationLabel, RelationLabels, RelationPolarity, RelationStem, RelationTarget,
+    SourceRegistry, SourceSpan,
 };
 use super::width::{Width, execution_width};
 
@@ -292,36 +292,20 @@ pub(crate) fn analyze_program(
         if !diagnostics.is_empty() {
             return Err(CompileError::from_diagnostics(diagnostics));
         }
-        definition.capability = if !referenced.is_empty() {
-            ExecutionCapability::SpanEquality
-        } else if contains_intersection(&definition.expr) {
-            // Above `Captures`, because the two are not comparable amounts of
-            // the same thing: a capture-bearing definition is *recognized* by
-            // the dense machine and replayed only to recover bindings, while an
-            // intersection-bearing one cannot be recognized there at all.
-            // Below `SpanEquality` only because that variant already routes the
-            // whole definition to the evaluator that now handles both.
-            ExecutionCapability::Intersection
-        } else if definition.expr.contains_any_order() {
-            ExecutionCapability::AnyOrder
-        } else if !definition.measures.is_empty()
+        definition.route = if !referenced.is_empty()
+            || contains_intersection(&definition.expr)
+            || definition.expr.contains_any_order()
+            || !definition.measures.is_empty()
             || !definition.span_constraints.is_empty()
             || !definition.relations.is_empty()
             || !definition.enhanced_relations.is_empty()
             || !definition.node_constraints.is_empty()
         {
-            // Also above `Captures`, for the ordering reason the capability's
-            // own doc states: the relation filter must see every candidate
-            // span, and the dense sink keeps only the longest per start before
-            // captures exist. A definition that also uses `same_as` or `&`
-            // keeps that capability — the routing answer is the same, and the
-            // program applies the constraints wherever candidates are
-            // enumerated.
-            ExecutionCapability::Relations
+            ExecutionRoute::WholeDefinition
         } else if contains_capture(&definition.expr) {
-            ExecutionCapability::Captures
+            ExecutionRoute::CaptureReplay
         } else {
-            ExecutionCapability::Plain
+            ExecutionRoute::Dense
         };
     }
     Ok(())

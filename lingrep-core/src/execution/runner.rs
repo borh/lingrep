@@ -763,6 +763,53 @@ struct BoundExecutionPlan<'a> {
     reach: BTreeMap<LookaroundScope, LookaroundReach>,
 }
 
+enum DocumentSentenceOrdinals {
+    Ordered {
+        document: Option<DocumentId>,
+        next: u64,
+    },
+    ByDocument(BTreeMap<DocumentId, u64>),
+}
+
+impl DocumentSentenceOrdinals {
+    fn new(ordered: bool) -> Self {
+        if ordered {
+            Self::Ordered {
+                document: None,
+                next: 0,
+            }
+        } else {
+            Self::ByDocument(BTreeMap::new())
+        }
+    }
+
+    fn advance(&mut self, location: &SentenceLocation) -> Result<u64, ExecutionError> {
+        let id = location.document_id;
+        let next = match self {
+            Self::Ordered { document, next } => {
+                if *document != Some(id) {
+                    if document.is_some_and(|previous| id < previous) {
+                        return Err(ExecutionError::Source {
+                            ordinal: location.corpus_sentence_ordinal,
+                            message: "ordered text source returned a decreasing document ID"
+                                .to_owned(),
+                        });
+                    }
+                    *document = Some(id);
+                    *next = 0;
+                }
+                next
+            }
+            Self::ByDocument(ordinals) => ordinals.entry(id).or_default(),
+        };
+        let ordinal = *next;
+        *next = ordinal
+            .checked_add(1)
+            .ok_or(ExecutionError::ResourceAccounting)?;
+        Ok(ordinal)
+    }
+}
+
 fn execute_bound_with_matcher<S, A, K, P, O, M>(
     source: S,
     analyzer: &mut SessionAnalyzer<'_, A>,
@@ -798,7 +845,8 @@ where
             runner.logical_batch_sentences,
         );
         let mut next_analyzed_corpus_sentence = 0_u64;
-        let mut next_document_sentence = std::collections::BTreeMap::<u64, u64>::new();
+        let mut next_document_sentence =
+            DocumentSentenceOrdinals::new(source.text_document_ids_are_ordered());
         let mut last_unit: Option<(DocumentId, u64)> = None;
         let mut feed = BatchFeed::new(threads, source, plan.limits, cancel);
         loop {
@@ -852,21 +900,16 @@ where
                             adjacency.push(adjacent);
                             adjacent = true;
                             let output_location = if analyzer_segmented {
-                                let document_sentence = next_document_sentence
-                                    .entry(location.document_id.get())
-                                    .or_default();
                                 let output = SentenceLocation {
                                     lookaround_divisions: location.lookaround_divisions.clone(),
                                     source_metadata: location.source_metadata.clone(),
                                     corpus_sentence_ordinal: next_analyzed_corpus_sentence,
                                     document_id: location.document_id,
                                     document_ordinal: location.document_ordinal,
-                                    document_sentence_ordinal: *document_sentence,
+                                    document_sentence_ordinal: next_document_sentence
+                                        .advance(&location)?,
                                     source_name: location.source_name.clone(),
                                 };
-                                *document_sentence = document_sentence
-                                    .checked_add(1)
-                                    .ok_or(ExecutionError::ResourceAccounting)?;
                                 next_analyzed_corpus_sentence = next_analyzed_corpus_sentence
                                     .checked_add(1)
                                     .ok_or(ExecutionError::ResourceAccounting)?;

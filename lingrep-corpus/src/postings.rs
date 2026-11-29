@@ -683,6 +683,63 @@ impl PostingIndex {
         }
         Ok(values)
     }
+    pub(crate) fn intersect_candidates(
+        self: &Arc<Self>,
+        filter: &SentenceFilter,
+        cheaper: impl FnOnce(&[u64], u64) -> bool,
+    ) -> Option<Candidates> {
+        const MAX_DECODED_ORDINALS: u64 = 262_144;
+        const MAX_POSTING_BYTES: u64 = 128 * 1024;
+
+        let [clause] = filter.clauses() else {
+            return None;
+        };
+        let [left, right] = clause.as_ref() else {
+            return None;
+        };
+        let entry = |term: &lingrep_core::fsm::SentenceFilterTerm| {
+            self.entry(&(term.attribute().to_string(), term.value().to_owned()))
+        };
+        let (left, right) = (entry(left)?, entry(right)?);
+        let incumbent_cost = left
+            .covered_bytes
+            .min(right.covered_bytes)
+            .min(self.total_bytes);
+        if left.frequency.checked_add(right.frequency)? > MAX_DECODED_ORDINALS {
+            return None;
+        }
+        let stored = left
+            .chunks
+            .iter()
+            .chain(&right.chunks)
+            .map(|chunk| chunk.stored)
+            .sum::<u64>();
+        if stored > MAX_POSTING_BYTES || stored > incumbent_cost / 16 {
+            return None;
+        }
+        let load = |entry: &Entry| -> Option<Vec<u64>> {
+            let mut values = Vec::with_capacity(entry.frequency as usize);
+            for chunk in &entry.chunks {
+                values.extend(self.decode(chunk).ok()?);
+            }
+            Some(values)
+        };
+        let values = intersect(&load(left)?, &load(right)?);
+        if !cheaper(&values, incumbent_cost - stored) {
+            return None;
+        }
+        Some(Candidates {
+            index: Arc::clone(self),
+            lists: vec![ListCursor {
+                chunks: Vec::new(),
+                chunk: 0,
+                values,
+                at: 0,
+            }],
+            next: None,
+        })
+    }
+
     pub(crate) fn candidates(
         self: &Arc<Self>,
         filter: &SentenceFilter,
@@ -734,6 +791,7 @@ impl PostingIndex {
         Ok(Some(Candidates {
             index: Arc::clone(self),
             lists,
+            next: None,
         }))
     }
     pub(crate) fn verify(&self) -> Result<(), CorpusError> {
@@ -745,6 +803,36 @@ impl PostingIndex {
         Ok(())
     }
 }
+fn intersect<'a>(mut left: &'a [u64], mut right: &'a [u64]) -> Vec<u64> {
+    if left.len() > right.len() {
+        std::mem::swap(&mut left, &mut right);
+    }
+    let mut result = Vec::new();
+    if left.len() < right.len() / 8 {
+        for &value in left {
+            right = &right[right.partition_point(|candidate| *candidate < value)..];
+            let Some(&next) = right.first() else { break };
+            if next == value {
+                result.push(value);
+                right = &right[1..];
+            }
+        }
+        return result;
+    }
+    while let (Some(&a), Some(&b)) = (left.first(), right.first()) {
+        if a <= b {
+            left = &left[1..];
+        }
+        if b <= a {
+            right = &right[1..];
+        }
+        if a == b {
+            result.push(a);
+        }
+    }
+    result
+}
+
 struct ListCursor {
     chunks: Vec<Chunk>,
     chunk: usize,
@@ -754,17 +842,26 @@ struct ListCursor {
 pub(crate) struct Candidates {
     index: Arc<PostingIndex>,
     lists: Vec<ListCursor>,
+    // The outer None means the lists have not been read. The inner None means
+    // every list is exhausted.
+    next: Option<Option<u64>>,
 }
 impl Candidates {
     pub(crate) fn contains(&mut self, ordinal: u64) -> Result<bool, CorpusError> {
-        let mut found = false;
+        if let Some(next) = self.next
+            && next.is_none_or(|candidate| ordinal <= candidate)
+        {
+            return Ok(next == Some(ordinal));
+        }
+        let mut next = None;
         for list in &mut self.lists {
             loop {
                 while list.at < list.values.len() && list.values[list.at] < ordinal {
                     list.at += 1;
                 }
                 if list.at < list.values.len() {
-                    found |= list.values[list.at] == ordinal;
+                    let candidate = list.values[list.at];
+                    next = Some(next.map_or(candidate, |previous: u64| previous.min(candidate)));
                     break;
                 }
                 if list.chunk == list.chunks.len() {
@@ -775,7 +872,8 @@ impl Candidates {
                 list.at = 0;
             }
         }
-        Ok(found)
+        self.next = Some(next);
+        Ok(next == Some(ordinal))
     }
 }
 
@@ -794,6 +892,14 @@ mod tests {
             .add_document(PatternSource::named("query.lx", body))
             .unwrap();
         builder.build().unwrap().matcher.bind(schema).unwrap()
+    }
+
+    #[test]
+    fn posting_intersection_preserves_sorted_common_ordinals_for_both_searches() {
+        assert_eq!(intersect(&[1, 5, 9, 20], &[0, 5, 8, 9]), [5, 9]);
+        let dense = (0..200).step_by(2).collect::<Vec<_>>();
+        assert_eq!(intersect(&dense, &[0, 9, 198, 220]), [0, 198]);
+        assert!(intersect(&[], &dense).is_empty());
     }
 
     #[test]
@@ -870,7 +976,7 @@ mod tests {
             blake3::hash(&std::fs::read(root.path().join(NAME)).unwrap())
                 .to_hex()
                 .as_str(),
-            "ca455404f27cc0af840a76531dbe524345deca42a88e48eee7003987a259f7a3"
+            "9c48c37c029b5bd923afddc33cd5925c6f3870ce9cadd05f57cd6363ac42f10a"
         );
     }
 
@@ -951,14 +1057,12 @@ mod tests {
                 1800 => "other",
                 _ => "common",
             };
+            let mut values = vec![Some(value.into()); if ordinal == 17 { 3 } else { 1 }];
+            values.push(Some(format!("unique-{ordinal}").into()));
             writer
                 .push_bound_sentence(
-                    BoundTokenSentence::from_projected_values(
-                        &projection,
-                        if ordinal == 17 { 3 } else { 1 },
-                        vec![Some(value.into()); if ordinal == 17 { 3 } else { 1 }],
-                    )
-                    .unwrap(),
+                    BoundTokenSentence::from_projected_values(&projection, values.len(), values)
+                        .unwrap(),
                 )
                 .unwrap();
         }
@@ -1016,6 +1120,21 @@ mod tests {
             .filter(|ordinal| candidates.contains(*ordinal).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(selected, [17, 1800]);
+        let conjunctive = query(&schema, "p := [lemma=rare] []* [lemma=other].");
+        let filter = conjunctive.sentence_filter().unwrap();
+        let mut narrowed = index
+            .intersect_candidates(filter, |ordinals, _| {
+                assert!(ordinals.is_empty());
+                true
+            })
+            .unwrap();
+        assert!(!(0..2048).any(|ordinal| narrowed.contains(ordinal).unwrap()));
+        assert!(index.intersect_candidates(filter, |_, _| false).is_none());
+        assert!(
+            selected_index
+                .intersect_candidates(filter, |_, _| true)
+                .is_none()
+        );
         let bound = query(&schema, "p := [lemma=absent].");
         let mut candidates = index
             .candidates(bound.sentence_filter().unwrap())

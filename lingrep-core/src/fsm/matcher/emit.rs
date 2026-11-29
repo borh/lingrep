@@ -3,7 +3,8 @@
 use super::FastBuild;
 use super::dense::PatternIndex;
 use super::resource::{MatchResourceError, OutputBudget};
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 /// A span the dense machine accepted for one definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -13,15 +14,54 @@ pub(crate) struct DenseSpan {
     pub(crate) end: usize,
 }
 
+pub(crate) struct MatchSink<'a>(SpanStorage<'a>);
+
+enum SpanStorage<'a> {
+    Buffered(BufferedSpans<'a>),
+    Longest(LongestEnds<'a>),
+}
+
+impl<'a> MatchSink<'a> {
+    pub(crate) fn with_output(output: &'a OutputBudget, sentence_len: usize) -> Self {
+        const MIN_AGGREGATION_TOKENS: usize = 256;
+        let storage = if sentence_len < MIN_AGGREGATION_TOKENS {
+            SpanStorage::Buffered(BufferedSpans::new(output))
+        } else {
+            SpanStorage::Longest(LongestEnds::new(output))
+        };
+        Self(storage)
+    }
+
+    #[inline]
+    pub(crate) fn emit(
+        &mut self,
+        pattern: PatternIndex,
+        start: usize,
+        end: usize,
+    ) -> Result<(), MatchResourceError> {
+        match &mut self.0 {
+            SpanStorage::Buffered(sink) => sink.emit(pattern, start, end),
+            SpanStorage::Longest(sink) => sink.emit(pattern, start, end),
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<Vec<DenseSpan>, MatchResourceError> {
+        match self.0 {
+            SpanStorage::Buffered(sink) => sink.finish(),
+            SpanStorage::Longest(sink) => sink.finish(),
+        }
+    }
+}
+
 /// Deduplicates accepted spans before applying the overlap filter.
-pub(crate) struct MatchSink<'a> {
+struct BufferedSpans<'a> {
     dedup: HashSet<DenseSpan, FastBuild>,
     out: Vec<DenseSpan>,
     output: &'a OutputBudget,
 }
 
-impl<'a> MatchSink<'a> {
-    pub(crate) fn with_output(output: &'a OutputBudget) -> Self {
+impl<'a> BufferedSpans<'a> {
+    fn new(output: &'a OutputBudget) -> Self {
         Self {
             dedup: HashSet::default(),
             out: Vec::new(),
@@ -32,7 +72,7 @@ impl<'a> MatchSink<'a> {
     /// Records the first occurrence of each `(pattern, start, end)` span.
     /// Callers validate the span.
     #[inline]
-    pub(crate) fn emit(
+    fn emit(
         &mut self,
         pattern: PatternIndex,
         start: usize,
@@ -53,8 +93,74 @@ impl<'a> MatchSink<'a> {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<Vec<DenseSpan>, MatchResourceError> {
+    fn finish(self) -> Result<Vec<DenseSpan>, MatchResourceError> {
         filter_spans(self.out, self.output)
+    }
+}
+
+/// Keeps the longest acceptance per pattern and start. Ends arrive in order.
+struct LongestEnds<'a> {
+    longest: HashMap<(PatternIndex, usize), usize, FastBuild>,
+    distinct: usize,
+    nonempty: usize,
+    charged_capacity: usize,
+    output: &'a OutputBudget,
+}
+
+impl<'a> LongestEnds<'a> {
+    fn new(output: &'a OutputBudget) -> Self {
+        Self {
+            longest: HashMap::default(),
+            distinct: 0,
+            nonempty: 0,
+            charged_capacity: 0,
+            output,
+        }
+    }
+
+    #[inline]
+    fn emit(
+        &mut self,
+        pattern: PatternIndex,
+        start: usize,
+        end: usize,
+    ) -> Result<(), MatchResourceError> {
+        self.output.check()?;
+        let entry = self.longest.entry((pattern, start));
+        match entry {
+            Entry::Occupied(entry) if *entry.get() == end => return Ok(()),
+            Entry::Occupied(mut entry) => {
+                debug_assert!(*entry.get() < end);
+                entry.insert(end);
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(end);
+            }
+        }
+        // Keep the raw-span budget independent of which spans survive overlap
+        // filtering, with the same capacity charges as the original span list.
+        if self.distinct == self.charged_capacity {
+            let capacity = self.charged_capacity.saturating_mul(2).max(4);
+            self.output.reserve_buffer::<DenseSpan>(capacity)?;
+            self.charged_capacity = capacity;
+        }
+        self.distinct += 1;
+        self.nonempty += usize::from(start < end);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<DenseSpan>, MatchResourceError> {
+        self.output.reserve_buffer::<DenseSpan>(self.nonempty)?;
+        let spans = self
+            .longest
+            .into_iter()
+            .map(|((pattern, start), end)| DenseSpan {
+                pattern,
+                start,
+                end,
+            })
+            .collect();
+        Ok(retain_spans(spans))
     }
 }
 
@@ -117,6 +223,28 @@ pub(crate) fn filter_spans(
     Ok(filtered)
 }
 
+fn retain_spans(mut spans: Vec<DenseSpan>) -> Vec<DenseSpan> {
+    spans.sort_unstable_by_key(|span| (span.pattern, span.start));
+    let mut previous_pattern = None;
+    let mut earlier = EarlierStarts::default();
+    spans.retain(|span| {
+        if span.start >= span.end {
+            return false;
+        }
+        if previous_pattern != Some(span.pattern) {
+            earlier = EarlierStarts::default();
+            previous_pattern = Some(span.pattern);
+        }
+        if earlier.extends_past(span.end) {
+            return false;
+        }
+        earlier.publish(span.end);
+        true
+    });
+    spans.sort_unstable_by_key(|span| (span.start, span.pattern));
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DenseSpan, MatchSink, PatternIndex, filter_spans};
@@ -132,7 +260,7 @@ mod tests {
     #[test]
     fn emit_dedups_identical_pattern_span_and_pushes_once() {
         let output = super::OutputBudget::default();
-        let mut sink = MatchSink::with_output(&output);
+        let mut sink = MatchSink::with_output(&output, 8);
         sink.emit(PatternIndex::new(0), 2, 4).unwrap();
         sink.emit(PatternIndex::new(0), 2, 4).unwrap();
         sink.emit(PatternIndex::new(0), 3, 5).unwrap();
@@ -144,10 +272,24 @@ mod tests {
     fn finish_applies_the_longest_per_start_overlap_policy() {
         // Two matches at start 0 with ends 1 and 2: only the longer survives.
         let output = super::OutputBudget::default();
-        let mut sink = MatchSink::with_output(&output);
+        let mut sink = MatchSink::with_output(&output, 8);
         sink.emit(PatternIndex::new(0), 0, 1).unwrap();
         sink.emit(PatternIndex::new(0), 0, 2).unwrap();
         assert_eq!(sink.finish().unwrap(), vec![span(0, 2)]);
+    }
+
+    #[test]
+    fn longest_ends_preserve_equal_end_starts_and_raw_span_budget() {
+        let output = super::OutputBudget::new(4096);
+        let mut sink = MatchSink::with_output(&output, 512);
+        for (start, end) in [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3), (2, 3)] {
+            sink.emit(PatternIndex::new(0), start, end).unwrap();
+        }
+        assert_eq!(sink.finish().unwrap(), [span(0, 3), span(1, 3), span(2, 3)]);
+        assert_eq!(
+            output.allocated_bytes(),
+            (4 + 8 + 6) * std::mem::size_of::<DenseSpan>()
+        );
     }
 
     #[test]
