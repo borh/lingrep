@@ -700,10 +700,10 @@
                 touch "$out"
               '';
 
-          stanzaModelVersion = "1.14.0";
+          stanzaModelVersion = "1.15.0";
           stanzaResources = pkgs.fetchurl {
-            url = "https://raw.githubusercontent.com/stanfordnlp/stanza-resources/9e22b9943b68a0c83bf9187131992825c1a3c829/resources_${stanzaModelVersion}.json";
-            hash = "sha256-TkHB3xUhRvom7QwAagj+6npguzQUu21X29okrS48uZw=";
+            url = "https://raw.githubusercontent.com/stanfordnlp/stanza-resources/bc9e4f548a8d0c4cfc1b4ec72cf8c08943fbeeb3/resources_${stanzaModelVersion}.json";
+            hash = "sha256-oJ3Ug0xjHhDdWpHWjIx9MRKnzV1Dp7ZWpVdUX+sHgBs=";
           };
           stanzaProfilePython = pkgs.python314.withPackages (pythonPackages: [
             pythonPackages.blake3
@@ -748,20 +748,20 @@
               '';
           stanzaModelFrGsdMorphology = stanzaModel "fr" {
             tokenize = {
-              package = "gsd";
-              hash = "sha256-XZEEdS8AkkYyS3dYHGBfvuuGGgsIV1YqI/CykbZKY3s=";
+              package = "gsd_nocharlm";
+              hash = "sha256-XlsY3Z+yDMzjh9S395YU9e5/aQD0Am8CoSsytuChDF0=";
             };
             mwt = {
               package = "gsd";
-              hash = "sha256-+ElJ0sDqKomuY5xlD+vxItOLEWnyg6oZLPKTW2w9/QY=";
+              hash = "sha256-7ynoUj3RZfAW5X+CnKvTcrZyYiqMGo/FHw0gLJuajyE=";
             };
             pos = {
               package = "gsd_nocharlm";
-              hash = "sha256-BcFb1lk/fWTQrf8VXillZp8x/Uv3791IEl4D5Xp36Ak=";
+              hash = "sha256-taRQyMBaWxL0wHQ6pExJNYPjiv8gUu+2541/8dgbFN4=";
             };
             lemma = {
               package = "gsd_nocharlm";
-              hash = "sha256-wNTiUjmc8n5GJx1OBudFVnkAp4V/Qb5Vqx1FH3Ct910=";
+              hash = "sha256-NJ728Dahhc4is+L6VqxVbdF9N7XNXiLA0f9xoqAY6ss=";
             };
             pretrain = {
               package = "conll17";
@@ -770,16 +770,16 @@
           };
           stanzaModelJaGsdMorphology = stanzaModel "ja" {
             tokenize = {
-              package = "gsd";
-              hash = "sha256-nyOGdgvzN/QFycBxQ9hnoe4ApPetpMiLkavtW5Q9wHg=";
+              package = "gsd_nocharlm";
+              hash = "sha256-ppUEb35psJS9JGHZFjkPg5lds5MQT76G8qStqFKS+As=";
             };
             pos = {
               package = "gsd_nocharlm";
-              hash = "sha256-RhtFTR+cqzakVUwtStP2Mr7KLtuC/kaSgYLHqUaKnYQ=";
+              hash = "sha256-4fAuz1Wp8fNMv/ETrIozv+cbFHufdbj7g8GNBXdENy0=";
             };
             lemma = {
               package = "gsd_nocharlm";
-              hash = "sha256-vmgfsxlLDRUgCqE5pCjudqWAC84BQGORpijTAyiMxhQ=";
+              hash = "sha256-Mj0zBuGJ/YgY/AfZqPZQPSS4hCddaqtPkAkyjzhzvx0=";
             };
             pretrain = {
               package = "conll17";
@@ -790,7 +790,7 @@
             model=${stanzaModelFrGsdMorphology}/share/stanza/fr-gsd-morphology
             test -s "$model/resources.json"
             test -s "$model/lingrep-stanza-model.json"
-            test -s "$model/fr/tokenize/gsd.pt"
+            test -s "$model/fr/tokenize/gsd_nocharlm.pt"
             test -s "$model/fr/mwt/gsd.pt"
             test -s "$model/fr/pos/gsd_nocharlm.pt"
             test -s "$model/fr/lemma/gsd_nocharlm.pt"
@@ -974,7 +974,7 @@
                 # resolve its nested dependency graph from Crane's vendor directory.
                 # CI retains `cargo clippy --all-targets`; this flake check covers the
                 # production library and binaries in the sandbox.
-                cargoClippyExtraArgs = "--lib --bins";
+                cargoClippyExtraArgs = "--lib --bins -- -D warnings";
                 doCheck = false;
               }
             );

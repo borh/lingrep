@@ -386,8 +386,11 @@ fn input() -> TextUnit {
 }
 
 fn group_exists(group: i32) -> bool {
-    let result = unsafe { libc::kill(-group, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process_group};
+
+    let group = Pid::from_raw(group).unwrap();
+    matches!(test_kill_process_group(group), Ok(()) | Err(Errno::PERM))
 }
 
 #[test]
@@ -862,7 +865,7 @@ fn locked_stanza_adapter_runs_through_the_verified_rust_process_owner() {
         process
             .execution_provenance()
             .runtime
-            .contains("stanza-1.14.0")
+            .contains("stanza-1.15.1")
     );
     assert!(process.execution_provenance().runtime.contains("platform-"));
 
@@ -1959,15 +1962,13 @@ fn clean_finish_terminates_descendants_and_reaps_the_direct_child() {
     let pid = process.process_group_id();
     process.finish().unwrap();
     assert!(!group_exists(pid));
-    let mut status = 0;
-    assert_eq!(
-        unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) },
-        -1
-    );
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::ECHILD)
-    );
+    use rustix::io::Errno;
+    use rustix::process::{Pid, WaitOptions, waitpid};
+
+    assert!(matches!(
+        waitpid(Some(Pid::from_raw(pid).unwrap()), WaitOptions::NOHANG),
+        Err(Errno::CHILD)
+    ));
 }
 
 #[test]

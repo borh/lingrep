@@ -65,10 +65,9 @@ case "$mode" in
         cmp "$model_stage/$language-declared-profile.json" "$model_root/lingrep-stanza-model.json"
     }
     prepare_packaged_model fr 'Je mange du pain.' \
-        tokenize=gsd mwt=gsd pos=gsd_nocharlm lemma=gsd_nocharlm
-    # resources_1.14.0.json lists no mwt model for ja.
+        tokenize=gsd_nocharlm mwt=gsd pos=gsd_nocharlm lemma=gsd_nocharlm
     prepare_packaged_model ja '猫が走る。' \
-        tokenize=gsd pos=gsd_nocharlm lemma=gsd_nocharlm
+        tokenize=gsd_nocharlm pos=gsd_nocharlm lemma=gsd_nocharlm
 
     adapter_python=$(uv run --project "$project" --frozen --extra cpu \
         python -c 'import sys; print(sys.executable)')

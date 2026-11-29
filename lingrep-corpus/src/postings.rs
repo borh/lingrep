@@ -372,6 +372,7 @@ impl PostingsBuilder {
             if run_ends.last().is_none_or(|end| *end == 0) {
                 return Ok(());
             }
+            // SAFETY: All writes to this private run file finish before the merge maps it.
             let map = unsafe { MmapOptions::new().map(&runs)? };
             let mut ends = Vec::with_capacity(run_ends.len());
             let mut heap = BinaryHeap::new();
@@ -505,6 +506,7 @@ impl PostingIndex {
         if len < 56 {
             return Err(invalid("truncated index"));
         }
+        // SAFETY: The corpus contract requires immutable component bytes for this mapping's lifetime.
         let map = unsafe { MmapOptions::new().map(&file)? };
         if &map[..8] != MAGIC || &map[map.len() - 8..] != MAGIC {
             return Err(invalid("postings magic"));

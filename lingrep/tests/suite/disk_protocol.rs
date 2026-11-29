@@ -514,13 +514,9 @@ fn the_disk_contract_appears_in_schema_discovery() {
 #[cfg(unix)]
 #[test]
 fn special_files_with_expected_names_are_skipped_without_opening_them() {
-    use std::os::unix::ffi::OsStrExt;
+    use crate::support::create_fifo as fifo;
     use std::time::Duration;
 
-    let fifo = |path: &Path| {
-        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    };
     let fixture = siblings();
     let directory = fixture.directory.path();
     let name = fixture.current.file_name().unwrap().to_str().unwrap();

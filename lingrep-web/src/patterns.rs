@@ -238,8 +238,7 @@ fn near_tests_with(
 ) -> Vec<lingrep_core::fsm::NearTest> {
     table
         .and_then(|table| compile_with(definition, Some(table)).ok())
-        .map(|compiled| compiled.matcher.near_tests().to_vec())
-        .unwrap_or_default()
+        .map_or_default(|compiled| compiled.matcher.near_tests().to_vec())
 }
 
 pub fn format_web_pattern(source: &str) -> Result<FormatOutcome, FormatError> {

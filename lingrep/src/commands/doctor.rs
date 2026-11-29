@@ -436,8 +436,7 @@ fn publish_human(writer: &mut impl Write, data: &DoctorData) -> Result<(), CliEr
         let target = probe
             .target
             .as_deref()
-            .map(|value| format!(" [{}]", SafeText::from_untrusted(value)))
-            .unwrap_or_default();
+            .map_or_default(|value| format!(" [{}]", SafeText::from_untrusted(value)));
         let warning = probe.ok.then(|| human_warning(probe)).flatten();
         let status = match (&warning, probe.ok) {
             (_, false) => "FAIL",

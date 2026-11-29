@@ -314,7 +314,7 @@ fn a_failing_adapter_cancels_its_peer_and_leaves_no_artifact() {
     let deadline = Instant::now() + Duration::from_secs(12);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
-            unsafe { libc::kill(i32::try_from(child.id()).unwrap(), libc::SIGTERM) };
+            let _ = crate::support::signal_child(&child, libc::SIGTERM);
             let exit_deadline = Instant::now() + Duration::from_secs(3);
             while child.try_wait().unwrap().is_none() && Instant::now() < exit_deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -339,7 +339,7 @@ fn a_failing_adapter_cancels_its_peer_and_leaves_no_artifact() {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(unsafe { libc::kill(peer, 0) }, -1);
+    assert!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(peer), None).is_err());
 }
 
 #[test]
@@ -447,10 +447,7 @@ fn signals_cancel_an_external_adapter_without_successful_completion() {
             child.wait().unwrap();
             panic!("adapter did not reach the blocked batch");
         }
-        assert_eq!(
-            unsafe { libc::kill(i32::try_from(child.id()).unwrap(), signal) },
-            0
-        );
+        crate::support::signal_child(&child, signal).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while child.try_wait().unwrap().is_none() {
             if Instant::now() >= deadline {

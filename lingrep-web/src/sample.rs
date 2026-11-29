@@ -278,11 +278,7 @@ fn build_line_analysis<S: lingrep_core::token_match::TokenSequence + ?Sized>(
                         .and_then(|token| token.surface().or(token.orth()))
                         .unwrap_or_default()
                         .to_owned(),
-                    element: consumed
-                        .elements
-                        .first()
-                        .map(source_text)
-                        .unwrap_or_default(),
+                    element: consumed.elements.first().map_or_default(source_text),
                     via: consumed
                         .elements
                         .iter()

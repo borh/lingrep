@@ -335,7 +335,7 @@ impl PatternDetailProjection {
                     .slots()
                     .iter()
                     .position(|descriptor| matches!(descriptor, SectionSlot::None))
-                    .map(|slot| {
+                    .map_or_default(|slot| {
                         let count = saturate(tally.count(pattern, slot));
                         let universe = tally.universe(slot);
                         let rate_tenths = rate_tenths(count, universe);
@@ -345,8 +345,7 @@ impl PatternDetailProjection {
                             rate_tenths,
                             rate_label: rate_label(rate_tenths),
                         }
-                    })
-                    .unwrap_or_default();
+                    });
                 (counted, none)
             }
         };

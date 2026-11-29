@@ -2836,8 +2836,7 @@ fn signal_after_first_line(signal: i32, extra: &[&str]) -> Output {
     let mut first = String::new();
     reader.read_line(&mut first).unwrap();
     assert!(first.contains("\"type\":\"run\""));
-    let result = unsafe { libc::kill(child.id() as i32, signal) };
-    assert_eq!(result, 0);
+    crate::support::signal_child(&child, signal).unwrap();
     let mut rest = Vec::new();
     reader.read_to_end(&mut rest).unwrap();
     let status = child.wait().unwrap();
@@ -2891,17 +2890,8 @@ fn first_sigterm_cancels_between_pushes_and_exits_143_without_complete() {
 /// here without consuming the very backpressure being established.
 #[cfg(unix)]
 fn buffered_on_pipe(reader: &BufReader<std::process::ChildStdout>) -> usize {
-    use std::os::fd::AsRawFd as _;
-
-    let mut pending: libc::c_int = 0;
-    let result = unsafe {
-        libc::ioctl(
-            reader.get_ref().as_raw_fd(),
-            libc::FIONREAD as _,
-            &raw mut pending,
-        )
-    };
-    assert_eq!(result, 0, "FIONREAD on the child's stdout pipe");
+    let pending =
+        rustix::io::ioctl_fionread(reader.get_ref()).expect("FIONREAD on the child's stdout pipe");
     pending.try_into().unwrap()
 }
 
@@ -2967,8 +2957,8 @@ fn cancellation_wins_over_a_configured_result_limit_in_the_process_protocol() {
 
     wait_until_parked_on_backpressure(&reader);
 
-    let result = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    assert_eq!(result, 0, "the parked child must still be alive");
+    crate::support::signal_child(&child, libc::SIGINT)
+        .expect("the parked child must still be alive");
 
     let mut rest = Vec::new();
     reader.read_to_end(&mut rest).unwrap();
@@ -3005,12 +2995,8 @@ fn completion_claim_wins_over_a_signal_observed_after_the_complete_event() {
         }
     }
 
-    let kill_result = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    if kill_result != 0 {
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+    if let Err(error) = crate::support::signal_child(&child, libc::SIGINT) {
+        assert_eq!(error, nix::errno::Errno::ESRCH);
     }
     reader.read_to_end(&mut captured).unwrap();
     let status = child.wait().unwrap();

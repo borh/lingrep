@@ -171,30 +171,28 @@ fn progress_event_body(status: &str, live_results: Option<&str>) -> String {
 /// transport. `displayed_snapshot()` is a pure getter, so the value is taken
 /// once.
 fn render_completed_results(snapshot: Option<&CompletedSnapshot>, workbench_id: &str) -> String {
-    let projection = snapshot
-        .map(|snapshot| {
-            let catalog = project_pattern_catalog(&snapshot.patterns);
-            let results = catalog
-                .patterns
-                .into_iter()
-                .map(|pattern| PatternResultData {
-                    pattern_id: pattern.pattern_key,
-                    pattern_name: pattern.name,
-                    count: pattern.exact_total,
-                    count_label: format_count(pattern.exact_total),
-                    auto_load: pattern.auto_load,
-                    authored_index: pattern.authored_index,
-                    metadata_groups: pattern.groups,
-                    coincident: pattern.coincident,
-                })
-                .collect::<Vec<_>>();
-            (
-                results,
-                catalog.grouping_fields,
-                catalog.default_grouping_field,
-            )
-        })
-        .unwrap_or_default();
+    let projection = snapshot.map_or_default(|snapshot| {
+        let catalog = project_pattern_catalog(&snapshot.patterns);
+        let results = catalog
+            .patterns
+            .into_iter()
+            .map(|pattern| PatternResultData {
+                pattern_id: pattern.pattern_key,
+                pattern_name: pattern.name,
+                count: pattern.exact_total,
+                count_label: format_count(pattern.exact_total),
+                auto_load: pattern.auto_load,
+                authored_index: pattern.authored_index,
+                metadata_groups: pattern.groups,
+                coincident: pattern.coincident,
+            })
+            .collect::<Vec<_>>();
+        (
+            results,
+            catalog.grouping_fields,
+            catalog.default_grouping_field,
+        )
+    });
     let (results, grouping_fields, default_grouping_field) = projection;
     let revision = snapshot.map_or(0, |snapshot| snapshot.revision.0);
     let section_analysis = snapshot.and_then(|snapshot| {

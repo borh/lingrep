@@ -488,7 +488,6 @@ fn table_and_contrast_report_unusable_inputs_with_these_messages() {
 #[test]
 fn a_signal_stops_table_and_contrast_without_output() {
     use std::io::Write as _;
-    use std::os::unix::ffi::OsStrExt as _;
     use std::process::Stdio;
 
     let fixture = fixture();
@@ -503,8 +502,7 @@ fn a_signal_stops_table_and_contrast_without_output() {
             let case = format!("{command} with signal {signal}");
             let scratch = tempfile::tempdir().unwrap();
             let catalog = scratch.path().join("catalog.lx");
-            let catalog_c = std::ffi::CString::new(catalog.as_os_str().as_bytes()).unwrap();
-            assert_eq!(unsafe { libc::mkfifo(catalog_c.as_ptr(), 0o600) }, 0);
+            crate::support::create_fifo(&catalog);
             let temporary = scratch.path().join("tmp");
             fs::create_dir(&temporary).unwrap();
 
@@ -529,7 +527,7 @@ fn a_signal_stops_table_and_contrast_without_output() {
                 .spawn()
                 .unwrap();
             let mut catalog_writer = fs::OpenOptions::new().write(true).open(&catalog).unwrap();
-            assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+            crate::support::signal_child(&child, signal).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(50));
             catalog_writer.write_all(CATALOG.as_bytes()).unwrap();
             drop(catalog_writer);

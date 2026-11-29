@@ -419,16 +419,11 @@ fn parse_rocm_process_vram(output: &str, pid: u32) -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 fn peak_rss_kib() -> Result<i64, io::Error> {
-    let mut self_usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    let mut child_usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, self_usage.as_mut_ptr()) } != 0
-        || unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, child_usage.as_mut_ptr()) } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { self_usage.assume_init() }
-        .ru_maxrss
-        .max(unsafe { child_usage.assume_init() }.ru_maxrss))
+    use nix::sys::resource::{UsageWho, getrusage};
+
+    let own = getrusage(UsageWho::RUSAGE_SELF)?.max_rss();
+    let children = getrusage(UsageWho::RUSAGE_CHILDREN)?.max_rss();
+    Ok(own.max(children))
 }
 
 #[cfg(all(test, target_os = "linux"))]

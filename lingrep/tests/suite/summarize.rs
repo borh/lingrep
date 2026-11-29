@@ -961,9 +961,7 @@ fn cancellation_before_finalize_publishes_no_summary_or_complete() {
     let mut prefix = String::new();
     stdout.read_line(&mut prefix).unwrap();
     stdout.read_line(&mut prefix).unwrap();
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
-    }
+    let _ = crate::support::signal_child(&child, libc::SIGINT);
     drop(child.stdin.take());
     let status = child.wait().unwrap();
     stdout.read_to_string(&mut prefix).unwrap();
@@ -3571,15 +3569,13 @@ fn write_table_under_open_file_limit(
     soft: u64,
     hard: u64,
 ) -> (std::process::Output, Option<BTreeMap<String, Vec<u8>>>) {
-    use std::os::unix::process::CommandExt;
-
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();
     let artifact = tagged_artifact(&directory, &dictionary);
     let catalog = directory.path().join("table.lx");
     fs::write(&catalog, TABLE_CATALOG).unwrap();
     let table = directory.path().join("t.lingtable");
-    let mut command = crate::support::without_open_file_limit::lingrep_std();
+    let mut command = crate::support::lingrep_with_open_file_limits(soft, hard);
     command
         .args(["summarize", "--workers", "8", "--patterns"])
         .arg(&catalog)
@@ -3587,20 +3583,6 @@ fn write_table_under_open_file_limit(
         .arg(&artifact)
         .arg("--write-table")
         .arg(&table);
-    let limit = libc::rlimit {
-        rlim_cur: soft,
-        rlim_max: hard,
-    };
-    // SAFETY: `setrlimit` is async-signal-safe and `limit` is a valid `rlimit`.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
-    }
     let output = command.output().unwrap();
     let files = table.exists().then(|| {
         fs::read_dir(&table)
@@ -3662,17 +3644,10 @@ fn write_table_raises_a_low_soft_open_file_limit_to_the_hard_limit() {
 }
 
 #[cfg(unix)]
-fn inherited_open_file_limits() -> libc::rlimit {
-    let mut inherited = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `inherited` is a valid, writable `rlimit`.
-    assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut inherited) },
-        0
-    );
-    inherited
+fn inherited_open_file_limits() -> (libc::rlim_t, libc::rlim_t) {
+    use nix::sys::resource::{Resource, getrlimit};
+
+    getrlimit(Resource::RLIMIT_NOFILE).unwrap()
 }
 
 #[cfg(unix)]
@@ -3685,13 +3660,13 @@ fn a_wrapper_starts_under_the_fixed_macos_open_file_limit() {
         .output()
         .unwrap();
     assert_success(&output);
-    let inherited = inherited_open_file_limits();
+    let (inherited_soft, inherited_hard) = inherited_open_file_limits();
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
             "{}\n{}\n",
-            inherited.rlim_cur.min(OPEN_FILE_LIMIT),
-            inherited.rlim_max.min(OPEN_FILE_LIMIT)
+            inherited_soft.min(OPEN_FILE_LIMIT),
+            inherited_hard.min(OPEN_FILE_LIMIT)
         )
     );
 }
@@ -3717,7 +3692,20 @@ fn ling_starts_under_the_fixed_macos_open_file_limit_unless_opted_out() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let limits = fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        let proc = PathBuf::from(format!("/proc/{}", child.id()));
+        let binary = crate::support::lingrep_binary_path()
+            .canonicalize()
+            .unwrap();
+        let started = std::time::Instant::now();
+        while fs::read_link(proc.join("exe")).ok().as_ref() != Some(&binary) {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "ling exited before starting"
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let limits = fs::read_to_string(proc.join("limits")).unwrap();
         drop(child.stdin.take());
         child.wait().unwrap();
         let open_files = limits
@@ -3728,20 +3716,19 @@ fn ling_starts_under_the_fixed_macos_open_file_limit_unless_opted_out() {
             .collect::<Vec<_>>();
         open_files[4].to_owned()
     };
-    let inherited = inherited_open_file_limits();
+    let (_, inherited_hard) = inherited_open_file_limits();
     assert_eq!(
         hard_open_files(lingrep_std()),
-        inherited
-            .rlim_max
+        inherited_hard
             .min(crate::support::OPEN_FILE_LIMIT)
             .to_string()
     );
     assert_eq!(
         hard_open_files(crate::support::without_open_file_limit::lingrep_std()),
-        if inherited.rlim_max == libc::RLIM_INFINITY {
+        if inherited_hard == libc::RLIM_INFINITY {
             "unlimited".to_owned()
         } else {
-            inherited.rlim_max.to_string()
+            inherited_hard.to_string()
         }
     );
 }
@@ -3784,9 +3771,7 @@ fn a_signal_while_a_table_is_written_publishes_nothing() {
             assert!(std::time::Instant::now() < deadline, "{case}: no staging");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        unsafe {
-            libc::kill(child.id() as libc::pid_t, signal);
-        }
+        let _ = crate::support::signal_child(&child, signal);
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(code), "{case}");
         assert!(

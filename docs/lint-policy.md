@@ -86,17 +86,22 @@ commit that updates the pin fixes them or adds their `allow` lines.
 A default-off `restriction` lint is listed as `deny` only when it has no
 findings. Lints left out because they have findings include
 `indexing_slicing`, `arithmetic_side_effects`, `as_conversions`,
-`allow_attributes`, `allow_attributes_without_reason` and
-`undocumented_unsafe_blocks`. Adding one requires fixing its findings first.
+`allow_attributes` and `allow_attributes_without_reason`. Adding one requires
+fixing its findings first.
+
+`undocumented_unsafe_blocks` requires safety comments on unsafe blocks and
+implementations in production and test targets. For mapped files, identify the contract that keeps the backing bytes
+immutable for the lifetime of the mapping.
 
 `[workspace.lints.rust]` denies the default-allow rustc lints that have no
-findings.
+findings. `[workspace.lints.cargo]` denies unused package and workspace
+dependencies separately from Clippy's `-D warnings`.
 
 ## Enforcement and toolchains
 
-The enforcing gate is the `fast` job in `.github/workflows/ci.yml`, which runs
-the lane on the toolchain `rust-toolchain.toml` pins. Run the same command
-locally:
+The `fast` job runs Clippy on all targets with all features and on workspace
+libraries and binaries with default features disabled. Both passes use the
+toolchain that `rust-toolchain.toml` pins. Run the same command locally:
 
 ```bash
 nix develop .#ci -c ./ci.sh --fast

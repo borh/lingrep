@@ -172,14 +172,13 @@ fn build_constellation(
             .get(raw_name.as_str())
             .and_then(|pattern| pattern.metadata.get("research_classes"))
             .and_then(serde_json::Value::as_array)
-            .map(|classes| {
+            .map_or_default(|classes| {
                 classes
                     .iter()
                     .filter_map(serde_json::Value::as_str)
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         alternatives
             .entry((candidate.raw.start, candidate.raw.end))
             .or_default()

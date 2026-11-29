@@ -401,8 +401,7 @@ fn flow(
             let scope = look
                 .scope
                 .as_ref()
-                .map(|scope| format!(", within={}", scope.name()))
-                .unwrap_or_default();
+                .map_or_default(|scope| format!(", within={}", scope.name()));
             Flow::Lookaround {
                 label: format!("zero-width: {polarity}{direction}{scope}"),
                 body: Box::new(child(&look.body)?),

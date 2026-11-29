@@ -35,8 +35,7 @@ fn stopped(source: &str, definition: &str, tokens: &[TokenInfo]) -> (StoppedAtte
         .element
         .as_ref()
         .and_then(|element| source.get(element.byte_range.clone()))
-        .map(str::to_owned)
-        .unwrap_or_default();
+        .map_or_default(str::to_owned);
     (attempt, element)
 }
 

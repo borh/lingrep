@@ -464,8 +464,7 @@ impl MappedLocations {
         if file_len < HEADER_LEN {
             return Err(truncated(file_len));
         }
-        // The file descriptor remains owned by the mapping after this call; no caller data is
-        // dereferenced without a prior checked range validation.
+        // SAFETY: The corpus contract requires immutable component bytes for this mapping's lifetime.
         let map = unsafe { MmapOptions::new().map(&file)? };
         if checked_subslice(&map, 0, 8)? != LOCATION_MAGIC {
             return Err(invalid("wrong magic"));

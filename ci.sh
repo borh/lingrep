@@ -107,10 +107,10 @@ run_common_checks() {
     cargo fmt --check --all 2>&1 | tee "${TMPDIR:-/tmp}/cargo-fmt.log"
 
     echo "Running clippy on all targets and features"
-    cargo clippy --workspace --all-targets --all-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy.log"
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy.log"
 
-    echo "Checking the CLI build without the web feature"
-    cargo clippy -p lingrep --lib --bins --no-default-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy-no-web.log"
+    echo "Running clippy on production targets without default features"
+    cargo clippy --locked --workspace --lib --bins --no-default-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy-no-default.log"
 }
 
 run_shared_tests() {

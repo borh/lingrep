@@ -173,8 +173,7 @@ fn render_metadata_scope_control(
     let filter = metadata
         .filter
         .as_ref()
-        .map(|(key, value)| format!("{key}={value}"))
-        .unwrap_or_default();
+        .map_or_default(|(key, value)| format!("{key}={value}"));
     let filters = values
         .into_iter()
         .map(|(key, value)| {
@@ -298,8 +297,7 @@ pub(crate) fn render_metadata(
         pattern_filter: metadata
             .filter
             .as_ref()
-            .map(|(key, value)| format!("{key}={value}"))
-            .unwrap_or_default(),
+            .map_or_default(|(key, value)| format!("{key}={value}")),
         group_patterns_by: metadata.group_by.as_deref().unwrap_or(""),
         workbench_id,
         revision: snapshot.revision.0,

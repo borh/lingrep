@@ -268,8 +268,7 @@ where
         (0..tokens.len())
             .map(|index| tokens
                 .scalar_key(index, form_key())
-                .map(CompactString::new)
-                .unwrap_or_default())
+                .map_or_default(CompactString::new))
             .collect::<Vec<_>>()
             .join(" | ")
     );

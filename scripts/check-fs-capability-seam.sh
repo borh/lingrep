@@ -26,7 +26,7 @@ import re
 import sys
 
 OPERATIONS = {
-    "rename": re.compile(r"\bfs::rename\b|\blibc::rename|\brenameat2?\b|\brenamex_np\b"),
+    "rename": re.compile(r"\bfs::rename\b|\blibc::rename|\brenameat2?\b|\b(?:renameat_with|renameatx_np|renamex_np)\b"),
     "symlink": re.compile(r"\bsymlink(_file|_dir)?\s*\(|\bfs::symlink\b|\bsymlinkat\b"),
     "hard_link": re.compile(r"\bhard_link\b|\b(?:libc|fs)::link(?:at)?\b"),
     "persist": re.compile(r"(?:\.|\bNamedTempFile\s*::\s*)persist(?:_noclobber)?\s*\("),
@@ -42,7 +42,7 @@ OPERATIONS = {
 # functions, a glob, or a module alias makes later calls unqualified.
 USE_STATEMENT = re.compile(r"\buse\s[^;]*;")
 IMPORTED_NAMES = {
-    "rename": re.compile(r"\b(rename|renameat2?|renamex_np)\b"),
+    "rename": re.compile(r"\b(rename|renameat2?|renameat_with|renameatx_np|renamex_np)\b"),
     "symlink": re.compile(r"\b(symlink(_file|_dir|at)?|soft_link)\b"),
     "hard_link": re.compile(r"\b(hard_link|link(at)?)\b"),
 }

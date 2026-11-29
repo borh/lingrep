@@ -224,8 +224,8 @@ impl QueryStream {
     }
 }
 
-#[pymodule]
-fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pymodule(name = "_native")]
+fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Engine>()?;
     module.add_class::<QueryStream>()?;
     module.add_class::<prepared::PreparedTokenStream>()?;

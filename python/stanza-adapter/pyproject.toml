@@ -7,7 +7,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "lingrep-adapter-protocol==0.10.0",
-    "stanza==1.14.0",
+    "stanza==1.15.1",
 ]
 
 [project.scripts]
@@ -20,16 +20,16 @@ lingrep-stanza-setup = "lingrep_stanza_adapter.setup:main"
 # extra names the same torch the default index already serves, and the
 # `pytorch-cpu` source below is skipped for the same reason.
 cpu = [
-    "torch==2.13.0+cpu; sys_platform != 'darwin'",
-    "torch==2.13.0; sys_platform == 'darwin'",
+    "torch==2.14.1+cpu; sys_platform != 'darwin'",
+    "torch==2.14.1; sys_platform == 'darwin'",
 ]
 # stanza depends on torch directly, so the base environment resolves a torch
 # even with no extra selected. Leaving cuda unmarked let that resolution pick
 # an accelerator build on a platform that has none.
-cuda = ["torch==2.13.0+cu126; sys_platform != 'darwin'"]
+cuda = ["torch==2.14.1+cu126; sys_platform != 'darwin'"]
 rocm = [
-    "torch==2.13.0+rocm7.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "triton-rocm==3.7.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch==2.14.1+rocm7.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "triton-rocm==3.8.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [dependency-groups]
@@ -72,7 +72,7 @@ url = "https://download.pytorch.org/whl/rocm7.2"
 explicit = true
 
 [build-system]
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

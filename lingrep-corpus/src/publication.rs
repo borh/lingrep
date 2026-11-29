@@ -263,16 +263,15 @@ pub(crate) fn reclaim_orphaned_staging(parent: &Path, name: &str) {
 /// file, on this host.
 #[cfg(unix)]
 fn unlocked_owner_is_gone(suffix: &str) -> bool {
-    let Some(pid) = suffix
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
+
+    let pid = suffix
         .split_once('-')
-        .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+        .and_then(|(pid, _)| pid.parse::<i32>().ok())
         .filter(|pid| *pid > 0)
-    else {
-        return false;
-    };
-    // SAFETY: signal 0 delivers nothing; the call only reports whether `pid` exists.
-    let missing = unsafe { libc::kill(pid, 0) } == -1;
-    missing && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        .and_then(Pid::from_raw);
+    pid.is_some_and(|pid| test_kill_process(pid) == Err(Errno::SRCH))
 }
 
 #[cfg(not(unix))]
@@ -409,14 +408,10 @@ fn is_file_at(_file: &File, _path: &Path) -> bool {
 
 #[cfg(unix)]
 fn host_name() -> Option<Vec<u8>> {
-    let mut name = vec![0_u8; 256];
-    // SAFETY: the pointer and length describe `name`, which outlives the call.
-    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
-        return None;
-    }
-    let length = name.iter().position(|&byte| byte == 0)?;
-    name.truncate(length);
-    (!name.is_empty()).then_some(name)
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let name = nix::unistd::gethostname().ok()?.into_vec();
+    (!name.is_empty() && name.len() < 256).then_some(name)
 }
 
 #[cfg(not(unix))]

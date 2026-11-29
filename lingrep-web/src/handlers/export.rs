@@ -361,8 +361,7 @@ async fn export(
         let page = read_provenance(provenance.as_ref(), &sentence_ids).await;
         for (id, entry) in chunk.iter().zip(page) {
             let joined = entry
-                .map(|provenance| section_labels(&provenance.active_regions).join(", "))
-                .unwrap_or_default();
+                .map_or_default(|provenance| section_labels(&provenance.active_regions).join(", "));
             sections.insert(*id, joined);
         }
     }

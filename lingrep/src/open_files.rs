@@ -1,46 +1,34 @@
 //! The process's open-file limit (`RLIMIT_NOFILE`).
 
+#[cfg(unix)]
+use nix::sys::resource::{Resource, getrlimit, setrlimit};
+
 /// Attempts to raise the soft open-file limit to the hard limit, capped at
 /// `kern.maxfilesperproc` on macOS; unsupported platforms and system-call errors are ignored.
 pub fn raise_soft_limit() {
     #[cfg(unix)]
     {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: `limit` is a valid, writable `rlimit`.
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else {
             return;
-        }
+        };
         #[cfg(target_os = "macos")]
-        let target = max_files_per_process().map_or(limit.rlim_max, |cap| limit.rlim_max.min(cap));
+        let target = max_files_per_process().map_or(hard, |cap| hard.min(cap));
         #[cfg(not(target_os = "macos"))]
-        let target = limit.rlim_max;
-        if target > limit.rlim_cur {
-            limit.rlim_cur = target;
-            // SAFETY: `limit` is a valid `rlimit`; failure leaves the limit unchanged.
-            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        let target = hard;
+        if target > soft {
+            let _ = setrlimit(Resource::RLIMIT_NOFILE, target, hard);
         }
     }
 }
 
 #[cfg(target_os = "macos")]
 fn max_files_per_process() -> Option<libc::rlim_t> {
-    let mut value: libc::c_int = 0;
-    let mut size = std::mem::size_of::<libc::c_int>();
-    // SAFETY: the name is NUL-terminated, and `value` and `size` describe a
-    // writable `c_int`, the type of `kern.maxfilesperproc`.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"kern.maxfilesperproc".as_ptr(),
-            (&raw mut value).cast(),
-            &raw mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (status == 0 && value > 0).then(|| libc::rlim_t::from(value.unsigned_abs()))
+    use sysctl::{Ctl, CtlValue, Sysctl as _};
+
+    match Ctl::new("kern.maxfilesperproc").ok()?.value().ok()? {
+        CtlValue::Int(value) if value > 0 => Some(libc::rlim_t::from(value.unsigned_abs())),
+        _ => None,
+    }
 }
 
 /// The soft open-file limit and the descriptors this process has open.
@@ -55,15 +43,8 @@ impl OpenFiles {
     pub fn current() -> Option<Self> {
         #[cfg(unix)]
         {
-            let mut limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            // SAFETY: `limit` is a valid, writable `rlimit`.
-            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
-                return None;
-            }
-            let limit = usize::try_from(limit.rlim_cur).ok()?;
+            let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).ok()?;
+            let limit = usize::try_from(soft).ok()?;
             let open = std::fs::read_dir("/dev/fd").ok()?.count();
             Some(Self { limit, open })
         }

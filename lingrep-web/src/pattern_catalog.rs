@@ -272,15 +272,13 @@ mod tests {
             name: name.into(),
             exact_total: total,
             metadata_conflicts: Box::default(),
-            metadata: category
-                .map(|value| {
-                    vec![(
-                        "category".into(),
-                        PatternMetadataValue::String(value.into()),
-                    )]
-                    .into_boxed_slice()
-                })
-                .unwrap_or_default(),
+            metadata: category.map_or_default(|value| {
+                vec![(
+                    "category".into(),
+                    PatternMetadataValue::String(value.into()),
+                )]
+                .into_boxed_slice()
+            }),
             origin: PatternOrigin::Authored { chained_total: 0 },
         }
     }

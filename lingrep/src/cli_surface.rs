@@ -75,10 +75,7 @@ fn capability(command: &Command, path: &str) -> CapabilityData {
     }
     CapabilityData {
         command: path.into(),
-        purpose: command
-            .get_about()
-            .map(ToString::to_string)
-            .unwrap_or_default(),
+        purpose: command.get_about().map_or_default(ToString::to_string),
         output_modes,
         schemas: Vec::new(),
         tsv_contracts: Vec::new(),

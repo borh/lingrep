@@ -467,8 +467,9 @@ async fn project_run_with_cache(
             .pattern_task(move || {
                 crate::patterns::compile_web_pattern(&source)
                     .err()
-                    .map(|error| error.diagnostics.iter().map(diagnostic_record).collect())
-                    .unwrap_or_default()
+                    .map_or_default(|error| {
+                        error.diagnostics.iter().map(diagnostic_record).collect()
+                    })
             })
             .await
             .map_err(unavailable)?
@@ -1651,14 +1652,12 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
 /// The published definition names of `source` in catalog order, or none when
 /// it does not compile.
 fn catalog_definitions(source: &str) -> Vec<String> {
-    crate::patterns::compile_web_pattern(source)
-        .map(|compiled| {
-            crate::pattern_catalog::pattern_metadata_pairs(&compiled.matcher)
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::patterns::compile_web_pattern(source).map_or_default(|compiled| {
+        crate::pattern_catalog::pattern_metadata_pairs(&compiled.matcher)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    })
 }
 
 #[cfg(test)]

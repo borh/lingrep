@@ -52,7 +52,8 @@ impl Schema {
     /// `fields` pairs each key with whether it holds a string set, in the order
     /// the adapter lays out a token's values.
     #[staticmethod]
-    fn _from_fields(fields: Vec<(String, bool)>) -> PyResult<Self> {
+    #[pyo3(name = "_from_fields")]
+    fn from_fields(fields: Vec<(String, bool)>) -> PyResult<Self> {
         let schema = TokenSchema::new(
             fields
                 .iter()
@@ -237,7 +238,8 @@ impl Sentence {
         Ok(pythonize::pythonize(py, &spans)?)
     }
 
-    fn _char_offsets(&self) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+    #[pyo3(name = "_char_offsets")]
+    fn char_offsets(&self) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
         (0..self.words.len())
             .map(|index| {
                 self.words
@@ -247,7 +249,8 @@ impl Sentence {
             .unzip()
     }
 
-    fn _is_set(&self, key: &str) -> PyResult<bool> {
+    #[pyo3(name = "_is_set")]
+    fn is_set(&self, key: &str) -> PyResult<bool> {
         Ok(self
             .ordinal(key)?
             .and_then(|ordinal| self.projection.kind(ordinal))
@@ -263,7 +266,8 @@ impl Sentence {
     }
 
     #[staticmethod]
-    fn _from_projection(
+    #[pyo3(name = "_from_projection")]
+    fn from_projection(
         text: String,
         schema: &Schema,
         values: &Bound<'_, PyAny>,
@@ -564,8 +568,8 @@ fn char_span(words: &BoundTokenSentence, start: usize, end: usize) -> Option<Raw
 #[pymethods]
 impl CompiledQuery {
     #[staticmethod]
-    #[pyo3(signature = (source, name, inline, schema=None))]
-    fn _compile(
+    #[pyo3(name = "_compile", signature = (source, name, inline, schema=None))]
+    fn compile(
         py: Python<'_>,
         source: String,
         name: String,
@@ -653,7 +657,8 @@ impl CompiledQuery {
         Ok(pythonize::pythonize(py, &records(&matches, words))?)
     }
 
-    fn _batch<'py>(
+    #[pyo3(name = "_batch")]
+    fn batch<'py>(
         &self,
         py: Python<'py>,
         engine: &super::Engine,

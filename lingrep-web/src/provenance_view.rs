@@ -74,9 +74,7 @@ pub fn metadata_fields(metadata_json: Option<&str>) -> Box<[ProvenanceField]> {
     let Some(metadata_json) = metadata_json else {
         return Box::new([]);
     };
-    serde_json::from_str(metadata_json)
-        .map(metadata_fields_value)
-        .unwrap_or_default()
+    serde_json::from_str(metadata_json).map_or_default(metadata_fields_value)
 }
 
 fn metadata_fields_value(value: serde_json::Value) -> Box<[ProvenanceField]> {

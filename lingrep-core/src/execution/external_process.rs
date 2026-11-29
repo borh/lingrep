@@ -17,6 +17,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+
 use super::ExecutionLimits;
 use crate::analysis::{
     AnalyzerDescriptor, ExecutionProvenance, ExternalBatchAssembler, ExternalBatchBounds,
@@ -903,7 +906,7 @@ impl From<ExternalProtocolError> for ExternalProcessError {
 
 struct SpawnedProcess {
     child: Option<Child>,
-    process_group: i32,
+    process_group: Pid,
     writer: Option<SyncSender<Vec<Vec<u8>>>>,
     stdout: Receiver<Result<Vec<u8>, std::io::Error>>,
     writer_worker: Option<JoinHandle<Result<(), std::io::Error>>>,
@@ -949,7 +952,9 @@ impl SpawnedProcess {
                 source: error,
             })?;
         let process_group = i32::try_from(child.id())
-            .map_err(|_| ExternalProcessError::Worker("child PID exceeds i32".to_owned()))?;
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| ExternalProcessError::Worker("invalid child PID".to_owned()))?;
         let mut spawn_guard = SpawnGuard::new(child, process_group);
         let stdin =
             spawn_guard.child_mut().stdin.take().ok_or_else(|| {
@@ -1054,14 +1059,14 @@ impl SpawnedProcess {
             }
         };
         if self.group_exists() {
-            self.terminate_group(libc::SIGTERM);
+            self.terminate_group(Signal::TERM);
             let deadline = Instant::now() + TERMINATION_GRACE;
             while self.group_exists() && Instant::now() < deadline {
                 self.capture_stdout();
                 thread::sleep(Duration::from_millis(10));
             }
             if self.group_exists() {
-                self.terminate_group(libc::SIGKILL);
+                self.terminate_group(Signal::KILL);
             }
         }
         self.join_readers();
@@ -1124,7 +1129,7 @@ impl SpawnedProcess {
             return;
         }
         self.writer.take();
-        self.terminate_group(libc::SIGTERM);
+        self.terminate_group(Signal::TERM);
         let deadline = Instant::now() + TERMINATION_GRACE;
         while Instant::now() < deadline {
             self.capture_stdout();
@@ -1139,7 +1144,7 @@ impl SpawnedProcess {
             thread::sleep(Duration::from_millis(10));
         }
         if self.group_exists() {
-            self.terminate_group(libc::SIGKILL);
+            self.terminate_group(Signal::KILL);
         }
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
@@ -1153,18 +1158,12 @@ impl SpawnedProcess {
         self.cleaned = true;
     }
 
-    fn terminate_group(&self, signal: i32) {
-        // SAFETY: the positive child PID identifies the process group created at spawn.
-        // Negating it targets that group, and the caller supplies a valid signal.
-        unsafe {
-            libc::kill(-self.process_group, signal);
-        }
+    fn terminate_group(&self, signal: Signal) {
+        let _ = kill_process_group(self.process_group, signal);
     }
 
     fn group_exists(&self) -> bool {
-        // SAFETY: the child PID identifies its group, and signal 0 only checks for existence.
-        let result = unsafe { libc::kill(-self.process_group, 0) };
-        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        process_group_exists(self.process_group)
     }
 
     fn capture_stdout(&mut self) {
@@ -1333,7 +1332,7 @@ impl ExternalAdapterProcess {
 
     #[must_use]
     pub const fn process_group_id(&self) -> i32 {
-        self.runtime.process_group
+        self.runtime.process_group.as_raw_pid()
     }
 
     #[must_use]
@@ -1496,11 +1495,11 @@ impl ExternalAdapterProcess {
 
 struct SpawnGuard {
     child: Option<Child>,
-    process_group: i32,
+    process_group: Pid,
 }
 
 impl SpawnGuard {
-    fn new(child: Child, process_group: i32) -> Self {
+    fn new(child: Child, process_group: Pid) -> Self {
         Self {
             child: Some(child),
             process_group,
@@ -1519,36 +1518,28 @@ impl SpawnGuard {
 impl Drop for SpawnGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            // SAFETY: the positive child PID identifies the group created at spawn.
-            unsafe {
-                libc::kill(-self.process_group, libc::SIGTERM);
-            }
+            let _ = kill_process_group(self.process_group, Signal::TERM);
             let deadline = Instant::now() + TERMINATION_GRACE;
             let mut child_reaped = false;
             while Instant::now() < deadline {
                 if !child_reaped && child.try_wait().ok().flatten().is_some() {
                     child_reaped = true;
                 }
-                let group_exists = {
-                    // SAFETY: signal 0 checks for the child process group without sending a signal.
-                    let result = unsafe { libc::kill(-self.process_group, 0) };
-                    result == 0
-                        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-                };
-                if !group_exists {
+                if !process_group_exists(self.process_group) {
                     return;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            // SAFETY: the negative child PID addresses the group created at spawn.
-            unsafe {
-                libc::kill(-self.process_group, libc::SIGKILL);
-            }
+            let _ = kill_process_group(self.process_group, Signal::KILL);
             if !child_reaped {
                 let _ = child.wait();
             }
         }
     }
+}
+
+fn process_group_exists(group: Pid) -> bool {
+    matches!(test_kill_process_group(group), Ok(()) | Err(Errno::PERM))
 }
 
 fn hash_file_nofollow(path: &Path) -> Result<[u8; 32], ExternalProcessError> {

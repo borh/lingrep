@@ -58,6 +58,7 @@ class FsCapabilitySeamGuard(unittest.TestCase):
             "DELETE journal enum": 'fn f() { opts.journal_mode(SqliteJournalMode::Delete); }\n',
             "WAL checkpoint": 'const P: &str = "PRAGMA wal_checkpoint(TRUNCATE)";\n',
             "WAL checkpoint option": 'fn f() { opts.pragma("wal_checkpoint", "TRUNCATE"); }\n',
+            "rustix renameat_with": 'fn f() { rustix::fs::renameat_with(cwd, "a", cwd, "b", flags); }\n',
             "renameat2": 'fn f() { unsafe { libc::renameat2(0, a, 0, b, 0) }; }\n',
             "renamex_np": 'fn f() { unsafe { renamex_np(a, b, 0) }; }\n',
             "unquoted WAL": 'const P: &str = "PRAGMA journal_mode = WAL";\n',

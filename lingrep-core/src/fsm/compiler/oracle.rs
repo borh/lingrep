@@ -482,8 +482,7 @@ fn evaluate_execution<T: TokenInfoTrait>(
                 .unwrap_or_default();
             operands
                 .first()
-                .map(|first| evaluate_execution(first, tokens, path))
-                .unwrap_or_default()
+                .map_or_default(|first| evaluate_execution(first, tokens, path))
                 .into_iter()
                 .filter(|reached| agreed.contains(&reached.position))
                 .collect()

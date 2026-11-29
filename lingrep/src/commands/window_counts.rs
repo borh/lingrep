@@ -251,7 +251,7 @@ impl<W: Write> WindowSink<W> {
                 positions.skipped_tokens(location, same_document)?,
             )?;
         }
-        let window_ordinal = self.document_tokens / self.size.get();
+        let window_ordinal = self.document_tokens / self.size;
         if self
             .current
             .as_ref()

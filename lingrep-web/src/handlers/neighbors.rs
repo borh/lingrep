@@ -114,8 +114,7 @@ pub fn view(
             name: table
                 .path()
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|name| name.to_string_lossy().into_owned()),
             vocabulary_attribute: table.provenance().map(|p| p.attribute.clone()),
             declaration: match vectors_binding(
                 &[],

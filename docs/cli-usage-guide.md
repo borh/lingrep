@@ -673,7 +673,7 @@ requires it.
 
 ```bash
 ling analyzer prepare stanza --output ./analyzers/stanza-fr \
-  --language fr --package tokenize=gsd --package mwt=gsd \
+  --language fr --package tokenize=gsd_nocharlm --package mwt=gsd \
   --package pos=gsd_nocharlm --package lemma=gsd_nocharlm \
   --probe-text 'Je mange du pain.'
 ```

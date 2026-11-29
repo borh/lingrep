@@ -148,7 +148,7 @@ impl ConlluExport {
             EnhancedGraphInput::Observation(observation) => observation.graph(),
             EnhancedGraphInput::NotRequested => None,
         };
-        let deps = graph.map(graph_dependencies).unwrap_or_default();
+        let deps = graph.map_or_default(graph_dependencies);
         let mut empty = graph
             .into_iter()
             .flat_map(EnhancedGraph::empty_nodes)

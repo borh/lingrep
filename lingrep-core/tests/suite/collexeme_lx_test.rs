@@ -58,8 +58,7 @@ fn rareru_sites(tokens: &[TokenInfo]) -> BTreeSet<usize> {
         tokens
             .get(index)
             .and_then(|token| token.get(key))
-            .map(compact_str::CompactString::as_str)
-            .unwrap_or_default()
+            .map_or_default(compact_str::CompactString::as_str)
             .to_owned()
     };
     (0..tokens.len().saturating_sub(1))

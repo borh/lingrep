@@ -71,12 +71,10 @@ pub fn shell_without_lingrep_binary_env(program: impl AsRef<std::ffi::OsStr>) ->
 /// Construct the package binary for tests that need a live child process.
 #[allow(dead_code)]
 pub fn lingrep_std() -> Command {
-    let mut command = locked_lingrep();
-    limit_open_files(&mut command);
-    command
+    lock_dictionary(under_open_file_limit("flock"))
 }
 
-fn locked_lingrep() -> Command {
+fn lock_dictionary(mut command: Command) -> Command {
     let binary_path = lingrep_binary_path();
     let lock_path = binary_path.with_extension("integration-test.lock");
 
@@ -85,12 +83,29 @@ fn locked_lingrep() -> Command {
     // healthy child nondeterministically. `--no-fork` makes flock exec the real
     // binary, retaining its PID so the cancellation and signal tests remain
     // faithful to production behavior.
-    let mut command = Command::new("flock");
     command
         .args(["--exclusive", "--no-fork"])
         .arg(lock_path)
         .arg(binary_path);
     command
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn signal_child(child: &Child, signal: i32) -> nix::Result<()> {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let pid = i32::try_from(child.id()).expect("child PID fits pid_t");
+    kill(Pid::from_raw(pid), Signal::try_from(signal)?)
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn create_fifo(path: &Path) {
+    use nix::sys::stat::Mode;
+
+    nix::unistd::mkfifo(path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
 }
 
 /// The soft open-file limit of a macOS login session (`launchctl limit
@@ -105,39 +120,51 @@ pub const OPEN_FILE_LIMIT: libc::rlim_t = 256;
 /// every `ling` it starts.
 #[allow(dead_code)]
 pub fn under_open_file_limit(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(program);
-    limit_open_files(&mut command);
+    #[cfg(unix)]
+    {
+        use nix::sys::resource::{Resource, getrlimit};
+
+        let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+        command_with_open_file_limits(
+            program,
+            soft.min(OPEN_FILE_LIMIT),
+            hard.min(OPEN_FILE_LIMIT),
+        )
+    }
+    #[cfg(not(unix))]
+    Command::new(program)
+}
+
+#[cfg(unix)]
+fn command_with_open_file_limits(
+    program: impl AsRef<std::ffi::OsStr>,
+    soft: libc::rlim_t,
+    hard: libc::rlim_t,
+) -> Command {
+    use nix::sys::resource::{Resource, getrlimit};
+
+    let (inherited_soft, _) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+    // Use an absolute shell path because some tests replace PATH. Both
+    // execs (here and in flock) preserve the PID for tests that send signals.
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"ulimit -Sn "$1" && ulimit -Hn "$2" && ulimit -Sn "$3" && shift 3 && exec "$@""#,
+            "lingrep-test",
+        ])
+        .arg(inherited_soft.min(soft).to_string())
+        .arg(hard.to_string())
+        .arg(soft.to_string())
+        .arg(program);
     command
 }
 
 #[cfg(unix)]
-fn limit_open_files(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-
-    // SAFETY: `getrlimit` and `setrlimit` are async-signal-safe, and the
-    // closure touches no state shared with the parent.
-    unsafe {
-        command.pre_exec(|| {
-            let mut limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            limit.rlim_cur = limit.rlim_cur.min(OPEN_FILE_LIMIT);
-            limit.rlim_max = limit.rlim_max.min(OPEN_FILE_LIMIT);
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
-    }
+#[allow(dead_code)]
+pub fn lingrep_with_open_file_limits(soft: libc::rlim_t, hard: libc::rlim_t) -> Command {
+    lock_dictionary(command_with_open_file_limits("flock", soft, hard))
 }
-
-#[cfg(not(unix))]
-fn limit_open_files(_command: &mut Command) {}
 
 /// Constructors that keep the test process's own open-file limits, for a test
 /// whose `ling` needs more than [`OPEN_FILE_LIMIT`] files or sets its own
@@ -148,7 +175,7 @@ pub mod without_open_file_limit {
     use std::process::Command;
 
     pub fn lingrep_std() -> Command {
-        super::locked_lingrep()
+        super::lock_dictionary(Command::new("flock"))
     }
 }
 

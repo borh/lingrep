@@ -274,7 +274,7 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
         .state
         .displayed_snapshot()
         .filter(|_| completed)
-        .map(|snapshot| {
+        .map_or_default(|snapshot| {
             let omitted =
                 omission_parts(snapshot.oversized_omissions.as_ref()).map(|(text, args)| {
                     StatusNotice {
@@ -296,8 +296,7 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
                 .chain(unavailable)
                 .chain(vectors)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     RevisionStatus {
         message,
         message_key,

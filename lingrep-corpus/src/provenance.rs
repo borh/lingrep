@@ -2464,8 +2464,7 @@ impl ProvenanceView {
             .await?
             .pop()
             .flatten()
-            .map(|row| row.active_regions)
-            .unwrap_or_default())
+            .map_or_default(|row| row.active_regions))
     }
 
     /// The innermost division of each of `kinds` for each sentence, in

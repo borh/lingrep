@@ -118,16 +118,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[cfg(target_os = "linux")]
 fn peak_rss_kib() -> Result<i64, io::Error> {
-    let mut self_usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    let mut child_usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    let self_result = unsafe { libc::getrusage(libc::RUSAGE_SELF, self_usage.as_mut_ptr()) };
-    let child_result = unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, child_usage.as_mut_ptr()) };
-    if self_result != 0 || child_result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let self_usage = unsafe { self_usage.assume_init() };
-    let child_usage = unsafe { child_usage.assume_init() };
-    Ok(self_usage.ru_maxrss.max(child_usage.ru_maxrss))
+    use nix::sys::resource::{UsageWho, getrusage};
+
+    let own = getrusage(UsageWho::RUSAGE_SELF)?.max_rss();
+    let children = getrusage(UsageWho::RUSAGE_CHILDREN)?.max_rss();
+    Ok(own.max(children))
 }
 
 #[cfg(not(target_os = "linux"))]

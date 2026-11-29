@@ -80,8 +80,7 @@ pub async fn search(
             return Html(format!(
                 "<div class=\"alert alert-error\" role=\"status\"><span data-i18n=\"status.invalid_scope\">Invalid search scope.</span> <span lang=\"en\">{}</span></div>",
                 askama::filters::escape(&message, askama::filters::Html)
-                    .map(|escaped| escaped.to_string())
-                    .unwrap_or_default()
+                    .map_or_default(|escaped| escaped.to_string())
             ));
         }
     };

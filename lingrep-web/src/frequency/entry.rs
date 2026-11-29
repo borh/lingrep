@@ -797,22 +797,19 @@ impl FrequencyPair {
         let quoted = |value: &serde_json::Value| value.to_string();
         let test = match group["kind"].as_str() {
             Some("key") => {
-                let fields = group["fields"]
-                    .as_array()
-                    .map(|fields| {
-                        fields
-                            .iter()
-                            .map(|field| match field["kind"].as_str() {
-                                Some("list") => serde_json::json!({
-                                    "kind": "list", "name": field["name"], "values": field["values"],
-                                }),
-                                _ => serde_json::json!({
-                                    "kind": "scalar", "name": field["name"], "value": field["value"],
-                                }),
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                let fields = group["fields"].as_array().map_or_default(|fields| {
+                    fields
+                        .iter()
+                        .map(|field| match field["kind"].as_str() {
+                            Some("list") => serde_json::json!({
+                                "kind": "list", "name": field["name"], "values": field["values"],
+                            }),
+                            _ => serde_json::json!({
+                                "kind": "scalar", "name": field["name"], "value": field["value"],
+                            }),
+                        })
+                        .collect::<Vec<_>>()
+                });
                 format!(".data.key == {}", serde_json::Value::Array(fields))
             }
             Some("unit") => format!(".data.unit == {}", quoted(&group["value"])),

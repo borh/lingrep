@@ -1105,11 +1105,13 @@ impl EntryMajorPairs<'_> {
             if entry.is_multiple_of(CANCELLATION_INTERVAL) {
                 check_cancellation(cancellation)?;
             }
-            for pair in range[0] as usize..range[1] as usize {
-                let document = self.documents[pair] as usize;
+            let start = range[0] as usize;
+            let end = range[1] as usize;
+            for (offset, &document) in self.documents[start..end].iter().enumerate() {
+                let document = document as usize;
                 let at = cursor[document];
                 cursor[document] += 1;
-                write(at, entry as u32, pair)?;
+                write(at, entry as u32, start + offset)?;
             }
         }
         Ok(())

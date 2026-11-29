@@ -545,8 +545,7 @@ fn signal_cancels_tokenize_at_a_sentence_boundary_without_complete() {
     reader.read_line(&mut first).unwrap();
     assert_eq!(parse_jsonl(first.as_bytes())[0]["type"], "run");
 
-    let result = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    assert_eq!(result, 0);
+    crate::support::signal_child(&child, libc::SIGINT).unwrap();
     let mut rest = Vec::new();
     reader.read_to_end(&mut rest).unwrap();
     let status = child.wait().unwrap();

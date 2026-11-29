@@ -11,8 +11,10 @@ static DEALLOCATED_BYTES: AtomicU64 = AtomicU64::new(0);
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
+// SAFETY: All four operations delegate to System. The counters do not allocate.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The caller supplies the layout required by GlobalAlloc::alloc.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
             ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
@@ -22,6 +24,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The caller supplies the layout required by GlobalAlloc::alloc_zeroed.
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
             ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
@@ -33,10 +36,12 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
         DEALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: The caller supplies a live System allocation and its original layout.
         unsafe { System.dealloc(pointer, layout) };
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, old: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: The caller supplies a live System allocation, its layout, and a valid new size.
         let replacement = unsafe { System.realloc(pointer, old, new_size) };
         if !replacement.is_null() {
             ALLOCATIONS.fetch_add(1, Ordering::Relaxed);

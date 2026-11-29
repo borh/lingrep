@@ -40,12 +40,11 @@ pub(super) fn document_metadata(provenance: Option<&SentenceProvenance>) -> Opti
 pub(super) fn document_field(metadata: Option<&Value>, key: &str) -> String {
     metadata
         .and_then(|value| value.get(key))
-        .map(|value| {
+        .map_or_default(|value| {
             value
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_owned)
         })
-        .unwrap_or_default()
 }
 
 pub(super) fn document_labels(provenance: Option<&SentenceProvenance>) -> (String, String) {

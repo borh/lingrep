@@ -171,8 +171,7 @@ mod tests {
             ordinal,
             name: "shared".into(),
             strings: value
-                .map(|value| BTreeMap::from([("aspect".into(), value.into())]))
-                .unwrap_or_default(),
+                .map_or_default(|value| BTreeMap::from([("aspect".into(), value.into())])),
             ambiguous: BTreeSet::new(),
         };
         let selection = PatternMetadataSelection::parse(None, Some("aspect")).unwrap();

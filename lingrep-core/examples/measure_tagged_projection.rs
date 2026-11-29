@@ -131,11 +131,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(target_os = "linux")]
 fn peak_rss_kib() -> Result<i64, io::Error> {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { usage.assume_init() }.ru_maxrss)
+    use nix::sys::resource::{UsageWho, getrusage};
+
+    let own = getrusage(UsageWho::RUSAGE_SELF)?.max_rss();
+    Ok(own)
 }
 
 #[cfg(not(target_os = "linux"))]

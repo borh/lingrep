@@ -494,8 +494,7 @@ pub async fn run_sample(
             .context
             .dict_path()
             .and_then(|path| path.file_name())
-            .map(|name| format!(" · {}", name.to_string_lossy()))
-            .unwrap_or_default();
+            .map_or_default(|name| format!(" · {}", name.to_string_lossy()));
         let mut report = analyze_sample(
             &pattern,
             &sample,

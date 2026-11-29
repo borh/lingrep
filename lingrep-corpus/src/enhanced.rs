@@ -209,6 +209,7 @@ impl EnhancedReader {
         if len < HEADER_LEN + FOOTER_LEN {
             return Err(truncated(len));
         }
+        // SAFETY: The corpus contract requires immutable component bytes for this mapping's lifetime.
         let map = unsafe { MmapOptions::new().map(&file)? };
         if slice(&map, 0, 8)? != MAGIC {
             return Err(invalid("wrong enhanced component magic"));

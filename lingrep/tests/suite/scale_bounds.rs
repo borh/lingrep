@@ -18,7 +18,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -28,7 +27,7 @@ use lingrep_core::test_scale::{SPILL_FILE_REPORT_VARIABLE, ScaleKnob, SpillFileC
 use lingrep_core::testing::MiniDictionary;
 use serde_json::Value;
 
-use crate::support::{assert_success, lingrep_std, parse_jsonl};
+use crate::support::{assert_success, lingrep_with_open_file_limits, parse_jsonl};
 
 /// The soft and hard `RLIMIT_NOFILE` of every summary: macOS's default soft limit.
 const SUMMARY_OPEN_FILE_LIMIT: u64 = 256;
@@ -79,26 +78,12 @@ fn ling(
     open_file_limit: u64,
 ) -> Run {
     let report = tempfile::NamedTempFile::new_in(directory).unwrap();
-    let mut command = lingrep_std();
+    let mut command = lingrep_with_open_file_limits(open_file_limit, open_file_limit);
     command
         .args(args)
         .env(SPILL_FILE_REPORT_VARIABLE, report.path());
     for (knob, value) in knobs {
         command.env(knob.variable(), value.to_string());
-    }
-    let limit = libc::rlimit {
-        rlim_cur: open_file_limit,
-        rlim_max: open_file_limit,
-    };
-    // SAFETY: `setrlimit` is async-signal-safe and `limit` is a valid `rlimit`.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
     }
     let output = command.output().unwrap();
     let report = fs::read_to_string(report.path()).unwrap();

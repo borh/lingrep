@@ -266,23 +266,10 @@ fn matches_exits_one_when_writing_a_requested_policy_report_to_closed_stderr_fai
 #[cfg(unix)]
 fn capture_pty() -> (fs::File, impl FnOnce() -> String) {
     use std::io::Write;
-    use std::os::fd::FromRawFd;
 
-    let (mut master, mut slave) = (-1, -1);
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &raw mut master,
-                &raw mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        },
-        0
-    );
-    let master = unsafe { fs::File::from_raw_fd(master) };
-    let slave = unsafe { fs::File::from_raw_fd(slave) };
+    let pty = nix::pty::openpty(None, None).expect("open the test PTY");
+    let master = fs::File::from(pty.master);
+    let slave = fs::File::from(pty.slave);
     let mut end_marker = slave.try_clone().expect("retain the PTY slave");
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();

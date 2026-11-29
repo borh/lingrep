@@ -36,7 +36,7 @@ impl OpenDirectory {
 /// A filesystem feature that some supported filesystems lack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
-    /// `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS.
+    /// `renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS.
     NoReplaceRename,
     SymbolicLinks,
     HardLinks,
@@ -318,40 +318,20 @@ fn path_argument(path: &Path, message: &'static str) -> io::Result<CString> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, message))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rename_noreplace_syscall(from: &Path, to: &Path) -> io::Result<()> {
-    let from = path_argument(from, "staging path contains a NUL byte")?;
-    let to = path_argument(to, "destination path contains a NUL byte")?;
-    // SAFETY: both pointers are valid NUL-terminated path strings for the
-    // duration of the call, and AT_FDCWD makes both paths process-relative.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
 
-#[cfg(target_os = "macos")]
-fn rename_noreplace_syscall(from: &Path, to: &Path) -> io::Result<()> {
     let from = path_argument(from, "staging path contains a NUL byte")?;
     let to = path_argument(to, "destination path contains a NUL byte")?;
-    // SAFETY: both pointers are valid NUL-terminated path strings for the
-    // duration of the call.
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    renameat_with(
+        CWD,
+        from.as_c_str(),
+        CWD,
+        to.as_c_str(),
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(io::Error::from)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -400,9 +380,6 @@ impl Primitives for Faults {
         }
     }
 }
-
-#[cfg(test)]
-mod moved_after_growth;
 
 #[cfg(test)]
 mod tests {
@@ -839,14 +816,14 @@ mod tests {
         }
     }
 
-    async fn wal_database_grown_after_open(
-        path: &Path,
-    ) -> (sqlx::SqliteConnection, sqlx::sqlite::SqliteConnectOptions) {
-        use sqlx::{Connection as _, Executor as _};
-        super::moved_after_growth::register();
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn leaving_wal_succeeds_when_the_database_file_has_moved() {
+        use sqlx::{Connection as _, Executor as _, Row as _};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("provenance.sqlite");
         let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(path)
-            .vfs(super::moved_after_growth::name())
+            .filename(&path)
             .create_if_missing(true);
         let mut connection = sqlx::SqliteConnection::connect_with(&options)
             .await
@@ -866,15 +843,17 @@ mod tests {
                 .unwrap();
         }
         connection.execute("COMMIT").await.unwrap();
-        (connection, options)
-    }
-
-    #[tokio::test]
-    async fn leaving_wal_succeeds_when_the_database_reports_moved_after_growing() {
-        use sqlx::{Connection as _, Row as _};
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("provenance.sqlite");
-        let (connection, options) = wal_database_grown_after_open(&path).await;
+        let busy: i64 = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(busy, 0);
+        // Keep the checkpointed bytes and give their path a different inode.
+        // The original connection still holds the old inode.
+        let replacement = directory.path().join("replacement.sqlite");
+        std::fs::copy(&path, &replacement).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
 
         super::leave_wal(connection, &options).await.unwrap();
 

@@ -12,11 +12,7 @@
 )]
 
 #[cfg(unix)]
-use std::ffi::CString;
-#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::{Output, Stdio};
@@ -181,7 +177,7 @@ fn serve_exits_zero_on_sigterm_and_sigint() {
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
         assert!(line.contains("listening on"), "{line:?}");
-        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        crate::support::signal_child(&child, signal).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -243,7 +239,7 @@ fn serve_flag_gives_the_server_the_commands_vector_file() {
         .unwrap();
         stream.read_to_string(&mut response).unwrap();
     }
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    crate::support::signal_child(&child, libc::SIGINT).unwrap();
     let output = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -333,7 +329,7 @@ fn serve_flag_serves_the_commands_corpus_and_prints_the_link_for_its_query() {
         }
         let link = std::fs::read_to_string(&opened).unwrap_or_default();
         let _ = std::fs::remove_file(&opened);
-        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+        crate::support::signal_child(&child, libc::SIGINT).unwrap();
         let code = child.wait().unwrap().code();
         (lines, address, response, link, code)
     };
@@ -417,7 +413,7 @@ fn serve_stopped_during_a_corpus_build_leaves_only_the_source() {
     wait_until(&mut child, "a staging directory appeared", &|| {
         entries().iter().any(|name| name.contains(".staging-"))
     });
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    crate::support::signal_child(&child, libc::SIGTERM).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -1291,8 +1287,7 @@ fn check_has_single_object_success_and_empty_stdout_on_compile_error() {
 fn signal_check_while_catalog_input_is_blocked(signal: i32) -> Output {
     let directory = tempfile::tempdir().unwrap();
     let catalog = directory.path().join("catalog.lx");
-    let catalog_c = CString::new(catalog.as_os_str().as_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(catalog_c.as_ptr(), 0o600) }, 0);
+    crate::support::create_fifo(&catalog);
 
     let child = lingrep_std()
         .args(["check", "--patterns"])
@@ -1305,7 +1300,7 @@ fn signal_check_while_catalog_input_is_blocked(signal: i32) -> Output {
         .write(true)
         .open(&catalog)
         .unwrap();
-    assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+    crate::support::signal_child(&child, signal).unwrap();
     // The FIFO keeps compilation and publication impossible while the signal
     // iterator transfers the already-delivered signal to the atomic arbiter.
     std::thread::sleep(Duration::from_millis(50));
@@ -1347,12 +1342,8 @@ fn check_completion_winner_ignores_a_signal_observed_after_success_output() {
         "lingrep.check/v1"
     );
 
-    let killed = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    if killed != 0 {
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+    if let Err(error) = crate::support::signal_child(&child, libc::SIGINT) {
+        assert_eq!(error, nix::errno::Errno::ESRCH);
     }
     let mut rest = Vec::new();
     reader.read_to_end(&mut rest).unwrap();
@@ -2573,7 +2564,7 @@ fn serve_redirected_logs_have_no_ansi_escapes() {
         .read_line(&mut line)
         .unwrap();
     assert!(line.contains("listening on"), "{line}");
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    crate::support::signal_child(&child, libc::SIGTERM).unwrap();
     let output = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
