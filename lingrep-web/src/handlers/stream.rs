@@ -10,7 +10,7 @@ use std::convert::Infallible;
 
 use crate::coordinator::CoordinatorView;
 use crate::pattern_catalog::{project_pattern_catalog, sentence_coverage};
-use crate::revision::{AttemptPhase, WorkbenchId};
+use crate::revision::{AttemptPhase, CancelReason, WorkbenchId};
 use crate::revision_status::{RevisionStatusKind, project_revision_status};
 use crate::snapshot::CompletedSnapshot;
 use crate::state::RequestStore;
@@ -47,7 +47,7 @@ pub(crate) fn render_stream_event(view: &CoordinatorView, request_id: &str) -> S
             status: &status,
         }
         .render()
-        .unwrap_or_else(|_| "<p role=\"status\">Results are current.</p>".into());
+        .unwrap_or_else(|_| "<p role=\"status\">Search complete.</p>".into());
         StreamFrame {
             name: "result",
             body: result_event_body(&explorer, &scope_control, &announcement),
@@ -69,12 +69,13 @@ pub(crate) fn render_stream_event(view: &CoordinatorView, request_id: &str) -> S
         let live_html = view
             .live_summary
             .as_ref()
-            .filter(|summary| {
-                view.state.current_attempt().is_some_and(|attempt| {
-                    attempt.phase == AttemptPhase::Running && attempt.revision == summary.revision
-                })
-            })
-            .and_then(render_live_results);
+            .zip(view.state.current_attempt())
+            .filter(|(summary, attempt)| attempt.revision == summary.revision)
+            .and_then(|(summary, attempt)| match attempt.phase {
+                AttemptPhase::Running => render_live_results(summary, false),
+                AttemptPhase::Cancelled(CancelReason::User) => render_live_results(summary, true),
+                _ => None,
+            });
         StreamFrame {
             name,
             body: progress_event_body(&status_html, live_html.as_deref()),
@@ -142,7 +143,7 @@ fn result_event_body(explorer: &str, scope_control: &str, announcement: &str) ->
     })
 }
 
-fn render_live_results(summary: &crate::coordinator::LiveSummary) -> Option<String> {
+fn render_live_results(summary: &crate::coordinator::LiveSummary, stopped: bool) -> Option<String> {
     let mut rows = summary
         .rows
         .iter()
@@ -153,7 +154,12 @@ fn render_live_results(summary: &crate::coordinator::LiveSummary) -> Option<Stri
         })
         .collect::<Vec<_>>();
     rows.sort_by_key(|row| std::cmp::Reverse(row.count));
-    LiveResults { results: &rows }.render().ok()
+    LiveResults {
+        results: &rows,
+        stopped,
+    }
+    .render()
+    .ok()
 }
 
 fn progress_event_body(status: &str, live_results: Option<&str>) -> String {
@@ -411,6 +417,38 @@ mod tests {
                 .body
                 .contains("id=\"live-results\" hx-swap-oob=\"innerHTML\"></div>")
         );
+    }
+
+    #[test]
+    fn a_search_the_reader_stopped_keeps_its_partial_totals() {
+        let mut view = running_view(3, 7);
+        view.live_summary = Some(crate::coordinator::LiveSummary {
+            corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),
+            preview: std::sync::Arc::from([]),
+            capture_catalog: std::sync::Arc::from([]),
+            publication_attributes: std::sync::Arc::from([]),
+            revision: RevisionId(1),
+            rows: vec![crate::coordinator::LivePatternTotal {
+                name: Arc::from("verb"),
+                total: 41,
+            }]
+            .into(),
+        });
+        assert!(view.state.apply_terminal(CoordinatorEvent::Cancelled {
+            revision: RevisionId(1),
+            reason: crate::revision::CancelReason::User,
+        }));
+
+        let frame = super::render_stream_event(&view, "wb");
+
+        assert_eq!(frame.name, "cancelled");
+        assert!(
+            frame.body.contains("Matches before the search was stopped"),
+            "{}",
+            frame.body
+        );
+        assert!(frame.body.contains(">41<"), "{}", frame.body);
+        assert!(!frame.body.contains("data-live-running"), "{}", frame.body);
     }
 
     #[test]

@@ -10,8 +10,11 @@
 <p class="corpus-select-status muted" role="status" data-corpus-select-status></p>
 {% endif %}
 <div id="search-status"></div>
+<button type="button" class="btn btn-secondary scan-stop" data-scan-stop hidden><span data-i18n="editor.stop">Stop</span></button>
 <div id="results-stale" role="status" aria-live="polite"></div>
+<p class="visually-hidden" role="status" data-scan-announce></p>
 </div>
+<progress class="scan-progress" data-scan-progress hidden aria-label="Corpus scan progress" data-i18n-aria-label="editor.scan_progress"></progress>
 <div class="query-workspace" data-query-workspace>
 <div class="query-editor-column">
 <button type="button" class="editor-collapsed-bar" data-editor-collapsed-bar hidden
@@ -29,7 +32,7 @@
         <div id="corpus-editor" class="corpus-pattern-editor" data-editor-size>
             <textarea id="corpus-pattern" name="pattern" rows="4" data-pattern-editor data-pattern-corpus="[data-corpus-search] input[name=corpus]"
                       spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"
-                      placeholder="test := [upos=VERB]." required>{{ seed_pattern }}</textarea>
+                      placeholder="pattern verb := [upos=VERB]." required>{{ seed_pattern }}</textarea>
         </div>
         <details class="pattern-diagram" data-pattern-diagram="corpus-pattern">
           <summary><span data-i18n="editor.diagram_title">Diagram</span> <code data-diagram-name></code></summary>
@@ -67,7 +70,7 @@
       <label class="scope-clause"><span data-i18n="scope.clause">Only where</span> <input type="text" data-scope-clause spellcheck="false" autocomplete="off" placeholder="@document.year >= 2010"></label>
       <small class="compound-help" data-i18n="scope.clause_help">Filter document or sentence metadata with a --where clause.</small>
       <p class="scope-pending" data-scope-pending hidden data-i18n="scope.pending">Changes not applied</p>
-      <button type="submit" class="btn btn-primary" data-i18n="scope.apply">Apply &amp; rerun</button>
+      <button type="submit" class="btn btn-secondary" data-i18n="scope.apply">Apply &amp; rerun</button>
     </details>
     <div class="permalink-controls">
         <button type="submit" class="btn btn-primary"><span data-i18n="editor.search">Search corpus</span></button>
@@ -78,7 +81,7 @@
             <summary><span data-i18n="editor.run_options">Run options</span>: <span data-run-options-summary></span></summary>
             <div class="run-options-panel">
             <span class="compound-control-group">
-            <label class="retained-control"><span data-i18n="editor.retained">Hits kept</span>
+            <label class="retained-control"><span data-i18n="editor.retained">Concordance lines kept</span>
                 <select name="retained" data-retained-select>
                 {% for option in retained_options %}<option value="{{ option }}"{% if self.is_default_retention(option) %} selected{% endif %}>{{ option }}</option>{% endfor %}
                 </select>
@@ -118,7 +121,7 @@
         <button type="button" class="btn btn-secondary copy-permalink" data-copy-permalink><span data-i18n="editor.copy_link">Copy link</span></button>
         <button type="button" class="btn btn-secondary editor-size-toggle"
                 data-editor-toggle aria-controls="corpus-editor"
-                aria-expanded="false"><span data-i18n="editor.expand">Expand editor</span></button>
+                aria-expanded="false"><span data-i18n="editor.expand">Taller editor</span></button>
         <button type="button" class="btn btn-secondary editor-fold-toggle"
                 data-editor-fold><span data-i18n="editor.fold">Fold editor</span> <kbd>Ctrl+E</kbd></button>
         <span class="permalink-status copy-status" role="status" aria-live="polite"></span>
@@ -153,7 +156,7 @@
                 </label>
                 <button type="button" class="btn btn-primary" data-run-inline-sample><span data-i18n="sample.run">Run on sample</span></button>
                 <button type="button" class="btn btn-secondary" data-sample-drawer-close><span data-i18n="editor.help_close">Close</span></button>
-                <span class="sample-status" role="status" aria-live="polite" data-inline-sample-status></span>
+                <span class="sample-status visually-hidden" role="status" aria-live="polite" data-inline-sample-status></span>
             </div>
         </div>
     </div>
@@ -170,8 +173,8 @@
 <dialog class="editor-help-dialog" data-editor-help aria-labelledby="editor-help-title">
     <h2 id="editor-help-title" data-i18n="editor.help_summary">Syntax and shortcuts</h2>
     <p class="help">
-    <span data-i18n="editor.format_hint_prefix">Format:</span> <code>name := [constraints]</code>.
-    <span data-i18n="editor.example_prefix">Example:</span> <code>verb := [upos=VERB]</code>
+    <span data-i18n="editor.format_hint_prefix">Format:</span> <code>pattern name := [constraints].</code>
+    <span data-i18n="editor.example_prefix">Example:</span> <code>pattern verb := [upos=VERB].</code>
     <br>
     <kbd>F12</kbd> <span data-i18n="editor.kbd_goto">go to definition</span> &middot;
     <kbd>F4</kbd> / <kbd>Shift+F4</kbd> <span data-i18n="editor.kbd_cycle">cycle references</span>.
@@ -205,5 +208,14 @@
 {% endmatch %}
 
 <div id="live-results"></div>
-<div id="results"></div>
+<div id="results"><section class="idle-start" data-idle-start>
+  <h2 data-i18n="results.start_heading">Start with one pattern</h2>
+  <p data-i18n="results.start_intro">A search runs every definition in the editor. To try a single pattern, replace the editor contents with one of these:</p>
+  <ul>
+    <li><button type="button" class="link-button" data-starter-pattern="pattern verb := [upos=VERB]."><code>pattern verb := [upos=VERB].</code></button> <span data-i18n="results.start_tag">Every verb.</span></li>
+    <li><button type="button" class="link-button" data-starter-pattern="pattern okonau := [lemma=行う]."><code>pattern okonau := [lemma=行う].</code></button> <span data-i18n="results.start_lemma">Every form of 行う.</span></li>
+    <li><button type="button" class="link-button" data-starter-pattern="pattern noun_o_verb := [upos=NOUN] [text=を] [upos=VERB]."><code>pattern noun_o_verb := [upos=NOUN] [text=を] [upos=VERB].</code></button> <span data-i18n="results.start_sequence">A noun, を, then a verb.</span></li>
+  </ul>
+  <p class="muted" data-i18n="results.start_attributes">Tests read the attributes text, surface, lemma, norm, upos and xpos, and namespaced ones such as unidic.cform.</p>
+</section></div>
 {% endblock %}

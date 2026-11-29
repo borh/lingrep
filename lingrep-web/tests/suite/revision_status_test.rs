@@ -74,6 +74,48 @@ fn first_running_revision_is_busy_but_not_stale() {
 }
 
 #[test]
+fn a_running_scan_names_the_revision_to_stop_and_its_formatted_progress() {
+    let mut state = state();
+    assert!(state.accept(
+        RevisionId(4),
+        "p := [upos=VERB].".into(),
+        CacheReadinessView::Ready,
+        Default::default()
+    ));
+    let queued = project_revision_status(Some(&view(state.clone())));
+    let active = queued.active.unwrap();
+    assert_eq!((active.revision, active.sentences_scanned), (4, None));
+
+    assert!(state.mark_running(RevisionId(4)));
+    let running = project_revision_status(Some(&CoordinatorView {
+        state: state.clone(),
+        progress: ExecutionProgress {
+            sentences_admitted: 311_296,
+            tokens_scanned: 5_254_842,
+            ..Default::default()
+        },
+        live_summary: None,
+    }));
+    let active = running.active.unwrap();
+    assert_eq!(
+        (active.revision, active.sentences_scanned),
+        (4, Some(311_296))
+    );
+    assert_eq!(
+        running.message,
+        "Scanning the corpus: 311,296 sentences, 5,254,842 tokens…"
+    );
+
+    assert!(state.apply_terminal(CoordinatorEvent::Cancelled {
+        revision: RevisionId(4),
+        reason: CancelReason::User,
+    }));
+    let stopped = project_revision_status(Some(&view(state)));
+    assert_eq!(stopped.active, None);
+    assert_eq!(stopped.message_key, Some("status.stopped"));
+}
+
+#[test]
 fn newer_running_revision_is_stale_only_when_an_older_snapshot_exists() {
     let mut state = state();
     assert!(state.accept(

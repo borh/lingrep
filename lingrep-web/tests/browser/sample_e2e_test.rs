@@ -1095,7 +1095,7 @@ async fn japanese_is_applied_to_stream_swaps_replaced_elements_and_attribute_slo
         observed(
             &driver,
             "return document.querySelector('#search-status .revision-status p').textContent",
-            json!("結果は最新です。"),
+            json!("検索が完了しました。"),
             "the status swapped in by the event stream",
         )
         .await?;
@@ -1109,9 +1109,10 @@ async fn japanese_is_applied_to_stream_swaps_replaced_elements_and_attribute_slo
 
         driver
             .execute(
-                "const pattern = document.querySelector('#corpus-pattern'); pattern.value = 'p := [upos=VERB'; \
-                 pattern.dispatchEvent(new Event('input', {bubbles: true})); \
-                 document.querySelector('[data-corpus-search]').requestSubmit();",
+                // Posted past the editor, which holds a pattern it has marked invalid.
+                "const form = document.querySelector('[data-corpus-search]'); \
+                 htmx.ajax('POST', form.getAttribute('hx-post'), {target: '#search-status', swap: 'innerHTML', \
+                 values: {pattern: 'p := [upos=VERB', corpus: form.querySelector('input[name=corpus]').value}});",
                 Vec::new(),
             )
             .await?;
@@ -1334,6 +1335,7 @@ async fn command_summaries_keep_kwic_wide_and_cluster_controls_preserve_focus()
         assert_eq!(driver.execute("return document.activeElement.id", vec![]).await?.json(), &json!("cluster-minimum"));
         let note = driver.find(By::Css("[data-cluster-below-minimum]")).await?.text().await?;
         assert!(note.starts_with("2 patterns"), "{note}");
+        driver.execute("const bar = document.querySelector('[data-editor-collapsed-bar]'); if (!bar.hidden) bar.click();", vec![]).await?;
         hover_lint_warning(&driver).await?;
         wait_for(&driver, "return document.querySelector('.cm-tooltip-lint')?.textContent.includes('A fragment is never referenced.')", "the English lint diagnostic").await?;
         driver.find(By::Css("[data-locale-toggle]")).await?.click().await?;

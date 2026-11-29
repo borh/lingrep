@@ -67,8 +67,12 @@ async fn check_returns_safe_unicode_byte_ranges_for_every_diagnostic() {
         .as_u64()
         .unwrap() as usize;
     assert_eq!(&source.as_bytes()[start..end], b"@missing");
-    assert_eq!(diagnostic["message"], "Pattern references are invalid.");
-    assert_eq!(diagnostic["message_key"], "editor.diag_reference");
+    assert_eq!(
+        diagnostic["message"],
+        "Pattern reference error: undefined reference @missing"
+    );
+    assert_eq!(diagnostic["message_key"], "editor.diag_reference_detail");
+    assert_eq!(diagnostic["args"]["detail"], "undefined reference @missing");
 }
 
 #[tokio::test]

@@ -2,13 +2,14 @@ use askama::Template;
 use axum::{
     Form, Router,
     extract::{Path, State},
+    http::StatusCode,
     response::Html,
     routing::post,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::coordinator::{AdmitError, RevisionRequest};
-use crate::revision::WorkbenchId;
+use crate::revision::{RevisionId, WorkbenchId};
 use crate::revision_status::project_revision_status;
 use crate::snapshot::{CompoundCategory, Compounds, RunOptions, overlaps_of_form};
 use crate::state::RequestStore;
@@ -60,7 +61,25 @@ const REGISTRY_FULL_ALERT: &str = concat!(
 );
 
 pub fn routes() -> Router<RequestStore> {
-    Router::new().route("/search/{workbench_id}", post(search))
+    Router::new()
+        .route("/search/{workbench_id}", post(search))
+        .route("/search/{workbench_id}/stop/{revision}", post(stop))
+}
+
+/// Stops the named revision's scan. A revision that already ended, or a newer
+/// one, is left alone: the open stream reports whichever outcome applies.
+pub async fn stop(
+    State(store): State<RequestStore>,
+    Path((workbench_id, revision)): Path<(String, u64)>,
+) -> StatusCode {
+    match store
+        .coordinators
+        .cancel(&WorkbenchId::new(&workbench_id), RevisionId(revision))
+        .await
+    {
+        Ok(_) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::NOT_FOUND,
+    }
 }
 
 pub async fn search(

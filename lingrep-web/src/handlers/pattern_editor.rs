@@ -427,6 +427,12 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
             let (category, message, mut message_key) = diagnostic_message(diagnostic.code());
             let mut location = diagnostic.location();
             let mut args = None;
+            let mut message = Cow::Borrowed(message);
+            if category == "reference" {
+                message_key = "editor.diag_reference_detail";
+                message = Cow::Owned(format!("Pattern reference error: {}", diagnostic.message));
+                args = Some(serde_json::json!({ "detail": diagnostic.message }));
+            }
             if let Some((note, character)) = full_width_note(source, diagnostic) {
                 location = note;
                 if character.ascii == ' ' {
@@ -447,7 +453,7 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
                     DiagnosticSeverity::Error => "error",
                     DiagnosticSeverity::Warning => "warning",
                 },
-                message: Cow::Borrowed(message),
+                message,
                 message_key,
                 args,
                 location: Some(EditorLocation {

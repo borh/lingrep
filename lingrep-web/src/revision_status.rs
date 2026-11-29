@@ -1,5 +1,6 @@
 use crate::coordinator::CoordinatorView;
 use crate::revision::{AttemptPhase, CancelReason, ErrorCategory};
+use crate::templates::format_count;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevisionStatusKind {
@@ -33,6 +34,15 @@ pub struct RevisionStatus {
     pub stale_export_revision: Option<u64>,
     pub terminal: bool,
     pub kind: RevisionStatusKind,
+    /// The attempt a Stop request addresses; absent once the attempt is terminal.
+    pub active: Option<ActiveAttempt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveAttempt {
+    pub revision: u64,
+    /// Sentences admitted so far; absent before the scan starts.
+    pub sentences_scanned: Option<u64>,
 }
 
 pub(crate) fn omission_notice(
@@ -123,6 +133,7 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
             stale_export_revision: None,
             terminal: false,
             kind: RevisionStatusKind::Neutral,
+            active: None,
         };
     };
     let attempt = view.state.current_attempt();
@@ -157,13 +168,15 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
             Some(AttemptPhase::Running) => (
                 (
                     format!(
-                        "Scanning the cached corpus: {} sentences, {} tokens…",
-                        view.progress.sentences_admitted, view.progress.tokens_scanned
+                        "Scanning the corpus: {} sentences, {} tokens…",
+                        format_count(view.progress.sentences_admitted),
+                        format_count(view.progress.tokens_scanned)
                     ),
                     Some("status.scanning"),
                     Some(format!(
-                        "{{\"sentences\": {}, \"tokens\": {}}}",
-                        view.progress.sentences_admitted, view.progress.tokens_scanned
+                        "{{\"sentences\": \"{}\", \"tokens\": \"{}\"}}",
+                        format_count(view.progress.sentences_admitted),
+                        format_count(view.progress.tokens_scanned)
                     )),
                 ),
                 true,
@@ -171,7 +184,7 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
                 RevisionStatusKind::Neutral,
             ),
             Some(AttemptPhase::Completed) => (
-                ("Results are current.".into(), Some("status.current"), None),
+                ("Search complete.".into(), Some("status.current"), None),
                 false,
                 true,
                 RevisionStatusKind::Success,
@@ -187,7 +200,17 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
                 RevisionStatusKind::Superseded,
             ),
             Some(AttemptPhase::Cancelled(CancelReason::User)) => (
-                ("Search stopped.".into(), None, None),
+                (
+                    format!(
+                        "Search stopped after {} sentences.",
+                        format_count(view.progress.sentences_admitted)
+                    ),
+                    Some("status.stopped"),
+                    Some(format!(
+                        "{{\"sentences\": \"{}\"}}",
+                        format_count(view.progress.sentences_admitted)
+                    )),
+                ),
                 false,
                 true,
                 RevisionStatusKind::Neutral,
@@ -312,5 +335,10 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
             .map(|shown| shown.revision.0),
         terminal,
         kind,
+        active: attempt.filter(|_| !terminal).map(|attempt| ActiveAttempt {
+            revision: attempt.revision.0,
+            sentences_scanned: (attempt.phase == AttemptPhase::Running)
+                .then_some(view.progress.sentences_admitted),
+        }),
     }
 }

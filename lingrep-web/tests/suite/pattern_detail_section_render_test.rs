@@ -435,7 +435,7 @@ fn a_section_row_prints_the_exact_count_not_the_retained_one() {
         "the row carries the corpus-exact count"
     );
     assert!(
-        html.contains(">12431</span>"),
+        html.contains(">12,431</span>"),
         "and prints it beside the bar"
     );
     // The KWIC table still holds the one retained row the filter can select.

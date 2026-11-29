@@ -2,7 +2,7 @@
 {% if status.terminal %}
 <div class="revision-status{% if status.kind == RevisionStatusKind::Error %} revision-status-error{% endif %}" role="{% if status.kind == RevisionStatusKind::Error %}alert{% else %}status{% endif %}"{% if status.kind != RevisionStatusKind::Error %} aria-live="polite"{% endif %} aria-busy="false">
 {% else %}
-<div class="revision-status progress" aria-live="off" aria-busy="{{ status.busy }}">
+<div class="revision-status progress" aria-live="off" aria-busy="{{ status.busy }}"{% if let Some(active) = status.active %} data-active-revision="{{ active.revision }}"{% if let Some(scanned) = active.sentences_scanned %} data-sentences-scanned="{{ scanned }}"{% endif %}{% endif %}>
 {% endif %}
   {% if let Some(diagnostic) = status.diagnostic %}
   <p><span{% match status.message_key %}{% when Some with (key) %} data-i18n="{{ key }}"{% when None %}{% endmatch %}>{{ status.message }}</span> <span lang="en">{{ diagnostic }}</span></p>

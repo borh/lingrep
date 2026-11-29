@@ -243,6 +243,13 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
             .convert::<String>()?,
         before_help
     );
+    // The accepted search folded the editor, and the scope control with it.
+    driver
+        .execute(
+            "const bar = document.querySelector('[data-editor-collapsed-bar]'); if (!bar.hidden) bar.click();",
+            vec![],
+        )
+        .await?;
     driver
         .find(By::Css("[data-search-scope] summary"))
         .await?
@@ -1117,7 +1124,7 @@ fn band_fixture_html() -> &'static str {
 <link rel="stylesheet" href="/assets/app.css"></head><body><main>
 <div class="query-band" data-query-band>
   <div class="band-head"><p class="corpus-context-name">Corpus: fixture</p>
-  <div id="search-status"><p>Results are current.</p></div></div>
+  <div id="search-status"><p>Search complete.</p></div></div>
   <div class="query-workspace" data-query-workspace><div class="query-editor-column">
     <div id="corpus-editor" class="corpus-pattern-editor"><textarea rows="4"></textarea></div>
     <div class="permalink-controls">
@@ -1129,7 +1136,7 @@ fn band_fixture_html() -> &'static str {
         <label class="retained-control compound-category-control">Category <select name="compound_category"><option value="compound">Compound item</option><option value="source">Source categories</option></select></label>
       </span>
       <button type="button" class="btn btn-secondary copy-permalink">Copy link</button>
-      <button type="button" class="btn btn-secondary editor-size-toggle">Expand editor</button>
+      <button type="button" class="btn btn-secondary editor-size-toggle">Taller editor</button>
       <button type="button" class="btn btn-secondary editor-fold-toggle">Fold editor <kbd>Ctrl+E</kbd></button>
     </div>
   </div></div>

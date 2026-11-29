@@ -1,5 +1,5 @@
 import { t, onLocaleChange } from "./i18n.js";
-import { count } from "./numbers.js";
+import { count, count as formatCount } from "./numbers.js";
 export const KWIC_PAGE_SIZES = Object.freeze([50, 100, 250, 500, 1000]);
 export const DEFAULT_KWIC_PAGE_SIZE = 100;
 const KWIC_PAGE_SIZE_KEY = "lingrep-web:kwic-page-size:v1";
@@ -107,7 +107,7 @@ export function pageRangeLabel(
 ) {
   const range = filteredCount === 0
     ? t("detail.hits_range_zero")
-    : t("detail.hits_range", { start: start + 1, end, total: filteredCount });
+    : t("detail.hits_range", { start: count(start + 1), end: count(end), total: count(filteredCount) });
   const scopes = [];
   if (occurrence === "standalone") scopes.push(t("detail.occurrence_scope_standalone"));
   if (occurrence === "chained") scopes.push(t("detail.occurrence_scope_chained"));
@@ -225,9 +225,9 @@ export function applyOccurrenceEmptyNote(
 }
 
 export function filterStatus(visible, total, surface = null, section, query = "") {
-  const count = visible === total
-    ? t("detail.hits_all", { total })
-    : t("detail.hits_partial", { visible, total });
+  const hits = visible === total
+    ? t("detail.hits_all", { total: count(total) })
+    : t("detail.hits_partial", { visible: count(visible), total: count(total) });
   const scopes = [
     surface === null
       ? t("detail.all_surfaces")
@@ -244,7 +244,7 @@ export function filterStatus(visible, total, surface = null, section, query = ""
   if (trimmed !== "") {
     scopes.push(t("detail.query", { query: trimmed }));
   }
-  return `${count} · ${scopes.join(" · ")}`;
+  return `${hits} · ${scopes.join(" · ")}`;
 }
 
 export function rankedEntryVisible(
@@ -1442,7 +1442,7 @@ function narrowSectionsToSurface(detail, surfaceSelected) {
     row.dataset.count = String(count);
     row.dataset.rateTenths = String(tenths);
     const countLabel = row.querySelector("[data-count-label]");
-    if (countLabel) countLabel.textContent = String(count);
+    if (countLabel) countLabel.textContent = formatCount(count);
     const rateSlot = row.querySelector("[data-rate-label]");
     if (rateSlot) rateSlot.textContent = `${rateLabel(tenths)} ppm`;
   }

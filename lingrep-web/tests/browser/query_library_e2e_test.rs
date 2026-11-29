@@ -47,7 +47,7 @@ const PAGE: &str = r##"<!doctype html>
           <textarea id="corpus-pattern" name="pattern" data-pattern-editor required></textarea>
         </div>
         <button type="button" data-editor-toggle aria-controls="corpus-editor"
-                aria-expanded="false">Expand editor</button>
+                aria-expanded="false">Taller editor</button>
         <button type="submit">Search Corpus</button>
       </form>
     </div>
@@ -143,7 +143,7 @@ const CATALOG_PAGE_TEMPLATE: &str = r##"<!doctype html>
           <textarea id="corpus-pattern" name="pattern" data-pattern-editor required></textarea>
         </div>
         <button type="button" data-editor-toggle aria-controls="corpus-editor"
-                aria-expanded="false">Expand editor</button>
+                aria-expanded="false">Taller editor</button>
         <button type="submit">Search Corpus</button>
       </form>
     </div>
@@ -343,7 +343,7 @@ async fn query_library_uses_real_indexeddb_and_enhanced_editor() -> WebDriverRes
     click_selector(&driver, "[data-editor-toggle]").await?;
     let expanded_is_bounded: bool = driver
         .execute(
-            r#"const editor=document.querySelector('[data-editor-size]');const toggle=document.querySelector('[data-editor-toggle]');return toggle.getAttribute('aria-expanded')==='true'&&toggle.textContent==='Collapse editor'&&Math.abs(editor.getBoundingClientRect().height-innerHeight*.75)<=1;"#,
+            r#"const editor=document.querySelector('[data-editor-size]');const toggle=document.querySelector('[data-editor-toggle]');return toggle.getAttribute('aria-expanded')==='true'&&toggle.textContent==='Shorter editor'&&Math.abs(editor.getBoundingClientRect().height-innerHeight*.75)<=1;"#,
             vec![],
         )
         .await?

@@ -29,6 +29,8 @@ import {
   utf8RangeToUtf16,
   diagnosticExcerpt,
   localSyntaxMessage,
+  unclosedBracket,
+  unknownUposValues,
   focusEditor,
   shouldSelectDiagnostic,
 } from "../assets/editor/pattern-editor.js";
@@ -425,6 +427,10 @@ test("the status line reports warnings alongside the stats", () => {
     checkStatusLine(clean),
     "Pattern is valid. 2 definitions, 0 references.",
   );
+  assert.equal(
+    checkStatusLine(clean, [{ summary: "“VREB” is not a Universal POS tag, so this test matches no token." }]),
+    "Pattern is valid, 1 warning. “VREB” is not a Universal POS tag, so this test matches no token.",
+  );
   // The browser fixture stubs a bare `{"status":"valid"}`; it must degrade.
   assert.equal(checkStatusLine({ status: "valid" }), "Pattern is valid.");
   assert.equal(checkStatusLine({ status: "invalid" }), null);
@@ -695,4 +701,47 @@ test("the definition at an offset is the pattern or fragment whose line is the l
   assert.equal(definitionAtOffset(source, at("@動物 [text=だ]")), "p");
   assert.equal(definitionAtOffset(source, source.length), "p");
   assert.equal(definitionAtOffset("", 0), null);
+});
+
+test("an unclosed bracket is located at its opener", () => {
+  assert.deepEqual(unclosedBracket("verb := [upos=VERB ."), { open: "[", close: "]", index: 8 });
+  assert.deepEqual(unclosedBracket("v := ([upos=VERB] [upos=NOUN]."), { open: "(", close: ")", index: 5 });
+  assert.deepEqual(unclosedBracket("set S := {て, で."), { open: "{", close: "}", index: 9 });
+});
+
+test("balanced, quoted, regex and commented brackets are not unclosed", () => {
+  for (const text of [
+    "verb := [upos=VERB].",
+    'v := [text="["].',
+    "v := [text~/[ab/].",
+    "# an [ in a comment\nv := [upos=VERB].",
+    "orth=猫",
+  ]) {
+    assert.equal(unclosedBracket(text), null, text);
+  }
+});
+
+function attribute(key, values, fields = {}) {
+  const children = values.map((text) => ({ type: "value", text, namedChildren: [] }));
+  const set = fields.set ? { type: "value_set", namedChildren: children } : null;
+  return {
+    type: "attribute",
+    namedChildren: set ? [set] : children,
+    childForFieldName: (name) =>
+      name === "attribute" ? { text: key } : name === "values" ? set : null,
+  };
+}
+
+test("literal upos operands outside the Universal POS tags are reported", () => {
+  const root = {
+    type: "source_file",
+    namedChildren: [
+      attribute("upos", ["VERBB"]),
+      attribute("upos", ["VERB"]),
+      attribute("upos", ["NOUN", "Noun"], { set: true }),
+      attribute("upos", ["/V.*/"]),
+      attribute("lemma", ["VERBB"]),
+    ],
+  };
+  assert.deepEqual(unknownUposValues(root).map((node) => node.text), ["VERBB", "Noun"]);
 });

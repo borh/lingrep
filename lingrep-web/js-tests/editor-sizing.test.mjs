@@ -28,7 +28,7 @@ test("expanded preference is strict", () => {
 test("the expand toggle relabels its i18n span rather than replacing it", () => {
   // Writing the button's own textContent deleted the translated span, so the
   // label stopped being translated the first time it was pressed.
-  const span = { attributes: {}, textContent: "Expand editor",
+  const span = { attributes: {}, textContent: "Taller editor",
     setAttribute(name, value) { this.attributes[name] = value; },
     removeAttribute(name) { delete this.attributes[name]; } };
   const toggle = { querySelector: (selector) =>
@@ -36,18 +36,18 @@ test("the expand toggle relabels its i18n span rather than replacing it", () => 
 
   assert.equal(setToggleLabel(toggle, true), span);
   assert.equal(span.attributes["data-i18n"], "editor.collapse");
-  assert.equal(span.textContent, "Collapse editor");
+  assert.equal(span.textContent, "Shorter editor");
 
   setToggleLabel(toggle, false);
   assert.equal(span.attributes["data-i18n"], "editor.expand");
-  assert.equal(span.textContent, "Expand editor");
+  assert.equal(span.textContent, "Taller editor");
 });
 
 test("a relabelled toggle is translated, and reverts to the English of its current label", () => {
   const ja = { "editor.expand": "エディタを拡大", "editor.collapse": "エディタを縮小" };
   const span = {
     dataset: { i18n: "editor.expand" },
-    textContent: "Expand editor",
+    textContent: "Taller editor",
     getAttribute: () => null,
     setAttribute(name, value) { if (name === "data-i18n") this.dataset.i18n = value; },
     removeAttribute(name) { if (name === "data-i18n-src") delete this.dataset.i18nSrc; },
@@ -64,5 +64,5 @@ test("a relabelled toggle is translated, and reverts to the English of its curre
   assert.equal(span.textContent, "エディタを縮小");
 
   localize(toggle, ja, "en");
-  assert.equal(span.textContent, "Collapse editor");
+  assert.equal(span.textContent, "Shorter editor");
 });

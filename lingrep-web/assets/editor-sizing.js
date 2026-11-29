@@ -45,7 +45,7 @@ function write(storage, key, value) {
 export function setToggleLabel(toggle, expanded) {
   const label = toggle.querySelector("[data-i18n]") ?? toggle;
   label.setAttribute("data-i18n", expanded ? "editor.collapse" : "editor.expand");
-  label.textContent = expanded ? "Collapse editor" : "Expand editor";
+  label.textContent = expanded ? "Shorter editor" : "Taller editor";
   label.removeAttribute("data-i18n-src");
   return label;
 }

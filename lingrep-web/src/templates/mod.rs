@@ -285,6 +285,8 @@ pub struct LivePatternResultData<'a> {
 #[template(path = "fragments/live_results.html")]
 pub struct LiveResults<'a> {
     pub results: &'a [LivePatternResultData<'a>],
+    /// The reader stopped the scan, so these totals will not grow.
+    pub stopped: bool,
 }
 
 pub struct PatternDefinitionView {
@@ -383,6 +385,11 @@ pub fn format_count(value: u64) -> String {
         out.push(ch);
     }
     out
+}
+
+/// [`format_count`] for a template expression, which Askama passes by reference.
+pub(crate) fn grouped(value: &u64) -> String {
+    format_count(*value)
 }
 
 #[derive(Clone)]
@@ -857,6 +864,7 @@ mod tests {
             stale_export_revision: None,
             terminal: false,
             kind: RevisionStatusKind::Neutral,
+            active: None,
         };
         let progress_html = RevisionStatusFragment {
             request_id: "wb",
@@ -878,6 +886,7 @@ mod tests {
             stale_export_revision: None,
             terminal: true,
             kind: RevisionStatusKind::Error,
+            active: None,
         };
         let failure_html = RevisionStatusFragment {
             request_id: "wb",
@@ -907,7 +916,7 @@ mod tests {
                     .into(),
                 args: "{}".into(),
             }],
-            message: "Results are current.".into(),
+            message: "Search complete.".into(),
  message_key: None,
 message_args: None,
             diagnostic: None,
@@ -916,6 +925,7 @@ message_args: None,
             stale_export_revision: None,
             terminal: true,
             kind: RevisionStatusKind::Success,
+            active: None,
         };
         let html = RevisionStatusFragment {
             request_id: "wb",
@@ -928,7 +938,7 @@ message_args: None,
 
         let clean = RevisionStatus {
             notices: Vec::new(),
-            message: "Results are current.".into(),
+            message: "Search complete.".into(),
             message_key: None,
             message_args: None,
             diagnostic: None,
@@ -937,6 +947,7 @@ message_args: None,
             stale_export_revision: None,
             terminal: true,
             kind: RevisionStatusKind::Success,
+            active: None,
         };
         let clean_html = RevisionStatusFragment {
             request_id: "wb",
@@ -1422,6 +1433,7 @@ message_args: None,
             stale_export_revision,
             terminal: true,
             kind: RevisionStatusKind::Error,
+            active: None,
         };
         let render = |status: &RevisionStatus| {
             RevisionStatusFragment {

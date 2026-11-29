@@ -13,8 +13,8 @@ use crate::corpus_runtime::{CacheReadiness, CorpusIdentity, CorpusRuntime, Ready
 use crate::corpus_set::{CorpusName, CorpusSlot};
 use crate::result_index::{DISK_BUDGET, ResultIndexError};
 use crate::revision::{
-    AttemptFailure, CacheReadinessView, CancelReason, CoordinatorEvent, ErrorCategory,
-    RevisionCoordinatorState, RevisionId, WorkbenchId,
+    AttemptFailure, AttemptPhase, CacheReadinessView, CancelReason, CoordinatorEvent,
+    ErrorCategory, RevisionCoordinatorState, RevisionId, WorkbenchId,
 };
 use crate::snapshot::{CompletedSnapshot, RunOptions};
 
@@ -938,10 +938,17 @@ impl Entry {
         let changed = change(coordinator);
         if changed {
             self.view_tx.send_modify(|view| {
+                // A search the reader stopped keeps the totals it had counted.
+                let live_summary = view.live_summary.take().filter(|summary| {
+                    coordinator.current_attempt().is_some_and(|attempt| {
+                        attempt.revision == summary.revision
+                            && attempt.phase == AttemptPhase::Cancelled(CancelReason::User)
+                    })
+                });
                 *view = CoordinatorView {
                     state: coordinator.clone(),
                     progress: progress.unwrap_or(view.progress),
-                    live_summary: None,
+                    live_summary,
                 };
             });
         }
@@ -2741,7 +2748,7 @@ mod tests {
                 view_of(1, AttemptPhase::WaitingForCorpus, 3, true),
                 view_of(2, AttemptPhase::WaitingForCorpus, 0, false),
                 view_of(2, AttemptPhase::WaitingForCorpus, 5, true),
-                view_of(2, AttemptPhase::Cancelled(CancelReason::User), 5, false),
+                view_of(2, AttemptPhase::Cancelled(CancelReason::User), 5, true),
             ]
         );
         assert!(!receiver.has_changed().unwrap());

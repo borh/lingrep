@@ -145,6 +145,33 @@ export function stickyOffset(bandHeight, pinned) {
     return Math.round(bandHeight);
 }
 
+/**
+ * `status` is the dataset of the in-progress status element, or null when the
+ * search has ended. `value` and `max` are null unless the scan covers the
+ * whole corpus: a scoped scan admits fewer sentences than the corpus holds.
+ */
+export function scanProgressView(status, submitting, totalSentences, scopeJson) {
+    if (!status) return { busy: submitting, revision: null, value: null, max: null };
+    const revision = status.activeRevision ?? null;
+    const scanned = Number(status.sentencesScanned);
+    let wholeCorpus = false;
+    try {
+        const scope = JSON.parse(scopeJson || "null");
+        wholeCorpus = !scope || (scope.included_sections === null && scope.include_unlabelled !== false && !scope.clause);
+    } catch (_error) {
+        wholeCorpus = false;
+    }
+    const total = Number(totalSentences);
+    const determinate = wholeCorpus && status.sentencesScanned !== undefined
+        && Number.isFinite(scanned) && Number.isFinite(total) && total > 0;
+    return {
+        busy: true,
+        revision,
+        value: determinate ? Math.min(scanned, total) : null,
+        max: determinate ? total : null,
+    };
+}
+
 export function shouldAutoRunInlineSample(drawerHidden, sampleText) {
     if (drawerHidden) return false;
     return typeof sampleText === "string" && sampleText.trim().length > 0;
@@ -540,6 +567,10 @@ if (typeof document !== "undefined") {
                 setOpen(Boolean(drawer()?.hidden));
                 return;
             }
+            if (event.target.closest("[data-sample-drawer-open]")) {
+                setOpen(true);
+                return;
+            }
             if (event.target.closest("[data-sample-drawer-close]")) {
                 setOpen(false);
                 return;
@@ -639,18 +670,27 @@ if (typeof document !== "undefined") {
         });
         document.addEventListener("click", (event) => {
             if (event.target.closest("[data-editor-fold]")) setCollapsed(true);
+            // The sample drawer lives in the folded workspace.
+            if (event.target.closest("[data-sample-drawer-open]")) setCollapsed(false, { persist: false });
+            const starter = event.target.closest("[data-starter-pattern]");
+            const textarea = document.getElementById("corpus-pattern");
+            if (starter && textarea) {
+                textarea.value = starter.dataset.starterPattern;
+                textarea.dispatchEvent(new Event("input", { bubbles: true }));
+                setCollapsed(false, { persist: false });
+                document.querySelector("#corpus-editor .cm-content")?.focus();
+            }
         });
         // The DOMContentLoaded listener above is registered from a `defer` script
         // and runs before the event fires, so no missed-event guard is needed.
 
-        // Fold the editor once a corpus search has been accepted — but only
-        // where folding buys something. A pinned band no longer displaces the
-        // results, so folding it after every run would just hide the pattern
-        // the next edit is about.
         document.addEventListener("htmx:afterRequest", (event) => {
-            if (matchMedia(BAND_PINNED_QUERY).matches) return;
-            const submitted = event.detail.elt.closest?.("form[data-corpus-search]");
-            if (submitted && event.detail.successful) setCollapsed(true);
+            const submitted = event.detail.elt.matches?.("form[data-corpus-search]");
+            if (!submitted || !event.detail.successful) return;
+            // A rerun from the scope panel leaves the panel open for the next adjustment.
+            const submitter = event.detail.requestConfig?.triggeringEvent?.submitter;
+            if (submitter?.closest("[data-search-scope]")) return;
+            setCollapsed(true, { persist: false });
         });
 
         // Loading a query from the library must reveal it.
@@ -684,6 +724,52 @@ if (typeof document !== "undefined") {
             },
             { capture: true },
         );
+    })();
+
+    (function () {
+        const status = document.getElementById("search-status");
+        const bar = document.querySelector("[data-scan-progress]");
+        const stop = document.querySelector("[data-scan-stop]");
+        const announce = document.querySelector("[data-scan-announce]");
+        const form = document.querySelector("form[data-corpus-search]");
+        if (!status || !bar || !stop || !form) return;
+        let wasBusy = false;
+        const render = () => {
+            const progress = status.querySelector(".revision-status.progress");
+            const submitting = !status.querySelector(".revision-status, .alert") && status.childElementCount > 0;
+            const view = scanProgressView(
+                progress ? progress.dataset : null,
+                submitting,
+                document.querySelector(".corpus-context")?.dataset.sentenceCount,
+                form.querySelector("[data-search-scope-value]")?.value,
+            );
+            bar.hidden = !view.busy;
+            if (view.max === null) {
+                bar.removeAttribute("value");
+                bar.removeAttribute("max");
+            } else {
+                bar.max = view.max;
+                bar.value = view.value;
+            }
+            stop.hidden = view.revision === null;
+            if (stop.dataset.revision !== String(view.revision)) stop.disabled = false;
+            stop.dataset.revision = String(view.revision);
+            if (announce && view.busy !== wasBusy) {
+                announce.textContent = view.busy ? t("status.started") : "";
+            }
+            if (wasBusy && !view.busy) document.getElementById("results")?.setAttribute("aria-busy", "false");
+            wasBusy = view.busy;
+        };
+        new MutationObserver(render).observe(status, { childList: true, subtree: true, attributes: true });
+        stop.addEventListener("click", () => {
+            const revision = stop.dataset.revision;
+            if (!revision || revision === "null") return;
+            stop.disabled = true;
+            fetch(`${form.getAttribute("hx-post")}/stop/${revision}`, { method: "POST" }).catch(() => {
+                stop.disabled = false;
+            });
+        });
+        render();
     })();
 
     // Streamed corpus searches: tell the user when the connection dies and offer

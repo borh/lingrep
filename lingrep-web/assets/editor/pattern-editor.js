@@ -1470,12 +1470,13 @@ export function statsSummary(stats) {
 // What the status line says about a completed check. Null for anything that is
 // not a successful compile — the invalid path has its own message, built from
 // the blocking diagnostic.
-export function checkStatusLine(result) {
+export function checkStatusLine(result, localWarnings = []) {
   if (result?.status !== "valid") return null;
-  const warnings = result.diagnostics?.length ?? 0;
+  const warnings = (result.diagnostics?.length ?? 0) + localWarnings.length;
   const headline = warnings
     ? t("editor.status_valid_warnings", { warnings: countLabel("warning", warnings) })
     : t("editor.status_valid");
+  if (localWarnings.length > 0) return `${headline} ${localWarnings[0].summary}`;
   const summary = statsSummary(result.stats);
   return summary ? t("editor.status_with_stats", { headline, summary }) : headline;
 }
@@ -1497,6 +1498,7 @@ function countLabel(noun, n) {
 
 function renderStatus(state) {
   const message = typeof state.statusMessage === "function" ? state.statusMessage() : state.statusMessage ?? "";
+  if (state.submitNotice && state.submitNoticeSource !== state.source()) state.submitNotice = null;
   state.status.textContent = state.submitNotice ? `${t(state.submitNotice)} ${message}` : message;
 }
 
@@ -1509,6 +1511,7 @@ function status(state, message, terminal = false, invalid = false) {
 
 function submitNotice(state, key) {
   state.submitNotice = key;
+  state.submitNoticeSource = state.source();
   renderStatus(state);
   state.status.setAttribute("aria-live", "polite");
 }
@@ -1640,6 +1643,69 @@ export function localSyntaxMessage(errorText, preceding = "[") {
   };
 }
 
+const CLOSERS = { "[": "]", "(": ")", "{": "}" };
+
+/**
+ * The innermost bracket `text` opens and never closes, as `{ open, close,
+ * index }`, or null. Brackets inside a `"…"` string, a `/…/` regex operand or
+ * a `#` comment do not count.
+ */
+export function unclosedBracket(text) {
+  const open = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "#") {
+      const end = text.indexOf("\n", index);
+      if (end === -1) break;
+      index = end;
+    } else if (char === '"' || (char === "/" && /~\s*$/.test(text.slice(0, index)))) {
+      index += 1;
+      while (index < text.length && text[index] !== char) index += text[index] === "\\" ? 2 : 1;
+    } else if (char in CLOSERS) {
+      open.push({ open: char, close: CLOSERS[char], index });
+    } else if (open.length && char === open[open.length - 1].close) {
+      open.pop();
+    }
+  }
+  return open.pop() ?? null;
+}
+
+const UPOS_TAGS = ["ADJ", "ADP", "ADV", "AUX", "CCONJ", "DET", "INTJ", "NOUN", "NUM", "PART", "PRON", "PROPN", "PUNCT", "SCONJ", "SYM", "VERB", "X"];
+
+/**
+ * The literal `upos` operands under `root` that are not Universal POS tags
+ * (https://universaldependencies.org/u/pos/), as tree-sitter nodes. Regex
+ * operands are skipped.
+ */
+export function unknownUposValues(root) {
+  const unknown = [];
+  const visit = (node) => {
+    if (node.type === "attribute" && node.childForFieldName("attribute")?.text === "upos") {
+      const set = node.childForFieldName("values");
+      for (const value of (set ?? node).namedChildren.filter((child) => child.type === "value")) {
+        const text = value.text.replace(/^"(.*)"$/, "$1");
+        if (!text.startsWith("/") && !UPOS_TAGS.includes(text)) unknown.push(value);
+      }
+      return;
+    }
+    for (const child of node.namedChildren) visit(child);
+  };
+  visit(root);
+  return unknown;
+}
+
+function localValueWarnings(state) {
+  if (!state.tree) return [];
+  return unknownUposValues(state.tree.rootNode).map((node) => ({
+    from: node.startIndex,
+    to: node.endIndex,
+    severity: "warning",
+    summary: t("editor.diag_unknown_upos_summary", { value: node.text }),
+    message: t("editor.diag_unknown_upos", { value: node.text, tags: UPOS_TAGS.join(", ") }),
+    source: "pattern (local)",
+  }));
+}
+
 // Instant local diagnostics from the latest tree-sitter parse: ERROR and
 // MISSING nodes, mapped onto UTF-16 document positions.
 function localSyntaxDiagnostics(state) {
@@ -1653,13 +1719,14 @@ function localSyntaxDiagnostics(state) {
       if (cursor.nodeType === "ERROR" || cursor.nodeIsMissing) {
         const node = cursor.currentNode;
         // Tree-sitter node indices are already UTF-16 (CodeMirror) positions.
-        const start = node.startIndex;
-        const end = Math.max(start + 1, node.endIndex);
+        const unclosed = cursor.nodeIsMissing ? null : unclosedBracket(node.text);
+        const start = node.startIndex + (unclosed?.index ?? 0);
+        const end = unclosed ? start + 1 : Math.max(start + 1, node.endIndex);
         diagnostics.push({
           from: Math.min(start, docLength),
           to: Math.min(end, docLength),
           severity: "error",
-          message: cursor.nodeIsMissing ? t("editor.diag_missing", { node: node.type }) : (({ key, args }) => t(key, args))(localSyntaxMessage(node.text, state.view.state.doc.sliceString(Math.max(0, start - 64), start).trimEnd().slice(-1))),
+          message: unclosed ? t("editor.diag_unclosed", unclosed) : cursor.nodeIsMissing ? t("editor.diag_missing", { node: node.type }) : (({ key, args }) => t(key, args))(localSyntaxMessage(node.text, state.view.state.doc.sliceString(Math.max(0, start - 64), start).trimEnd().slice(-1))),
           source: "pattern (local)",
         });
         continue; // do not descend into error subtrees
@@ -1729,7 +1796,7 @@ async function checkSource(state, source, reason = "input") {
       // stays cleared: it is for the one diagnostic that blocked a compile,
       // and a warning blocked nothing.
       const diagnostics = serverDiagnosticMapping(state, source, result.diagnostics ?? []);
-      status(state, () => (source.trim() ? checkStatusLine(result) : t("editor.status_empty")), true);
+      status(state, () => (source.trim() ? checkStatusLine(result, localValueWarnings(state)) : t("editor.status_empty")), true);
       state.diagnosticNode.replaceChildren();
       state.lastCheck = { source, diagnostics };
       state.textarea.dispatchEvent(
@@ -1794,8 +1861,9 @@ function patternLintSource(state) {
       announceInvalid(state, first.from);
       return local;
     }
-    if (state.lastCheck?.source === source) return state.lastCheck.diagnostics;
-    return checkSource(state, source, "input");
+    const warnings = localValueWarnings(state);
+    if (state.lastCheck?.source === source) return [...state.lastCheck.diagnostics, ...warnings];
+    return [...(await checkSource(state, source, "input")), ...warnings];
   };
 }
 
@@ -2269,6 +2337,20 @@ if (typeof document !== "undefined") {
   for (const editor of document.querySelectorAll("textarea[data-pattern-editor]")) attachDraftPersistence(editor);
   document.addEventListener("DOMContentLoaded", initializeEditors);
   document.addEventListener("htmx:load", initializeEditors);
+  document.addEventListener("htmx:oobAfterSwap", (event) => {
+    const slot = event.detail?.target?.querySelector?.("[data-empty-run-cause]");
+    const state = states.get(document.getElementById("corpus-pattern"));
+    const warning = slot && state?.view ? localValueWarnings(state)[0] : null;
+    if (!warning) return;
+    const show = Object.assign(document.createElement("button"), { type: "button", className: "btn btn-secondary", textContent: t("results.empty_show_warning") });
+    show.addEventListener("click", () => {
+      document.dispatchEvent(new CustomEvent("lingrep-web:query-restored"));
+      state.view.dispatch({ selection: { anchor: warning.from, head: warning.to }, scrollIntoView: true });
+      state.view.focus();
+    });
+    slot.replaceChildren(Object.assign(document.createElement("p"), { textContent: warning.summary }), show);
+    slot.hidden = false;
+  });
   document.addEventListener("htmx:confirm", async (event) => {
     const action = event.target.closest?.("[data-pattern-submit]");
     if (!action || releasing.has(action)) return;
@@ -2281,6 +2363,13 @@ if (typeof document !== "undefined") {
       status(state, () => t("editor.status_empty"), true);
       return;
     }
+    const local = state?.view ? localSyntaxDiagnostics(state) : [];
+    if (local.length > 0) {
+      state.view.dispatch({ selection: { anchor: local[0].from, head: local[0].to }, scrollIntoView: true });
+      state.view.focus();
+      submitNotice(state, "editor.status_fix_first");
+      return;
+    }
     const deadline = new Promise((resolve) => setTimeout(resolve, SUBMIT_WAIT_MS));
     const submitted = textarea.value;
     const result = await Promise.race([formatCurrent(textarea), deadline]);
@@ -2289,7 +2378,11 @@ if (typeof document !== "undefined") {
       if (state) submitNotice(state, "editor.status_changed");
       return;
     }
-    if (state) await Promise.race([checkSource(state, posting, "submit"), deadline]);
+    const checked = state ? await Promise.race([checkSource(state, posting, "submit"), deadline]) : null;
+    if (checked?.some((diagnostic) => diagnostic.severity === "error")) {
+      submitNotice(state, "editor.status_fix_first");
+      return;
+    }
     if (textarea.value !== posting) {
       if (state) submitNotice(state, "editor.status_changed");
       return;
