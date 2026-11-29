@@ -773,6 +773,65 @@ fn plans_validate_only_the_resources_of_the_selected_analyzer() {
         parse_jsonl(&sudachi.stdout)[0]["data"]["dictionary_path"],
         dictionary.display().to_string()
     );
+    let directory = temp.path().join("directory.conllu");
+    std::fs::create_dir(&directory).unwrap();
+    let cached_plan = |root: &std::path::Path| {
+        lingrep_without_dictionary()
+            .args([
+                "matches",
+                "--cache",
+                "--plan",
+                "--json",
+                "--pattern",
+                "[].",
+                "--dict-path",
+            ])
+            .arg(&dictionary)
+            .arg(root)
+            .output()
+            .unwrap()
+    };
+    let cached = cached_plan(&directory);
+    assert!(
+        cached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cached.stderr)
+    );
+    let data = &parse_jsonl(&cached.stdout)[0]["data"];
+    assert_eq!(data["input_kind"], "cached");
+    assert_eq!(data["dictionary_path"], dictionary.display().to_string());
+    assert_eq!(
+        cached_plan(std::path::Path::new("-")).status.code(),
+        Some(2)
+    );
+    let build_plan = |resource: &std::path::Path| {
+        lingrep_without_dictionary()
+            .args([
+                "corpus",
+                "build",
+                "--plan",
+                "--json",
+                "--analyzer",
+                "sudachi",
+                "--sudachi-dict",
+            ])
+            .arg(resource)
+            .arg(&text_input)
+            .output()
+            .unwrap()
+    };
+    let build = build_plan(&dictionary);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let data = &parse_jsonl(&build.stdout)[0]["data"];
+    assert_eq!(data["dictionary_path"], dictionary.display().to_string());
+    assert_eq!(data["dictionary_source"], "argument");
+    let missing = build_plan(&temp.path().join("missing/system_core.dic"));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
     let human = lingrep_without_dictionary()
         .args(["matches", "--plan", "--pattern", "[]."])
         .arg(&conllu)

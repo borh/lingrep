@@ -325,6 +325,43 @@ pub fn remove_realization(
     })
 }
 
+impl CorpusArtifact {
+    /// Removes a corrupt local cache only while its canonical path still
+    /// names this opened directory and its component inventory is intact.
+    pub fn discard_corrupt_cache(&self) -> Result<(), CorpusError> {
+        #[cfg(not(unix))]
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
+
+        #[cfg(unix)]
+        {
+            let path = self.directory();
+            let name = path.file_name().and_then(|name| name.to_str());
+            if self.trust_class() != TrustClass::LocallyExecuted
+                || name.and_then(parse_artifact_name).is_none_or(|name| {
+                    name.trust != self.trust_class()
+                        || &name.analysis_identity != self.analysis_identity()
+                })
+            {
+                return Err(cannot_delete(
+                    path,
+                    "the opened artifact is not a canonical local cache",
+                ));
+            }
+            let components: BTreeSet<_> = self.manifest.components.keys().cloned().collect();
+            remove_in_two_steps(path, ARTIFACT_LAYOUT, |at| {
+                if !self.opened_directory.matches(&fs::symlink_metadata(at)?)? {
+                    return Err(cannot_delete(at, "the opened directory was replaced"));
+                }
+                if listed_components(at).as_ref() != Some(&components) {
+                    return Err(cannot_delete(at, "the component inventory changed"));
+                }
+                Ok(())
+            })?;
+            Ok(())
+        }
+    }
+}
+
 /// The entries of the directory at `path` that are not components of the
 /// artifact its `manifest.json` describes, by file name, with a trailing `/`
 /// for a directory.

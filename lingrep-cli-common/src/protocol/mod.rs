@@ -1,5 +1,8 @@
 //! Typed `ling` JSONL protocols shared by the `ling` and `lingrep-web` binaries.
 
+use std::borrow::Borrow;
+
+use lingrep_core::corpus::SourceMetadataProjection;
 use thiserror::Error;
 
 pub mod diagnostic;
@@ -174,23 +177,38 @@ pub enum ProtocolError {
 pub fn validate_query_stream<I>(events: I) -> Result<(), ProtocolError>
 where
     I: IntoIterator,
-    I::Item: std::borrow::Borrow<query::QueryEnvelope>,
+    I::Item: Borrow<query::QueryEnvelope>,
 {
-    let mut saw_run = false;
-    let mut complete = false;
-    let mut result_kind = None;
-    let mut run_mode = None;
-    let mut run_corpus = None;
-    let mut metadata_keys = Vec::new();
+    let mut validator = QueryStreamValidator::default();
     for envelope in events {
-        let envelope = std::borrow::Borrow::<query::QueryEnvelope>::borrow(&envelope);
+        validator.push(envelope.borrow())?;
+    }
+    validator.finish()
+}
+
+struct ValidatedRun {
+    mode: query::QueryMode,
+    corpus: query::RunCorpus,
+    metadata: SourceMetadataProjection,
+}
+
+/// Checks the query stream contract while retaining only the run state.
+#[derive(Default)]
+pub struct QueryStreamValidator {
+    run: Option<ValidatedRun>,
+    result_kind: Option<&'static str>,
+    complete: bool,
+}
+
+impl QueryStreamValidator {
+    pub fn push(&mut self, envelope: &query::QueryEnvelope) -> Result<(), ProtocolError> {
         if envelope.schema != query::SCHEMA {
             return Err(ProtocolError::UnknownEventType {
                 schema: envelope.schema.clone(),
                 event_type: envelope.event.type_name().to_owned(),
             });
         }
-        if complete {
+        if self.complete {
             return if envelope.event.is_complete() {
                 Err(ProtocolError::DuplicateComplete)
             } else {
@@ -198,85 +216,86 @@ where
             };
         }
         match &envelope.event {
-            query::QueryEvent::Run(run) if !saw_run => {
-                validate_query_run_lifecycle(run)?;
-                saw_run = true;
-                metadata_keys = run.published_source_metadata.clone();
-                run_mode = Some(run.mode);
-                run_corpus = Some(run.corpus.clone());
+            query::QueryEvent::Run(run) if self.run.is_none() => {
+                let metadata = validate_query_run_lifecycle(run)?;
+                self.run = Some(ValidatedRun {
+                    mode: run.mode,
+                    corpus: run.corpus.clone(),
+                    metadata,
+                });
             }
-            query::QueryEvent::Run(_) if result_kind.is_some() => {
+            query::QueryEvent::Run(_) if self.result_kind.is_some() => {
                 return Err(ProtocolError::RunAfterResult);
             }
             query::QueryEvent::Run(_) => return Err(ProtocolError::DuplicateRun),
-            _ if !saw_run => return Err(ProtocolError::MissingRun),
+            _ if self.run.is_none() => return Err(ProtocolError::MissingRun),
             query::QueryEvent::Match(record) => {
                 validate_record_metadata(
                     "match",
                     record.source_metadata.as_deref(),
-                    &metadata_keys,
+                    &self.run.as_ref().expect("run set").metadata,
                 )?;
 
-                validate_result_mode(run_mode.expect("run mode set"), "match")?;
-                set_result_kind(&mut result_kind, "match")?;
+                validate_result_mode(self.run.as_ref().expect("run set").mode, "match")?;
+                set_result_kind(&mut self.result_kind, "match")?;
             }
             query::QueryEvent::Summary(_) => {
-                validate_result_mode(run_mode.expect("run mode set"), "summary")?;
-                set_result_kind(&mut result_kind, "summary")?;
+                validate_result_mode(self.run.as_ref().expect("run set").mode, "summary")?;
+                set_result_kind(&mut self.result_kind, "summary")?;
             }
             query::QueryEvent::Section(_) | query::QueryEvent::MetadataValue(_) => {
-                validate_result_mode(run_mode.expect("run mode set"), "summary")?;
-                set_result_kind(&mut result_kind, "summary")?;
+                validate_result_mode(self.run.as_ref().expect("run set").mode, "summary")?;
+                set_result_kind(&mut self.result_kind, "summary")?;
             }
             query::QueryEvent::Document(record) => {
                 validate_record_metadata(
                     "document",
                     record.source_metadata.as_deref(),
-                    &metadata_keys,
+                    &self.run.as_ref().expect("run set").metadata,
                 )?;
-                validate_result_mode(run_mode.expect("run mode set"), "summary")?;
-                set_result_kind(&mut result_kind, "summary")?;
+                validate_result_mode(self.run.as_ref().expect("run set").mode, "summary")?;
+                set_result_kind(&mut self.result_kind, "summary")?;
             }
-            query::QueryEvent::Definition(_) if result_kind.is_some() => {
+            query::QueryEvent::Definition(_) if self.result_kind.is_some() => {
                 return Err(ProtocolError::DefinitionAfterResult);
             }
             query::QueryEvent::Definition(_) => {}
             query::QueryEvent::Complete(complete_event) => {
                 validate_corpus_lifecycle(
-                    run_corpus.as_ref().expect("run corpus set"),
+                    &self.run.as_ref().expect("run set").corpus,
                     &complete_event.corpus,
                     complete_event.coverage,
                     complete_event.termination,
                 )?;
                 validate_query_complete_lifecycle(
-                    run_corpus.as_ref().expect("run corpus set"),
+                    &self.run.as_ref().expect("run set").corpus,
                     complete_event,
                 )?;
-                complete = true;
+                self.complete = true;
             }
         }
-    }
-    if !saw_run {
-        Err(ProtocolError::MissingRun)
-    } else if complete {
         Ok(())
-    } else {
-        Err(ProtocolError::MissingComplete)
+    }
+
+    pub fn finish(&self) -> Result<(), ProtocolError> {
+        if self.run.is_none() {
+            Err(ProtocolError::MissingRun)
+        } else if !self.complete {
+            Err(ProtocolError::MissingComplete)
+        } else {
+            Ok(())
+        }
     }
 }
 
 fn validate_record_metadata(
     record: &str,
     values: Option<&serde_json::Map<String, serde_json::Value>>,
-    metadata_keys: &[String],
+    projection: &SourceMetadataProjection,
 ) -> Result<(), ProtocolError> {
     let conforms = match values {
-        None => metadata_keys.is_empty(),
-        Some(values) => {
-            !metadata_keys.is_empty()
-                && lingrep_core::corpus::SourceMetadataProjection::new(metadata_keys.to_vec())
-                    .is_ok_and(|projection| projection.validate_output(values).is_ok())
-        }
+        None => projection.keys().is_empty(),
+        Some(values) => !projection.keys().is_empty() && projection.validate_output(values).is_ok(),
     };
     if conforms {
         Ok(())
@@ -289,12 +308,15 @@ fn validate_record_metadata(
     }
 }
 
-fn validate_query_run_lifecycle(run: &query::QueryRun) -> Result<(), ProtocolError> {
+fn validate_query_run_lifecycle(
+    run: &query::QueryRun,
+) -> Result<SourceMetadataProjection, ProtocolError> {
     let projection =
-        lingrep_core::corpus::SourceMetadataProjection::new(run.published_source_metadata.clone())
-            .map_err(|error| ProtocolError::InvalidSourceMetadata {
+        SourceMetadataProjection::new(run.published_source_metadata.clone()).map_err(|error| {
+            ProtocolError::InvalidSourceMetadata {
                 message: error.to_string(),
-            })?;
+            }
+        })?;
     if projection.keys() != run.published_source_metadata
         || (run.mode == query::QueryMode::Summarize
             && projection
@@ -312,7 +334,7 @@ fn validate_query_run_lifecycle(run: &query::QueryRun) -> Result<(), ProtocolErr
         query::RunCorpus::Direct { .. } | query::RunCorpus::Stdin { .. } => run.inventory.is_none(),
     };
     if inventory_is_valid {
-        Ok(())
+        Ok(projection)
     } else {
         Err(ProtocolError::InvalidCorpusLifecycle {
             message: "run inventory availability does not match the corpus kind".into(),
@@ -456,27 +478,49 @@ pub fn validate_query_jsonl(bytes: &[u8]) -> Result<(), ProtocolError> {
     parse_query_jsonl(bytes).map(drop)
 }
 
-/// The events of a complete query JSONL stream that passes
-/// `validate_query_stream`.
-pub fn parse_query_jsonl(bytes: &[u8]) -> Result<Vec<query::QueryEnvelope>, ProtocolError> {
-    let events = validate_jsonl(
-        bytes,
+const QUERY_EVENT_TYPES: &[&str] = &[
+    "run",
+    "definition",
+    "match",
+    "document",
+    "section",
+    "metadata_value",
+    "summary",
+    "complete",
+];
+
+fn parse_query_event(
+    line: u64,
+    value: serde_json::Value,
+) -> Result<query::QueryEnvelope, ProtocolError> {
+    serde_json::from_value(value).map_err(|error| classify_json_error(line, error))
+}
+
+/// Parses one LF-terminated query record. Empty lines carry no event.
+pub fn parse_query_record(
+    bytes: &[u8],
+    line: u64,
+) -> Result<Option<query::QueryEnvelope>, ProtocolError> {
+    let raw = bytes
+        .strip_suffix(b"\n")
+        .ok_or(ProtocolError::TruncatedLine { line })?;
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    parse_jsonl_record(
+        raw,
+        line,
         query::SCHEMA,
-        &[
-            "run",
-            "definition",
-            "match",
-            "document",
-            "section",
-            "metadata_value",
-            "summary",
-            "complete",
-        ],
-        |line, value| {
-            serde_json::from_value::<query::QueryEnvelope>(value)
-                .map_err(|error| classify_json_error(line, error))
-        },
-    )?;
+        QUERY_EVENT_TYPES,
+        parse_query_event,
+    )
+    .map(Some)
+}
+
+/// The events of a complete query JSONL stream that passes
+/// the query stream validator.
+pub fn parse_query_jsonl(bytes: &[u8]) -> Result<Vec<query::QueryEnvelope>, ProtocolError> {
+    let events = validate_jsonl(bytes, query::SCHEMA, QUERY_EVENT_TYPES, parse_query_event)?;
     validate_query_stream(&events)?;
     Ok(events)
 }
@@ -509,38 +553,48 @@ pub fn validate_jsonl<T>(
         if raw.is_empty() {
             continue;
         }
-        let value: serde_json::Value =
-            serde_json::from_slice(raw).map_err(|error| ProtocolError::MalformedJson {
-                line,
-                message: error.to_string(),
-            })?;
-        let actual = value
-            .get("schema")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if actual != schema {
-            return Err(ProtocolError::WrongSchema {
-                line,
-                expected: schema.into(),
-                actual: actual.into(),
-            });
-        }
-        let event_type = value
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| ProtocolError::MalformedJson {
-                line,
-                message: "missing string envelope type".into(),
-            })?;
-        if !event_types.contains(&event_type) {
-            return Err(ProtocolError::UnknownEventType {
-                schema: schema.into(),
-                event_type: event_type.into(),
-            });
-        }
-        events.push(parse(line, value)?);
+        events.push(parse_jsonl_record(raw, line, schema, event_types, &parse)?);
     }
     Ok(events)
+}
+
+fn parse_jsonl_record<T>(
+    raw: &[u8],
+    line: u64,
+    schema: &str,
+    event_types: &[&str],
+    parse: impl FnOnce(u64, serde_json::Value) -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(raw).map_err(|error| ProtocolError::MalformedJson {
+            line,
+            message: error.to_string(),
+        })?;
+    let actual = value
+        .get("schema")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if actual != schema {
+        return Err(ProtocolError::WrongSchema {
+            line,
+            expected: schema.into(),
+            actual: actual.into(),
+        });
+    }
+    let event_type = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ProtocolError::MalformedJson {
+            line,
+            message: "missing string envelope type".into(),
+        })?;
+    if !event_types.contains(&event_type) {
+        return Err(ProtocolError::UnknownEventType {
+            schema: schema.into(),
+            event_type: event_type.into(),
+        });
+    }
+    parse(line, value)
 }
 
 pub fn classify_json_error(line: u64, error: serde_json::Error) -> ProtocolError {

@@ -1976,15 +1976,19 @@ pub(crate) fn validate_format_root(
 }
 
 impl QueryInputArgs {
+    pub(crate) fn direct_format(&self) -> CorpusFormat {
+        let root = self.root.as_deref().filter(|path| *path != Path::new("-"));
+        lingrep_core::corpus::resolve_input_format(root, self.input_format)
+    }
+
     /// Resolve the dictionary for a direct-input execution.
     ///
     /// Environment fallback is resolved here rather than by
     /// clap: a prepared artifact ignores `LINGREP_DICTIONARY_PATH` entirely,
     /// including when the inherited value is invalid.
     pub fn direct_dictionary_path(&self) -> Result<PathBuf, CliError> {
-        self.dict_path
-            .clone()
-            .or_else(crate::packaged_dictionaries::fallback_dictionary_path)
+        crate::analyzer_selection::select_vibrato_dictionary(self.dict_path.as_deref())
+            .map(|(path, _)| path)
             .ok_or_else(|| {
                 CliError::InvalidArgs(format!(
                     "direct input requires a dictionary: {}",

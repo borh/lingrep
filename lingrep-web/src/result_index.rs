@@ -9,9 +9,13 @@ use sqlx::{Connection, QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 use tempfile::TempDir;
 
 use crate::snapshot::{MatchRef, PatternKey};
+#[cfg(test)]
+use lingrep_core::spill::TempBudget;
+use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::AttributeKey;
 
-const DISK_BUDGET: u64 = 128 * 1024 * 1024;
+pub(crate) const DISK_BUDGET: u64 = 128 * 1024 * 1024;
+pub(crate) const SERVER_DISK_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
 const RECORD_BYTES: usize = 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const BUFFER_ROWS: usize = 256;
@@ -24,10 +28,29 @@ pub enum ResultIndexError {
         "Too many results to retain. Narrow the pattern or document conditions and search again."
     )]
     BudgetExceeded,
+    #[error(
+        "The server's result storage is full. Try again after other searches or exports finish."
+    )]
+    ServerBudgetExceeded,
     #[error("The complete results could not be stored or read: {0}")]
     Storage(String),
     #[error("The result position is invalid.")]
     InvalidPosition,
+}
+
+fn retain_database_bytes(
+    reservation: &mut TempReservation,
+    path: &std::path::Path,
+) -> Result<(), ResultIndexError> {
+    let bytes = path
+        .metadata()
+        .map_err(|error| ResultIndexError::Storage(error.to_string()))?
+        .len();
+    if bytes > reservation.held_bytes() {
+        return Err(ResultIndexError::BudgetExceeded);
+    }
+    reservation.shrink_to(bytes);
+    Ok(())
 }
 
 fn database(error: sqlx::Error) -> ResultIndexError {
@@ -108,6 +131,7 @@ pub struct ResultIndex {
     pool: SqlitePool,
     pub(crate) sorted: tokio::sync::Mutex<Option<SortedIndex>>,
     directory: TempDir,
+    _reservation: TempReservation,
     publication_attributes: Arc<[AttributeKey]>,
 }
 
@@ -130,13 +154,17 @@ pub(crate) struct SortScope {
 #[derive(Debug)]
 pub(crate) struct SortedIndex {
     connection: SqliteConnection,
-    _directory: TempDir,
+    directory: TempDir,
+    reservation: TempReservation,
     pub scope: SortScope,
     total: u64,
 }
 
 impl SortedIndex {
-    pub(crate) async fn open(scope: SortScope) -> Result<Self, ResultIndexError> {
+    pub(crate) async fn open(
+        scope: SortScope,
+        reservation: TempReservation,
+    ) -> Result<Self, ResultIndexError> {
         let directory =
             tempfile::tempdir().map_err(|error| ResultIndexError::Storage(error.to_string()))?;
         let options = SqliteConnectOptions::new()
@@ -151,7 +179,7 @@ impl SortedIndex {
             .await
             .map_err(database)?;
         let mut limit = QueryBuilder::<Sqlite>::new("PRAGMA max_page_count = ");
-        limit.push((DISK_BUDGET / PAGE_BYTES).to_string());
+        limit.push((reservation.held_bytes() / PAGE_BYTES).to_string());
         limit
             .build()
             .execute(&mut connection)
@@ -167,7 +195,8 @@ impl SortedIndex {
         .map_err(database)?;
         Ok(Self {
             connection,
-            _directory: directory,
+            directory,
+            reservation,
             scope,
             total: 0,
         })
@@ -197,7 +226,10 @@ impl SortedIndex {
         .execute(&mut self.connection)
         .await
         .map_err(database)?;
-        Ok(())
+        retain_database_bytes(
+            &mut self.reservation,
+            &self.directory.path().join("sort.sqlite3"),
+        )
     }
 
     pub(crate) async fn page(
@@ -585,6 +617,7 @@ struct BufferedRow {
 pub(crate) struct ResultIndexWriter {
     connection: SqliteConnection,
     directory: TempDir,
+    reservation: TempReservation,
     runtime: tokio::runtime::Handle,
     sequence: u64,
     buffered: Vec<BufferedRow>,
@@ -593,15 +626,9 @@ pub(crate) struct ResultIndexWriter {
 }
 
 impl ResultIndexWriter {
-    pub(crate) fn new(
+    pub(crate) fn open(
         publication_attributes: Arc<[AttributeKey]>,
-    ) -> Result<Self, ResultIndexError> {
-        Self::with_budget(DISK_BUDGET, publication_attributes)
-    }
-
-    fn with_budget(
-        bytes: u64,
-        publication_attributes: Arc<[AttributeKey]>,
+        reservation: TempReservation,
     ) -> Result<Self, ResultIndexError> {
         let runtime = tokio::runtime::Handle::current();
         let directory =
@@ -619,19 +646,33 @@ impl ResultIndexWriter {
             .map_err(database)?;
         runtime.block_on(async {
             let mut limit = QueryBuilder::<Sqlite>::new("PRAGMA max_page_count = ");
-            limit.push((bytes / PAGE_BYTES).to_string());
+            limit.push((reservation.held_bytes() / PAGE_BYTES).to_string());
             limit.build().execute(&mut connection).await?;
             sqlx::raw_sql("CREATE TABLE matches (sequence INTEGER PRIMARY KEY, pattern INTEGER NOT NULL, document INTEGER NOT NULL, sentence INTEGER NOT NULL, payload BLOB NOT NULL); CREATE INDEX match_pattern_order ON matches(pattern, sequence); CREATE INDEX match_document_order ON matches(pattern, document, sequence); CREATE TABLE documents (pattern INTEGER NOT NULL, document INTEGER NOT NULL, first_sequence INTEGER NOT NULL, first_sentence INTEGER NOT NULL, matches INTEGER NOT NULL, PRIMARY KEY(pattern, document)) WITHOUT ROWID; CREATE INDEX document_order ON documents(pattern, first_sequence); BEGIN IMMEDIATE;").execute(&mut connection).await
         }).map_err(database)?;
         Ok(Self {
             connection,
             directory,
+            reservation,
             runtime,
             sequence: 0,
             buffered: Vec::with_capacity(BUFFER_ROWS),
             buffered_bytes: 0,
             publication_attributes,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(
+        publication_attributes: Arc<[AttributeKey]>,
+        budget: &Arc<TempBudget>,
+    ) -> Result<Self, ResultIndexError> {
+        Self::open(
+            publication_attributes,
+            budget
+                .try_reserve(DISK_BUDGET)
+                .map_err(|_| ResultIndexError::ServerBudgetExceeded)?,
+        )
     }
 
     #[cfg(test)]
@@ -720,8 +761,10 @@ impl ResultIndexWriter {
         self.runtime
             .block_on(self.connection.close())
             .map_err(database)?;
+        let path = self.directory.path().join("results.sqlite3");
+        retain_database_bytes(&mut self.reservation, &path)?;
         let options = SqliteConnectOptions::new()
-            .filename(self.directory.path().join("results.sqlite3"))
+            .filename(path)
             .read_only(true)
             .pragma("cache_size", "-2048")
             .pragma("query_only", "ON");
@@ -737,6 +780,7 @@ impl ResultIndexWriter {
             pool,
             sorted: tokio::sync::Mutex::new(None),
             directory: self.directory,
+            _reservation: self.reservation,
             publication_attributes: self.publication_attributes,
         }))
     }
@@ -976,10 +1020,57 @@ mod tests {
         }
     }
 
+    fn test_budget() -> Arc<TempBudget> {
+        Arc::new(TempBudget::new(SERVER_DISK_BUDGET))
+    }
+
+    #[tokio::test]
+    async fn server_budget_follows_the_database_until_the_last_reader_drops() {
+        let budget = Arc::new(TempBudget::new(DISK_BUDGET));
+        let index = tokio::task::spawn_blocking({
+            let budget = Arc::clone(&budget);
+            move || {
+                ResultIndexWriter::new(Arc::from([]), &budget)
+                    .unwrap()
+                    .finish()
+                    .unwrap()
+            }
+        })
+        .await
+        .unwrap();
+        let bytes = index
+            .directory
+            .path()
+            .join("results.sqlite3")
+            .metadata()
+            .unwrap()
+            .len();
+        assert_eq!(budget.used_bytes(), bytes);
+        let reading_export = Arc::clone(&index);
+        drop(index);
+
+        let scope = SortScope {
+            pattern: PatternKey::new(0).unwrap(),
+            document: None,
+            order: ConcordanceOrder::Matched,
+        };
+        assert!(budget.try_reserve(DISK_BUDGET).is_err());
+        drop(reading_export);
+        assert_eq!(budget.used_bytes(), 0);
+        let mut sort = SortedIndex::open(scope, budget.try_reserve(DISK_BUDGET).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(budget.used_bytes(), DISK_BUDGET);
+        sort.finish().await.unwrap();
+        assert!(budget.used_bytes() < DISK_BUDGET);
+        drop(sort);
+        assert_eq!(budget.used_bytes(), 0);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sorted_pages_include_late_occurrences_and_keep_sequence_ties_across_pages() {
         let index = tokio::task::spawn_blocking(|| {
-            let mut writer = ResultIndexWriter::new(Arc::from([])).unwrap();
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
             for sequence in 0..2_003 {
                 writer
                     .append(sequence % 2, &reference(sequence, 0))
@@ -994,7 +1085,9 @@ mod tests {
             document: Some(0),
             order: ConcordanceOrder::Matched,
         };
-        let mut ordered = SortedIndex::open(scope).await.unwrap();
+        let mut ordered = SortedIndex::open(scope, test_budget().try_reserve(DISK_BUDGET).unwrap())
+            .await
+            .unwrap();
         let mut after = -1;
         loop {
             let rows = index.sort_batch(scope, after).await.unwrap();
@@ -1028,7 +1121,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pages_preserve_complete_references_and_global_occurrences_across_documents() {
         let index = tokio::task::spawn_blocking(|| {
-            let mut writer = ResultIndexWriter::new(Arc::from([])).unwrap();
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
             for sequence in 0..7 {
                 writer
                     .append(sequence / 3, &reference(sequence, (sequence % 2) as usize))
@@ -1121,7 +1214,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn response_limits_and_writer_batch_boundaries_preserve_exact_totals() {
         let index = tokio::task::spawn_blocking(|| {
-            let mut writer = ResultIndexWriter::new(Arc::from([])).unwrap();
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
             for sequence in 0..600 {
                 writer.append(sequence, &reference(sequence, 0)).unwrap();
             }
@@ -1158,7 +1251,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn journal_budget_exhaustion_drops_incomplete_files() {
         let path = tokio::task::spawn_blocking(|| {
-            let mut writer = ResultIndexWriter::with_budget(32 * 1024, Arc::from([])).unwrap();
+            let mut writer = ResultIndexWriter::open(
+                Arc::from([]),
+                test_budget().try_reserve(32 * 1024).unwrap(),
+            )
+            .unwrap();
             let path = writer.directory.path().to_owned();
             let mut large = reference(0, 0);
             large.lexical.as_mut().unwrap().term = "x".repeat(20 * 1024);
@@ -1177,7 +1274,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn document_entry_neighbors_and_batch_counts_match_document_order() {
         let index = tokio::task::spawn_blocking(|| {
-            let mut writer = ResultIndexWriter::new(Arc::from([])).unwrap();
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
             for (doc, sent) in [(10, 0), (10, 1), (20, 5), (30, 9), (30, 10), (30, 11)] {
                 writer.append(doc, &reference(sent, 0)).unwrap();
             }

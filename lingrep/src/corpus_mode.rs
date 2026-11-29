@@ -113,7 +113,7 @@ fn direct_run() -> ResolvedCorpus {
 
 /// What the decision settles without reading anything.
 #[derive(Debug)]
-enum Preflight {
+pub(crate) enum Preflight {
     /// Settled: this is the corpus, whatever is on disk.
     Decided(ResolvedCorpus),
     /// Not settled: look beside this root for a matching artifact.
@@ -121,27 +121,24 @@ enum Preflight {
 }
 
 /// Settles explicit/direct inputs and identifies named roots that may be cached.
-fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Preflight {
+pub(crate) fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Result<Preflight, CliError> {
     if let Some(path) = &input.corpus {
-        return Preflight::Decided(ResolvedCorpus {
+        return Ok(Preflight::Decided(ResolvedCorpus {
             corpus: Some(path.clone()),
             origin: CorpusOrigin::Addressed,
-        });
+        }));
     }
-    let direct = || Preflight::Decided(direct_run());
-    if !cache.cache {
-        return direct();
+    if cache.cache
+        && let Some(root) = &input.root
+    {
+        if root == Path::new("-") {
+            return Err(CliError::InvalidArgs(
+                "--cache requires a filesystem ROOT; stdin cannot be reopened".into(),
+            ));
+        }
+        return Ok(Preflight::Search(root.clone()));
     }
-    let Some(root) = input.root.as_deref() else {
-        return direct();
-    };
-    // Stdin has no reopenable logical name, so it can neither address an
-    // artifact nor be the source of one. The explicit request is rejected by
-    // `decide`; preflight keeps only side-effect-free routing decisions.
-    if root == Path::new("-") {
-        return direct();
-    }
-    Preflight::Search(root.to_path_buf())
+    Ok(Preflight::Decided(direct_run()))
 }
 
 fn decide(
@@ -152,12 +149,7 @@ fn decide(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<ResolvedCorpus, CliError> {
-    if cache.cache && input.root.as_deref() == Some(Path::new("-")) {
-        return Err(CliError::InvalidArgs(
-            "--cache requires a filesystem ROOT; stdin cannot be reopened".into(),
-        ));
-    }
-    let root = match preflight(input, cache) {
+    let root = match preflight(input, cache)? {
         Preflight::Decided(resolved) => return Ok(resolved),
         Preflight::Search(root) => root,
     };
@@ -215,7 +207,7 @@ mod tests {
     }
 
     fn decided(args: &QueryInputArgs, cache: &CacheArgs) -> ResolvedCorpus {
-        match preflight(args, cache) {
+        match preflight(args, cache).unwrap() {
             Preflight::Decided(resolved) => resolved,
             Preflight::Search(root) => {
                 panic!(
@@ -250,7 +242,7 @@ mod tests {
     #[test]
     fn cache_searches_for_a_filesystem_root() {
         let args = input(Some("corpus.jsonl"));
-        match preflight(&args, &CacheArgs { cache: true }) {
+        match preflight(&args, &CacheArgs { cache: true }).unwrap() {
             Preflight::Search(root) => assert_eq!(root, PathBuf::from("corpus.jsonl")),
             other => panic!("expected a search, got {other:?}"),
         }

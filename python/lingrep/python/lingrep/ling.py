@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any, cast
 
+from ._native import QueryStream
 from .query import Query, as_query
 from .records import PublishedMatch
 
@@ -104,40 +105,21 @@ class SearchResults:
 
     def _read(self, proc: "subprocess.Popen[bytes]", stderr: IO[bytes]) -> Iterator[PublishedMatch]:
         completion = None
-        saw_match = False
+        validator = QueryStream()
         assert proc.stdout is not None
-        for line in proc.stdout:
-            if not line.endswith(b"\n"):
-                raise ValueError("unterminated ling query record")
-            record = json.loads(line)
-            if not isinstance(record, dict):
-                raise ValueError("expected a JSON object for the ling query record")
-            if record.get("schema") != "lingrep.query/v2":
-                raise ValueError("unsupported ling query schema")
-            kind, data = record.get("type"), record.get("data")
-            if not isinstance(data, dict):
-                raise ValueError("expected a JSON object for ling query data")
-            if completion is not None:
-                raise ValueError("unexpected record after completion")
-            if self.run is None:
-                if kind != "run":
-                    raise ValueError("missing ling run header")
-                if data.get("mode") != "matches":
-                    raise ValueError("expected ling matches run mode")
+        for number, line in enumerate(proc.stdout, 1):
+            event = validator.push(line, number)
+            if event is None:
+                continue
+            kind, data = event["type"], event["data"]
+            if kind == "run":
                 self.run = data
-            elif kind == "run":
-                raise ValueError("duplicate ling run header")
             elif kind == "definition":
-                if saw_match:
-                    raise ValueError("unexpected ling definition after a match")
                 self.definitions.append(data)
             elif kind == "match":
-                saw_match = True
                 yield cast(PublishedMatch, data)
             elif kind == "complete":
                 completion = data
-            else:
-                raise ValueError(f"unexpected ling query record type {kind!r}")
         status = proc.wait()
         stderr.seek(0)
         reported = stderr.read().decode("utf-8", "replace")
@@ -146,6 +128,5 @@ class SearchResults:
         self.diagnostics, summaries = _diagnostics(reported)
         for summary in summaries:
             warnings.warn(summary)
-        if completion is None:
-            raise ValueError("incomplete ling query stream")
+        validator.finish()
         self.completion = completion

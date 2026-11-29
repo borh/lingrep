@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    fs::{self, File},
+    fs::File,
     io::{self, BufReader, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
@@ -156,8 +156,8 @@ impl CacheLifecycle {
 
 enum OnCorruption {
     Keep,
-    Rebuild(PathBuf),
-    Discard(PathBuf),
+    Rebuild,
+    Discard,
 }
 
 /// Caches provenance by artifact instance; rebuilding preserves analysis identity.
@@ -574,7 +574,7 @@ impl CorpusRuntime {
             let result = worker.await.unwrap_or(Err(CacheFailureCategory::Task));
             let mut lifecycle = inner.lifecycle.lock().await;
             match result {
-                Ok((identity, artifact, provenance, artifact_path)) => {
+                Ok((identity, artifact, provenance, source_backed)) => {
                     let tokens = if let Ok(reader) = artifact.token_reader() {
                         Arc::new(reader)
                     } else {
@@ -598,10 +598,10 @@ impl CorpusRuntime {
                         CacheLifecycle::Ready {
                             identity,
                             artifact,
-                            on_corruption: match artifact_path {
-                                None => OnCorruption::Keep,
-                                Some(path) if rebuild => OnCorruption::Discard(path),
-                                Some(path) => OnCorruption::Rebuild(path),
+                            on_corruption: match (source_backed, rebuild) {
+                                (false, _) => OnCorruption::Keep,
+                                (true, true) => OnCorruption::Discard,
+                                (true, false) => OnCorruption::Rebuild,
                             },
                             tokens,
                         },
@@ -638,8 +638,8 @@ impl CorpusRuntimeInvalidator {
             }
             let (discard, rebuild) = match on_corruption {
                 OnCorruption::Keep => (None, false),
-                OnCorruption::Rebuild(path) => (Some(path.clone()), true),
-                OnCorruption::Discard(path) => (Some(path.clone()), false),
+                OnCorruption::Rebuild => (Some(Arc::clone(artifact)), true),
+                OnCorruption::Discard => (Some(Arc::clone(artifact)), false),
             };
             tracing::error!(rebuild, "corpus artifact reported corrupt");
             let next = if rebuild {
@@ -659,19 +659,19 @@ impl CorpusRuntimeInvalidator {
             // Cleanup continues if the caller drops its future after the lifecycle transition.
             let inner = Arc::clone(&self.inner);
             let cleanup = tokio::spawn(async move {
-                if let Some(path) = discard {
-                    let removed = tokio::task::spawn_blocking(move || {
-                        if let Err(error) = fs::remove_dir_all(&path) {
-                            tracing::error!(
-                                path = %path.display(),
-                                cause = %error,
-                                "failed to discard corrupt artifact"
-                            );
-                        }
-                    })
-                    .await;
-                    if let Err(error) = removed {
-                        tracing::error!(cause = %error, "corrupt artifact discard task failed");
+                if let Some(artifact) = discard {
+                    let removed =
+                        tokio::task::spawn_blocking(move || artifact.discard_corrupt_cache()).await;
+                    if !matches!(removed, Ok(Ok(()))) {
+                        tracing::error!(?removed, "could not safely discard the corrupt cache");
+                        let mut lifecycle = inner.lifecycle.lock().await;
+                        inner.transition(
+                            &mut lifecycle,
+                            CacheLifecycle::Failed {
+                                category: CacheFailureCategory::Corruption,
+                            },
+                        );
+                        return;
                     }
                 }
                 if rebuild {
@@ -922,23 +922,11 @@ fn finish_source_stream(
 
 /// Bring this runtime's corpus to a ready artifact.
 ///
-/// The returned path is the artifact **this runtime owns** and may discard on
-/// corruption. It is `None` for an artifact the operator declared directly:
-/// that one is not reproducible from anything lingrep-web holds — there is no
-/// source beside it to rebuild from — so discarding it would destroy data
-/// rather than reclaim a cache.
+/// Only a source-backed artifact may be discarded on corruption.
 fn prepare_artifact(
     inner: &RuntimeInner,
     handle: &tokio::runtime::Handle,
-) -> Result<
-    (
-        CorpusIdentity,
-        CorpusArtifact,
-        ProvenanceView,
-        Option<PathBuf>,
-    ),
-    CacheFailureCategory,
-> {
+) -> Result<(CorpusIdentity, CorpusArtifact, ProvenanceView, bool), CacheFailureCategory> {
     if lingrep_corpus::is_prepared_artifact(&inner.corpus_path) {
         return adopt_declared_artifact(inner, handle);
     }
@@ -981,15 +969,15 @@ fn prepare_artifact(
     );
 
     if destination.exists() {
-        match open_published(&destination, &observed, &analysis_identity, handle) {
-            Ok((artifact, provenance)) => {
-                report_retained_artifacts(inner, &destination);
-                return Ok((identity, artifact, provenance, Some(destination)));
-            }
-            Err(PublishedArtifactFailure::Unusable | PublishedArtifactFailure::Corrupt) => {
-                return Err(CacheFailureCategory::Corruption);
-            }
-        }
+        let artifact = open_published(&destination, &analysis_identity)?;
+        let provenance = handle
+            .block_on(artifact.provenance_view())
+            .map_err(classify(
+                CacheFailureCategory::Corruption,
+                "open V1 provenance view",
+            ))?;
+        report_retained_artifacts(inner, &destination);
+        return Ok((identity, artifact, provenance, true));
     }
     // The permit bounds concurrent builds, not dictionary memory: every build
     // analyzes with `ServerContext::plan`, whose one tokenizer memory-maps a
@@ -1014,7 +1002,7 @@ fn prepare_artifact(
             "open V1 provenance view",
         ))?;
     report_retained_artifacts(inner, &destination);
-    Ok((identity, artifact, provenance, Some(destination)))
+    Ok((identity, artifact, provenance, true))
 }
 
 fn report_retained_artifacts(inner: &RuntimeInner, current: &Path) {
@@ -1106,43 +1094,21 @@ fn shell_path(path: &Path) -> Option<String> {
     Some(lingrep_cli_common::quote_posix(text))
 }
 
-enum PublishedArtifactFailure {
-    /// The stored bytes are damaged, or are not the realization of the source
-    /// and analysis that the artifact's path names.
-    Corrupt,
-    /// Any other failure, which is no evidence about the stored bytes.
-    Unusable,
-}
-
 fn open_published(
     destination: &Path,
-    observed: &ObservedSources,
     analysis_identity: &AnalysisIdentity,
-    handle: &tokio::runtime::Handle,
-) -> Result<(CorpusArtifact, ProvenanceView), PublishedArtifactFailure> {
-    let failure = |context: &'static str| {
-        move |error: CorpusError| {
-            let corrupt = error.is_artifact_corruption();
-            tracing::warn!(context, cause = %error, corrupt, "published corpus artifact did not open");
-            if corrupt {
-                PublishedArtifactFailure::Corrupt
-            } else {
-                PublishedArtifactFailure::Unusable
-            }
-        }
-    };
-    let artifact =
-        CorpusArtifact::open(destination).map_err(failure("open content-addressed V1 artifact"))?;
-    if artifact.source_identity() != observed.source_identity()
-        || artifact.analysis_identity() != analysis_identity
-    {
-        tracing::warn!("published corpus artifact records another identity than its path");
-        return Err(PublishedArtifactFailure::Corrupt);
+) -> Result<CorpusArtifact, CacheFailureCategory> {
+    let artifact = CorpusArtifact::open_expected_analysis(destination, analysis_identity).map_err(
+        classify(
+            CacheFailureCategory::Corruption,
+            "open content-addressed V1 artifact",
+        ),
+    )?;
+    if artifact.trust_class() != TrustClass::LocallyExecuted {
+        tracing::warn!("content-addressed cache records a different trust class");
+        return Err(CacheFailureCategory::Corruption);
     }
-    let provenance = handle
-        .block_on(artifact.provenance_view())
-        .map_err(failure("open V1 provenance view"))?;
-    Ok((artifact, provenance))
+    Ok(artifact)
 }
 
 /// Adopt an artifact the operator named directly, instead of building one.
@@ -1161,15 +1127,7 @@ fn open_published(
 fn adopt_declared_artifact(
     inner: &RuntimeInner,
     handle: &tokio::runtime::Handle,
-) -> Result<
-    (
-        CorpusIdentity,
-        CorpusArtifact,
-        ProvenanceView,
-        Option<PathBuf>,
-    ),
-    CacheFailureCategory,
-> {
+) -> Result<(CorpusIdentity, CorpusArtifact, ProvenanceView, bool), CacheFailureCategory> {
     let artifact = CorpusArtifact::open(&inner.corpus_path).map_err(classify(
         CacheFailureCategory::Corruption,
         "open declared V1 artifact",
@@ -1181,8 +1139,7 @@ fn adopt_declared_artifact(
             "open V1 provenance view",
         ))?;
     let identity = CorpusIdentity::new(format_identity(artifact.analysis_identity().as_bytes()));
-    // `None`: declared, not built here, and so never this runtime's to delete.
-    Ok((identity, artifact, provenance, None))
+    Ok((identity, artifact, provenance, false))
 }
 
 fn read_web_build_window(
@@ -1349,17 +1306,14 @@ fn build_artifact(
         )?;
     }
     let report = finish_discovery(&documents, &report)?;
-    let finished = builder.finish_expected_analysis(report, expected_analysis, || {
-        !inner.context.builds_stopping()
-    });
+    let running = || !inner.context.builds_stopping();
+    let finished =
+        builder.finish_guarded_with_expected(report, Some(expected_analysis), running, running);
     let artifact = match finished {
         Ok(Some(artifact)) => artifact,
         Ok(None) => return Err(stopped("publish immutable V1 artifact")),
         Err(CorpusError::DestinationExists { .. }) => {
-            CorpusArtifact::open(destination).map_err(classify(
-                CacheFailureCategory::Cache,
-                "open concurrently published V1 artifact",
-            ))?
+            open_published(destination, &expected_analysis)?
         }
         Err(error) => {
             return Err(classify(
@@ -1518,7 +1472,7 @@ mod tests {
             (format!("# {}\n", "字".repeat(1_024)), 100),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            fs::write(directory.path().join("sections.md"), heading.repeat(count)).unwrap();
+            std::fs::write(directory.path().join("sections.md"), heading.repeat(count)).unwrap();
             let (mut events, documents, _) = ArtifactCorpusEvents::new(
                 directory.path(),
                 CorpusReadConfig::Markdown(default_markdown()),
@@ -1662,6 +1616,42 @@ mod tests {
         std::fs::rename(&token_path, &moved).unwrap();
 
         assert_eq!(ready.sentence_count().unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cache_recovery_preserves_replacements_and_foreign_files() {
+        for replace_directory in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let corpus = directory.path().join("corpus.jsonl");
+            std::fs::write(&corpus, "{\"sentences\":[\"猫。\"]}\n").unwrap();
+            let dictionary = lingrep_core::testing::MiniDictionary::new();
+            let context = Arc::new(ServerContext::new(dictionary.path()).unwrap());
+            let runtime = CorpusRuntime::new(context, &corpus).unwrap();
+            runtime.start_or_observe().await;
+            let mut readiness = runtime.readiness();
+            readiness
+                .wait_for(|state| matches!(state, CacheReadiness::Ready { .. }))
+                .await
+                .unwrap();
+            let ready = runtime.ready().await.unwrap();
+            let path = ready.artifact.directory();
+            if replace_directory {
+                std::fs::rename(path, directory.path().join("moved-cache")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            let foreign = path.join("notes.txt");
+            std::fs::write(&foreign, "keep").unwrap();
+
+            assert!(runtime.invalidator().invalidate_corrupt(&ready).await);
+            assert_eq!(std::fs::read_to_string(foreign).unwrap(), "keep");
+            assert!(matches!(
+                *readiness.borrow(),
+                CacheReadiness::Failed {
+                    category: CacheFailureCategory::Corruption
+                }
+            ));
+        }
     }
 
     #[tokio::test]

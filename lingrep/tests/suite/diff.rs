@@ -61,6 +61,34 @@ fn of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 #[test]
+fn diff_rejects_captures_outside_the_published_span() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = matches(directory.path(), "matches.jsonl", BASE, &[]);
+    let mut events = parse_jsonl(&std::fs::read(&path).unwrap());
+    let record = events
+        .iter_mut()
+        .find(|event| event["type"] == "match")
+        .unwrap();
+    record["data"]["captures"][0]["span"]["end"] =
+        json!(record["data"]["span"]["end"].as_u64().unwrap() + 1);
+    let mut stream = std::fs::File::create(&path).unwrap();
+    for event in events {
+        use std::io::Write as _;
+        serde_json::to_writer(&mut stream, &event).unwrap();
+        writeln!(stream).unwrap();
+    }
+
+    let output = lingrep_without_dictionary()
+        .args(["diff", "--level", "span"])
+        .args([&path, &path])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("outside the match span"));
+}
+
+#[test]
 fn diff_accepts_published_lexicon_matches() {
     let directory = tempfile::tempdir().unwrap();
     let catalog = directory.path().join("lexicon.lx");

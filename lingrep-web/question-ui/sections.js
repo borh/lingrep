@@ -1,5 +1,12 @@
 import { validVectorDigest } from './model.js';
 import { parseView } from './location.js';
+export function searchRequest({ analysis, vectors_blake3, ...query }) {
+    return {
+        ...query,
+        ...(analysis ? { expected_analysis_identity: analysis } : {}),
+        ...(vectors_blake3 ? { expected_vectors_blake3: vectors_blake3 } : {}),
+    };
+}
 export function parseSections(text) {
     if (!text)
         return [];
@@ -30,7 +37,18 @@ export function parseSections(text) {
                 throw new Error('A linked search contains an invalid saved query.');
             if ('vectors_blake3' in item && !validVectorDigest(item.vectors_blake3))
                 throw new Error('A linked search contains an invalid word-vector digest.');
-            recipe = { ...('vectors_blake3' in item ? { vectors_blake3: item.vectors_blake3 } : {}), source: item.source, dataset: item.dataset, where: item.where, analysis: item.analysis };
+            const pattern = 'pattern' in item ? item.pattern : undefined;
+            const document = 'document' in item ? item.document : undefined;
+            if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)
+                || document !== undefined && (typeof document !== 'number' || !Number.isSafeInteger(document) || document < 0 || item.where !== '')) {
+                throw new Error('A linked search contains an invalid saved query scope.');
+            }
+            recipe = {
+                source: item.source, dataset: item.dataset, where: item.where, analysis: item.analysis,
+                ...('vectors_blake3' in item ? { vectors_blake3: item.vectors_blake3 } : {}),
+                ...(pattern === undefined ? {} : { pattern }),
+                ...(document === undefined ? {} : { document }),
+            };
         }
         ids.add(value.id);
         return { id: value.id, origin, ...(recipe ? { recipe } : {}) };

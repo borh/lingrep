@@ -2,7 +2,7 @@
 //! only one of them has.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 
 use serde_json::Value;
@@ -15,11 +15,12 @@ use crate::protocol::diff::{
     RunSide, Side, Span, UnpairedDefinition,
 };
 use crate::protocol::query::{
-    Capture, CompleteCorpus, DirectCompletion, GraphBinding, GraphNodeId, MatchData, QueryComplete,
+    CompleteCorpus, DirectCompletion, GraphBinding, GraphNodeId, MatchData, QueryComplete,
     QueryEvent, QueryMode, QueryRun, SourceSpan,
 };
-use crate::protocol::{ProtocolError, parse_query_jsonl, write_jsonl};
+use crate::protocol::{ProtocolError, write_jsonl};
 use lingrep_cli_common::SafeText;
+use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
 
 use super::CommandOutcome;
 
@@ -30,13 +31,11 @@ pub fn run(args: &DiffArgs, mode: OutputMode) -> Result<CommandOutcome, CliError
             output: "tsv",
         });
     }
-    let a = read_stream(&args.a, "A")?;
-    let b = if args.b == args.a {
-        a.clone()
-    } else {
-        read_stream(&args.b, "B")?
-    };
-    let comparison = compare(&a, &b, args).map_err(CliError::InvalidArgs)?;
+    let a = read_stream(&args.a, "A", args.level)?;
+    let b = (args.b != args.a)
+        .then(|| read_stream(&args.b, "B", args.level))
+        .transpose()?;
+    let comparison = compare(&a, b.as_ref().unwrap_or(&a), args).map_err(CliError::InvalidArgs)?;
     let stdout = io::stdout();
     let mut writer = stdout.lock();
     if mode == OutputMode::Jsonl {
@@ -52,7 +51,7 @@ pub fn run(args: &DiffArgs, mode: OutputMode) -> Result<CommandOutcome, CliError
 }
 
 /// One match record, reduced to what a comparison reads.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Record {
     pattern: String,
     source_name: String,
@@ -68,7 +67,7 @@ struct Record {
     sentence: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Stream {
     run: Box<QueryRun>,
     complete: QueryComplete,
@@ -76,36 +75,40 @@ struct Stream {
     records: Vec<Record>,
 }
 
-fn read_stream(path: &Path, label: &str) -> Result<Stream, CliError> {
-    let mut bytes = std::fs::read(path).map_err(|error| CliError::from(error).at_path(path))?;
-    // A stream saved or edited by hand may lack the final LF that
-    // `parse_query_jsonl` requires of every record.
-    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-        bytes.push(b'\n');
-    }
+fn read_stream(path: &Path, label: &str, level: DiffLevel) -> Result<Stream, CliError> {
+    let read_error = |error| CliError::from(error).at_path(path);
     let invalid = |message: String| CliError::InvalidArgs(format!("{label}: {message}"));
-    let mut events = parse_query_jsonl(&bytes)
-        .map_err(|error| match error {
-            ProtocolError::MissingComplete => {
-                invalid("no complete event; the run failed or was interrupted".into())
-            }
-            error => invalid(error.to_string()),
-        })?
-        .into_iter()
-        .map(|envelope| envelope.event);
-    let run = match events.next() {
-        Some(QueryEvent::Run(run)) if run.mode == QueryMode::Matches => run,
-        _ => {
-            return Err(invalid(
-                "the stream must begin with a `ling --json matches` run event".into(),
-            ));
-        }
-    };
+    let mut reader = BufReader::new(std::fs::File::open(path).map_err(read_error)?);
+    let mut validator = QueryStreamValidator::default();
+    let mut run = None;
     let mut complete = None;
     let mut patterns = Vec::new();
+    let mut names = BTreeSet::new();
     let mut records = Vec::new();
-    for event in events {
-        match event {
+    let mut bytes = Vec::new();
+    let mut line = 0;
+    while reader.read_until(b'\n', &mut bytes).map_err(read_error)? != 0 {
+        line += 1;
+        // Accept a saved stream without a final LF.
+        if !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        let envelope =
+            parse_query_record(&bytes, line).map_err(|error| invalid(error.to_string()))?;
+        bytes.clear();
+        let Some(envelope) = envelope else { continue };
+        validator
+            .push(&envelope)
+            .map_err(|error| invalid(error.to_string()))?;
+        match envelope.event {
+            QueryEvent::Run(event) => {
+                if event.mode != QueryMode::Matches {
+                    return Err(invalid(
+                        "the stream must begin with a `ling --json matches` run event".into(),
+                    ));
+                }
+                run = Some(event);
+            }
             QueryEvent::Definition(definition) => {
                 // Records carry the published name, which several
                 // definitions can share.
@@ -114,18 +117,18 @@ fn read_stream(path: &Path, label: &str) -> Result<Stream, CliError> {
                     .get("output_name")
                     .and_then(Value::as_str)
                     .unwrap_or(&definition.name);
-                if !patterns.iter().any(|known| known == name) {
+                if names.insert(name.to_owned()) {
                     patterns.push(name.to_owned());
                 }
             }
             QueryEvent::Match(data) => {
-                if !patterns.contains(&data.pattern) {
+                if !names.contains(&data.pattern) {
                     return Err(invalid(format!(
                         "the match names `{}`, which no definition event of the stream publishes",
                         data.pattern
                     )));
                 }
-                records.push(record(data).map_err(|error| invalid(error.to_string()))?);
+                records.push(record(data, level).map_err(invalid)?);
             }
             QueryEvent::Complete(event) => complete = Some(event),
             other => {
@@ -133,15 +136,76 @@ fn read_stream(path: &Path, label: &str) -> Result<Stream, CliError> {
             }
         }
     }
+    validator.finish().map_err(|error| match error {
+        ProtocolError::MissingComplete => {
+            invalid("no complete event; the run failed or was interrupted".into())
+        }
+        error => invalid(error.to_string()),
+    })?;
     Ok(Stream {
-        run,
+        run: run.ok_or_else(|| invalid("no run event".into()))?,
         complete: complete.ok_or_else(|| invalid("no complete event".into()))?,
         patterns,
         records,
     })
 }
 
-fn record(data: MatchData) -> Result<Record, serde_json::Error> {
+fn record(mut data: MatchData, level: DiffLevel) -> Result<Record, String> {
+    if data.span.end.checked_sub(data.span.start) != Some(data.tokens.len() as u64) {
+        return Err("the match span does not agree with its token count".into());
+    }
+    if let Some(capture) = data.captures.iter().find(|capture| {
+        capture.span.start < data.span.start
+            || capture.span.end < capture.span.start
+            || capture.span.end > data.span.end
+    }) {
+        return Err(format!(
+            "capture `{}` is outside the match span",
+            capture.name
+        ));
+    }
+    let mut record = Record {
+        span: Span {
+            start: data.span.start,
+            end: data.span.end,
+        },
+        roles: BTreeMap::new(),
+        published: String::new(),
+        sentence: data.evidence.take().map(|evidence| evidence.sentence),
+        pattern: std::mem::take(&mut data.pattern),
+        source_name: std::mem::take(&mut data.source_name),
+        document_ordinal: data.document_ordinal,
+        document_sentence_ordinal: data.document_sentence_ordinal,
+        corpus_sentence_ordinal: data.corpus_sentence_ordinal,
+        surface: std::mem::take(&mut data.surface),
+    };
+    match level {
+        DiffLevel::Span => {}
+        DiffLevel::Roles => record.roles = role_positions(&data),
+        DiffLevel::Record => {
+            data.sequence = 0;
+            data.char_span = None;
+            data.tokens.clear();
+            data.left_context = None;
+            data.right_context = None;
+            data.corpus_sentence_ordinal = 0;
+            data.document_ordinal = 0;
+            data.document_sentence_ordinal = 0;
+            data.source_metadata = None;
+            for capture in &mut data.captures {
+                capture.char_span = None;
+                if let Some((_, path)) = capture.hygienic_path.split_once('/') {
+                    capture.hygienic_path = path.to_owned();
+                }
+            }
+            let value = serde_json::to_value(data).map_err(|error| error.to_string())?;
+            canonical(&value, &mut record.published);
+        }
+    }
+    Ok(record)
+}
+
+fn role_positions(data: &MatchData) -> BTreeMap<String, String> {
     let positions = |span: &SourceSpan| {
         (span.start..span.end)
             .map(|index| (index + 1).to_string())
@@ -165,59 +229,13 @@ fn record(data: MatchData) -> Result<Record, serde_json::Error> {
             } => Some((name.clone(), format!("{}>{}", node(head), node(dependent)))),
             GraphBinding::Measure { .. } | GraphBinding::Count { .. } => None,
         });
-    let roles = captures.chain(bindings).collect();
-    let compared = MatchData {
-        sequence: 0,
-        pattern: String::new(),
-        char_span: None,
-        surface: String::new(),
-        tokens: Vec::new(),
-        left_context: None,
-        right_context: None,
-        evidence: None,
-        corpus_sentence_ordinal: 0,
-        source_name: String::new(),
-        document_ordinal: 0,
-        document_sentence_ordinal: 0,
-        source_metadata: None,
-        captures: data
-            .captures
-            .iter()
-            .map(|capture| Capture {
-                char_span: None,
-                hygienic_path: capture
-                    .hygienic_path
-                    .split_once('/')
-                    .map_or(capture.hygienic_path.as_str(), |(_, path)| path)
-                    .to_owned(),
-                ..capture.clone()
-            })
-            .collect(),
-        ..data.clone()
-    };
-    let mut published = String::new();
-    canonical(&serde_json::to_value(&compared)?, &mut published);
-    Ok(Record {
-        span: Span {
-            start: data.span.start,
-            end: data.span.end,
-        },
-        roles,
-        published,
-        sentence: data.evidence.map(|evidence| evidence.sentence),
-        pattern: data.pattern,
-        source_name: data.source_name,
-        document_ordinal: data.document_ordinal,
-        document_sentence_ordinal: data.document_sentence_ordinal,
-        corpus_sentence_ordinal: data.corpus_sentence_ordinal,
-        surface: data.surface,
-    })
+    captures.chain(bindings).collect()
 }
 
 /// A word's number, or an empty node as `boundary.subindex`.
 fn node(id: &GraphNodeId) -> String {
     match id {
-        GraphNodeId::Word { token_index } => (token_index + 1).to_string(),
+        GraphNodeId::Word { token_index } => (u128::from(*token_index) + 1).to_string(),
         GraphNodeId::Empty { boundary, subindex } => format!("{boundary}.{subindex}"),
     }
 }
@@ -317,6 +335,16 @@ struct Comparison {
     complete: DiffComplete,
 }
 
+fn grouped_records(stream: &Stream, bound: Option<u64>) -> BTreeMap<&str, Vec<&Record>> {
+    let mut groups: BTreeMap<&str, Vec<&Record>> = BTreeMap::new();
+    for record in &stream.records {
+        if bound.is_none_or(|bound| record.corpus_sentence_ordinal < bound) {
+            groups.entry(&record.pattern).or_default().push(record);
+        }
+    }
+    groups
+}
+
 fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String> {
     let ((corpus, a_bound), (b_corpus, b_bound)) =
         (comparable_extent(a, "A")?, comparable_extent(b, "B")?);
@@ -337,15 +365,8 @@ fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String
                 .into(),
         );
     }
-    let within = |stream: &Stream| -> Vec<Record> {
-        stream
-            .records
-            .iter()
-            .filter(|record| bound.is_none_or(|bound| record.corpus_sentence_ordinal < bound))
-            .cloned()
-            .collect()
-    };
-    let (a_records, b_records) = (within(a), within(b));
+    let a_records = grouped_records(a, bound);
+    let b_records = grouped_records(b, bound);
     let coverage = match bound {
         Some(before_corpus_sentence) => Coverage::Prefix {
             before_corpus_sentence,
@@ -365,17 +386,13 @@ fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String
     let mut unpaired = (Vec::new(), Vec::new());
     let names: Vec<(String, String)> = match (&args.a_pattern, &args.b_pattern) {
         (None, None) => {
-            let count = |records: &[Record], name: &str| {
-                records
-                    .iter()
-                    .filter(|record| record.pattern == name)
-                    .count() as u64
-            };
             for name in &a.patterns {
                 if !b.patterns.contains(name) {
                     unpaired.0.push(UnpairedDefinition {
                         name: name.clone(),
-                        records: count(&a_records, name),
+                        records: a_records
+                            .get(name.as_str())
+                            .map_or(0, |records| records.len() as u64),
                     });
                 }
             }
@@ -383,7 +400,9 @@ fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String
                 if !a.patterns.contains(name) {
                     unpaired.1.push(UnpairedDefinition {
                         name: name.clone(),
-                        records: count(&b_records, name),
+                        records: b_records
+                            .get(name.as_str())
+                            .map_or(0, |records| records.len() as u64),
                     });
                 }
             }
@@ -412,18 +431,11 @@ fn compare(a: &Stream, b: &Stream, args: &DiffArgs) -> Result<Comparison, String
     };
     let mut pairs = Vec::new();
     for (left, right) in names {
-        let select = |records: &[Record], name: &str| {
-            records
-                .iter()
-                .filter(|record| record.pattern == name)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
         pairs.push(compare_pair(
             &left,
             &right,
-            &select(&a_records, &left),
-            &select(&b_records, &right),
+            a_records.get(left.as_str()).map_or(&[], Vec::as_slice),
+            b_records.get(right.as_str()).map_or(&[], Vec::as_slice),
             level,
             &args.roles,
             args.examples,
@@ -489,8 +501,8 @@ type Key = (u64, u64, String, String);
 fn compare_pair(
     left: &str,
     right: &str,
-    a: &[Record],
-    b: &[Record],
+    a: &[&Record],
+    b: &[&Record],
     level: Level,
     requested: &[String],
     examples: usize,
@@ -541,7 +553,7 @@ fn compare_pair(
     // Keyed by sentence, then the unit.
     let mut counts: BTreeMap<Key, ([u64; 2], &Record)> = BTreeMap::new();
     for (side, records, label) in [(0, a, "A"), (1, b, "B")] {
-        for record in records {
+        for &record in records {
             let key = (
                 record.document_ordinal,
                 record.document_sentence_ordinal,

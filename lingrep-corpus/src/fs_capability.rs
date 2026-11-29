@@ -12,6 +12,27 @@ use std::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
+#[cfg(unix)]
+pub(crate) struct OpenDirectory(fs::File);
+
+#[cfg(unix)]
+impl OpenDirectory {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(path)
+            .map(Self)
+    }
+
+    pub(crate) fn matches(&self, metadata: &fs::Metadata) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let opened = self.0.metadata()?;
+        Ok(metadata.is_dir() && opened.dev() == metadata.dev() && opened.ino() == metadata.ino())
+    }
+}
+
 /// A filesystem feature that some supported filesystems lack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {

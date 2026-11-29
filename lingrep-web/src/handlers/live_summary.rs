@@ -47,7 +47,8 @@ async fn summary(State(store): State<RequestStore>, Json(request): Json<Request>
         .coordinators
         .pattern_task(move || {
             let compiled = crate::patterns::compile_web_pattern(&source).map(|compiled| {
-                let fingerprint = crate::patterns::web_catalog_fingerprint(&source);
+                let fingerprint =
+                    crate::patterns::compiled_catalog_fingerprint(&source, &compiled.matcher);
                 (compiled, fingerprint)
             });
             (permit, compiled)
@@ -152,8 +153,9 @@ pub(super) async fn scope_clause(
     ready: &crate::corpus_runtime::ReadyCorpus,
     scope: &SearchScope,
 ) -> Result<Option<String>, (StatusCode, &'static str)> {
-    if scope.is_unrestricted() {
-        return Ok(None);
+    let unsupported = (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_scope");
+    if scope.selects_every_section() {
+        return scope.where_clause(&[]).map_err(|_| unsupported);
     }
     let unavailable = (StatusCode::CONFLICT, "corpus_unavailable");
     let provenance = ready.provenance().await.map_err(|_| unavailable)?;
@@ -165,9 +167,7 @@ pub(super) async fn scope_clause(
         .into_iter()
         .map(|label| label.label)
         .collect::<Vec<_>>();
-    scope
-        .where_clause(&all)
-        .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_scope"))
+    scope.where_clause(&all).map_err(|_| unsupported)
 }
 
 async fn run(
@@ -198,7 +198,14 @@ async fn run(
         tokio::time::Instant::now() + Duration::from_secs(120),
     )
     .await?;
-    validate(&stdout, identity, source_identity, fingerprint, overlaps)?;
+    validate(
+        &stdout,
+        identity,
+        source_identity,
+        fingerprint,
+        overlaps,
+        clause.as_deref(),
+    )?;
     Ok(stdout)
 }
 
@@ -208,6 +215,7 @@ fn validate(
     source_identity: &str,
     fingerprint: &str,
     overlaps: Overlaps,
+    clause: Option<&str>,
 ) -> Result<(), LingRunError> {
     let events = parse_query_jsonl(bytes).map_err(|_| LingRunError::Protocol)?;
     let accepted = events.iter().all(|envelope| match &envelope.event {
@@ -224,7 +232,9 @@ fn validate(
         }
         QueryEvent::Definition(_) | QueryEvent::Summary(_) => true,
         QueryEvent::Complete(complete) => {
-            complete.coverage == Coverage::Full && complete.termination == Termination::Eof
+            complete.coverage == Coverage::Full
+                && complete.termination == Termination::Eof
+                && complete.scope.as_ref().map(|scope| scope.clause.as_str()) == clause
         }
         QueryEvent::Match(_)
         | QueryEvent::Document(_)
@@ -274,6 +284,17 @@ pub(crate) mod tests {
             .into_bytes()
     }
 
+    #[tokio::test]
+    async fn a_document_scope_is_not_translated_to_the_whole_corpus() {
+        let (_directory, ready) = crate::corpus_runtime::test_ready_corpus(vec![vec![
+            lingrep_core::token_match::TokenInfo::default().with_orth("猫"),
+        ]]);
+        assert_eq!(
+            scope_clause(&ready, &SearchScope::Document(0)).await,
+            Err((StatusCode::UNPROCESSABLE_ENTITY, "unsupported_scope"))
+        );
+    }
+
     #[hegel::test(test_cases = 50, derandomize = true)]
     fn summary_publication_requires_matching_complete_records(tc: hegel::TestCase) {
         use hegel::generators as g;
@@ -286,6 +307,7 @@ pub(crate) mod tests {
             "source",
             &fingerprint,
             overlaps,
+            None,
         ) {
             Ok(()) => true,
             Err(LingRunError::Protocol) => false,

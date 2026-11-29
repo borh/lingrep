@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lingrep_core::{
     analysis::{
@@ -152,27 +152,105 @@ impl ResolvedInputAnalyzer {
     }
 }
 
-pub(crate) fn resolve_input(
+pub(crate) fn select_vibrato_dictionary(
+    explicit: Option<&Path>,
+) -> Option<(PathBuf, &'static str)> {
+    if let Some(path) = explicit {
+        return Some((path.to_owned(), "argument"));
+    }
+    if let Some(path) = std::env::var_os("LINGREP_DICTIONARY_PATH").filter(|path| !path.is_empty())
+    {
+        return Some((PathBuf::from(path), "environment"));
+    }
+    crate::packaged_dictionaries::fallback_dictionary_path().map(|path| (path, "installed"))
+}
+
+pub(crate) struct InputAnalyzer<'a> {
     format: CorpusFormat,
-    config: &ExecutionCliConfig,
-    vibrato_dictionary: Option<&Path>,
-    cancellation: &lingrep_core::execution::CancellationFlag,
-) -> Result<ResolvedInputAnalyzer, CliError> {
-    if format == CorpusFormat::Conllu {
-        if config.adapter_workers.is_some() {
-            return Err(CliError::InvalidArgs(
-                "--adapter-workers cannot be used with pretokenized CoNLL-U input".into(),
-            ));
+    config: &'a ExecutionCliConfig,
+    vibrato: Option<(PathBuf, &'static str)>,
+}
+
+impl<'a> InputAnalyzer<'a> {
+    pub(crate) fn select(
+        format: CorpusFormat,
+        config: &'a ExecutionCliConfig,
+        explicit_dictionary: Option<&Path>,
+    ) -> Result<Self, CliError> {
+        let mut vibrato = None;
+        if format == CorpusFormat::Conllu {
+            if config.adapter_workers.is_some() {
+                return Err(CliError::InvalidArgs(
+                    "--adapter-workers cannot be used with pretokenized CoNLL-U input".into(),
+                ));
+            }
+        } else if matches!(&config.analyzer, AnalyzerCliConfig::Vibrato) {
+            vibrato = Some(
+                select_vibrato_dictionary(explicit_dictionary).ok_or_else(|| {
+                    CliError::InvalidArgs(format!(
+                        "direct input requires a dictionary: {}",
+                        crate::packaged_dictionaries::MISSING_DICTIONARY_HINT
+                    ))
+                })?,
+            );
         }
-        Ok(ResolvedInputAnalyzer::Pretokenized {
-            schema: conllu::token_schema(),
-            descriptor: Box::new(conllu::analyzer_descriptor()),
+        Ok(Self {
+            format,
+            config,
+            vibrato,
         })
-    } else {
-        let mut resolved = resolve_native(config, vibrato_dictionary, cancellation)?;
+    }
+
+    pub(crate) fn dictionary(&self) -> Option<(&Path, &'static str)> {
+        if self.format == CorpusFormat::Conllu {
+            return None;
+        }
+        match &self.config.analyzer {
+            AnalyzerCliConfig::Vibrato => self
+                .vibrato
+                .as_ref()
+                .map(|(path, source)| (path.as_path(), *source)),
+            AnalyzerCliConfig::Sudachi { dictionary, .. } => {
+                Some((dictionary.as_path(), "argument"))
+            }
+            AnalyzerCliConfig::ConfiguredExternal { .. } => None,
+        }
+    }
+
+    pub(crate) fn resource_paths(&self) -> impl Iterator<Item = &Path> {
+        let extra = if self.format == CorpusFormat::Conllu {
+            None
+        } else {
+            match &self.config.analyzer {
+                AnalyzerCliConfig::Vibrato => None,
+                AnalyzerCliConfig::Sudachi { resources, .. } => resources.as_deref(),
+                AnalyzerCliConfig::ConfiguredExternal { path } => Some(path.as_path()),
+            }
+        };
+        self.dictionary()
+            .map(|(path, _)| path)
+            .into_iter()
+            .chain(extra)
+    }
+
+    pub(crate) fn vibrato_path(&self) -> Option<&Path> {
+        self.vibrato.as_ref().map(|(path, _)| path.as_path())
+    }
+
+    pub(crate) fn load(
+        &self,
+        cancellation: &lingrep_core::execution::CancellationFlag,
+    ) -> Result<ResolvedInputAnalyzer, CliError> {
+        if self.format == CorpusFormat::Conllu {
+            return Ok(ResolvedInputAnalyzer::Pretokenized {
+                schema: conllu::token_schema(),
+                descriptor: Box::new(conllu::analyzer_descriptor()),
+            });
+        }
+        let mut resolved = resolve_native(self.config, self.vibrato_path(), cancellation)?;
         resolved.plan = resolved
             .plan
-            .for_format(format, config.limits.max_tokenized_bytes)?;
+            .for_format(self.format, self.config.limits.max_tokenized_bytes)?;
         Ok(ResolvedInputAnalyzer::Native(resolved))
     }
 }

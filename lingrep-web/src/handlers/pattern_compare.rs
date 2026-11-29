@@ -14,7 +14,7 @@ use std::time::Duration;
 use askama::Template;
 use axum::{Form, Router, extract::State, response::Response, routing::post};
 use lingrep_cli_common::protocol::diff::{
-    Coverage, DiffEnvelope, DiffEvent, Level, Side, UnpairedDefinition,
+    Coverage, DiffEnvelope, DiffEvent, DiffRun, Level, Side, UnpairedDefinition,
 };
 use lingrep_core::fsm::policy_program::Overlaps;
 use serde::Deserialize;
@@ -28,6 +28,7 @@ const RECORD_LIMIT: &str = "20000";
 /// Differing occurrences listed per definition and side.
 const EXAMPLES: &str = "20";
 const DIFF_BYTES: u64 = 4 * 1024 * 1024;
+const MATCH_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn routes() -> Router<RequestStore> {
     Router::new().route("/compare", post(compare))
@@ -112,12 +113,18 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
         );
     };
     let (a, b) = (request.a.clone(), request.b.clone());
-    let (permit, compiled) = match store
+    let (permit, fingerprints) = match store
         .coordinators
         .pattern_task(move || {
-            let compiles = crate::patterns::compile_web_pattern(&a).is_ok()
-                && crate::patterns::compile_web_pattern(&b).is_ok();
-            (permit, compiles)
+            let fingerprint = |source: &str| {
+                crate::patterns::compile_web_pattern(source)
+                    .ok()
+                    .map(|output| {
+                        crate::patterns::compiled_catalog_fingerprint(source, &output.matcher)
+                    })
+            };
+            let fingerprints = fingerprint(&a).zip(fingerprint(&b));
+            (permit, fingerprints)
         })
         .await
     {
@@ -129,12 +136,12 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
             );
         }
     };
-    if !compiled {
+    let Some((a_fingerprint, b_fingerprint)) = fingerprints else {
         return failed(
             "diff.invalid",
             "Both patterns must compile before they can be compared.",
         );
-    }
+    };
     let Ok(scope) = SearchScope::parse(request.search_scope.as_deref()) else {
         return failed("diff.failed", "The comparison could not be run.");
     };
@@ -163,16 +170,30 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
     ) else {
         return failed("diff.failed", "The comparison could not be run.");
     };
+    let expected = ExpectedComparison {
+        analysis: lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes()),
+        source: lingrep_corpus::format_identity(ready.artifact.source_identity().as_bytes()),
+        a_fingerprint,
+        b_fingerprint,
+        level,
+        clause: clause.as_deref(),
+    };
     let overlaps = crate::snapshot::overlaps_of_form(request.overlaps.as_deref());
-    let scoped = clause.is_some();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let compared = async {
         let _permit = permit;
         let bytes = run(
-            &program, &request.a, &request.b, &artifact, clause, overlaps, level, deadline,
+            &program,
+            &request.a,
+            &request.b,
+            &artifact,
+            clause.as_deref(),
+            overlaps,
+            level,
+            deadline,
         )
         .await?;
-        comparison(&bytes, level, scoped).ok_or(LingRunError::Protocol)
+        comparison(&bytes, &expected).ok_or(LingRunError::Protocol)
     };
     match compared.await {
         Ok(comparison) => render(Outcome::Compared(Box::new(comparison))),
@@ -195,7 +216,7 @@ async fn run(
     a: &str,
     b: &str,
     artifact: &Path,
-    clause: Option<String>,
+    clause: Option<&str>,
     overlaps: Overlaps,
     level: Level,
     deadline: tokio::time::Instant,
@@ -212,13 +233,16 @@ async fn run(
             .server_limits()
             .option("--corpus", artifact)
             .vectors()
-            .scope(clause.as_deref())
+            .scope(clause)
             .overlaps(overlaps);
         run_ling(
             program,
             directory.path(),
             &invocation,
-            LingOutput::File(output),
+            LingOutput::File {
+                file: output,
+                limit: MATCH_STREAM_BYTES,
+            },
             deadline,
         )
         .await?;
@@ -236,14 +260,50 @@ async fn run(
     .await
 }
 
-/// Reads a `lingrep.diff/v1` stream into the view.
-fn comparison(bytes: &[u8], level: Level, scoped: bool) -> Option<Comparison> {
-    let mut coverage = None;
+struct ExpectedComparison<'a> {
+    analysis: String,
+    source: String,
+    a_fingerprint: String,
+    b_fingerprint: String,
+    level: Level,
+    clause: Option<&'a str>,
+}
+
+impl ExpectedComparison<'_> {
+    fn accepts(&self, run: &DiffRun) -> bool {
+        run.level == self.level
+            && run.corpus_kind == "prepared"
+            && run.analysis_identity == self.analysis
+            && run.source_identity.as_deref() == Some(self.source.as_str())
+            && run.a.catalog_fingerprint == self.a_fingerprint
+            && run.b.catalog_fingerprint == self.b_fingerprint
+            && run.sample.is_none()
+            && match &run.scope {
+                Some(scope) => self
+                    .clause
+                    .is_some_and(|clause| scope["clause"].as_str() == Some(clause)),
+                None => self.clause.is_none(),
+            }
+    }
+}
+
+/// Reads a complete comparison of the corpus and catalogs admitted by the server.
+fn comparison(bytes: &[u8], expected: &ExpectedComparison<'_>) -> Option<Comparison> {
+    if !bytes.ends_with(b"\n") {
+        return None;
+    }
+    let mut lines = std::str::from_utf8(bytes).ok()?.lines().peekable();
+    let first: DiffEnvelope = serde_json::from_str(lines.next()?).ok()?;
+    let DiffEvent::Run(run) = first.event else {
+        return None;
+    };
+    if !expected.accepts(&run) {
+        return None;
+    }
     let mut pairs: Vec<PairView> = Vec::new();
-    for line in std::str::from_utf8(bytes).ok()?.lines() {
+    while let Some(line) = lines.next() {
         let envelope: DiffEnvelope = serde_json::from_str(line).ok()?;
         match envelope.event {
-            DiffEvent::Run(run) if run.level == level => coverage = Some(run.coverage),
             DiffEvent::Run(_) => return None,
             DiffEvent::Definition(definition) => pairs.push(PairView {
                 name: definition.b,
@@ -266,8 +326,8 @@ fn comparison(bytes: &[u8], level: Level, scoped: bool) -> Option<Comparison> {
                     unit: occurrence.unit,
                 })
             }
-            DiffEvent::Complete(complete) => {
-                let (sentences_scanned, before_corpus_sentence) = match coverage? {
+            DiffEvent::Complete(complete) if lines.peek().is_none() => {
+                let (sentences_scanned, before_corpus_sentence) = match run.coverage {
                     Coverage::Full { sentences_scanned } => (Some(sentences_scanned), None),
                     Coverage::Prefix {
                         before_corpus_sentence,
@@ -280,8 +340,8 @@ fn comparison(bytes: &[u8], level: Level, scoped: bool) -> Option<Comparison> {
                         .collect()
                 };
                 return Some(Comparison {
-                    level: level_name(level),
-                    scoped,
+                    level: level_name(run.level),
+                    scoped: expected.clause.is_some(),
                     sentences_scanned,
                     before_corpus_sentence,
                     pairs,
@@ -292,6 +352,7 @@ fn comparison(bytes: &[u8], level: Level, scoped: bool) -> Option<Comparison> {
                     b_only: complete.b_only,
                 });
             }
+            DiffEvent::Complete(_) => return None,
         }
     }
     None
@@ -317,6 +378,21 @@ mod tests {
     /// `ling --json diff --level span --examples 4` output for `noun := [upos=NOUN].`
     /// against `noun := [upos=NOUN] [upos=ADP].` and `verb := [upos=VERB].`
     const DIFF: &str = include_str!("../../tests/fixtures/ling/diff.jsonl");
+
+    fn expected(level: Level) -> ExpectedComparison<'static> {
+        let first: DiffEnvelope = serde_json::from_str(DIFF.lines().next().unwrap()).unwrap();
+        let DiffEvent::Run(run) = first.event else {
+            panic!("missing run fixture");
+        };
+        ExpectedComparison {
+            analysis: run.analysis_identity,
+            source: run.source_identity.unwrap(),
+            a_fingerprint: run.a.catalog_fingerprint,
+            b_fingerprint: run.b.catalog_fingerprint,
+            level,
+            clause: None,
+        }
+    }
 
     fn summary(comparison: &Comparison) -> Vec<String> {
         let mut lines = vec![format!(
@@ -352,11 +428,11 @@ mod tests {
 
     #[test]
     fn a_diff_stream_reads_into_the_comparison_view() {
-        let comparison = comparison(DIFF.as_bytes(), Level::Span, true).unwrap();
+        let comparison = comparison(DIFF.as_bytes(), &expected(Level::Span)).unwrap();
         assert_eq!(
             summary(&comparison),
             [
-                r#"span scoped=true scanned=Some(3) before=None differences=true a_only=4 b_only=3 a_defs=[] b_defs=[("verb", 2)]"#,
+                r#"span scoped=false scanned=Some(3) before=None differences=true a_only=4 b_only=3 a_defs=[] b_defs=[("verb", 2)]"#,
                 "noun shared=0 a_only=4 b_only=3",
                 r#"  a_only=true read=Some("0.0.1") 猫 sample.txt 0..1"#,
                 r#"  a_only=true read=Some("1.0.1") 犬 sample.txt 0..1"#,
@@ -371,11 +447,22 @@ mod tests {
 
     #[test]
     fn a_diff_stream_at_another_level_or_without_complete_is_not_read() {
-        assert!(comparison(DIFF.as_bytes(), Level::Roles, false).is_none());
+        assert!(comparison(DIFF.as_bytes(), &expected(Level::Roles)).is_none());
         let truncated = DIFF.lines().take(8).collect::<Vec<_>>().join("\n");
-        assert!(comparison(truncated.as_bytes(), Level::Span, false).is_none());
+        assert!(comparison(truncated.as_bytes(), &expected(Level::Span)).is_none());
         let foreign = DIFF.replace("lingrep.diff/v1", "lingrep.diff/v2");
-        assert!(comparison(foreign.as_bytes(), Level::Span, false).is_none());
+        assert!(comparison(foreign.as_bytes(), &expected(Level::Span)).is_none());
+        let trailing = format!("{DIFF}{DIFF}");
+        assert!(comparison(trailing.as_bytes(), &expected(Level::Span)).is_none());
+        let mut changed = expected(Level::Span);
+        changed.analysis = "another corpus".into();
+        assert!(comparison(DIFF.as_bytes(), &changed).is_none());
+        let mut changed = expected(Level::Span);
+        changed.clause = Some("@document.year = 1940");
+        assert!(comparison(DIFF.as_bytes(), &changed).is_none());
+        let mut changed = expected(Level::Span);
+        changed.b_fingerprint = "another catalog".into();
+        assert!(comparison(DIFF.as_bytes(), &changed).is_none());
     }
 
     #[cfg(target_os = "linux")]
@@ -389,7 +476,7 @@ mod tests {
             "a := [].",
             "b := [].",
             &corpus,
-            Some("@document.year >= 1940".into()),
+            Some("@document.year >= 1940"),
             Overlaps::Longest,
             Level::Roles,
             tokio::time::Instant::now() + Duration::from_secs(10),

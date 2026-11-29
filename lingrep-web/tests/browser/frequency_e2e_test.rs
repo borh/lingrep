@@ -3854,6 +3854,53 @@ async fn escape_closes_the_example_when_a_token_click_leaves_focus_on_the_result
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn an_expired_question_search_retains_its_pattern_and_document() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let source = format!("{ENTRY_CATALOG}pattern other := [].");
+    let result: WebDriverResult<()> = async {
+        driver
+            .goto(format!("{}&document=0", limited_question(&served.base, &source, true)))
+            .await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete'", "the original limited search").await?;
+        let original = driver.execute(
+            "const run = window.__probe.state.current; return [run.counts, Object.values(run.rows).flat().map(row => row.document_ordinal)];",
+            Vec::new(),
+        ).await?.json().clone();
+        assert_eq!(original[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["noun"]);
+        assert!(original[0]["noun"].as_u64().unwrap() > 0);
+        assert!(original[1].as_array().unwrap().iter().all(|ordinal| *ordinal == json!(0)));
+
+        let expired = driver.execute(
+            "const doc = window.__probe.questionDocument(), links = JSON.parse(doc.sections); \
+             links[0].id = doc.evidence = '11111111111111111111111111111111'; \
+             doc.sections = JSON.stringify(links); delete doc.pattern; delete doc.document; \
+             const address = new URL(location.href); address.searchParams.set('restore-test', '1'); \
+             address.hash = new URLSearchParams({...doc, fresh: '1'}).toString(); return address.href;",
+            Vec::new(),
+        ).await?.json().as_str().unwrap().to_owned();
+        driver.goto(expired).await?;
+        wait_for(
+            &driver,
+            "return window.__probe && !document.querySelector('#saved-searches').hidden && !document.querySelector('#restore-searches').disabled",
+            "the expired search's restore control",
+        ).await?;
+        driver.find(By::Css("#restore-searches")).await?.click().await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete'", "the restored limited search").await?;
+        observed(
+            &driver,
+            "const run = window.__probe.state.current; return [run.counts, Object.values(run.rows).flat().map(row => row.document_ordinal)];",
+            original,
+            "the same definition and corpus document",
+        ).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;

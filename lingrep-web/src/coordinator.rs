@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lingrep_core::execution::{CancellationFlag, ExecutionProgress};
+use lingrep_core::spill::{TempBudget, TempReservation};
 use lingrep_core::token_match::AttributeKey;
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
 
-use crate::corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus};
+use crate::corpus_runtime::{CacheReadiness, CorpusIdentity, CorpusRuntime, ReadyCorpus};
 use crate::corpus_set::{CorpusName, CorpusSlot};
+use crate::result_index::{DISK_BUDGET, ResultIndexError};
 use crate::revision::{
     AttemptFailure, CacheReadinessView, CancelReason, CoordinatorEvent, ErrorCategory,
     RevisionCoordinatorState, RevisionId, WorkbenchId,
@@ -90,6 +92,7 @@ pub struct LivePatternTotal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveSummary {
     pub revision: RevisionId,
+    pub corpus_identity: CorpusIdentity,
     pub rows: Arc<[LivePatternTotal]>,
     pub preview: Arc<[crate::result_index::ResultOccurrence]>,
     pub capture_catalog: Arc<[crate::snapshot::CaptureDescriptor]>,
@@ -114,6 +117,14 @@ impl RunningTask {
 }
 
 impl EntryState {
+    fn evictable(&self) -> bool {
+        self.coordinator.is_terminal()
+            && self
+                .task
+                .as_ref()
+                .is_none_or(|task| task.handle.is_finished())
+    }
+
     fn stop_task(&mut self) {
         if let Some(task) = self.task.take() {
             task.stop();
@@ -211,6 +222,7 @@ impl ConcurrencyBudgets {
 struct RegistryInner {
     entries: Mutex<HashMap<WorkbenchId, Arc<Entry>>>,
     budgets: ConcurrencyBudgets,
+    index_budget: Arc<TempBudget>,
     max_refs: usize,
     max_entries: NonZeroUsize,
     tick: AtomicU64,
@@ -269,6 +281,7 @@ impl CoordinatorRegistry {
             inner: Arc::new(RegistryInner {
                 entries: Mutex::new(HashMap::new()),
                 budgets: ConcurrencyBudgets::new(scan_concurrency),
+                index_budget: Arc::new(TempBudget::new(crate::result_index::SERVER_DISK_BUDGET)),
                 max_refs,
                 max_entries,
                 tick: AtomicU64::new(0),
@@ -324,17 +337,7 @@ impl CoordinatorRegistry {
             let mut victim: Option<(WorkbenchId, u64)> = None;
             for (id, entry) in entries.iter() {
                 let unsubscribed = entry.view_tx.receiver_count() == 0;
-                let (terminal, finished) = {
-                    let state = entry.state.lock().await;
-                    (
-                        state.coordinator.is_terminal(),
-                        state
-                            .task
-                            .as_ref()
-                            .is_none_or(|task| task.handle.is_finished()),
-                    )
-                };
-                if terminal && unsubscribed && finished {
+                if unsubscribed && entry.state.lock().await.evictable() {
                     let last_touch = entry.last_touch.load(Ordering::Relaxed);
                     if victim.as_ref().is_none_or(|(_, best)| last_touch < *best) {
                         victim = Some((id.clone(), last_touch));
@@ -503,6 +506,51 @@ impl CoordinatorRegistry {
         self.inner.budgets.acquire_reading_permit().await
     }
 
+    pub(crate) async fn reserve_index_storage(&self) -> Result<TempReservation, ResultIndexError> {
+        loop {
+            if let Ok(reservation) = self.inner.index_budget.try_reserve(DISK_BUDGET) {
+                return Ok(reservation);
+            }
+            let mut entries = self.inner.entries.lock().await;
+            if let Ok(reservation) = self.inner.index_budget.try_reserve(DISK_BUDGET) {
+                return Ok(reservation);
+            }
+            let mut victim = None;
+            for (id, entry) in entries.iter() {
+                if Arc::strong_count(entry) != 1 || entry.view_tx.receiver_count() != 0 {
+                    continue;
+                }
+                let state = entry.state.lock().await;
+                if !state.evictable() {
+                    continue;
+                }
+                let Some(snapshot) = state.coordinator.displayed_snapshot_arc() else {
+                    continue;
+                };
+                // The coordinator and its watch value hold the baseline references.
+                // A request can keep the snapshot or its index alive after eviction.
+                if Arc::strong_count(snapshot) != 2
+                    || snapshot
+                        .result_index
+                        .as_ref()
+                        .is_none_or(|index| Arc::strong_count(index) != 1)
+                {
+                    continue;
+                }
+                let touch = entry.last_touch.load(Ordering::Relaxed);
+                if victim.as_ref().is_none_or(|(_, oldest)| touch < *oldest) {
+                    victim = Some((id.clone(), touch));
+                }
+            }
+            let Some((id, _)) = victim else {
+                return Err(ResultIndexError::ServerBudgetExceeded);
+            };
+            let entry = entries.remove(&id);
+            drop(entries);
+            drop(entry);
+        }
+    }
+
     pub async fn cancel(
         &self,
         workbench: &WorkbenchId,
@@ -633,15 +681,15 @@ impl CoordinatorRegistry {
             return;
         }
         let (progress_tx, _) = watch::channel(None::<ScanProgress>);
+        let identity = ready.identity.clone();
         let forward = AbortOnDrop(tokio::spawn(forward_progress(
             Arc::clone(&entry),
             revision,
+            identity.clone(),
             progress_tx.subscribe(),
         )));
         // What this revision was accepted with, not the registry's ceiling:
         // the reader chose it and the clamp already happened at admission.
-        let scanned = ready.clone();
-        let identity = ready.identity.clone();
         let expected_sentence_count = ready.sentence_count().ok();
         let source = Arc::clone(&request.source);
 
@@ -671,6 +719,24 @@ impl CoordinatorRegistry {
                     sections,
                     provenance,
                 } => {
+                    let index_reservation = if request.index_results {
+                        match self.reserve_index_storage().await {
+                            Ok(reservation) => Some(reservation),
+                            Err(error) => {
+                                drop(sections);
+                                drop(forward);
+                                if let Some(handle) = producer {
+                                    let _ = handle.await;
+                                }
+                                return ScanTaskResult::Finished(Err(AttemptFailure {
+                                    category: ErrorCategory::Execution,
+                                    message: error.to_string(),
+                                }));
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let result = tokio::task::spawn_blocking(move || {
                         let _permit = permit;
                         run_scan_blocking_with_options(
@@ -682,6 +748,7 @@ impl CoordinatorRegistry {
                             Some(provenance),
                             &cancel,
                             progress_tx,
+                            index_reservation,
                         )
                     })
                     .await;
@@ -714,13 +781,6 @@ impl CoordinatorRegistry {
             source,
             cancel_reason,
         );
-        if resolution.invalidate_corrupt {
-            entry
-                .runtime
-                .invalidator()
-                .invalidate_corrupt(&scanned)
-                .await;
-        }
         entry.terminate(resolution.event, resolution.progress).await;
     }
 
@@ -806,6 +866,7 @@ impl Drop for AbortOnDrop {
 async fn forward_progress(
     entry: Arc<Entry>,
     revision: RevisionId,
+    corpus_identity: CorpusIdentity,
     mut progress: watch::Receiver<Option<ScanProgress>>,
 ) {
     while progress.changed().await.is_ok() {
@@ -825,6 +886,7 @@ async fn forward_progress(
             update.progress,
             LiveSummary {
                 revision,
+                corpus_identity: corpus_identity.clone(),
                 rows: update.rows,
                 preview: update.preview,
                 capture_catalog: update.capture_catalog,
@@ -953,6 +1015,11 @@ mod tests {
                     None,
                     &CancellationFlag::new(),
                     progress_tx,
+                    indexed.then(|| {
+                        Arc::new(TempBudget::new(DISK_BUDGET))
+                            .try_reserve(DISK_BUDGET)
+                            .unwrap()
+                    }),
                 )
                 .unwrap()
                 .1;
@@ -1569,6 +1636,7 @@ mod tests {
             None,
             &CancellationFlag::new(),
             progress_tx,
+            None,
         )
         .unwrap();
         assert!(omissions.is_none());
@@ -1615,6 +1683,7 @@ mod tests {
             None,
             &CancellationFlag::new(),
             progress_tx,
+            None,
         )
         .expect("a derived chain is published output, not an over-count");
         assert!(matches!(outcome, RunOutcome::Completed(_)));
@@ -1831,7 +1900,6 @@ mod tests {
             "{:#?}",
             resolution.event
         );
-        assert!(!resolution.invalidate_corrupt);
 
         // Without the omission allowance, the same totals still hard-fail.
         let resolution = resolve_scan(
@@ -1853,7 +1921,6 @@ mod tests {
             CancelReason::Superseded,
         );
         assert!(matches!(resolution.event, CoordinatorEvent::Failed { .. }));
-        assert!(resolution.invalidate_corrupt);
     }
 
     /// A section state over an empty vocabulary: always admitted, so the sweep
@@ -2232,7 +2299,6 @@ mod tests {
             std::sync::Arc::from(""),
             CancelReason::Superseded,
         );
-        assert!(!resolution.invalidate_corrupt);
         match resolution.event {
             CoordinatorEvent::Completed { snapshot, .. } => {
                 assert_eq!(snapshot.revision, RevisionId(1));
@@ -2268,8 +2334,60 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn index_storage_expires_idle_results_but_preserves_active_exports() {
+        let mut registry = CoordinatorRegistry::new(5);
+        let budget = Arc::new(TempBudget::new(DISK_BUDGET));
+        Arc::get_mut(&mut registry.inner).unwrap().index_budget = Arc::clone(&budget);
+
+        let id = WorkbenchId::new("indexed");
+        let revision = RevisionId(1);
+        let entry = registry.admit(&id, &test_slot()).await.unwrap();
+        let reservation = budget.try_reserve(DISK_BUDGET).unwrap();
+        let index = tokio::task::spawn_blocking(move || {
+            crate::result_index::ResultIndexWriter::open(Arc::from([]), reservation)
+                .unwrap()
+                .finish()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+
+        let mut published = Arc::try_unwrap(snapshot(&id, revision)).unwrap();
+        published.result_index = Some(index);
+        let mut state = entry.state.lock().await;
+        assert!(state.coordinator.accept(
+            revision,
+            Arc::from("p := []."),
+            CacheReadinessView::Ready,
+            Default::default()
+        ));
+        assert!(
+            entry.transition(&mut state.coordinator, None, |coordinator| {
+                coordinator.apply_terminal(CoordinatorEvent::Completed {
+                    revision,
+                    snapshot: Arc::new(published),
+                })
+            })
+        );
+        drop(state);
+        drop(entry);
+
+        let reading = registry.displayed_snapshot(&id, revision).await.unwrap();
+        assert!(matches!(
+            registry.reserve_index_storage().await,
+            Err(ResultIndexError::ServerBudgetExceeded)
+        ));
+        assert!(registry.snapshot(&id).await.is_some());
+        drop(reading);
+
+        let reservation = registry.reserve_index_storage().await.unwrap();
+        assert_eq!(reservation.held_bytes(), DISK_BUDGET);
+        assert!(registry.snapshot(&id).await.is_none());
+    }
+
     #[test]
-    fn resolve_scan_flags_a_sentence_count_mismatch_for_invalidation() {
+    fn resolve_scan_refuses_a_mismatched_sentence_count() {
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((
                 RunOutcome::Completed(report(2)),
@@ -2282,7 +2400,6 @@ mod tests {
             std::sync::Arc::from(""),
             CancelReason::Superseded,
         );
-        assert!(resolution.invalidate_corrupt);
         assert_eq!(
             resolution.event,
             CoordinatorEvent::Failed {
@@ -2313,7 +2430,6 @@ mod tests {
                 reason: CancelReason::Abandoned,
             }
         );
-        assert!(!cancelled.invalidate_corrupt);
         assert_eq!(
             cancelled.progress,
             ExecutionProgress {
@@ -2343,7 +2459,6 @@ mod tests {
                 failure: execution_failure(),
             }
         );
-        assert!(!panicked.invalidate_corrupt);
     }
 
     fn snapshot(workbench: &WorkbenchId, revision: RevisionId) -> Arc<CompletedSnapshot> {
@@ -2487,6 +2602,7 @@ mod tests {
         let forward = tokio::spawn(forward_progress(
             Arc::clone(&entry),
             RevisionId(1),
+            CorpusIdentity::new("fixture"),
             progress_rx,
         ));
 
@@ -2568,6 +2684,7 @@ mod tests {
             },
             LiveSummary {
                 revision,
+                corpus_identity: CorpusIdentity::new("fixture"),
                 rows: Arc::from([]),
                 preview: Arc::from([]),
                 capture_catalog: Arc::from([]),

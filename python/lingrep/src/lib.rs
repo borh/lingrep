@@ -178,9 +178,56 @@ impl Engine {
     }
 }
 
+#[pyclass]
+#[derive(Default)]
+struct QueryStream {
+    validator: lingrep_cli_common::protocol::QueryStreamValidator,
+}
+
+#[pymethods]
+impl QueryStream {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn push<'py>(
+        &mut self,
+        py: Python<'py>,
+        line: &[u8],
+        number: u64,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        use lingrep_cli_common::protocol::{
+            parse_query_record,
+            query::{QueryEvent, QueryMode},
+        };
+
+        let event = py.detach(|| {
+            let Some(record) = parse_query_record(line, number).map_err(invalid)? else {
+                return Ok(None);
+            };
+            if let QueryEvent::Run(run) = &record.event
+                && run.mode != QueryMode::Matches
+            {
+                return Err(invalid("expected ling matches run mode"));
+            }
+            self.validator.push(&record).map_err(invalid)?;
+            Ok::<_, PyErr>(Some(record.event))
+        })?;
+        event
+            .map(|event| pythonize::pythonize(py, &event).map_err(PyErr::from))
+            .transpose()
+    }
+
+    fn finish(&self) -> PyResult<()> {
+        self.validator.finish().map_err(invalid)
+    }
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Engine>()?;
+    module.add_class::<QueryStream>()?;
     module.add_class::<prepared::PreparedTokenStream>()?;
     module.add_class::<query::Schema>()?;
     module.add_class::<query::Sentence>()?;

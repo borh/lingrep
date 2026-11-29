@@ -1,8 +1,22 @@
 import {validVectorDigest} from './model.js';
+import type {Question} from './model.js';
 import {parseView} from './location.js';
 import type {ViewLocation} from './location.js';
 export interface SectionOrigin { readonly parent:string; readonly view:ViewLocation; readonly label:string; }
-export interface QueryRecipe {readonly source:string;readonly dataset:string;readonly where:string;readonly analysis:string|null;readonly vectors_blake3?:string;}
+export interface QueryRecipe extends Question {
+  readonly analysis: string | null;
+  readonly vectors_blake3?: string;
+  readonly pattern?: string;
+  readonly document?: number;
+}
+
+export function searchRequest({analysis, vectors_blake3, ...query}: QueryRecipe) {
+  return {
+    ...query,
+    ...(analysis ? {expected_analysis_identity: analysis} : {}),
+    ...(vectors_blake3 ? {expected_vectors_blake3: vectors_blake3} : {}),
+  };
+}
 export interface SectionLink { readonly id:string; readonly origin:SectionOrigin|null; readonly recipe?:QueryRecipe; }
 export function parseSections(text:string|null):readonly SectionLink[]{
   if(!text)return [];
@@ -23,7 +37,18 @@ export function parseSections(text:string|null):readonly SectionLink[]{
       const item=value.recipe;
       if(!item||typeof item!=='object'||!('source' in item)||typeof item.source!=='string'||!('dataset' in item)||typeof item.dataset!=='string'||!('where' in item)||typeof item.where!=='string'||!('analysis' in item)||(item.analysis!==null&&typeof item.analysis!=='string'))throw new Error('A linked search contains an invalid saved query.');
       if('vectors_blake3' in item&&!validVectorDigest(item.vectors_blake3))throw new Error('A linked search contains an invalid word-vector digest.');
-      recipe={...('vectors_blake3' in item?{vectors_blake3:item.vectors_blake3 as string}:{}),source:item.source,dataset:item.dataset,where:item.where,analysis:item.analysis};
+      const pattern = 'pattern' in item ? item.pattern : undefined;
+      const document = 'document' in item ? item.document : undefined;
+      if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)
+        || document !== undefined && (typeof document !== 'number' || !Number.isSafeInteger(document) || document < 0 || item.where !== '')) {
+        throw new Error('A linked search contains an invalid saved query scope.');
+      }
+      recipe = {
+        source: item.source, dataset: item.dataset, where: item.where, analysis: item.analysis,
+        ...('vectors_blake3' in item ? {vectors_blake3: item.vectors_blake3 as string} : {}),
+        ...(pattern === undefined ? {} : {pattern}),
+        ...(document === undefined ? {} : {document}),
+      };
     }
     ids.add(value.id);return {id:value.id,origin,...(recipe?{recipe}:{})};
   });

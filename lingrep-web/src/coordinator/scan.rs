@@ -9,6 +9,7 @@ use lingrep_core::execution::{
 };
 use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{BoundCatalog, CompileOutput, CompiledCatalog, SchemaBindError};
+use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::{AttributeKey, TokenSchema};
 use tokio::sync::watch;
 
@@ -240,7 +241,6 @@ pub(super) enum ScanTaskResult {
 
 pub(super) struct ScanResolution {
     pub(super) event: CoordinatorEvent,
-    pub(super) invalidate_corrupt: bool,
     pub(super) progress: ExecutionProgress,
 }
 
@@ -266,7 +266,6 @@ pub(super) fn resolve_scan(
                     revision,
                     failure: integrity_failure(),
                 },
-                invalidate_corrupt: true,
                 progress: ExecutionProgress::default(),
             }
         }
@@ -283,7 +282,6 @@ pub(super) fn resolve_scan(
                     revision,
                     failure: integrity_failure(),
                 },
-                invalidate_corrupt: true,
                 progress: ExecutionProgress::default(),
             }
         }
@@ -297,7 +295,6 @@ pub(super) fn resolve_scan(
                         revision,
                         snapshot: Arc::new(snapshot),
                     },
-                    invalidate_corrupt: false,
                     progress: ExecutionProgress::default(),
                 },
                 None => ScanResolution {
@@ -305,7 +302,6 @@ pub(super) fn resolve_scan(
                         revision,
                         failure: integrity_failure(),
                     },
-                    invalidate_corrupt: false,
                     progress: ExecutionProgress::default(),
                 },
             }
@@ -315,12 +311,10 @@ pub(super) fn resolve_scan(
                 revision,
                 reason: cancel_reason,
             },
-            invalidate_corrupt: false,
             progress: report.counts,
         },
         ScanTaskResult::Finished(Err(failure)) => ScanResolution {
             event: CoordinatorEvent::Failed { revision, failure },
-            invalidate_corrupt: false,
             progress: ExecutionProgress::default(),
         },
         ScanTaskResult::Panicked => ScanResolution {
@@ -328,7 +322,6 @@ pub(super) fn resolve_scan(
                 revision,
                 failure: execution_failure(),
             },
-            invalidate_corrupt: false,
             progress: ExecutionProgress::default(),
         },
     }
@@ -470,6 +463,7 @@ pub(super) fn run_scan_blocking(
         None,
         cancel,
         progress_tx,
+        None,
     )
 }
 
@@ -486,6 +480,7 @@ pub(super) fn run_scan_blocking_with_options(
     provenance: Option<Arc<lingrep_corpus::ProvenanceView>>,
     cancel: &CancellationFlag,
     progress_tx: watch::Sender<Option<ScanProgress>>,
+    index_reservation: Option<TempReservation>,
 ) -> Result<(RunOutcome, SnapshotSink, Option<OversizedSentenceOmissions>), AttemptFailure> {
     let (resolved, scope) = match provenance {
         Some(provenance) => {
@@ -539,15 +534,14 @@ pub(super) fn run_scan_blocking_with_options(
         vectors_binding: crate::patterns::bound_word_vectors(&output.matcher),
         run_options: request.run_options,
     };
-    let result_index_attributes = request
-        .index_results
-        .then(|| Arc::clone(&bound_scan.attributes));
+    let result_index =
+        index_reservation.map(|reservation| (Arc::clone(&bound_scan.attributes), reservation));
     let mut sink = SnapshotSink::new_for_scan(
         retained.get(),
         patterns,
         metadata_conflicts,
         sections,
-        result_index_attributes,
+        result_index,
         meta,
     )
     .map_err(|error| match error {

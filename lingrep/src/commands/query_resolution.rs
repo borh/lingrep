@@ -7,7 +7,7 @@ use std::sync::Arc;
 use lingrep_core::analysis::AnalyzerSession;
 use lingrep_core::corpus::{
     AdmittedCorpus, CorpusFormat, CorpusReadConfig, MarkdownDiagnostics, ScopeCounts,
-    SectionPolicy, SourceMetadataProjection, resolve_input_format,
+    SectionPolicy, SourceMetadataProjection,
 };
 use lingrep_core::execution::{
     AnalysisBinding, CancellationFlag, CorpusSample, ExecutionError, ExecutionProgress,
@@ -30,7 +30,7 @@ use super::query_support::{
     build_worker_pool, protocol_execution_limits, protocol_inventory, random_id,
     write_binding_notice, write_token_schema_notice,
 };
-use crate::analyzer_selection::{CliAnalyzerPlan, ResolvedInputAnalyzer, resolve_input};
+use crate::analyzer_selection::{CliAnalyzerPlan, InputAnalyzer, ResolvedInputAnalyzer};
 use crate::cli::{AnalyzerCliConfig, ExecutionCliConfig, QueryInputArgs};
 use crate::direct_source::{
     DirectSentenceSource, FilesystemCorpusEvents, StdinObservation, admitted_filesystem_events,
@@ -389,17 +389,10 @@ impl<'a> OpenedCorpus<'a> {
         } else {
             let root = input.root.as_deref();
             let stdin = root.is_none_or(|path| path == Path::new("-"));
-            let format = resolve_input_format(if stdin { None } else { root }, input.input_format);
-            let dict_path = (format != CorpusFormat::Conllu
-                && matches!(&config.analyzer, AnalyzerCliConfig::Vibrato))
-            .then(|| input.direct_dictionary_path())
-            .transpose()?;
-            let resolved = resolve_input(
-                format,
-                config,
-                dict_path.as_deref(),
-                terminal.cancellation(),
-            )?;
+            let format = input.direct_format();
+            let analyzer = InputAnalyzer::select(format, config, input.dict_path.as_deref())?;
+            let dict_path = analyzer.vibrato_path().map(Path::to_owned);
+            let resolved = analyzer.load(terminal.cancellation())?;
             let analyzer_record = AnalyzerRecord::from_descriptor(resolved.descriptor());
             let analyzer_name = crate::attribute_binding::analyzer_name(&analyzer_record);
             Ok(Self::Direct(Box::new(OpenedDirectCorpus {

@@ -1,5 +1,5 @@
 import { serviceURL, ServiceError, expiredSearch, workbenchLinkRequest, workbenchHref } from './service.js';
-import { parseSections, restoreSections } from './sections.js';
+import { parseSections, restoreSections, searchRequest } from './sections.js';
 import { addCondition, patternSource } from './composer.js';
 import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, savedQuestion, seedParams, catalogParams, resolveCatalog, parseOccurrence, parseEntryLines, frequencyReturn, entryContext } from './location.js';
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
@@ -81,12 +81,18 @@ const panels = new Map();
 const documentSections = new Map();
 let savedManifest = [];
 let restoreController = null;
-const expectedAnalyses = new Map();
 const unavailableSearches = new Map();
 let loadingSaved = false;
-const submittedVectors = new Map();
+const submittedRecipes = new Map();
+function savedRecipe(id) {
+    return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
+}
+function runLimit(run) {
+    const recipe = savedRecipe(run.id);
+    return recipe ? { pattern: recipe.pattern ?? null, document: recipe.document ?? null } : null;
+}
 function runVectors(run) {
-    return run.phase === 'complete' ? run.contract_run?.vectors_blake3 : submittedVectors.get(run.id) ?? savedManifest.find(link => link.id === run.id)?.recipe?.vectors_blake3;
+    return run.phase === 'complete' ? run.contract_run?.vectors_blake3 : savedRecipe(run.id)?.vectors_blake3;
 }
 function draftVectors(source) {
     const completed = state.current?.source === source && state.current.phase === 'complete' ? state.current : null;
@@ -94,7 +100,16 @@ function draftVectors(source) {
         return undefined;
     return vectorsExpectation ?? completed?.contract_run?.vectors_blake3 ?? config.vectors_blake3;
 }
-function recipeFor(run) { const digest = runVectors(run); return { ...(digest ? { vectors_blake3: digest } : {}), source: run.source, dataset: run.dataset, where: run.where, analysis: run.contract_run?.analysis_identity ?? savedManifest.find(link => link.id === run.id)?.recipe?.analysis ?? expectedAnalyses.get(run.id) ?? config.datasets[run.dataset]?.analysis_identity ?? null }; }
+function recipeFor(run) {
+    const recipe = savedRecipe(run.id), digest = runVectors(run);
+    return {
+        source: run.source, dataset: run.dataset, where: run.where,
+        analysis: recipe?.analysis ?? run.contract_run?.analysis_identity ?? config.datasets[run.dataset]?.analysis_identity ?? null,
+        ...(digest ? { vectors_blake3: digest } : {}),
+        ...(recipe?.pattern ? { pattern: recipe.pattern } : {}),
+        ...(recipe?.document != null ? { document: recipe.document } : {}),
+    };
+}
 function sectionLinks() {
     const links = savedManifest.map(link => { const live = documentSections.get(link.id); return live ? { ...link, recipe: recipeFor(live.run), origin: live.origin } : link; });
     for (const [id, section] of documentSections)
@@ -165,20 +180,18 @@ async function executeSavedSection(link, signal) {
         throw new Error(`The corpus for this saved query is unavailable: ${recipe.dataset}.`);
     setSource(recipe.source);
     $('#corpus').value = recipe.dataset;
+    searchLimit = { source: recipe.source, pattern: recipe.pattern ?? null, document: recipe.document ?? null };
     analysisExpectation = recipe.analysis;
     vectorsExpectation = recipe.vectors_blake3;
     controls.restore(new URLSearchParams({ ...controls.entries(), metadata: '{}', raw: recipe.where }));
     updateCorpus();
-    const body = { source: recipe.source, dataset: recipe.dataset, where: recipe.where, ...(recipe.vectors_blake3 ? { expected_vectors_blake3: recipe.vectors_blake3 } : {}), ...(recipe.analysis ? { expected_analysis_identity: recipe.analysis } : {}) };
-    const { id } = await post('api/questions/runs', body, signal);
-    expectedAnalyses.set(id, recipe.analysis);
-    if (recipe.vectors_blake3)
-        submittedVectors.set(id, recipe.vectors_blake3);
+    const { id } = await post('api/questions/runs', searchRequest(recipe), signal);
+    submittedRecipes.set(id, recipe);
     if (signal.aborted) {
         await post(`api/questions/runs/${id}/cancel`);
         throw new Error('Saved-search restore stopped. Run saved searches to continue.');
     }
-    state = begin(state, runningSnapshot(id, body));
+    state = begin(state, runningSnapshot(id, recipe));
     viewEvidence = null;
     activeId = id;
     render();
@@ -292,7 +305,6 @@ function entryActive() { return !!entryLines && !!inspecting && !tokenLab.hidden
 const entryRuns = new Set();
 const entryShown = (run) => !!entryLines && !!run && entryRuns.has(run.id);
 let searchLimit = null;
-const runLimits = new Map();
 const documentTitles = new Map();
 let preferredPattern = '';
 // Runs whose shown definition the page chose, so it may move to one that has matches.
@@ -539,7 +551,7 @@ function updateDraft(commit = true) {
     const names = state.current?.source === source ? state.current.definitions : [];
     if (searchLimit?.document != null && (controls?.where() ?? $('#where').value))
         searchLimit = { ...searchLimit, document: null };
-    const limit = activeLimit(), ranLimit = state.current ? runLimits.get(state.current.id) : undefined;
+    const limit = activeLimit(), ranLimit = state.current ? runLimit(state.current) : undefined;
     $('#source-label').textContent = limit?.pattern ?? (names?.length === 1 ? names[0] : menuDefinitions().length ? (locale === 'ja' ? 'すべての定義' : 'every definition') : (locale === 'ja' ? 'パターンのソース' : 'pattern source'));
     if (!definitionMenu.hidden)
         renderDefinitionMenu();
@@ -603,9 +615,19 @@ limitChips.addEventListener('click', event => { const button = event.target.clos
     openDefinitionMenu();
     return;
 } searchLimit = button.dataset.clearLimit === 'pattern' ? { ...searchLimit, pattern: null } : { ...searchLimit, document: null }; updateDraft(); });
+function addressLimit(params) {
+    const pattern = params.get('pattern'), ordinal = params.get('document');
+    const document = ordinal && /^\d+$/.test(ordinal) ? Number(ordinal) : undefined;
+    return {
+        ...(pattern ? { pattern } : {}),
+        ...(document !== undefined && Number.isSafeInteger(document) ? { document } : {}),
+    };
+}
 function restoreLimit(params) {
-    const pattern = params.get('pattern') || null, document = params.get('document');
-    searchLimit = pattern || document ? { source: $('#source').value, pattern, document: document && /^\d+$/.test(document) ? Number(document) : null } : null;
+    const { pattern, document } = addressLimit(params);
+    searchLimit = pattern || document != null
+        ? { source: $('#source').value, pattern: pattern ?? null, document: document ?? null }
+        : null;
 }
 function saveReplay(final) {
     const frames = history.map(({ id, phase, received, counts, version, definitions }) => ({ id, phase, received, counts, version, definitions }));
@@ -649,7 +671,12 @@ async function search(event, derivedFrom, occurrence) {
         searchLimit = { ...searchLimit, document: null };
     const limit = activeLimit();
     const digest = draftVectors(source);
-    const body = { source, ...(digest ? { expected_vectors_blake3: digest } : {}), dataset: $('#corpus').value, where, ...(analysisExpectation ? { expected_analysis_identity: analysisExpectation } : {}), ...(limit?.pattern ? { pattern: limit.pattern } : {}), ...(limit?.document != null ? { document: limit.document } : {}) };
+    const recipe = {
+        source, dataset: $('#corpus').value, where, analysis: analysisExpectation,
+        ...(digest ? { vectors_blake3: digest } : {}),
+        ...(limit?.pattern ? { pattern: limit.pattern } : {}),
+        ...(limit?.document != null ? { document: limit.document } : {}),
+    };
     ++replayEpoch;
     isReplay = false;
     $('#replay-note').hidden = true;
@@ -664,23 +691,19 @@ async function search(event, derivedFrom, occurrence) {
             if (section?.run.phase === 'running')
                 section.run = { ...section.run, phase: 'cancelled' };
         }
-        const result = await post('api/questions/runs', body);
+        const result = await post('api/questions/runs', searchRequest(recipe));
         if (epoch !== requestEpoch) {
             await post(`api/questions/runs/${result.id}/cancel`);
             return;
         }
-        if (digest)
-            submittedVectors.set(result.id, digest);
+        submittedRecipes.set(result.id, recipe);
         activeId = result.id;
         if (occurrence)
             entryRuns.add(result.id);
-        expectedAnalyses.set(result.id, analysisExpectation);
-        runLimits.set(result.id, { pattern: limit?.pattern ?? null, document: limit?.document ?? null });
-        state = begin(state, runningSnapshot(result.id, body));
-        if (origin && parent) {
+        state = begin(state, runningSnapshot(result.id, recipe));
+        if (origin && parent)
             documentSections.set(result.id, { run: state.current, origin });
-            saveSections();
-        }
+        saveSections();
         history = [];
         sessionStorage.setItem('ling-questions-run', result.id);
         render(true);
@@ -690,8 +713,8 @@ async function search(event, derivedFrom, occurrence) {
     catch (error) {
         if (epoch !== requestEpoch)
             return;
-        state = begin(state, runningSnapshot(`request-${epoch}`, body));
-        state = { ...state, current: { ...runningSnapshot(`request-${epoch}`, body), phase: 'failed', error: errorMessage(error) } };
+        state = begin(state, runningSnapshot(`request-${epoch}`, recipe));
+        state = { ...state, current: { ...runningSnapshot(`request-${epoch}`, recipe), phase: 'failed', error: errorMessage(error) } };
         render(true);
     }
     finally {
@@ -837,7 +860,7 @@ function render(force = false) {
         }
     }
     for (const run of shown) {
-        const limited = runLimits.get(run.id)?.document, titled = limited == null ? undefined : Object.values(run.rows).flat()[0];
+        const limited = runLimit(run)?.document, titled = limited == null ? undefined : Object.values(run.rows).flat()[0];
         if (titled && limited != null)
             documentTitles.set(`${run.dataset}:${limited}`, documentTitle(titled));
         let panel = panels.get(run.id);
@@ -853,7 +876,7 @@ function render(force = false) {
             $('.line-controls input', panel).addEventListener('input', e => { filters.set(run.id, e.target.value); viewLocation = concordanceFor(runFor(run.id)); renderLines(panel, runFor(run.id), true); updateDraft(); });
             $('[data-copy]', panel).addEventListener('click', async (e) => {
                 const model = runFor(run.id);
-                const command = cliCommand(model.where, runLimits.get(model.id) ?? null);
+                const command = cliCommand(model.where, runLimit(model) ?? null);
                 try {
                     await navigator.clipboard.writeText(command);
                     e.target.textContent = t('copied');
@@ -1776,7 +1799,7 @@ function renderEntryList(panel, run) {
         exit.addEventListener('click', leaveEntry);
         $('.evidence-sentence', panel).after(exit);
     }
-    const limited = runLimits.get(run.id)?.document, total = count(run.counts[pattern] ?? 0);
+    const limited = runLimit(run)?.document, total = count(run.counts[pattern] ?? 0);
     exit.hidden = run.phase !== 'complete';
     exit.textContent = limited != null ? (locale === 'ja' ? `${documentName(run.dataset, limited)}の${pattern}をすべて表示（${total} 件）` : `Show all ${total} ${pattern} matches in ${documentName(run.dataset, limited)}`) : (locale === 'ja' ? `${pattern}の結果をすべて表示（${total} 件）` : `Show all ${total} ${pattern} matches`);
     let nodes = concordanceNodes.get(list);
@@ -1979,7 +2002,7 @@ function renderExampleSteps() {
     $('#token-origin').textContent = `${documentTitle(row)} · ${count(position < 0 ? row.sequence + 1 : (sorted?.start ?? page.start) + position + 1)}`;
 }
 async function openEntryLine(run, at) {
-    const from = entryLines.at, target = entryLine(at), limited = runLimits.get(run.id)?.document;
+    const from = entryLines.at, target = entryLine(at), limited = runLimit(run)?.document;
     entryLines = { ...entryLines, at };
     if (limited == null || limited === target.document) {
         if (!await openOccurrence(run, target) && entryLines)
@@ -2485,7 +2508,7 @@ function menuDefinitions() {
     const source = $('#source').value, run = state.current;
     if (source === config.source)
         return config.definitions ?? [];
-    return run?.source === source && !runLimits.get(run.id)?.pattern ? run.definitions.map(name => ({ name, count_only: false })) : [];
+    return run?.source === source && !runLimit(run)?.pattern ? run.definitions.map(name => ({ name, count_only: false })) : [];
 }
 definitionMenu.addEventListener('input', event => {
     const input = event.target.closest('.definition-filter');
@@ -2597,7 +2620,12 @@ function hitLocation(run, row, kind) {
     return kind === 'example' ? example : { ...example, kind: 'reader', returnTo: example };
 }
 function hrefFor(run, view) {
+    const limit = runLimit(run);
     const params = { ...controls.entries(), behavior: $('#behavior').value };
+    if (limit?.pattern)
+        params.pattern = limit.pattern;
+    if (limit?.document != null)
+        params.document = limit.document;
     if (controls.where() !== run.where) {
         params.metadata = '{}';
         params.raw = run.where;
@@ -2867,12 +2895,30 @@ async function init() {
     $('#corpus').innerHTML = Object.entries(config.datasets).map(([key, dataset]) => `<option value="${escape(key)}">${escape(dataset.label)}</option>`).join('');
     savedManifest = parseSections(params.get('sections') ?? (params.get('fresh') === '1' || seededQuestion ? null : sessionStorage.getItem('ling-questions-sections')));
     const recipe = savedManifest.find(link => link.id === params.get('evidence'))?.recipe;
-    if (params.has('source'))
-        savedManifest = savedManifest.map(link => link.id === (params.get('attempt') ?? params.get('evidence')) && !link.recipe ? { ...link, recipe: { source: params.get('source'), dataset: params.get('corpus') ?? Object.keys(config.datasets)[0], where: params.get('where') ?? params.get('raw') ?? '', analysis: params.get('analysis') || null, ...(params.get('vectors_blake3') ? { vectors_blake3: params.get('vectors_blake3') } : {}) } } : link);
+    const addressed = params.get('attempt') ?? params.get('evidence');
+    const addressedSource = params.get('source');
+    if (addressedSource !== null) {
+        savedManifest = savedManifest.map(link => link.id === addressed && !link.recipe ? {
+            ...link,
+            recipe: {
+                source: addressedSource,
+                dataset: params.get('corpus') ?? Object.keys(config.datasets)[0],
+                where: params.get('where') ?? params.get('raw') ?? '',
+                analysis: params.get('analysis') || null,
+                ...(params.get('vectors_blake3') ? { vectors_blake3: params.get('vectors_blake3') } : {}),
+                ...addressLimit(params),
+            },
+        } : link);
+    }
     if (recipe) {
-        for (const [key, value] of Object.entries({ source: recipe.source, corpus: recipe.dataset, raw: recipe.where, analysis: recipe.analysis ?? '', ...(recipe.vectors_blake3 ? { vectors_blake3: recipe.vectors_blake3 } : {}) }))
+        const settings = {
+            source: recipe.source, corpus: recipe.dataset, raw: recipe.where, analysis: recipe.analysis ?? '',
+            ...(recipe.vectors_blake3 ? { vectors_blake3: recipe.vectors_blake3 } : {}),
+        };
+        for (const [key, value] of Object.entries(settings)) {
             if (!params.has(key) && (key !== 'raw' || !params.has('metadata')))
                 params.set(key, value);
+        }
     }
     const corpus = params.get('corpus') ?? Object.keys(config.datasets)[0];
     if (!corpus || !Object.hasOwn(config.datasets, corpus))
@@ -2896,8 +2942,15 @@ async function init() {
             const expiry = expiredSearch(error);
             expired ||= expiry;
             unavailableSearches.set(id, { expired: expiry, message: errorMessage(error) });
-            if (!savedManifest.some(link => link.id === id))
-                savedManifest = [...savedManifest, { id, origin: null, ...(params.has('source') ? { recipe: { source: params.get('source'), dataset: corpus, where: controls.where(), analysis: analysisExpectation, ...(vectorsExpectation ? { vectors_blake3: vectorsExpectation } : {}) } } : {}) }];
+            if (!savedManifest.some(link => link.id === id)) {
+                const source = params.get('source');
+                const where = controls.where();
+                savedManifest = [...savedManifest, { id, origin: null, ...(source !== null ? { recipe: {
+                                source, dataset: corpus, where, analysis: analysisExpectation,
+                                ...(vectorsExpectation ? { vectors_blake3: vectorsExpectation } : {}),
+                                ...(id === (attemptId ?? explicit) ? addressLimit(params) : {}),
+                            } } : {}) }];
+            }
         }
     }
     let evidence = explicit ? loaded.get(explicit) ?? null : null;
@@ -2906,6 +2959,11 @@ async function init() {
         evidence = previous;
     const attempt = attemptId ? loaded.get(attemptId) ?? null : null, current = attempt ?? evidence;
     if (current) {
+        const limit = addressLimit(params);
+        if (!savedRecipe(current.id) && (limit.pattern || limit.document != null)
+            && (addressed === current.id || params.get('source') === current.source)) {
+            submittedRecipes.set(current.id, { ...recipeFor(current), ...limit });
+        }
         for (const [key, value] of new URLSearchParams({ source: current.source, corpus: current.dataset, raw: current.where }))
             if (!params.has(key) && (key !== 'raw' || !params.has('metadata')))
                 params.set(key, value);
@@ -2943,8 +3001,6 @@ async function init() {
     }
     catch { }
     restoreLimit(params);
-    if (current && searchLimit?.source === current.source && !runLimits.has(current.id))
-        runLimits.set(current.id, { pattern: searchLimit.pattern, document: searchLimit.document });
     translate();
     renderSavedSearches();
     if (params.get('notice')) {

@@ -1,10 +1,10 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::analyzer_selection::InputAnalyzer;
 use crate::catalog_input::load_and_compile;
-use crate::cli::{
-    AnalyzerCliConfig, Cli, Command, CorpusCommand, ExecutionCliConfig, QueryInputArgs,
-};
+use crate::cli::{CacheArgs, Cli, Command, CorpusCommand, ExecutionCliConfig, QueryInputArgs};
+use crate::corpus_mode::{Preflight, ResolvedCorpus, preflight};
 use crate::error::CliError;
 use crate::presentation::{ExplicitLimit, OutputMode};
 use crate::protocol::invocation::{InvocationData, InvocationEnvelope};
@@ -47,16 +47,15 @@ pub fn requested(cli: &Cli) -> bool {
 }
 
 pub fn run(cli: &Cli, config: &ExecutionCliConfig) -> Result<CommandOutcome, CliError> {
-    let (command, input_kind, limits) = resolve(cli, config)?;
+    let plan = resolve(cli, config)?;
     let (catalog_source, catalog_fingerprint) = resolve_catalog(cli)?;
-    let (dictionary_path, dictionary_source) = resolve_dictionary(cli, config)?;
     let data = InvocationData {
-        command,
+        command: plan.command.into(),
         catalog_source,
         catalog_fingerprint,
-        dictionary_path,
-        dictionary_source,
-        input_kind,
+        dictionary_path: plan.dictionary_path,
+        dictionary_source: plan.dictionary_source.map(str::to_owned),
+        input_kind: plan.input_kind.into(),
         output_mode: match (&cli.command, cli.output) {
             (Command::Tokenize(args), _) if args.output_format.is_some() => "conllu",
             (_, OutputMode::Human) => "human",
@@ -66,7 +65,7 @@ pub fn run(cli: &Cli, config: &ExecutionCliConfig) -> Result<CommandOutcome, Cli
         .into(),
         color: format!("{:?}", cli.color).to_lowercase(),
         progress: progress(cli),
-        limits,
+        limits: plan.limits,
         schemas: schemas(cli),
     };
     let stdout = io::stdout();
@@ -103,10 +102,29 @@ pub fn run(cli: &Cli, config: &ExecutionCliConfig) -> Result<CommandOutcome, Cli
     Ok(CommandOutcome::Success)
 }
 
-fn resolve(
-    cli: &Cli,
-    config: &ExecutionCliConfig,
-) -> Result<(String, String, serde_json::Value), CliError> {
+#[derive(Default)]
+struct Plan {
+    command: &'static str,
+    input_kind: &'static str,
+    limits: serde_json::Value,
+    dictionary_path: Option<String>,
+    dictionary_source: Option<&'static str>,
+}
+
+impl Plan {
+    fn select_analyzer(&mut self, analyzer: InputAnalyzer<'_>) -> Result<(), CliError> {
+        for path in analyzer.resource_paths() {
+            stat(path)?;
+        }
+        if let Some((path, source)) = analyzer.dictionary() {
+            self.dictionary_path = Some(path.display().to_string());
+            self.dictionary_source = Some(source);
+        }
+        Ok(())
+    }
+}
+
+fn resolve(cli: &Cli, config: &ExecutionCliConfig) -> Result<Plan, CliError> {
     match &cli.command {
         Command::Matches(args) => query(
             "matches",
@@ -114,7 +132,7 @@ fn resolve(
             config,
             args.context,
             args.limit.as_ref().map(|v| v.resolve()),
-            args.cache.cache,
+            &args.cache,
         ),
         Command::Summarize(args) => query(
             "summarize",
@@ -122,7 +140,7 @@ fn resolve(
             config,
             None,
             args.top.as_ref().map(|v| v.resolve()),
-            args.cache.cache,
+            &args.cache,
         ),
         Command::Tokenize(args) => query(
             "tokenize",
@@ -130,54 +148,60 @@ fn resolve(
             config,
             None,
             args.limit.as_ref().map(|v| v.resolve()),
-            args.cache.cache,
+            &args.cache,
         ),
-        Command::Attributes(args) => query(
-            "coverage",
-            &args.input,
-            config,
-            None,
-            None,
-            args.cache.cache,
-        ),
+        Command::Attributes(args) => {
+            query("coverage", &args.input, config, None, None, &args.cache)
+        }
         Command::Corpus(args) => match &args.command {
             CorpusCommand::Build(args) => {
-                stat(&args.root)?;
-                Ok((
-                    "corpus build".into(),
-                    "direct".into(),
-                    serde_json::json!({
+                let (_, format) =
+                    super::corpus::validate_build_root(&args.root, args.input_format, config)?;
+                let mut plan = Plan {
+                    command: "corpus build",
+                    input_kind: "direct",
+                    limits: serde_json::json!({
                         "workers": config.workers,
                         "adapter_workers": config.adapter_workers,
                     }),
-                ))
+                    ..Plan::default()
+                };
+                plan.select_analyzer(InputAnalyzer::select(
+                    format,
+                    config,
+                    args.dict_path.as_deref(),
+                )?)?;
+                Ok(plan)
             }
             CorpusCommand::Inspect(args) => {
                 read_manifest(&args.artifact)?;
-                Ok((
-                    "corpus inspect".into(),
-                    "prepared".into(),
-                    serde_json::json!({"verify": args.verify, "documents": args.documents}),
-                ))
+                Ok(Plan {
+                    command: "corpus inspect",
+                    input_kind: "prepared",
+                    limits: serde_json::json!({"verify": args.verify, "documents": args.documents}),
+                    ..Plan::default()
+                })
             }
             CorpusCommand::Sources(args) => {
                 stat(&args.root)?;
-                Ok((
-                    "corpus inventory".into(),
-                    "direct".into(),
-                    serde_json::json!({"max_documents": args.traversal.max_documents}),
-                ))
+                Ok(Plan {
+                    command: "corpus inventory",
+                    input_kind: "direct",
+                    limits: serde_json::json!({"max_documents": args.traversal.max_documents}),
+                    ..Plan::default()
+                })
             }
             CorpusCommand::Variants(args) => {
                 stat(&args.target)?;
-                Ok((
-                    "corpus variants".into(),
-                    "prepared".into(),
-                    serde_json::json!({
+                Ok(Plan {
+                    command: "corpus variants",
+                    input_kind: "prepared",
+                    limits: serde_json::json!({
                         "limit": args.limit.and_then(ExplicitLimit::resolve),
                         "prune": args.prune,
                     }),
-                ))
+                    ..Plan::default()
+                })
             }
             CorpusCommand::Render(_) | CorpusCommand::Disk(_) | CorpusCommand::Prune(_) => Err(
                 CliError::InvalidArgs("--plan is not supported by this command".into()),
@@ -190,52 +214,45 @@ fn resolve(
 }
 
 fn query(
-    command: &str,
+    command: &'static str,
     input: &QueryInputArgs,
     config: &ExecutionCliConfig,
     context: Option<usize>,
     limit: Option<Option<u64>>,
-    cache_requested: bool,
-) -> Result<(String, String, serde_json::Value), CliError> {
-    let input_kind = if let Some(artifact) = &input.corpus {
-        read_manifest(artifact)?;
-        "prepared"
-    } else if input.root.as_deref() == Some(Path::new("-")) {
-        "stdin"
-    } else {
-        let root = input
-            .root
-            .as_ref()
-            .ok_or_else(|| CliError::InvalidArgs("ROOT or --corpus is required".into()))?;
-        stat(root)?;
-        if cache_requested { "cached" } else { "direct" }
-    };
-    if input.corpus.is_none() {
-        let format = lingrep_core::corpus::resolve_input_format(
-            input.root.as_deref().filter(|path| *path != Path::new("-")),
-            input.input_format,
-        );
-        if format != lingrep_core::corpus::CorpusFormat::Conllu {
-            match &config.analyzer {
-                AnalyzerCliConfig::Vibrato => stat(&input.direct_dictionary_path()?)?,
-                AnalyzerCliConfig::Sudachi {
-                    dictionary,
-                    resources,
-                    ..
-                } => {
-                    stat(dictionary)?;
-                    if let Some(path) = resources {
-                        stat(path)?;
-                    }
-                }
-                AnalyzerCliConfig::ConfiguredExternal { path } => stat(path)?,
-            }
+    cache: &CacheArgs,
+) -> Result<Plan, CliError> {
+    let (input_kind, format) = match preflight(input, cache)? {
+        Preflight::Decided(ResolvedCorpus {
+            corpus: Some(artifact),
+            ..
+        }) => {
+            read_manifest(&artifact)?;
+            ("prepared", None)
         }
-    }
-    Ok((
-        command.into(),
-        input_kind.into(),
-        serde_json::json!({
+        Preflight::Decided(_) => {
+            let root = input
+                .root
+                .as_deref()
+                .ok_or_else(|| CliError::InvalidArgs("ROOT or --corpus is required".into()))?;
+            let stdin = root == Path::new("-");
+            if !stdin {
+                stat(root)?;
+            }
+            let format = input.direct_format();
+            crate::cli::validate_format_root(format, Some(root), stdin)
+                .map_err(CliError::InvalidArgs)?;
+            (if stdin { "stdin" } else { "direct" }, Some(format))
+        }
+        Preflight::Search(root) => {
+            let (_, format) =
+                super::corpus::validate_build_root(&root, input.input_format, config)?;
+            ("cached", Some(format))
+        }
+    };
+    let mut plan = Plan {
+        command,
+        input_kind,
+        limits: serde_json::json!({
             "workers": config.workers,
             "context": context,
             "limit": limit.flatten(),
@@ -244,7 +261,18 @@ fn query(
             "max_record_bytes": config.limits.max_input_record_bytes,
             "max_tokenized_bytes": config.limits.max_tokenized_bytes,
         }),
-    ))
+        ..Plan::default()
+    };
+    if let Some(format) = format {
+        plan.select_analyzer(InputAnalyzer::select(
+            format,
+            config,
+            input.dict_path.as_deref(),
+        )?)?;
+    } else {
+        plan.dictionary_source = Some("prepared");
+    }
+    Ok(plan)
 }
 
 fn resolve_catalog(cli: &Cli) -> Result<(Option<String>, Option<String>), CliError> {
@@ -271,67 +299,6 @@ fn resolve_catalog(cli: &Cli) -> Result<(Option<String>, Option<String>), CliErr
     };
     let catalog = load_and_compile(&catalog.catalog_input()?)?;
     Ok((Some(catalog.source.name), Some(catalog.fingerprint)))
-}
-
-fn resolve_dictionary(
-    cli: &Cli,
-    config: &ExecutionCliConfig,
-) -> Result<(Option<String>, Option<String>), CliError> {
-    let explicit_or_env = |input: &QueryInputArgs| -> Result<_, CliError> {
-        if input.corpus.is_some() {
-            return Ok((None, Some("prepared".into())));
-        }
-        let format = lingrep_core::corpus::resolve_input_format(
-            input.root.as_deref().filter(|path| *path != Path::new("-")),
-            input.input_format,
-        );
-        if format == lingrep_core::corpus::CorpusFormat::Conllu {
-            return Ok((None, None));
-        }
-        match &config.analyzer {
-            AnalyzerCliConfig::Sudachi { dictionary, .. } => {
-                return Ok((
-                    Some(dictionary.display().to_string()),
-                    Some("argument".into()),
-                ));
-            }
-            AnalyzerCliConfig::ConfiguredExternal { .. } => {
-                return Ok((None, None));
-            }
-            AnalyzerCliConfig::Vibrato => {}
-        }
-        let source = if input.dict_path.is_some() {
-            "argument"
-        } else if std::env::var_os("LINGREP_DICTIONARY_PATH").is_some_and(|value| !value.is_empty())
-        {
-            "environment"
-        } else {
-            "installed"
-        };
-        let path = input.direct_dictionary_path()?;
-        Ok((Some(path.display().to_string()), Some(source.into())))
-    };
-    match &cli.command {
-        Command::Matches(args) => explicit_or_env(&args.input),
-        Command::Summarize(args) => explicit_or_env(&args.input),
-        Command::Tokenize(args) => explicit_or_env(&args.input),
-        Command::Attributes(args) => explicit_or_env(&args.input),
-        Command::Corpus(args) => match &args.command {
-            CorpusCommand::Build(args) => Ok((
-                args.dict_path
-                    .as_ref()
-                    .map(|path| path.display().to_string()),
-                Some("argument".into()),
-            )),
-            CorpusCommand::Inspect(_)
-            | CorpusCommand::Sources(_)
-            | CorpusCommand::Variants(_)
-            | CorpusCommand::Render(_)
-            | CorpusCommand::Disk(_)
-            | CorpusCommand::Prune(_) => Ok((None, None)),
-        },
-        _ => Ok((None, None)),
-    }
 }
 
 fn schemas(cli: &Cli) -> Vec<String> {

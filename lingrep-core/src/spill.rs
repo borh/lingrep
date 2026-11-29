@@ -531,6 +531,16 @@ impl TempReservation {
         self.try_grow(bytes).map_err(capacity_io_error)
     }
 
+    /// Releases unused capacity while keeping the remaining reservation live.
+    pub fn shrink_to(&mut self, bytes: u64) {
+        if bytes < self.held_bytes {
+            self.budget
+                .used
+                .fetch_sub(self.held_bytes - bytes, Ordering::AcqRel);
+            self.held_bytes = bytes;
+        }
+    }
+
     pub fn held_bytes(&self) -> u64 {
         self.held_bytes
     }

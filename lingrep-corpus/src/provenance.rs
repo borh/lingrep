@@ -1382,8 +1382,12 @@ impl ProvenanceView {
             .immutable(true)
             .pragma("temp_store", "FILE")
             .pragma("cache_size", "-2048");
+        // Keep the immutable connection open across idle periods so it cannot
+        // silently reopen the path after the artifact moves.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
             .connect_with(options)
             .await
             .map_err(database)?;

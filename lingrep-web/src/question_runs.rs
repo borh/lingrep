@@ -29,7 +29,7 @@ use projection::{
 use run_update::RunUpdate;
 
 use crate::coordinator::{CoordinatorView, RevisionRequest};
-use crate::corpus_runtime::ReadyCorpus;
+use crate::corpus_runtime::{CorpusIdentity, ReadyCorpus};
 use crate::handlers::ApiError;
 use crate::result_index::{
     ConcordanceOrder, ResultIndex, ResultIndexError, ResultOccurrence, SortScope, SortedIndex,
@@ -233,20 +233,16 @@ async fn view(store: &RequestStore, id: &str) -> Result<(WorkbenchId, Coordinato
     }
     Ok((workbench, view))
 }
-async fn ready(store: &RequestStore, workbench: &WorkbenchId) -> Result<(String, ReadyCorpus)> {
-    let (key, runtime) = store
-        .coordinators
-        .bound_entry(workbench)
-        .await
-        .ok_or_else(expired)?;
-    let ready = runtime.ready().await.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The corpus is still preparing. Try again shortly.".into(),
-        )
-    })?;
-    Ok((key.as_str().to_owned(), ready))
+fn check_evidence_corpus(ready: &ReadyCorpus, expected: &CorpusIdentity) -> Result<()> {
+    if &ready.identity != expected {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "The corpus for this search has changed. Run the query again.".into(),
+        ));
+    }
+    Ok(())
 }
+
 async fn completed(
     store: &RequestStore,
     id: &str,
@@ -266,13 +262,18 @@ async fn completed(
         .displayed_snapshot(&workbench, REVISION)
         .await
         .map_err(unavailable)?;
-    let (_, ready) = ready(store, &workbench).await?;
-    if snapshot.corpus_identity != ready.identity {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "The corpus for this search has changed. Run the query again.".into(),
-        ));
-    }
+    let runtime = store
+        .coordinators
+        .bound_corpus(&workbench)
+        .await
+        .ok_or_else(expired)?;
+    let ready = runtime.ready().await.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The corpus is still preparing. Try again shortly.".into(),
+        )
+    })?;
+    check_evidence_corpus(&ready, &snapshot.corpus_identity)?;
     let index = snapshot.result_index.clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::CONFLICT,
@@ -313,15 +314,27 @@ async fn project_run_with_cache(
             "This search was replaced. Run the saved query again.".into(),
         ));
     }
-    let snapshot = view.state.displayed_snapshot();
+    let snapshot = view
+        .state
+        .displayed_snapshot()
+        .filter(|snapshot| snapshot.revision == attempt.revision);
+    let live = view
+        .live_summary
+        .as_ref()
+        .filter(|summary| summary.revision == attempt.revision);
+    let evidence_identity = snapshot
+        .map(|snapshot| &snapshot.corpus_identity)
+        .or_else(|| live.map(|summary| &summary.corpus_identity));
+    let current_ready = runtime.ready().await;
+    if let (Some(ready), Some(expected)) = (&current_ready, evidence_identity) {
+        check_evidence_corpus(ready, expected)?;
+    }
     let mut counts = BTreeMap::new();
     let mut rows = BTreeMap::new();
     let mut preview_bytes = 0usize;
     let mut definitions = Vec::new();
-    let mut contract_run = None;
-    let current_ready = runtime.ready().await;
     let mut condition = attempt.search_scope.clause().unwrap_or_default().to_owned();
-    if let Some(snapshot) = snapshot.filter(|snapshot| snapshot.revision == attempt.revision) {
+    if let Some(snapshot) = snapshot {
         condition = snapshot
             .search_scope
             .clause()
@@ -365,7 +378,7 @@ async fn project_run_with_cache(
                 rows.insert(pattern.name.clone(), group);
             }
         }
-    } else if let Some(summary) = &view.live_summary {
+    } else if let Some(summary) = live {
         for pattern in summary.rows.iter() {
             definitions.push(pattern.name.to_string());
             counts.insert(pattern.name.to_string(), pattern.total);
@@ -435,17 +448,15 @@ async fn project_run_with_cache(
             }
         }
     }
-    if let Some(ready) = &current_ready {
-        let mut data = json!({"analysis_identity":lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes())});
-        if let Some(digest) = snapshot
-            .filter(|s| s.revision == attempt.revision)
-            .and_then(|s| s.vectors_binding.as_ref())
-            .map(|v| v.digest)
-        {
-            data["vectors_blake3"] = json!(digest.to_hex().as_str());
-        }
-        contract_run = Some(data);
-    }
+    let contract_run = evidence_identity
+        .or_else(|| current_ready.as_ref().map(|ready| &ready.identity))
+        .map(|identity| {
+            let mut data = json!({"analysis_identity":identity.as_str()});
+            if let Some(vectors) = snapshot.and_then(|s| s.vectors_binding.as_ref()) {
+                data["vectors_blake3"] = json!(vectors.digest.to_hex().as_str());
+            }
+            data
+        });
     let diagnostics = if attempt
         .failure()
         .is_some_and(|failure| failure.category == ErrorCategory::Compile)
@@ -1089,6 +1100,10 @@ fn sort_error(error: ResultIndexError) -> ApiError {
             StatusCode::PAYLOAD_TOO_LARGE,
             "These results exceed the space available for sorting. Narrow the search or sort one document.".into(),
         ),
+        ResultIndexError::ServerBudgetExceeded => ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            error.to_string().into(),
+        ),
         other => unavailable(other),
     }
 }
@@ -1099,7 +1114,14 @@ async fn build_sorted_index(
     index: &ResultIndex,
     scope: SortScope,
 ) -> Result<SortedIndex> {
-    let mut sorted = SortedIndex::open(scope).await.map_err(sort_error)?;
+    let reservation = store
+        .coordinators
+        .reserve_index_storage()
+        .await
+        .map_err(sort_error)?;
+    let mut sorted = SortedIndex::open(scope, reservation)
+        .await
+        .map_err(sort_error)?;
     let schema = ready.artifact.token_schema().map_err(unavailable)?;
     let attributes: Arc<[_]> = schema
         .keys()
@@ -1679,6 +1701,97 @@ mod tests {
         assert!(super::catalog_definitions("npv := [upos=VERB").is_empty());
     }
 
+    #[tokio::test]
+    async fn previews_require_the_corpus_that_produced_the_occurrences() {
+        use super::*;
+        use crate::coordinator::{LivePatternTotal, LiveSummary};
+        use crate::corpus_runtime::{CorpusRuntime, test_ready_corpus};
+        use crate::revision::{CacheReadinessView, CoordinatorEvent, RevisionCoordinatorState};
+        use crate::server_context::ServerContext;
+        use lingrep_core::token_match::TokenInfo;
+        use lingrep_corpus::CorpusArtifact;
+
+        let (_directory, fixture) =
+            test_ready_corpus(vec![vec![TokenInfo::default().with_orth("猫")]]);
+        let artifact = CorpusArtifact::open(fixture.artifact.directory()).unwrap();
+        let runtime = Arc::new(CorpusRuntime::from_ready(
+            fixture.identity.clone(),
+            artifact,
+            Arc::new(ServerContext::with_dictionary(None).unwrap()),
+        ));
+        let store = RequestStore::with_runtime(RequestStore::default().config, runtime);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let workbench = WorkbenchId::new(id.clone());
+        let source: Arc<str> = Arc::from("p := [].");
+        store
+            .coordinators
+            .accept_revision(
+                workbench.clone(),
+                store.corpora.resolve(None).unwrap(),
+                RevisionRequest {
+                    source: source.clone(),
+                    index_results: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut events = store.coordinators.subscribe(&workbench).await.unwrap();
+        let completed_view = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            events.wait_for(|view| view.state.is_terminal()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        let mut completed = completed_view.state.displayed_snapshot().unwrap().clone();
+        let matching = project_run(&store, &id, &completed_view)
+            .await
+            .map_err(|error| error.message().to_owned())
+            .unwrap();
+        assert!(!matching.rows["p"].is_empty());
+
+        let replaced_identity = CorpusIdentity::new("previous-corpus");
+        let mut state = RevisionCoordinatorState::default();
+        assert!(state.accept(
+            REVISION,
+            source,
+            CacheReadinessView::Ready,
+            Default::default()
+        ));
+        assert!(state.mark_running(REVISION));
+        let mut view = CoordinatorView {
+            state,
+            progress: Default::default(),
+            live_summary: Some(LiveSummary {
+                revision: REVISION,
+                corpus_identity: replaced_identity.clone(),
+                rows: Arc::from([LivePatternTotal {
+                    name: Arc::from("p"),
+                    total: 1,
+                }]),
+                preview: Arc::from([]),
+                capture_catalog: Arc::from([]),
+                publication_attributes: Arc::from([]),
+            }),
+        };
+        assert!(matches!(
+            project_run(&store, &id, &view).await,
+            Err(error) if error.message().contains("corpus for this search has changed")
+        ));
+        completed.corpus_identity = replaced_identity;
+        assert!(view.state.apply_terminal(CoordinatorEvent::Completed {
+            revision: REVISION,
+            snapshot: Arc::new(completed),
+        }));
+        view.live_summary = None;
+        assert!(matches!(
+            project_run(&store, &id, &view).await,
+            Err(error) if error.message().contains("corpus for this search has changed")
+        ));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn batched_project_occurrences_and_document_inventory_match_reference_oracle() {
         use std::path::PathBuf;
@@ -1818,7 +1931,10 @@ mod tests {
         let pat0 = PatternKey::new(0).unwrap();
         let pub_attrs_bg = Arc::clone(&pub_attrs);
         let (index, occurrences) = tokio::task::spawn_blocking(move || {
-            let mut writer = ResultIndexWriter::new(pub_attrs_bg).unwrap();
+            let budget = Arc::new(lingrep_core::spill::TempBudget::new(
+                crate::result_index::SERVER_DISK_BUDGET,
+            ));
+            let mut writer = ResultIndexWriter::new(pub_attrs_bg, &budget).unwrap();
             let mut occs = Vec::new();
             for doc in 0..docs as u64 {
                 let mut occ = super::ResultOccurrence::from_reference(

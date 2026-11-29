@@ -342,6 +342,7 @@ mod tests {
     fn running_phase_publishes_exact_prefix_totals_in_a_separate_panel() {
         let mut view = running_view(3, 7);
         view.live_summary = Some(crate::coordinator::LiveSummary {
+            corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),
             preview: std::sync::Arc::from([]),
             capture_catalog: std::sync::Arc::from([]),
             publication_attributes: std::sync::Arc::from([]),
@@ -392,6 +393,7 @@ mod tests {
     fn a_live_summary_from_another_revision_is_not_rendered() {
         let mut view = running_view(3, 7);
         view.live_summary = Some(crate::coordinator::LiveSummary {
+            corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),
             preview: std::sync::Arc::from([]),
             capture_catalog: std::sync::Arc::from([]),
             publication_attributes: std::sync::Arc::from([]),

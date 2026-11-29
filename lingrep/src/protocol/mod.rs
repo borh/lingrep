@@ -6,8 +6,8 @@ use serde::Serialize;
 use thiserror::Error;
 
 pub use lingrep_cli_common::protocol::{
-    ProtocolError, classify_json_error, parse_query_jsonl, validate_corpus_lifecycle,
-    validate_diagnostic_jsonl, validate_jsonl, validate_query_jsonl, validate_query_stream,
+    ProtocolError, classify_json_error, validate_corpus_lifecycle, validate_diagnostic_jsonl,
+    validate_jsonl, validate_query_jsonl, validate_query_stream,
 };
 
 macro_rules! define_protocol_envelope {

@@ -18,7 +18,7 @@ use lingrep_core::spill::TempBudget;
 use lingrep_core::token_match::{BoundProjection, TokenSchema};
 use lingrep_corpus::build_window::{BuildEntry, read_build_window, replay_build_window};
 use lingrep_corpus::{
-    AnalysisInputs, BuildConfig, BuildOutcome, CorpusArtifact, CorpusBuilder,
+    AnalysisIdentity, AnalysisInputs, BuildConfig, BuildOutcome, CorpusArtifact, CorpusBuilder,
     DictionaryFingerprint, ObservedSources, ReaderIdentity, ReadingSidecarWriter, Realization,
     RealizationRequest, SiblingScan, SourceObservation, TokenSchemaIdentity, TrustClass,
     artifact_bytes, canonical_artifact_path, derive_analysis_identity,
@@ -26,7 +26,7 @@ use lingrep_corpus::{
 
 use super::CommandOutcome;
 use super::query_support::{execution_output_error, protocol_inventory, random_id, with_run_id};
-use crate::analyzer_selection::resolve_input;
+use crate::analyzer_selection::InputAnalyzer;
 use crate::cli::{
     CorpusBuildArgs, CorpusInspectArgs, CorpusRenderArgs, CorpusSourcesArgs, ExecutionCliConfig,
 };
@@ -65,11 +65,6 @@ pub fn run_build(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    if args.root == Path::new("-") {
-        return Err(CliError::InvalidArgs(
-            "corpus build requires a filesystem ROOT; stdin is unsupported".into(),
-        ));
-    }
     let markdown = args.markdown.resolve().map_err(CliError::InvalidArgs)?;
     let request = BuildRequest {
         root: args.root.clone(),
@@ -239,6 +234,26 @@ pub(crate) fn ensure_artifact(
         schema,
         mut labels,
     } = resolve_build_inputs(request, config, terminal)?;
+    let resolved = resolve_destination(
+        args.output.as_deref(),
+        root,
+        config,
+        &reader_config,
+        terminal,
+        &analysis,
+        &analyzer_record,
+        &progress,
+    )?;
+    let (destination, expected_analysis) = match resolved {
+        None => return Ok(None),
+        // Nothing to build: an artifact of this exact identity already sits
+        // beside the source.
+        Some(Destination::Reuse(path)) => return Ok(Some(EnsuredArtifact::Reused(path))),
+        Some(Destination::Fresh { path, expected }) => (path, expected),
+    };
+    if !create {
+        return Ok(None);
+    }
     let dictionary_digest = resolved_analyzer.resource_identity();
     let projection = schema
         .bind_projection(schema.keys().iter().cloned())
@@ -262,26 +277,6 @@ pub(crate) fn ensure_artifact(
     let mut session = analyzer
         .as_ref()
         .map(|analyzer| analyzer.create_lanes(config.workers, &pool));
-    let resolved = resolve_destination(
-        args.output.as_deref(),
-        root,
-        config,
-        &reader_config,
-        terminal,
-        &analysis,
-        &analyzer_record,
-        &progress,
-    )?;
-    let destination = match resolved {
-        None => return Ok(None),
-        // Nothing to build: an artifact of this exact identity already sits
-        // beside the source.
-        Some(Destination::Reuse(path)) => return Ok(Some(EnsuredArtifact::Reused(path))),
-        Some(Destination::Fresh(path)) => path,
-    };
-    if !create {
-        return Ok(None);
-    }
     let mut builder = CorpusBuilder::begin_with_schema(
         BuildConfig {
             analysis,
@@ -428,8 +423,9 @@ pub(crate) fn ensure_artifact(
         session.finish().map_err(CliError::from)?;
     }
     let alignment = labels.map(StandoffLabels::finish).transpose()?;
-    let artifact = builder.finish_guarded(
+    let artifact = builder.finish_guarded_with_expected(
         discovery,
+        expected_analysis,
         || !terminal.cancellation().is_cancelled(),
         || match role {
             PublicationRole::RunCompletion => terminal.try_claim_completion(),
@@ -465,6 +461,23 @@ pub(crate) struct BuildInputs {
     pub labels: Option<StandoffLabels>,
 }
 
+pub(super) fn validate_build_root(
+    root: &Path,
+    override_format: Option<CorpusFormat>,
+    config: &ExecutionCliConfig,
+) -> Result<(lingrep_core::corpus::ValidatedCorpusRoot, CorpusFormat), CliError> {
+    if root == Path::new("-") {
+        return Err(CliError::InvalidArgs(
+            "corpus build requires a filesystem ROOT; stdin is unsupported".into(),
+        ));
+    }
+    let validated = CorpusDiscovery::validate_root(root, config.traversal.clone())
+        .map_err(|error| execution_discovery_error(&error))?;
+    let format = corpus_format_for_validated_root(root, validated.is_directory(), override_format);
+    crate::cli::validate_format_root(format, Some(root), false).map_err(CliError::InvalidArgs)?;
+    Ok((validated, format))
+}
+
 /// Validates the root and resolves its reader and analyzer as `corpus build`
 /// does, loading the analyzer's resources.
 pub(crate) fn resolve_build_inputs(
@@ -472,12 +485,7 @@ pub(crate) fn resolve_build_inputs(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<BuildInputs, CliError> {
-    let root = request.root.as_path();
-    let validated = CorpusDiscovery::validate_root(root, config.traversal.clone())
-        .map_err(|error| execution_discovery_error(&error))?;
-    let format =
-        corpus_format_for_validated_root(root, validated.is_directory(), request.input_format);
-    crate::cli::validate_format_root(format, Some(root), false).map_err(CliError::InvalidArgs)?;
+    let (validated, format) = validate_build_root(&request.root, request.input_format, config)?;
     let markdown = request
         .markdown
         .clone()
@@ -485,16 +493,8 @@ pub(crate) fn resolve_build_inputs(
     let reader_config = CorpusReadConfig::new(format, markdown);
     let reader = ReaderIdentity::derive(&reader_config, config.reader_normalization(format));
 
-    let vibrato_dictionary = request
-        .dict_path
-        .clone()
-        .or_else(crate::packaged_dictionaries::fallback_dictionary_path);
-    let resolved_analyzer = resolve_input(
-        format,
-        config,
-        vibrato_dictionary.as_deref(),
-        terminal.cancellation(),
-    )?;
+    let resolved_analyzer = InputAnalyzer::select(format, config, request.dict_path.as_deref())?
+        .load(terminal.cancellation())?;
     let labels = request
         .token_labels
         .as_deref()
@@ -558,7 +558,10 @@ impl EnsuredArtifact {
 /// work begins.
 enum Destination {
     /// The run builds and publishes there.
-    Fresh(PathBuf),
+    Fresh {
+        path: PathBuf,
+        expected: Option<AnalysisIdentity>,
+    },
     /// The canonical path already holds an artifact of this exact identity,
     /// so the run has nothing left to do but report it.
     Reuse(PathBuf),
@@ -588,7 +591,10 @@ fn resolve_destination(
     status: &PresentationProgress<io::Stderr>,
 ) -> Result<Option<Destination>, CliError> {
     if let Some(path) = output {
-        return Ok(Some(Destination::Fresh(path.to_path_buf())));
+        return Ok(Some(Destination::Fresh {
+            path: path.to_path_buf(),
+            expected: None,
+        }));
     }
     let Some(observed) = observe_root(
         root,
@@ -601,7 +607,8 @@ fn resolve_destination(
     else {
         return Ok(None);
     };
-    let destination = canonical_destination(root, &observed, analysis)?;
+    let expected = derive_analysis_identity(&observed, analysis);
+    let destination = destination_for_analysis(root, &expected)?;
 
     // Path existence is not the question: an artifact whose recorded identity
     // matches can sit under a name this build would not derive, and checking
@@ -684,9 +691,15 @@ fn resolve_destination(
                     )
                 })
                 .map_err(CliError::Io)?;
-            Ok(Some(Destination::Fresh(destination)))
+            Ok(Some(Destination::Fresh {
+                path: destination,
+                expected: Some(expected),
+            }))
         }
-        BuildOutcome::Fresh => Ok(Some(Destination::Fresh(destination))),
+        BuildOutcome::Fresh => Ok(Some(Destination::Fresh {
+            path: destination,
+            expected: Some(expected),
+        })),
         BuildOutcome::ContradictoryDestination(path) => {
             // The canonical name is a digest over everything below, so
             // whatever disagrees, the analysis identity disagrees. Naming the
@@ -721,7 +734,13 @@ pub(crate) fn canonical_destination(
     observed: &ObservedSources,
     analysis: &AnalysisInputs,
 ) -> Result<PathBuf, CliError> {
-    let analysis_identity = derive_analysis_identity(observed, analysis);
+    destination_for_analysis(root, &derive_analysis_identity(observed, analysis))
+}
+
+fn destination_for_analysis(
+    root: &Path,
+    analysis_identity: &AnalysisIdentity,
+) -> Result<PathBuf, CliError> {
     // Resolve roots such as `.` and `..` so the artifact is placed beside
     // the source tree. Keep a named root's spelling to match lingrep-web.
     let named = if root.file_name().is_some() {
@@ -731,7 +750,7 @@ pub(crate) fn canonical_destination(
     };
     Ok(canonical_artifact_path(
         &named,
-        &analysis_identity,
+        analysis_identity,
         TrustClass::LocallyExecuted,
     ))
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 
 use lingrep_core::fsm::policy_program::Overlaps;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 /// Stderr bytes read from a `ling` child before the run fails.
 const ERROR_BYTES: u64 = 1024 * 1024;
@@ -154,8 +154,8 @@ pub(crate) enum LingRunError {
 pub(crate) enum LingOutput {
     /// Returned, failing the run past this many bytes.
     Capture(u64),
-    /// Written to the file; the run returns no bytes.
-    File(std::fs::File),
+    /// Written to the file up to its byte limit.
+    File { file: std::fs::File, limit: u64 },
 }
 
 /// Runs `invocation` in `directory` until `deadline`.
@@ -173,13 +173,9 @@ pub(crate) async fn run_ling(
     output: LingOutput,
     deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, LingRunError> {
-    let (stdout, limit) = match output {
-        LingOutput::Capture(limit) => (Stdio::piped(), Some(limit)),
-        LingOutput::File(file) => (Stdio::from(file), None),
-    };
     let mut child = invocation
         .to_command(program, directory)
-        .stdout(stdout)
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(LingRunError::Spawn)?;
@@ -187,9 +183,13 @@ pub(crate) async fn run_ling(
     let stderr = child.stderr.take();
     let outcome = tokio::time::timeout_at(deadline, async {
         let read_stdout = async {
-            match (stdout, limit) {
-                (Some(stdout), Some(limit)) => bounded_read(stdout, limit).await,
-                _ => Ok(Vec::new()),
+            let stdout = stdout.ok_or_else(|| std::io::Error::other("missing ling stdout"))?;
+            match output {
+                LingOutput::Capture(limit) => bounded_read(stdout, limit).await,
+                LingOutput::File { file, limit } => {
+                    bounded_copy(stdout, tokio::fs::File::from_std(file), limit).await?;
+                    Ok(Vec::new())
+                }
             }
         };
         let read_stderr = async {
@@ -254,6 +254,19 @@ pub(crate) async fn bounded_read(
     Ok(bytes)
 }
 
+async fn bounded_copy(
+    mut reader: impl AsyncRead + Unpin,
+    mut file: tokio::fs::File,
+    limit: u64,
+) -> std::io::Result<()> {
+    tokio::io::copy(&mut (&mut reader).take(limit), &mut file).await?;
+    file.flush().await?;
+    if reader.read(&mut [0]).await? != 0 {
+        return Err(std::io::Error::other("ling output limit"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -264,6 +277,17 @@ mod tests {
         assert_eq!(bounded_read(&b"1234"[..], 4).await.unwrap(), b"1234");
         assert!(bounded_read(&b"12345"[..], 4).await.is_err());
         assert!(bounded_read(&b"1"[..], 0).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn file_output_never_writes_past_its_limit() {
+        for (input, overflow) in [(b"1234".as_slice(), false), (b"12345".as_slice(), true)] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("matches.jsonl");
+            let file = tokio::fs::File::create(&path).await.unwrap();
+            assert_eq!(bounded_copy(input, file, 4).await.is_err(), overflow);
+            assert_eq!(std::fs::read(path).unwrap(), b"1234");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Sequence
 from os import PathLike
-from typing import Literal, overload
+from typing import Any, Literal, overload
 from .records import Cell, RawMatch, Span
 
 class Schema:
@@ -77,6 +77,10 @@ class CompiledQuery:
     def _batch(self, engine: Engine, texts: list[str]) -> list[list[RawMatch]]: ...
     def find_matches(self, sentence: Sentence) -> list[RawMatch]: ...
 
+
+class QueryStream:
+    def push(self, line: bytes, number: int) -> dict[str, Any] | None: ...
+    def finish(self) -> None: ...
 
 class PreparedTokenStream:
     def __init__(

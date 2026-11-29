@@ -96,28 +96,39 @@ with ling.search(query, text="猫") as results:
 """], cwd=directory, check=True)
 
     def test_search_rejects_invalid_streams_without_publishing_completion(self):
-        def event(kind, data, *, end="\n"):
-            return json.dumps({"schema": "lingrep.query/v2", "type": kind, "data": data}) + end
+        with TemporaryDirectory() as directory:
+            source = Path(directory, "input.conllu")
+            source.write_text("1\tcat\tcat\tNOUN\t_\t_\t0\troot\t_\t_\n\n", encoding="utf-8")
+            output = subprocess.check_output(["ling", "--json", "matches", "--pattern", "[].", source])
+        by_kind = {event["type"]: event for event in map(json.loads, output.splitlines())}
+        run = by_kind["run"]
+        match = by_kind["match"]
+        complete = by_kind["complete"]
+        match_without_span = {**match, "data": {key: value for key, value in match["data"].items()
+                                               if key != "span"}}
+        summary_run = {**run, "data": {**run["data"], "mode": "summarize"}}
+        cases = (
+            ((run, run, complete), "more than one run"),
+            ((summary_run, complete), "expected ling matches"),
+            ((run, match, by_kind["definition"], complete), "definition event appeared after results"),
+            ((run, complete, complete), "more than one complete"),
+            ((run, {**match, "data": []}, complete), "malformed JSON"),
+            ((run, match_without_span, complete), "missing field .*span"),
+            ((run, match), "without a complete event"),
+        )
+        for events, error in cases:
+            data = "".join(json.dumps(event) + "\n" for event in events)
+            self.assert_bad_query_stream(data, error)
+        self.assert_bad_query_stream(json.dumps(run), "missing LF terminator")
 
-        run = event("run", {"mode": "matches"})
-        complete = event("complete", {"coverage": "full"})
-        for output, error in (
-            (run + run + complete, "duplicate ling run"),
-            (event("run", {"mode": "summarize"}) + complete, "expected ling matches"),
-            (run + event("summary", {}) + complete, "unexpected ling query record"),
-            (run + event("match", {}) + event("definition", {}) + complete,
-             "unexpected ling definition"),
-            (run + complete + complete, "unexpected record after completion"),
-            (run + event("match", []) + complete, "expected a JSON object"),
-            (run + complete.rstrip("\n"), "unterminated"),
-        ):
-            with self.subTest(error=error), TemporaryFile() as stderr:
-                with subprocess.Popen([sys.executable, "-c", f"print({output!r}, end='')"],
-                                      stdout=subprocess.PIPE, stderr=stderr) as proc:
-                    results = SearchResults(proc, stderr)
-                    with self.assertRaisesRegex(ValueError, error):
-                        list(results)
-                    self.assertIsNone(results.completion)
+    def assert_bad_query_stream(self, output, error):
+        with self.subTest(error=error), TemporaryFile() as stderr:
+            with subprocess.Popen([sys.executable, "-c", f"print({output!r}, end='')"],
+                                  stdout=subprocess.PIPE, stderr=stderr) as proc:
+                results = SearchResults(proc, stderr)
+                with self.assertRaisesRegex(ValueError, error):
+                    list(results)
+                self.assertIsNone(results.completion)
 
     def test_failed_search(self):
         with self.assertRaisesRegex(subprocess.CalledProcessError, r"Syntax: missing `\]` \(inline.lx:1:"):

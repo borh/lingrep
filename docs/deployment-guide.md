@@ -80,8 +80,11 @@ stops the rerun. For a saved `near` query, a word-vector mismatch also stops
 the scan. Use **Search with the current word vectors** to accept a different
 table. Each linked search records its own table digest.
 
-Results and sorted views have separate 128 MiB indexes. Narrow the pattern
-or scope if either fills. Use concordance pages beyond the 4 MiB preview.
+Each result or sort index is capped at 128 MiB. The server reserves that space
+while building an index and charges the final file size until the last reader
+releases it. The shared limit is 2 GiB. Older idle results expire as space is
+needed. Narrow the search if its index fills, or retry after other searches or
+exports finish if the server limit is reached. Use concordance pages beyond the 4 MiB preview.
 An oversized preview row keeps its position and links to JSONL.
 `lingrep.question-results/v1` exports all indexed matches. Export memory
 depends on the largest matched sentence.

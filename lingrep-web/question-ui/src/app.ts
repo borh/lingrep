@@ -1,5 +1,5 @@
 import {serviceURL,ServiceError,expiredSearch,workbenchLinkRequest,workbenchHref} from './service.js';
-import {parseSections,restoreSections} from './sections.js';
+import {parseSections,restoreSections,searchRequest} from './sections.js';
 import type {SectionOrigin,SectionLink,QueryRecipe} from './sections.js';
 import {addCondition,patternSource} from './composer.js';
 import type {TokenCondition} from './composer.js';
@@ -70,19 +70,34 @@ const panels = new Map<string,HTMLElement>();
 const documentSections=new Map<string,{run:RunSnapshot;origin:SectionOrigin|null}>();
 let savedManifest:readonly SectionLink[]=[];
 let restoreController:AbortController|null=null;
-const expectedAnalyses=new Map<string,string|null>();
 const unavailableSearches=new Map<string,{expired:boolean;message:string}>();
 let loadingSaved=false;
-const submittedVectors=new Map<string,string>();
+const submittedRecipes = new Map<string, QueryRecipe>();
+function savedRecipe(id: string): QueryRecipe | undefined {
+  return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
+}
+function runLimit(run: RunSnapshot): SearchLimit | null {
+  const recipe = savedRecipe(run.id);
+  return recipe ? {pattern: recipe.pattern ?? null, document: recipe.document ?? null} : null;
+}
 function runVectors(run:RunSnapshot):string|undefined{
-  return run.phase==='complete'?run.contract_run?.vectors_blake3:submittedVectors.get(run.id)??savedManifest.find(link=>link.id===run.id)?.recipe?.vectors_blake3;
+  return run.phase==='complete'?run.contract_run?.vectors_blake3:savedRecipe(run.id)?.vectors_blake3;
 }
 function draftVectors(source:string):string|undefined{
   const completed=state.current?.source===source&&state.current.phase==='complete'?state.current:null;
   if(completed&&!completed.contract_run?.vectors_blake3)return undefined;
   return vectorsExpectation??completed?.contract_run?.vectors_blake3??config.vectors_blake3;
 }
-function recipeFor(run:RunSnapshot):QueryRecipe{const digest=runVectors(run);return {...(digest?{vectors_blake3:digest}:{}),source:run.source,dataset:run.dataset,where:run.where,analysis:run.contract_run?.analysis_identity??savedManifest.find(link=>link.id===run.id)?.recipe?.analysis??expectedAnalyses.get(run.id)??config.datasets[run.dataset]?.analysis_identity??null};}
+function recipeFor(run: RunSnapshot): QueryRecipe {
+  const recipe = savedRecipe(run.id), digest = runVectors(run);
+  return {
+    source: run.source, dataset: run.dataset, where: run.where,
+    analysis: recipe?.analysis ?? run.contract_run?.analysis_identity ?? config.datasets[run.dataset]?.analysis_identity ?? null,
+    ...(digest ? {vectors_blake3: digest} : {}),
+    ...(recipe?.pattern ? {pattern: recipe.pattern} : {}),
+    ...(recipe?.document != null ? {document: recipe.document} : {}),
+  };
+}
 function sectionLinks():readonly SectionLink[]{
   const links=savedManifest.map(link=>{const live=documentSections.get(link.id);return live?{...link,recipe:recipeFor(live.run),origin:live.origin}:link;});
   for(const [id,section] of documentSections)if(!links.some(link=>link.id===id))links.push({id,origin:section.origin,recipe:recipeFor(section.run)});
@@ -118,11 +133,12 @@ async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:
   const recipe=link.recipe;
   if(!Object.hasOwn(config.datasets,recipe.dataset))throw new Error(`The corpus for this saved query is unavailable: ${recipe.dataset}.`);
   setSource(recipe.source);$<HTMLSelectElement>('#corpus').value=recipe.dataset;
+  searchLimit = {source: recipe.source, pattern: recipe.pattern ?? null, document: recipe.document ?? null};
   analysisExpectation=recipe.analysis;vectorsExpectation=recipe.vectors_blake3;controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:recipe.where}));updateCorpus();
-  const body={source:recipe.source,dataset:recipe.dataset,where:recipe.where,...(recipe.vectors_blake3?{expected_vectors_blake3:recipe.vectors_blake3}:{}),...(recipe.analysis?{expected_analysis_identity:recipe.analysis}:{})};
-  const {id}=await post('api/questions/runs',body,signal);expectedAnalyses.set(id,recipe.analysis);if(recipe.vectors_blake3)submittedVectors.set(id,recipe.vectors_blake3);
+  const {id} = await post('api/questions/runs', searchRequest(recipe), signal);
+  submittedRecipes.set(id, recipe);
   if(signal.aborted){await post(`api/questions/runs/${id}/cancel`);throw new Error('Saved-search restore stopped. Run saved searches to continue.');}
-  state=begin(state,runningSnapshot(id,body));viewEvidence=null;activeId=id;render();
+  state=begin(state,runningSnapshot(id,recipe));viewEvidence=null;activeId=id;render();
   return new Promise<string>((resolve,reject)=>{
     const events=new EventSource(serviceURL(`api/questions/runs/${id}/events`));stream=events;
     const stop=()=>{events.close();signal.removeEventListener('abort',cancel);if(activeId===id)activeId=null;};
@@ -198,7 +214,6 @@ function entryActive():boolean{return !!entryLines&&!!inspecting&&!tokenLab.hidd
 const entryRuns=new Set<string>();
 const entryShown=(run:RunSnapshot|null|undefined)=>!!entryLines&&!!run&&entryRuns.has(run.id);
 let searchLimit:(SearchLimit&{readonly source:string})|null=null;
-const runLimits=new Map<string,SearchLimit>();
 const documentTitles=new Map<string,string>();
 let preferredPattern='';
 // Runs whose shown definition the page chose, so it may move to one that has matches.
@@ -371,7 +386,7 @@ function updateDraft(commit: boolean | Event=true) {
   scheduleWorkbenchLink();
   const names=state.current?.source===source?state.current.definitions:[];
   if(searchLimit?.document!=null&&(controls?.where()??$<HTMLInputElement>('#where').value))searchLimit={...searchLimit,document:null};
-  const limit=activeLimit(),ranLimit=state.current?runLimits.get(state.current.id):undefined;
+  const limit=activeLimit(),ranLimit=state.current?runLimit(state.current):undefined;
   $('#source-label').textContent=limit?.pattern??(names?.length===1?names[0]:menuDefinitions().length?(locale==='ja'?'すべての定義':'every definition'):(locale==='ja'?'パターンのソース':'pattern source'));
   if(!definitionMenu.hidden)renderDefinitionMenu();
   renderLimits(limit);
@@ -402,9 +417,19 @@ function renderLimits(limit:SearchLimit|null){
   limitChips.replaceChildren(...chips.map(([kind,text])=>{const button=document.createElement('button');button.type='button';button.className='scope-chip';button.dataset.clearLimit=kind;button.setAttribute('aria-label',kind==='pattern'&&menuDefinitions().some(definition=>definition.count_only)?(locale==='ja'?`${text} を別の定義に変える`:`Choose another definition than ${text}`):locale==='ja'?`${text} の限定を外す`:`Remove the limit ${text}`);button.innerHTML=`${escape(text)}<span aria-hidden="true"> ×</span>`;return button;}));
 }
 limitChips.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-clear-limit]');if(button?.dataset.clearLimit==='entry'){leaveEntry();return;}if(!button||!searchLimit)return;if(button.dataset.clearLimit==='pattern'&&menuDefinitions().some(definition=>definition.count_only)){openDefinitionMenu();return;}searchLimit=button.dataset.clearLimit==='pattern'?{...searchLimit,pattern:null}:{...searchLimit,document:null};updateDraft();});
-function restoreLimit(params:URLSearchParams){
-  const pattern=params.get('pattern')||null,document=params.get('document');
-  searchLimit=pattern||document?{source:$<HTMLTextAreaElement>('#source').value,pattern,document:document&&/^\d+$/.test(document)?Number(document):null}:null;
+function addressLimit(params: URLSearchParams): Pick<QueryRecipe, 'pattern' | 'document'> {
+  const pattern = params.get('pattern'), ordinal = params.get('document');
+  const document = ordinal && /^\d+$/.test(ordinal) ? Number(ordinal) : undefined;
+  return {
+    ...(pattern ? {pattern} : {}),
+    ...(document !== undefined && Number.isSafeInteger(document) ? {document} : {}),
+  };
+}
+function restoreLimit(params: URLSearchParams) {
+  const {pattern, document} = addressLimit(params);
+  searchLimit = pattern || document != null
+    ? {source: $<HTMLTextAreaElement>('#source').value, pattern: pattern ?? null, document: document ?? null}
+    : null;
 }
 
 function saveReplay(final: CompletedSnapshot) {
@@ -434,7 +459,12 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   if(where&&searchLimit?.document!=null)searchLimit={...searchLimit,document:null};
   const limit=activeLimit();
   const digest=draftVectors(source);
-  const body={source,...(digest?{expected_vectors_blake3:digest}:{}),dataset:$<HTMLSelectElement>('#corpus').value,where,...(analysisExpectation?{expected_analysis_identity:analysisExpectation}:{}),...(limit?.pattern?{pattern:limit.pattern}:{}),...(limit?.document!=null?{document:limit.document}:{})};
+  const recipe: QueryRecipe = {
+    source, dataset: $<HTMLSelectElement>('#corpus').value, where, analysis: analysisExpectation,
+    ...(digest ? {vectors_blake3: digest} : {}),
+    ...(limit?.pattern ? {pattern: limit.pattern} : {}),
+    ...(limit?.document != null ? {document: limit.document} : {}),
+  };
   ++replayEpoch;
   isReplay = false;
   $('#replay-note').hidden = true;
@@ -444,15 +474,17 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   activeId = null;
   try {
     if(prior){await post(`api/questions/runs/${prior}/cancel`);const section=documentSections.get(prior);if(section?.run.phase==='running')section.run={...section.run,phase:'cancelled'};}
-    const result = await post('api/questions/runs',body);
+    const result = await post('api/questions/runs',searchRequest(recipe));
     if (epoch !== requestEpoch) {
       await post(`api/questions/runs/${result.id}/cancel`);
       return;
     }
-    if(digest)submittedVectors.set(result.id,digest);
-    activeId = result.id;if(occurrence)entryRuns.add(result.id);expectedAnalyses.set(result.id,analysisExpectation);runLimits.set(result.id,{pattern:limit?.pattern??null,document:limit?.document??null});
-    state = begin(state,runningSnapshot(result.id,body));
-    if(origin&&parent){documentSections.set(result.id,{run:state.current!,origin});saveSections();}
+    submittedRecipes.set(result.id, recipe);
+    activeId = result.id;
+    if(occurrence)entryRuns.add(result.id);
+    state = begin(state,runningSnapshot(result.id,recipe));
+    if(origin&&parent)documentSections.set(result.id,{run:state.current!,origin});
+    saveSections();
     history = [];
     sessionStorage.setItem('ling-questions-run',result.id);
     render(true);
@@ -460,8 +492,8 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
     connect(result.id);
   } catch(error) {
     if (epoch!==requestEpoch) return;
-    state=begin(state,runningSnapshot(`request-${epoch}`,body));
-    state={...state,current:{...runningSnapshot(`request-${epoch}`,body),phase:'failed',error:errorMessage(error)}};
+    state=begin(state,runningSnapshot(`request-${epoch}`,recipe));
+    state={...state,current:{...runningSnapshot(`request-${epoch}`,recipe),phase:'failed',error:errorMessage(error)}};
     render(true);
   } finally {
     if (epoch === requestEpoch) $<HTMLButtonElement>('#run').disabled=false;
@@ -566,7 +598,7 @@ function render(force=false) {
     if (!ids.includes(id)) {clearSortedView(id);if(panel.contains(readerPanel))document.body.append(readerPanel);if(panel.contains(tokenLab))document.body.append(tokenLab);panel.remove();panels.delete(id);}
   }
   for (const run of shown) {
-    const limited=runLimits.get(run.id)?.document,titled=limited==null?undefined:Object.values(run.rows).flat()[0];
+    const limited=runLimit(run)?.document,titled=limited==null?undefined:Object.values(run.rows).flat()[0];
     if(titled&&limited!=null)documentTitles.set(`${run.dataset}:${limited}`,documentTitle(titled));
     let panel=panels.get(run.id);
     if (!panel) {
@@ -579,7 +611,7 @@ function render(force=false) {
       $<HTMLInputElement>('.line-controls input',panel).addEventListener('input',e=>{filters.set(run.id,(e.target as HTMLInputElement).value);viewLocation=concordanceFor(runFor(run.id));renderLines(panel!,runFor(run.id),true);updateDraft();});
       $('[data-copy]',panel).addEventListener('click',async e=>{
         const model=runFor(run.id);
-        const command=cliCommand(model.where,runLimits.get(model.id)??null);
+        const command=cliCommand(model.where,runLimit(model)??null);
         try { await navigator.clipboard.writeText(command);(e.target as HTMLElement).textContent=t('copied'); }
         catch {window.prompt(t('copy'),command);}
       });
@@ -1343,7 +1375,7 @@ function renderEntryList(panel:HTMLElement,run:RunSnapshot){
   note.textContent=entry.lines.length<entry.total?(locale==='ja'?`頻度表に並んだ最初の ${count(entry.lines.length)} 件です。`:`The first ${count(entry.lines.length)} lines listed in Frequencies.`):'';note.hidden=!note.textContent;
   let exit=panel.querySelector<HTMLButtonElement>('.entry-exit');
   if(!exit){exit=document.createElement('button');exit.type='button';exit.className='entry-exit';exit.addEventListener('click',leaveEntry);$('.evidence-sentence',panel).after(exit);}
-  const limited=runLimits.get(run.id)?.document,total=count(run.counts[pattern]??0);
+  const limited=runLimit(run)?.document,total=count(run.counts[pattern]??0);
   exit.hidden=run.phase!=='complete';
   exit.textContent=limited!=null?(locale==='ja'?`${documentName(run.dataset,limited)}の${pattern}をすべて表示（${total} 件）`:`Show all ${total} ${pattern} matches in ${documentName(run.dataset,limited)}`):(locale==='ja'?`${pattern}の結果をすべて表示（${total} 件）`:`Show all ${total} ${pattern} matches`);
   let nodes=concordanceNodes.get(list);if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
@@ -1464,7 +1496,7 @@ function renderExampleSteps(){
   $('#token-origin').textContent=`${documentTitle(row)} · ${count(position<0?row.sequence+1:(sorted?.start??page.start)+position+1)}`;
 }
 async function openEntryLine(run:RunSnapshot,at:number){
-  const from=entryLines!.at,target=entryLine(at),limited=runLimits.get(run.id)?.document;
+  const from=entryLines!.at,target=entryLine(at),limited=runLimit(run)?.document;
   entryLines={...entryLines!,at};
   if(limited==null||limited===target.document){if(!await openOccurrence(run,target)&&entryLines)entryLines={...entryLines,at:from};return;}
   await search(undefined,undefined,target);pendingView=null;pendingOccurrence=target;
@@ -1774,7 +1806,7 @@ function menuDefinitions():readonly CatalogDefinition[]{
   if(!config)return [];
   const source=$<HTMLTextAreaElement>('#source').value,run=state.current;
   if(source===config.source)return config.definitions??[];
-  return run?.source===source&&!runLimits.get(run.id)?.pattern?run.definitions.map(name=>({name,count_only:false})):[];
+  return run?.source===source&&!runLimit(run)?.pattern?run.definitions.map(name=>({name,count_only:false})):[];
 }
 definitionMenu.addEventListener('input',event=>{
   const input=(event.target as Element).closest<HTMLInputElement>('.definition-filter');if(!input)return;
@@ -1842,7 +1874,10 @@ function hitLocation(run:RunSnapshot,row:MatchRecord,kind:'example'|'reader'):Hi
   return kind==='example'?example:{...example,kind:'reader',returnTo:example};
 }
 function hrefFor(run:RunSnapshot,view:ViewLocation):string {
+  const limit = runLimit(run);
   const params:Record<string,string|number>={...controls.entries(),behavior:$<HTMLSelectElement>('#behavior').value};
+  if (limit?.pattern) params.pattern = limit.pattern;
+  if (limit?.document != null) params.document = limit.document;
   if(controls.where()!==run.where){params.metadata='{}';params.raw=run.where;}
   for(const [key,value] of Object.entries({metadata:'{}',raw:'',context:12,lines:20,behavior:'keep'}))if(String(params[key])===String(value))delete params[key];
   return locationHash(params,run.id,view);
@@ -1998,8 +2033,30 @@ async function init() {
   $('#corpus').innerHTML=Object.entries(config.datasets).map(([key,dataset])=>`<option value="${escape(key)}">${escape(dataset.label)}</option>`).join('');
   savedManifest=parseSections(params.get('sections')??(params.get('fresh')==='1'||seededQuestion?null:sessionStorage.getItem('ling-questions-sections')));
   const recipe=savedManifest.find(link=>link.id===params.get('evidence'))?.recipe;
-  if(params.has('source'))savedManifest=savedManifest.map(link=>link.id===(params.get('attempt')??params.get('evidence'))&&!link.recipe?{...link,recipe:{source:params.get('source')!,dataset:params.get('corpus')??Object.keys(config.datasets)[0],where:params.get('where')??params.get('raw')??'',analysis:params.get('analysis')||null,...(params.get('vectors_blake3')?{vectors_blake3:params.get('vectors_blake3')!}:{})}}:link);
-  if(recipe){for(const [key,value] of Object.entries({source:recipe.source,corpus:recipe.dataset,raw:recipe.where,analysis:recipe.analysis??'',...(recipe.vectors_blake3?{vectors_blake3:recipe.vectors_blake3}:{})}))if(!params.has(key)&&(key!=='raw'||!params.has('metadata')))params.set(key,value);}
+  const addressed = params.get('attempt') ?? params.get('evidence');
+  const addressedSource = params.get('source');
+  if (addressedSource !== null) {
+    savedManifest = savedManifest.map(link => link.id === addressed && !link.recipe ? {
+      ...link,
+      recipe: {
+        source: addressedSource,
+        dataset: params.get('corpus') ?? Object.keys(config.datasets)[0],
+        where: params.get('where') ?? params.get('raw') ?? '',
+        analysis: params.get('analysis') || null,
+        ...(params.get('vectors_blake3') ? {vectors_blake3: params.get('vectors_blake3')!} : {}),
+        ...addressLimit(params),
+      },
+    } : link);
+  }
+  if (recipe) {
+    const settings = {
+      source: recipe.source, corpus: recipe.dataset, raw: recipe.where, analysis: recipe.analysis ?? '',
+      ...(recipe.vectors_blake3 ? {vectors_blake3: recipe.vectors_blake3} : {}),
+    };
+    for (const [key, value] of Object.entries(settings)) {
+      if (!params.has(key) && (key !== 'raw' || !params.has('metadata'))) params.set(key, value);
+    }
+  }
   const corpus=params.get('corpus')??Object.keys(config.datasets)[0];
   if(!corpus||!Object.hasOwn(config.datasets,corpus))throw new Error('The corpus for this question is not registered.');
   $<HTMLSelectElement>('#corpus').value=corpus;analysisExpectation=params.get('analysis')||null;vectorsExpectation=params.get('vectors_blake3')??undefined;
@@ -2012,13 +2069,26 @@ async function init() {
   const loaded=new Map<string,RunSnapshot>();
   for(const id of ids){try{loaded.set(id,await readRun(id));}catch(error){
     const expiry=expiredSearch(error);expired ||= expiry;unavailableSearches.set(id,{expired:expiry,message:errorMessage(error)});
-    if(!savedManifest.some(link=>link.id===id))savedManifest=[...savedManifest,{id,origin:null,...(params.has('source')?{recipe:{source:params.get('source')!,dataset:corpus,where:controls.where(),analysis:analysisExpectation,...(vectorsExpectation?{vectors_blake3:vectorsExpectation}:{})}}:{})}];
+    if (!savedManifest.some(link => link.id === id)) {
+      const source = params.get('source');
+      const where = controls.where();
+      savedManifest = [...savedManifest, {id, origin:null, ...(source !== null ? {recipe: {
+        source, dataset: corpus, where, analysis: analysisExpectation,
+        ...(vectorsExpectation ? {vectors_blake3: vectorsExpectation} : {}),
+        ...(id === (attemptId ?? explicit) ? addressLimit(params) : {}),
+      }} : {})}];
+    }
   }}
   let evidence=explicit?loaded.get(explicit)??null:null;
   const previous=completedId?loaded.get(completedId)??null:null;
   if(!evidence&&!explicit)evidence=previous;
   const attempt=attemptId?loaded.get(attemptId)??null:null,current=attempt??evidence;
   if(current){
+    const limit = addressLimit(params);
+    if (!savedRecipe(current.id) && (limit.pattern || limit.document != null)
+      && (addressed === current.id || params.get('source') === current.source)) {
+      submittedRecipes.set(current.id, {...recipeFor(current), ...limit});
+    }
     for(const [key,value] of new URLSearchParams({source:current.source,corpus:current.dataset,raw:current.where}))if(!params.has(key)&&(key!=='raw'||!params.has('metadata')))params.set(key,value);
     analysisExpectation=expectedAnalysis(params,current);
     vectorsExpectation=params.get('vectors_blake3')??runVectors(current);
@@ -2033,7 +2103,6 @@ async function init() {
   savedManifest=sectionLinks();
   try{sessionStorage.setItem('ling-questions-sections',JSON.stringify(savedManifest));}catch{}
   restoreLimit(params);
-  if(current&&searchLimit?.source===current.source&&!runLimits.has(current.id))runLimits.set(current.id,{pattern:searchLimit.pattern,document:searchLimit.document});
   translate();renderSavedSearches();
   if(params.get('notice')){$('#error').hidden=false;$('#error').textContent=params.get('notice')!;}
   const returnHref=frequencyReturn(params.get('return'));if(returnHref){$<HTMLAnchorElement>('#frequency-return').href=returnHref;$('#frequency-return').hidden=false;}

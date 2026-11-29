@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use compact_str::CompactString;
 use lingrep_core::execution::{ExecutionError, MatchSink, SentenceLocation, SinkControl};
+use lingrep_core::fsm::RecordView;
+use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::AttributeKey;
 #[cfg(test)]
 use lingrep_core::token_match::TokenInfo;
@@ -137,9 +139,12 @@ enum ResultIndexState {
 impl ResultIndexState {
     fn open(
         publication_attributes: Arc<[AttributeKey]>,
+        reservation: TempReservation,
     ) -> Result<Self, crate::result_index::ResultIndexError> {
-        let journal =
-            crate::result_index::ResultIndexWriter::new(Arc::clone(&publication_attributes))?;
+        let journal = crate::result_index::ResultIndexWriter::open(
+            Arc::clone(&publication_attributes),
+            reservation,
+        )?;
         Ok(Self::Recording(ResultIndexRecorder {
             journal,
             preview: Vec::new(),
@@ -158,7 +163,7 @@ impl ResultIndexState {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         reference: MatchRef,
         seen: u64,
-        published: Option<lingrep_core::fsm::RecordView<'_>>,
+        published: RecordView<'_>,
     ) -> Result<(), ExecutionError> {
         let Self::Recording(recorder) = self else {
             return Ok(());
@@ -177,12 +182,10 @@ impl ResultIndexState {
             .iter()
             .map(|capture| character_span(sentence, capture.span.clone()))
             .collect();
-        if let Some(published) = published {
-            occurrence.unit = published.unit.map(str::to_owned);
-            occurrence.key = published.key.map(<[_]>::to_vec);
-            occurrence.lexical_key = published.lexical_key.map(<[_]>::to_vec);
-            occurrence.tags = published.tags.to_vec();
-        }
+        occurrence.unit = published.unit.map(str::to_owned);
+        occurrence.key = published.key.map(<[_]>::to_vec);
+        occurrence.lexical_key = published.lexical_key.map(<[_]>::to_vec);
+        occurrence.tags = published.tags.to_vec();
         recorder
             .journal
             .append_occurrence(&mut occurrence)
@@ -656,15 +659,14 @@ impl SnapshotSink {
         pattern_data: Vec<(String, Box<[(String, PatternMetadataValue)]>)>,
         metadata_conflicts: BTreeMap<String, Box<[String]>>,
         sections: SectionScanState,
-        result_index_attributes: Option<Arc<[AttributeKey]>>,
+        result_index: Option<(Arc<[AttributeKey]>, TempReservation)>,
         meta: SnapshotSinkMeta,
     ) -> Result<Self, SnapshotSinkInitError> {
         let catalog =
             PatternCatalog::new(pattern_data, metadata_conflicts, meta.run_options.compounds)?;
-        let result_index = match result_index_attributes {
-            Some(attributes) => {
-                ResultIndexState::open(attributes).map_err(SnapshotSinkInitError::ResultIndex)?
-            }
+        let result_index = match result_index {
+            Some((attributes, reservation)) => ResultIndexState::open(attributes, reservation)
+                .map_err(SnapshotSinkInitError::ResultIndex)?,
             None => ResultIndexState::Absent,
         };
         let document_tally = meta.run_options.document_reach.then(DocumentTally::default);
@@ -718,7 +720,13 @@ impl SnapshotSink {
         &mut self,
         publication_attributes: Arc<[AttributeKey]>,
     ) -> Result<(), crate::result_index::ResultIndexError> {
-        self.result_index = ResultIndexState::open(publication_attributes)?;
+        let budget = Arc::new(lingrep_core::spill::TempBudget::new(
+            crate::result_index::SERVER_DISK_BUDGET,
+        ));
+        let reservation = budget
+            .try_reserve(crate::result_index::DISK_BUDGET)
+            .unwrap();
+        self.result_index = ResultIndexState::open(publication_attributes, reservation)?;
         Ok(())
     }
 
@@ -848,14 +856,13 @@ impl SnapshotSink {
     /// Derives this sentence's compound matches and reports, per base match,
     /// whether it is a component of any chain. Registers new compounds and
     /// their same-span coincidences, and widens the section tally to them.
-    fn derive_chains(
+    fn derive_chains<'a>(
         &mut self,
-        matches: &[lingrep_core::fsm::Match],
+        records: impl Iterator<Item = RecordView<'a>>,
     ) -> Result<(Vec<lingrep_core::fsm::Match>, Vec<bool>), ExecutionError> {
-        let component_matches = matches
-            .iter()
+        let component_matches = records
             .map(|matched| {
-                let key = self.catalog.key_of(matched.pattern.as_str())?;
+                let key = self.catalog.key_of(matched.pattern)?;
                 Ok((key, matched.start, matched.end))
             })
             .collect::<Result<Vec<_>, ExecutionError>>()?;
@@ -894,13 +901,12 @@ impl SnapshotSink {
         &mut self,
         location: &SentenceLocation,
         sentence: &dyn lingrep_core::token_match::TokenSequence,
-        matched: &lingrep_core::fsm::Match,
+        matched: RecordView<'_>,
         in_chain: bool,
         counting_surfaces: bool,
-        published: Option<lingrep_core::fsm::RecordView<'_>>,
     ) -> Result<(), ExecutionError> {
         let sentence_index = location.corpus_sentence_ordinal;
-        let pattern_key = self.catalog.key_of(matched.pattern.as_str())?;
+        let pattern_key = self.catalog.key_of(matched.pattern)?;
         // Reservoir sampling (Algorithm R). `record_match` increments
         // `exact_total` and returns this match's 1-based arrival number among
         // the pattern's matches — the denominator the algorithm needs, and
@@ -916,17 +922,16 @@ impl SnapshotSink {
         if slot.is_none() && !recording {
             return Ok(());
         }
-        let captures = self.captures.intern_spans(pattern_key, &matched.captures)?;
+        let captures = self.captures.intern_spans(pattern_key, matched.captures)?;
         let reference = MatchRef {
             sentence_index,
             span: matched.start..matched.end,
             pattern_key,
             captures,
-            graph_bindings: matched.graph_bindings.clone(),
-            interpretations: matched.interpretations.clone(),
+            graph_bindings: matched.graph_bindings.into(),
+            interpretations: matched.interpretations.into(),
             lexical: matched
                 .lexical
-                .as_ref()
                 .map(|lexical| crate::snapshot::LexicalMatchRef {
                     term: lexical.term.to_string(),
                     matched_by: lexical
@@ -940,12 +945,12 @@ impl SnapshotSink {
         match (recording, slot) {
             (true, Some(slot)) => {
                 self.result_index
-                    .record(location, sentence, reference.clone(), seen, published)?;
+                    .record(location, sentence, reference.clone(), seen, matched)?;
                 self.reservoir.insert(pattern_key, slot, reference);
             }
             (true, None) => {
                 self.result_index
-                    .record(location, sentence, reference, seen, published)?;
+                    .record(location, sentence, reference, seen, matched)?;
             }
             (false, Some(slot)) => {
                 self.reservoir.insert(pattern_key, slot, reference);
@@ -1137,13 +1142,13 @@ fn reference_bytes(reference: &MatchRef) -> usize {
 }
 
 impl SnapshotSink {
-    fn push_matches(
+    fn push_matches<'a>(
         &mut self,
         location: &SentenceLocation,
         sentence: &dyn lingrep_core::token_match::TokenSequence,
-        matches: &[lingrep_core::fsm::Match],
-        records: Option<&[lingrep_core::fsm::PublishedRecord]>,
+        records: impl ExactSizeIterator<Item = RecordView<'a>> + Clone,
     ) -> Result<SinkControl, ExecutionError> {
+        let records_emitted = records.len();
         let sentence_index = location.corpus_sentence_ordinal;
         // The section sweep's cursor cannot move backwards, so an out-of-order
         // ordinal would miscount silently rather than merely produce unsorted
@@ -1172,60 +1177,26 @@ impl SnapshotSink {
             tally.documents_scanned += 1;
         }
         self.observed_sentences += 1;
-        if !matches.is_empty() {
+        if records_emitted != 0 {
             self.matched_sentences += 1;
         }
         self.scratch.reset();
-        let derived = if self.meta.run_options.compounds.derived() {
-            Some(self.derive_chains(matches)?)
-        } else {
-            None
-        };
         let counting_surfaces = self.sections.is_collecting();
-        match &derived {
-            Some((compounds, in_chain)) => {
-                let mut published = matches
+        if self.meta.run_options.compounds.derived() {
+            let (compounds, in_chain) = self.derive_chains(records.clone())?;
+            let mut published = records.zip(in_chain).collect::<Vec<_>>();
+            published.extend(
+                compounds
                     .iter()
-                    .zip(in_chain.iter().copied())
-                    .enumerate()
-                    .map(|(index, (matched, in_chain))| {
-                        (
-                            matched,
-                            in_chain,
-                            records.map(|records| {
-                                lingrep_core::fsm::RecordView::published(&records[index])
-                            }),
-                        )
-                    })
-                    .chain(compounds.iter().map(|matched| (matched, false, None)))
-                    .collect::<Vec<_>>();
-                published.sort_by_key(|(matched, _, _)| {
-                    (matched.start, matched.end, matched.pattern.as_str())
-                });
-                for (matched, in_chain, record) in published {
-                    self.observe_match(
-                        location,
-                        sentence,
-                        matched,
-                        in_chain,
-                        counting_surfaces,
-                        record,
-                    )?;
-                }
+                    .map(|matched| (RecordView::raw(matched), false)),
+            );
+            published.sort_by_key(|(matched, _)| (matched.start, matched.end, matched.pattern));
+            for (matched, in_chain) in published {
+                self.observe_match(location, sentence, matched, in_chain, counting_surfaces)?;
             }
-            None => {
-                for (index, matched) in matches.iter().enumerate() {
-                    self.observe_match(
-                        location,
-                        sentence,
-                        matched,
-                        false,
-                        counting_surfaces,
-                        records.map(|records| {
-                            lingrep_core::fsm::RecordView::published(&records[index])
-                        }),
-                    )?;
-                }
+        } else {
+            for matched in records {
+                self.observe_match(location, sentence, matched, false, counting_surfaces)?;
             }
         }
         if let Some(tally) = &mut self.document_tally {
@@ -1243,9 +1214,7 @@ impl SnapshotSink {
         //
         // The runner validates this count against the supplied slice; a derived
         // compound is output built from these records, not one of them.
-        Ok(SinkControl::Continue {
-            records_emitted: matches.len(),
-        })
+        Ok(SinkControl::Continue { records_emitted })
     }
 }
 
@@ -1258,7 +1227,7 @@ impl MatchSink for SnapshotSink {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         matches: &[lingrep_core::fsm::Match],
     ) -> Result<SinkControl, ExecutionError> {
-        self.push_matches(location, sentence, matches, None)
+        self.push_matches(location, sentence, matches.iter().map(RecordView::raw))
     }
 
     fn push_records(
@@ -1267,26 +1236,11 @@ impl MatchSink for SnapshotSink {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         records: Vec<lingrep_core::fsm::PublishedRecord>,
     ) -> Result<SinkControl, ExecutionError> {
-        if !self.result_index.is_recording() {
-            let matches = records
-                .into_iter()
-                .map(lingrep_core::fsm::PublishedRecord::into_match)
-                .collect::<Vec<_>>();
-            return self.push_matches(location, sentence, &matches, None);
-        }
-        let matches = records
-            .iter()
-            .map(|record| lingrep_core::fsm::Match {
-                pattern: record.name.clone(),
-                start: record.start,
-                end: record.end,
-                captures: record.components.clone(),
-                graph_bindings: record.raw.graph_bindings.clone(),
-                interpretations: record.raw.interpretations.clone(),
-                lexical: record.raw.lexical.clone(),
-            })
-            .collect::<Vec<_>>();
-        self.push_matches(location, sentence, &matches, Some(&records))
+        self.push_matches(
+            location,
+            sentence,
+            records.iter().map(RecordView::published),
+        )
     }
 }
 

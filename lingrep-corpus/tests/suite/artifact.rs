@@ -611,10 +611,11 @@ async fn expected_analysis_identity_is_checked_before_publication() {
     let mut builder = CorpusBuilder::begin(build_config(), &destination).unwrap();
     add_document(&mut builder, &document, b"alpha", 0).await;
 
-    let error = match builder.finish_expected_analysis(
+    let error = match builder.finish_guarded_with_expected(
         discovery_for(&[document]),
-        AnalysisIdentity::from_bytes([0xff; 32]),
+        Some(AnalysisIdentity::from_bytes([0xff; 32])),
         || true,
+        || panic!("identity mismatch must precede the commit claim"),
     ) {
         Ok(_) => panic!("changed analysis identity was published"),
         Err(error) => error,

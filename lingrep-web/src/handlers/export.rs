@@ -66,7 +66,12 @@ fn classify_outcome(
     match outcome {
         Ok(RunOutcome::Completed(_)) => Ok(sink.finish()),
         Ok(RunOutcome::Cancelled(_)) => Err(ExportScanError::Cancelled),
-        Err(ExecutionError::Cache(_) | ExecutionError::Source { .. }) => {
+        Err(ExecutionError::Cache(error))
+            if error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<lingrep_corpus::CorpusError>())
+                .is_some_and(lingrep_corpus::CorpusError::is_artifact_corruption) =>
+        {
             Err(ExportScanError::CacheCorruption)
         }
         Err(other) => Err(ExportScanError::Sink(format!("{other}"))),
@@ -128,8 +133,12 @@ fn run_export_scan_with_compounds(
     let bound_scan =
         BoundScan::prepare(&output.matcher, artifact, pool, scope, cancel).map_err(|error| {
             match error {
-                ScanSetupError::Schema(_) | ScanSetupError::Source(_) => {
-                    ExportScanError::CacheCorruption
+                ScanSetupError::Schema(error) | ScanSetupError::Source(error) => {
+                    if error.is_artifact_corruption() {
+                        ExportScanError::CacheCorruption
+                    } else {
+                        ExportScanError::Sink(error.to_string())
+                    }
                 }
                 ScanSetupError::Bind(error) => ExportScanError::Bind(format!("{error}")),
             }
@@ -585,10 +594,28 @@ mod tests {
     }
 
     #[test]
-    fn cache_error_maps_to_corruption() {
-        let sink = ExportSink::new(&["p"], 10, 10, 1_024);
-        let out = classify_outcome(Err(ExecutionError::Cache(std::io::Error::other("x"))), sink);
-        assert!(matches!(out, Err(ExportScanError::CacheCorruption)));
+    fn only_confirmed_corruption_requests_recovery() {
+        let make_sink = || ExportSink::new(&["p"], 10, 10, 1_024);
+        let bad_component = lingrep_corpus::CorpusError::ComponentChecksumMismatch {
+            component: "tokens.v1.zst",
+        };
+        let confirmed = std::io::Error::new(std::io::ErrorKind::InvalidData, bad_component);
+        assert!(matches!(
+            classify_outcome(Err(ExecutionError::Cache(confirmed)), make_sink()),
+            Err(ExportScanError::CacheCorruption)
+        ));
+        for error in [
+            ExecutionError::Source {
+                ordinal: 0,
+                message: "scan made no progress".into(),
+            },
+            ExecutionError::Cache(std::io::Error::other("cannot open cache")),
+        ] {
+            assert!(matches!(
+                classify_outcome(Err(error), make_sink()),
+                Err(ExportScanError::Sink(_))
+            ));
+        }
     }
 
     #[test]

@@ -296,13 +296,22 @@ impl SearchScope {
     ///
     /// # Errors
     ///
-    /// A selected or recorded label cannot be written as a clause value.
-    pub fn where_clause(&self, all: &[String]) -> Result<Option<String>, UnwritableLabel> {
+    /// Document IDs and some section labels cannot be written as clauses.
+    pub fn where_clause(&self, all: &[String]) -> Result<Option<String>, ScopeClauseUnavailable> {
         match self {
-            Self::Filtered(filter) => filter.where_clause(all),
-            Self::WholeCorpus | Self::Document(_) => Ok(None),
+            Self::Filtered(filter) => filter
+                .where_clause(all)
+                .map_err(|UnwritableLabel| ScopeClauseUnavailable::SectionLabel),
+            Self::WholeCorpus => Ok(None),
+            Self::Document(_) => Err(ScopeClauseUnavailable::DocumentId),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeClauseUnavailable {
+    SectionLabel,
+    DocumentId,
 }
 
 /// A section label holds a `"` or NUL, or the labels exceed the clause bound.

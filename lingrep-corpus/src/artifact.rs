@@ -565,6 +565,8 @@ pub struct PendingSentence<'b> {
 /// Immutable, normally size-independent open view of one prepared artifact.
 pub struct CorpusArtifact {
     pub(crate) root: PathBuf,
+    #[cfg(unix)]
+    pub(crate) opened_directory: crate::fs_capability::OpenDirectory,
     pub(crate) manifest: Manifest,
     source_identity: SourceIdentity,
     pub(crate) analysis_identity: AnalysisIdentity,
@@ -807,6 +809,18 @@ impl CorpusBuilder {
     pub fn finish_guarded(
         self,
         discovery: DiscoveryReport,
+        should_continue: impl FnMut() -> bool,
+        claim_commit: impl FnOnce() -> bool,
+    ) -> Result<Option<CorpusArtifact>, CorpusError> {
+        self.finish_guarded_with_expected(discovery, None, should_continue, claim_commit)
+    }
+
+    /// Combines cancellation guards with a check that the staged artifact
+    /// matches the analysis identity used to choose its destination.
+    pub fn finish_guarded_with_expected(
+        self,
+        discovery: DiscoveryReport,
+        expected: Option<AnalysisIdentity>,
         mut should_continue: impl FnMut() -> bool,
         claim_commit: impl FnOnce() -> bool,
     ) -> Result<Option<CorpusArtifact>, CorpusError> {
@@ -820,7 +834,7 @@ impl CorpusBuilder {
         publish_validated(
             &crate::publication::RealOps,
             &mut completed,
-            None,
+            expected.as_ref(),
             should_continue,
             claim_commit,
         )
@@ -1528,6 +1542,20 @@ impl CorpusArtifact {
         Self::open_components(path).map_err(|error| artifact_read_error(path, error))
     }
 
+    /// Opens the realization of a known analysis, including its source identity.
+    pub fn open_expected_analysis(
+        path: &Path,
+        expected: &AnalysisIdentity,
+    ) -> Result<Self, CorpusError> {
+        let artifact = Self::open(path)?;
+        if artifact.analysis_identity() != expected {
+            return Err(CorpusError::AnalysisIdentityMismatch {
+                component: MANIFEST_NAME,
+            });
+        }
+        Ok(artifact)
+    }
+
     fn open_components(path: &Path) -> Result<Self, CorpusError> {
         let metadata = fs::metadata(path)?;
         if !metadata.file_type().is_dir() {
@@ -1535,6 +1563,9 @@ impl CorpusArtifact {
                 path: path.to_path_buf(),
             });
         }
+
+        #[cfg(unix)]
+        let opened_directory = crate::fs_capability::OpenDirectory::open(path)?;
 
         match ensure_regular(path, MANIFEST_NAME) {
             Err(CorpusError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1621,8 +1652,16 @@ impl CorpusArtifact {
             .transpose()?
             .map(Arc::new);
         let discovery = manifest.discovery_report()?;
+        #[cfg(unix)]
+        if !opened_directory.matches(&metadata)?
+            || !opened_directory.matches(&fs::metadata(path)?)?
+        {
+            return Err(invalid_artifact("artifact directory changed during open"));
+        }
         Ok(Self {
             root: path.to_path_buf(),
+            #[cfg(unix)]
+            opened_directory,
             manifest,
             source_identity,
             analysis_identity,
@@ -1710,19 +1749,33 @@ impl CorpusArtifact {
         Ok(())
     }
 
+    fn check_directory_instance(&self, component: &'static str) -> Result<(), CorpusError> {
+        #[cfg(not(unix))]
+        let _ = component;
+        #[cfg(unix)]
+        if !self.opened_directory.matches(&fs::metadata(&self.root)?)? {
+            return Err(CorpusError::ArtifactBindingMismatch { component });
+        }
+        Ok(())
+    }
+
     fn open_tokens(&self) -> Result<TokenReader, CorpusError> {
         self.require_complete_sentences()?;
-        TokenReader::open(
+        self.check_directory_instance(TOKENS_NAME)?;
+        let reader = TokenReader::open(
             &self.root.join(TOKENS_NAME),
             &self.analysis_identity,
             &self.physical_token_schema,
-        )
+        )?;
+        self.check_directory_instance(TOKENS_NAME)?;
+        Ok(reader)
     }
 
     fn open_tokens_and_locations(&self) -> Result<(TokenReader, MappedLocations), CorpusError> {
         let reader = self.open_tokens()?;
         let locations =
             MappedLocations::open(&self.root.join(LOCATIONS_NAME), &self.analysis_identity)?;
+        self.check_directory_instance(LOCATIONS_NAME)?;
         Ok((reader, locations))
     }
 
@@ -1859,6 +1912,7 @@ impl CorpusArtifact {
     }
 
     pub async fn provenance_view(&self) -> Result<ProvenanceView, CorpusError> {
+        self.check_directory_instance(PROVENANCE_NAME)?;
         let view = ProvenanceView::open(&self.root.join(PROVENANCE_NAME), &self.analysis_identity)
             .await?
             .bind_to_artifact(self.manifest.component_blake3(PROVENANCE_NAME)?);
@@ -1868,6 +1922,7 @@ impl CorpusArtifact {
             });
         }
         view.validate_document_count(self.document_count()).await?;
+        self.check_directory_instance(PROVENANCE_NAME)?;
         Ok(view)
     }
 

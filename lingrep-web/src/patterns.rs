@@ -136,6 +136,16 @@ pub fn web_catalog_fingerprint(source: &str) -> String {
     fingerprint_with(source, word_vectors())
 }
 
+pub(crate) fn compiled_catalog_fingerprint(
+    source: &str,
+    matcher: &lingrep_core::fsm::CompiledCatalog,
+) -> String {
+    match question_vectors_digest(matcher, word_vectors()) {
+        Some(digest) => catalog_fingerprint_with_vectors(source, &digest),
+        None => catalog_fingerprint(source),
+    }
+}
+
 fn fingerprint_with(source: &str, table: Option<&VectorTable>) -> String {
     match resolved_vectors(source, table) {
         Some(digest) => catalog_fingerprint_with_vectors(source, &digest),

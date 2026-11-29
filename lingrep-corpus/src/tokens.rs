@@ -1412,7 +1412,11 @@ impl PreparedSentenceSource {
     fn fail(&mut self, ordinal: u64, error: CorpusError) -> ExecutionError {
         let message = error.to_string();
         self.terminal_failure = Some(message.clone());
-        ExecutionError::Source { ordinal, message }
+        if error.is_artifact_corruption() {
+            ExecutionError::Cache(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        } else {
+            ExecutionError::Source { ordinal, message }
+        }
     }
 }
 
