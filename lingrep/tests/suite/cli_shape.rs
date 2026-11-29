@@ -2388,6 +2388,62 @@ fn a_file_root_override_resolves_the_declared_format() {
 }
 
 #[test]
+fn retired_analyzer_options_fail_before_planning_or_reading_input() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("input.conllu");
+    std::fs::write(&input, "1\t猫\t猫\tNOUN\t_\t_\t0\troot\t_\t_\n\n").unwrap();
+    let cases = [
+        (
+            &[
+                "matches",
+                "--pattern",
+                "p := [].",
+                "--analyzer",
+                "external",
+                "--external-executable",
+                "adapter",
+            ][..],
+            "external",
+        ),
+        (
+            &[
+                "corpus",
+                "build",
+                "--plan",
+                "--analyzer=external",
+                "--external-executable=adapter",
+            ][..],
+            "external",
+        ),
+        (
+            &[
+                "corpus",
+                "build",
+                "--plan",
+                "--external-executable",
+                "adapter",
+            ][..],
+            "--external-executable",
+        ),
+        (
+            &["matches", "--pattern", "p := [].", "--external-arg=--model"][..],
+            "--external-arg",
+        ),
+    ];
+    for (arguments, expected) in cases {
+        let output = lingrep().args(arguments).arg(&input).output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {error}");
+        assert!(output.stdout.is_empty(), "{arguments:?}: {output:?}");
+        assert!(error.contains(expected), "{arguments:?}: {error}");
+        assert!(
+            error.contains("invalid value") || error.contains("unexpected argument"),
+            "{arguments:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn routine_help_keeps_advanced_options_available_by_explicit_request() {
     let check = lingrep().args(["check", "--help-all"]).output().unwrap();
     assert!(check.status.success());
@@ -2427,7 +2483,6 @@ fn routine_help_keeps_advanced_options_available_by_explicit_request() {
             "--batch-raw-bytes",
             "--max-source-index-bytes",
             "--context-color-theme",
-            "--external-executable",
             "--trace-policy",
             "--normalization",
         ] {

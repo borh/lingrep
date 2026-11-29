@@ -259,8 +259,5 @@ pub(crate) fn resolve_native(
                 ))
             }
         }
-        AnalyzerCliConfig::External { .. } => Err(CliError::InvalidArgs(
-            "use --analyzer-config FILE to select a verified external analyzer".into(),
-        )),
     }
 }

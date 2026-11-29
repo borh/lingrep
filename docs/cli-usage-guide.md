@@ -2419,7 +2419,8 @@ The common analysis choices are:
 | Option | Values | Meaning |
 | --- | --- | --- |
 | `--normalization` | `nfc`, `none` | Normalize input before analysis; default `none` |
-| `--analyzer` | `vibrato`, `sudachi`, `external` | Select the token producer; default `vibrato` |
+| `--analyzer` | `vibrato`, `sudachi` | Select a built-in analyzer. Defaults to Vibrato. |
+| `--analyzer-config` | TOML file | Select a spaCy, Stanza, or [custom protocol adapter](#use-an-external-protocol-adapter). |
 | `--profile` | `morphology`, `text` | Default `morphology`. For Vibrato and Sudachi, `text` retains only the `text` and `surface` attributes. |
 | `--segmentation` | `input`, `analyzer` | Preserve input sentence units or accept analyzer sentence boundaries; default `input` |
 
@@ -2771,6 +2772,9 @@ tests do not establish accuracy on spontaneous speech or ASR transcripts.
 
 Custom adapters use `kind = "protocol"`, an explicit `language`, a `schema` array
 of `{ key, kind }` entries, and optional command-line arguments in `arguments`.
+Select the file with `--analyzer-config`. To migrate from `--analyzer external`,
+put the old `--external-executable` value in `entrypoint` and each
+`--external-arg` value in `arguments`.
 The optional `implementation` and `resources` arrays contain file paths.
 Adapters must implement the bounded
 `lingrep.external-morphology/v1` protocol. The adapter receives the folded

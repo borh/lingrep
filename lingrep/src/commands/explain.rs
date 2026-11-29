@@ -229,11 +229,6 @@ fn query(
                     }
                 }
                 AnalyzerCliConfig::ConfiguredExternal { path } => stat(path)?,
-                AnalyzerCliConfig::External { .. } => {
-                    return Err(CliError::InvalidArgs(
-                        "use --analyzer-config FILE to select a verified external analyzer".into(),
-                    ));
-                }
             }
         }
     }
@@ -300,7 +295,7 @@ fn resolve_dictionary(
                     Some("argument".into()),
                 ));
             }
-            AnalyzerCliConfig::ConfiguredExternal { .. } | AnalyzerCliConfig::External { .. } => {
+            AnalyzerCliConfig::ConfiguredExternal { .. } => {
                 return Ok((None, None));
             }
             AnalyzerCliConfig::Vibrato => {}

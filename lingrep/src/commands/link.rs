@@ -150,8 +150,6 @@ fn server_args(
         || resources.sudachi_resources.is_some()
         || resources.sudachi_split.is_some()
         || resources.sudachi_edition.is_some()
-        || resources.external_executable.is_some()
-        || !resources.external_args.is_empty()
     {
         return Err(CliError::InvalidArgs(
             "--serve supports only Vibrato morphology with input segmentation and no normalization; use ling corpus build with the desired analyzer settings, then --corpus ARTIFACT --serve".into(),

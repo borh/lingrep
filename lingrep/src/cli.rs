@@ -2082,7 +2082,7 @@ pub struct ResourceArgs {
     )]
     pub normalization: NormalizationArg,
 
-    /// Analyzer for direct text input. Use --analyzer-config for spaCy or Stanza.
+    /// Built-in analyzer for direct text input. Use --analyzer-config for external adapters.
     #[arg(long, value_enum, default_value_t, help_heading = "Analysis")]
     pub analyzer: AnalyzerArg,
 
@@ -2149,27 +2149,8 @@ pub struct ResourceArgs {
     /// Analyzer settings file, including a spaCy or Stanza setup output.
     ///
     /// Paths in the TOML file are relative to that file.
-    #[arg(long, value_name = "FILE", help_heading = "Analysis", conflicts_with_all = ["analyzer", "external_executable", "external_args", "sudachi_dict", "sudachi_resources", "sudachi_split", "sudachi_edition"])]
+    #[arg(long, value_name = "FILE", help_heading = "Analysis", conflicts_with_all = ["analyzer", "sudachi_dict", "sudachi_resources", "sudachi_split", "sudachi_edition"])]
     pub analyzer_config: Option<PathBuf>,
-
-    /// External adapter executable; valid only with `--analyzer external`.
-    #[arg(
-        long,
-        value_name = "PATH",
-        help_heading = "Analyzer-specific",
-        hide_short_help = true,
-        hide = true
-    )]
-    pub external_executable: Option<PathBuf>,
-
-    /// Pass one argument to the external adapter; repeat for multiple arguments.
-    #[arg(
-        long = "external-arg",
-        value_name = "VALUE",
-        action = clap::ArgAction::Append,
-        help_heading = "Analyzer-specific",
-        hide_short_help = true, hide = true)]
-    pub external_args: Vec<String>,
 
     #[command(flatten)]
     pub runtime: RuntimeArgs,
@@ -2323,8 +2304,6 @@ pub enum AnalyzerArg {
     #[default]
     Vibrato,
     Sudachi,
-    #[value(hide = true)]
-    External,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -2417,10 +2396,6 @@ pub enum AnalyzerCliConfig {
         split: lingrep_core::analysis::SudachiSplit,
         edition: lingrep_core::analysis::SudachiEdition,
     },
-    External {
-        executable: PathBuf,
-        arguments: Box<[String]>,
-    },
 }
 
 impl From<NormalizationArg> for lingrep_core::analysis::NormalizationPolicy {
@@ -2478,8 +2453,6 @@ fn prepared_input_conflict(matches: &clap::ArgMatches) -> Option<&'static str> {
             "sudachi_split",
             "sudachi_edition",
             "analyzer_config",
-            "external_executable",
-            "external_args",
         ]);
     }
     candidates
@@ -2720,27 +2693,19 @@ impl Cli {
             || resources.sudachi_resources.is_some()
             || resources.sudachi_split.is_some()
             || resources.sudachi_edition.is_some();
-        let has_external_options =
-            resources.external_executable.is_some() || !resources.external_args.is_empty();
         let analyzer = if let Some(path) = resources.analyzer_config.as_ref() {
             AnalyzerCliConfig::ConfiguredExternal { path: path.clone() }
         } else {
             match resources.analyzer {
                 AnalyzerArg::Vibrato => {
-                    if has_sudachi_options || has_external_options {
+                    if has_sudachi_options {
                         return Err(CliError::InvalidArgs(
-                            "Sudachi/external options require their matching --analyzer value"
-                                .into(),
+                            "Sudachi options require --analyzer sudachi".into(),
                         ));
                     }
                     AnalyzerCliConfig::Vibrato
                 }
                 AnalyzerArg::Sudachi => {
-                    if has_external_options {
-                        return Err(CliError::InvalidArgs(
-                            "external adapter options are invalid with --analyzer sudachi".into(),
-                        ));
-                    }
                     let dictionary = resources.sudachi_dict.clone().ok_or_else(|| {
                         CliError::InvalidArgs(
                             "--sudachi-dict is required with --analyzer sudachi".into(),
@@ -2761,21 +2726,6 @@ impl Cli {
                         resources: resources.sudachi_resources.clone(),
                         split: resources.sudachi_split.unwrap_or(SudachiSplitArg::C).into(),
                         edition: edition.into(),
-                    }
-                }
-                AnalyzerArg::External => {
-                    if has_sudachi_options {
-                        return Err(CliError::InvalidArgs(
-                            "Sudachi options are invalid with --analyzer external".into(),
-                        ));
-                    }
-                    AnalyzerCliConfig::External {
-                        executable: resources.external_executable.clone().ok_or_else(|| {
-                            CliError::InvalidArgs(
-                                "--external-executable is required with --analyzer external".into(),
-                            )
-                        })?,
-                        arguments: resources.external_args.clone().into_boxed_slice(),
                     }
                 }
             }
@@ -2880,8 +2830,6 @@ impl Default for ResourceArgs {
             sudachi_split: None,
             sudachi_edition: None,
             analyzer_config: None,
-            external_executable: None,
-            external_args: Vec::new(),
             runtime: RuntimeArgs::default(),
         }
     }
@@ -3153,32 +3101,6 @@ mod analyzer_selection_tests {
         ])
         .unwrap();
         assert!(edition_without_sudachi.execution_config().is_err());
-    }
-
-    #[test]
-    fn external_arguments_are_literal() {
-        let cli = Cli::try_parse_from([
-            "ling",
-            "matches",
-            "--pattern",
-            "[]",
-            "--analyzer",
-            "external",
-            "--external-executable",
-            "adapter",
-            "--external-arg=--model",
-            "--external-arg=path with spaces;rm -rf nope",
-            "input.txt",
-        ])
-        .unwrap();
-        let config = cli.execution_config().unwrap();
-        let AnalyzerCliConfig::External { arguments, .. } = config.analyzer else {
-            panic!("external selection was not retained");
-        };
-        assert_eq!(
-            arguments.as_ref(),
-            ["--model", "path with spaces;rm -rf nope"]
-        );
     }
 
     #[test]
