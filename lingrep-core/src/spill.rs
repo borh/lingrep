@@ -1,6 +1,6 @@
 //! Bounded exact counting backed by leveled sorted temporary runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -934,6 +934,22 @@ pub struct SortedRunCounts<K> {
     cancellation: Option<CancellationFlag>,
 }
 
+struct EncodedSize(usize);
+
+impl Write for EncodedSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(bytes.len())
+            .ok_or_else(|| io::Error::other("encoded key length overflow"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A pull-style reader over a finalized container's sorted stream.
 ///
 /// Owning the container keeps its run files and budget reservations alive for
@@ -1021,33 +1037,38 @@ where
         if self.policy.max_pending_bytes == usize::MAX {
             return self.add_key_bounded(key, count);
         }
-        let is_new = !self.pending.contains_key(&key);
-        let estimated = if is_new {
-            self.estimate_pending_key_bytes(&key)?
-        } else {
-            0
-        };
-        if is_new
-            && !self.pending.is_empty()
-            && (self.pending.len() >= self.policy.max_pending_keys
-                || self
-                    .pending_bytes
-                    .checked_add(estimated)
-                    .is_none_or(|bytes| bytes > self.policy.max_pending_bytes))
-        {
-            self.flush()?;
-        }
-
-        let pending = self.pending.entry(key).or_insert(0);
-        let current = *pending;
-        *pending = current
-            .checked_add(count)
-            .ok_or_else(|| count_overflow(current, count))?;
-        if is_new {
-            let current = self.pending_bytes;
-            self.pending_bytes = self.pending_bytes.checked_add(estimated).ok_or_else(|| {
-                spill_counter_overflow(SpillCounter::PendingBytes, current as u64, estimated as u64)
-            })?;
+        let pending_keys = self.pending.len();
+        match self.pending.entry(key) {
+            Entry::Occupied(mut entry) => {
+                let current = *entry.get();
+                *entry.get_mut() = current
+                    .checked_add(count)
+                    .ok_or_else(|| count_overflow(current, count))?;
+            }
+            Entry::Vacant(entry) => {
+                let estimated = Self::estimate_pending_key_bytes(entry.key())?;
+                if pending_keys != 0
+                    && (pending_keys >= self.policy.max_pending_keys
+                        || self
+                            .pending_bytes
+                            .checked_add(estimated)
+                            .is_none_or(|bytes| bytes > self.policy.max_pending_bytes))
+                {
+                    let key = entry.into_key();
+                    self.flush()?;
+                    self.pending.insert(key, count);
+                } else {
+                    entry.insert(count);
+                }
+                let current = self.pending_bytes;
+                self.pending_bytes = current.checked_add(estimated).ok_or_else(|| {
+                    spill_counter_overflow(
+                        SpillCounter::PendingBytes,
+                        current as u64,
+                        estimated as u64,
+                    )
+                })?;
+            }
         }
         if self.pending.len() >= self.policy.max_pending_keys
             || self.pending_bytes >= self.policy.max_pending_bytes
@@ -1234,15 +1255,15 @@ where
     /// Only a byte-capped policy calls this. [`Self::add`] takes a path that
     /// skips it entirely when `max_pending_bytes` is `usize::MAX`, because an
     /// uncapped policy cannot act on the answer.
-    fn estimate_pending_key_bytes(&self, key: &K) -> io::Result<usize> {
-        let serialized_key_bytes = rmp_serde::to_vec(key)
-            .map_err(|source| {
-                codec_io_error(SpillCodecError::without_run(
-                    SpillCodecOperation::EstimateKey,
-                    source,
-                ))
-            })?
-            .len();
+    fn estimate_pending_key_bytes(key: &K) -> io::Result<usize> {
+        let mut size = EncodedSize(0);
+        rmp_serde::encode::write(&mut size, key).map_err(|source| {
+            codec_io_error(SpillCodecError::without_run(
+                SpillCodecOperation::EstimateKey,
+                source,
+            ))
+        })?;
+        let serialized_key_bytes = size.0;
         let key_inline_bytes = std::mem::size_of::<K>();
         let count_inline_bytes = std::mem::size_of::<usize>();
         let accounting_overhead_bytes = 64;

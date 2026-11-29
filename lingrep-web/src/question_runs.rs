@@ -14,6 +14,7 @@ use futures::StreamExt;
 use lingrep_cli_common::protocol::diagnostic::{
     DiagnosticData, DiagnosticEnvelope, DiagnosticEvent,
 };
+use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::BoundTokenSentence;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ use crate::state::RequestStore;
 
 /// Every row of a document page is decoded before the response size is checked.
 const MAX_DOCUMENT_PAGE_ROWS: usize = 200;
+const RETAINED_SORTS_PER_RUN: usize = 3;
 const REVISION: RevisionId = RevisionId(1);
 const INSPECTION_BYTES: usize = 1024 * 1024;
 const PREVIEW_BYTES: usize = 4 * 1024 * 1024;
@@ -1114,12 +1116,8 @@ async fn build_sorted_index(
     ready: &ReadyCorpus,
     index: &ResultIndex,
     scope: SortScope,
+    reservation: TempReservation,
 ) -> Result<SortedIndex> {
-    let reservation = store
-        .coordinators
-        .reserve_index_storage()
-        .await
-        .map_err(sort_error)?;
     let mut sorted = SortedIndex::open(scope, reservation)
         .await
         .map_err(sort_error)?;
@@ -1242,16 +1240,31 @@ async fn sorted_documents(
         order: query.order,
     };
     let page = {
-        let mut sorted = index.sorted.lock().await;
-        if sorted
-            .as_ref()
-            .is_none_or(|existing| existing.scope != scope)
-        {
-            *sorted = None;
-            *sorted = Some(build_sorted_index(&store, &ready, &index, scope).await?);
+        let mut sorts = index.sorted.lock().await;
+        let hit = sorts.iter().position(|existing| existing.scope == scope);
+        let sorted = if let Some(hit) = hit.and_then(|hit| sorts.remove(hit)) {
+            hit
+        } else {
+            let reservation = loop {
+                if let Some(reservation) = store.coordinators.try_reserve_index_storage() {
+                    break reservation;
+                }
+                if sorts.pop_front().is_none() {
+                    break store
+                        .coordinators
+                        .reserve_index_storage()
+                        .await
+                        .map_err(sort_error)?;
+                }
+            };
+            build_sorted_index(&store, &ready, &index, scope, reservation).await?
+        };
+        if sorts.len() == RETAINED_SORTS_PER_RUN {
+            sorts.pop_front();
         }
-        sorted
-            .as_mut()
+        sorts.push_back(sorted);
+        sorts
+            .back_mut()
             .expect("sort is present")
             .page(
                 &index,

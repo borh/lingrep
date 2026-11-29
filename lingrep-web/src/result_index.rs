@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::ops::Range;
 use std::sync::Arc;
@@ -129,7 +129,7 @@ pub struct DocumentPage {
 #[derive(Debug)]
 pub struct ResultIndex {
     pool: SqlitePool,
-    pub(crate) sorted: tokio::sync::Mutex<Option<SortedIndex>>,
+    pub(crate) sorted: tokio::sync::Mutex<VecDeque<SortedIndex>>,
     directory: TempDir,
     _reservation: TempReservation,
     publication_attributes: Arc<[AttributeKey]>,
@@ -778,7 +778,7 @@ impl ResultIndexWriter {
             .map_err(database)?;
         Ok(Arc::new(ResultIndex {
             pool,
-            sorted: tokio::sync::Mutex::new(None),
+            sorted: tokio::sync::Mutex::new(VecDeque::new()),
             directory: self.directory,
             _reservation: self.reservation,
             publication_attributes: self.publication_attributes,

@@ -506,13 +506,17 @@ impl CoordinatorRegistry {
         self.inner.budgets.acquire_reading_permit().await
     }
 
+    pub(crate) fn try_reserve_index_storage(&self) -> Option<TempReservation> {
+        self.inner.index_budget.try_reserve(DISK_BUDGET).ok()
+    }
+
     pub(crate) async fn reserve_index_storage(&self) -> Result<TempReservation, ResultIndexError> {
         loop {
-            if let Ok(reservation) = self.inner.index_budget.try_reserve(DISK_BUDGET) {
+            if let Some(reservation) = self.try_reserve_index_storage() {
                 return Ok(reservation);
             }
             let mut entries = self.inner.entries.lock().await;
-            if let Ok(reservation) = self.inner.index_budget.try_reserve(DISK_BUDGET) {
+            if let Some(reservation) = self.try_reserve_index_storage() {
                 return Ok(reservation);
             }
             let mut victim = None;
@@ -973,6 +977,7 @@ mod tests {
     };
     use super::*;
     use crate::patterns::compile_web_pattern;
+    use crate::result_index::{ConcordanceOrder, SortScope, SortedIndex};
     use crate::revision::AttemptPhase;
     use crate::revision_status::project_revision_status;
     use crate::section_tally::{SectionAvailability, SectionRefusal};
@@ -2337,7 +2342,7 @@ mod tests {
     #[tokio::test]
     async fn index_storage_expires_idle_results_but_preserves_active_exports() {
         let mut registry = CoordinatorRegistry::new(5);
-        let budget = Arc::new(TempBudget::new(DISK_BUDGET));
+        let budget = Arc::new(TempBudget::new(2 * DISK_BUDGET));
         Arc::get_mut(&mut registry.inner).unwrap().index_budget = Arc::clone(&budget);
 
         let id = WorkbenchId::new("indexed");
@@ -2352,6 +2357,20 @@ mod tests {
         })
         .await
         .unwrap();
+
+        for order in [ConcordanceOrder::Left, ConcordanceOrder::Right] {
+            let scope = SortScope {
+                pattern: PatternKey::new(0).unwrap(),
+                document: None,
+                order,
+            };
+            let mut sort = SortedIndex::open(scope, budget.try_reserve(DISK_BUDGET).unwrap())
+                .await
+                .unwrap();
+            sort.finish().await.unwrap();
+            index.sorted.lock().await.push_back(sort);
+        }
+        let _other_index = budget.try_reserve(DISK_BUDGET).unwrap();
 
         let mut published = Arc::try_unwrap(snapshot(&id, revision)).unwrap();
         published.result_index = Some(index);
@@ -2384,6 +2403,7 @@ mod tests {
         let reservation = registry.reserve_index_storage().await.unwrap();
         assert_eq!(reservation.held_bytes(), DISK_BUDGET);
         assert!(registry.snapshot(&id).await.is_none());
+        assert_eq!(budget.used_bytes(), 2 * DISK_BUDGET);
     }
 
     #[test]
