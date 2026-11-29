@@ -26,9 +26,9 @@ Choose the shell for the work you are doing:
 | `nix develop .#packaged` | User workflows: the default shell plus the packaged `ling` and `lingrep-web` on `PATH` |
 | `nix develop .#verification` | Opt-in Kani and Verus proofs on x86-64 Linux |
 
-`.#ci` omits Chromium and ChromeDriver, `perf`, `gdb`, `valgrind`, and the
-ROCm stack so that it fits on a CI runner alongside the CWJ dictionary and a
-Cargo target directory. Use the default shell for profiling and browser checks.
+`.#ci` omits Chromium and ChromeDriver, `perf`, `gdb`, `valgrind`, ROCm, and
+the Sudachi Small and Full dictionaries. Use the default shell for the full
+test lane, profiling, and browser checks.
 
 The verification shell supplies each verifier's pinned compiler. Run the
 [Kani corpus proofs](testing-guide.md#kani-prepared-corpus-proofs) or verify a
@@ -224,8 +224,11 @@ scripts/run_lingrep_web_layout_e2e.sh
 Run the layout tests inside `nix develop`. On Linux, the runner requires
 `chromium` and `chromedriver` on `PATH`; on macOS, it requires `chromedriver`.
 Missing executables cause exit status 2.
-The runner uses two browser test threads on Linux and one on macOS. Set
-`RUST_TEST_THREADS=1` to run the Linux browser tests serially.
+Cargo marks tests that require WebDriver as ignored by default. The layout
+runner starts ChromeDriver and runs those tests.
+The runner uses four browser test threads on Linux when at least four CPUs are
+available, two on smaller Linux hosts, and one on macOS. Set
+`RUST_TEST_THREADS=1` for serial execution.
 
 The macOS shell packages ChromeDriver beside the matching Google Chrome, which
 ChromeDriver selects before an installation in `/Applications`. To use another

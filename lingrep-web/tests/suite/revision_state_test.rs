@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use lingrep_web::corpus_runtime::CorpusIdentity;
 use lingrep_web::revision::{
-    AttemptPhase, CacheReadinessView, CoordinatorEvent, RevisionCoordinatorState, RevisionId,
+    AttemptFailure, AttemptPhase, CacheReadinessView, CancelReason, CoordinatorEvent,
+    ErrorCategory, RevisionCoordinatorState, RevisionId,
 };
 use lingrep_web::snapshot::CompletedSnapshot;
 
@@ -141,27 +142,88 @@ fn cloning_state_shares_the_source_allocation() {
 }
 
 #[hegel::test(test_cases = 300, derandomize = true)]
-fn displayed_revision_never_regresses(tc: hegel::TestCase) {
-    let revisions =
-        tc.draw(hegel::generators::vecs(hegel::generators::integers::<u8>()).max_size(80));
+fn only_the_current_open_attempt_can_change_the_displayed_revision(tc: hegel::TestCase) {
+    use hegel::generators::{integers, tuples, vecs};
+
+    let operations = tc.draw(
+        vecs(tuples!(
+            integers::<u8>().max_value(4),
+            integers::<u8>().max_value(2)
+        ))
+        .max_size(80),
+    );
     let mut state = RevisionCoordinatorState::default();
-    let mut last = None;
-    for value in revisions {
-        let revision = RevisionId(u64::from(value % 8));
-        state.accept(
-            revision,
-            "source".into(),
-            CacheReadinessView::Ready,
-            Default::default(),
-        );
-        state.apply_terminal(CoordinatorEvent::Completed {
-            revision,
-            snapshot: snapshot(revision.0),
+    let mut attempt: Option<(RevisionId, AttemptPhase)> = None;
+    let mut displayed = None;
+    for (operation, target) in operations {
+        let latest = attempt.as_ref().map_or(0, |(revision, _)| revision.0);
+        let revision = RevisionId(match target {
+            0 => latest.saturating_sub(1),
+            1 => latest,
+            _ => latest + 1,
         });
-        let current = state.displayed_snapshot().map(|item| item.revision);
-        if let (Some(before), Some(after)) = (last, current) {
-            assert!(after >= before);
+        if operation == 0 {
+            let expected = attempt.is_none() || revision.0 > latest;
+            assert_eq!(
+                state.accept(
+                    revision,
+                    "source".into(),
+                    CacheReadinessView::Ready,
+                    Default::default()
+                ),
+                expected,
+            );
+            if expected {
+                attempt = Some((revision, AttemptPhase::Queued));
+            }
+        } else {
+            let (event, phase) = match operation {
+                1 | 2 => (
+                    CoordinatorEvent::Completed {
+                        revision,
+                        snapshot: snapshot(revision.0 + u64::from(operation == 2)),
+                    },
+                    AttemptPhase::Completed,
+                ),
+                3 => (
+                    CoordinatorEvent::Cancelled {
+                        revision,
+                        reason: CancelReason::User,
+                    },
+                    AttemptPhase::Cancelled(CancelReason::User),
+                ),
+                _ => {
+                    let failure = AttemptFailure {
+                        category: ErrorCategory::Execution,
+                        message: "failed run".into(),
+                    };
+                    (
+                        CoordinatorEvent::Failed {
+                            revision,
+                            failure: failure.clone(),
+                        },
+                        AttemptPhase::Failed(failure),
+                    )
+                }
+            };
+            let expected = operation != 2 && attempt == Some((revision, AttemptPhase::Queued));
+            assert_eq!(state.apply_terminal(event), expected);
+            if expected {
+                if operation == 1 {
+                    displayed = Some(revision);
+                }
+                attempt = Some((revision, phase));
+            }
         }
-        last = current;
+        assert_eq!(
+            state
+                .current_attempt()
+                .map(|item| (item.revision, item.phase.clone())),
+            attempt
+        );
+        assert_eq!(
+            state.displayed_snapshot().map(|item| item.revision),
+            displayed
+        );
     }
 }

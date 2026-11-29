@@ -298,30 +298,27 @@ class WarmupCampaignTests(unittest.TestCase):
             raise RuntimeError('lingrep-perf estimator missing: build it and set LINGREP_PERF_TEST_BIN to its executable path')
         cls.estimator = str(Path(estimator).resolve())
 
-    def campaign(self, root, slow=False, fail_on=0, warmups=1):
+    def campaign(self, root, fail_on=0, warmups=1, blocks=1):
         (root / 'warmups' / 'other.lx.warmup.previous').mkdir(parents=True)
         (root / 'measure.py').write_bytes(SCRIPT.read_bytes())
         (root / 'host.json').write_text(json.dumps({'measurement_backend': 'gnu-time'}))
         (root / 'campaign.json').write_text(json.dumps({'manifest': {
             'warmup_runs_per_arm': warmups, 'arms': {arm: {'binary_digest': 'blake3:test'} for arm in ('a', 'b')}}}))
-        target = root / 'target.py'
-        target.write_text('import os,sys,time\nfrom pathlib import Path\n'
-            'states=Path(sys.argv[1]); states.mkdir(exist_ok=True); state=states/os.environ["TEST_ARM"]\n'
-            'n=int(state.read_text()) if state.exists() else 0; state.write_text(str(n+1))\n'
-            'calls=states.parent/"calls"; invocation=(int(calls.read_text()) if calls.exists() else 0)+1\n'
-            'calls.write_text(str(invocation))\n'
-            'if n == 0: time.sleep(float(sys.argv[2]))\n'
-            'print("{}")\n'
-            'raise SystemExit(7 if invocation == int(os.environ.get("FAIL_ON",0)) else 0)\n')
         for arm in ('a', 'b'):
             launcher = root / ('arm-' + arm)
-            launcher.write_text('#!' + sys.executable + '\nimport os,runpy,sys\n'
-                + 'os.environ["TEST_ARM"]=' + repr('arm-' + arm) + '\n'
-                + 'sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")\n')
+            launcher.write_text('#!/usr/bin/env bash\n'
+                'state="$1/${0##*/}"; calls="$1/calls"; invocation=0\n'
+                '[[ ! -f $calls ]] || read -r invocation <"$calls"\n'
+                '((invocation += 1))\n'
+                'touch "$state"\n'
+                'printf "%s\\n" "$invocation" >"$calls"\n'
+                'echo "{}"\n'
+                'if (( invocation == FAIL_ON )); then exit 7; fi\n')
             launcher.chmod(0o755)
+        (root / 'states').mkdir()
         timer = root / 'gnu-time'
         timer.write_text('#!' + sys.executable + '\nimport subprocess,sys\nfrom pathlib import Path\n'
-            'state=Path(sys.argv[-2])/Path(sys.argv[5]).name; cold=not state.exists() and float(sys.argv[-1]) > 0\n'
+            'state=Path(sys.argv[6])/Path(sys.argv[5]).name; cold=not state.exists()\n'
             'result=subprocess.run(sys.argv[5:])\n'
             'Path(sys.argv[2]).write_text(f"{9 if cold else 1} 1 0 1024\\n")\n'
             'raise SystemExit(result.returncode)\n')
@@ -333,9 +330,9 @@ class WarmupCampaignTests(unittest.TestCase):
             'cmd=sys.argv[1]\n'
             'if cmd == "digest": print("blake3:test")\n'
             'elif cmd == "template":\n'
-            ' print(root/"target.py"); print(root/"states"); print(' + repr('0.05' if slow else '0') + ')\n'
+            ' print(root/"states")\n'
             'elif cmd == "plan":\n'
-            ' n=len(rows); print(f"patterns/test.lx\\tblocks\\t3\\t{n//4}\\t{n%4}\\t{n//4}\\t{n%4}\\t4\\t-")\n'
+            f' n=len(rows); print(f"patterns/test.lx\\tblocks\\t{blocks}\\t{{n//4}}\\t{{n%4}}\\t{{n//4}}\\t{{n%4}}\\t4\\t-")\n'
             'elif cmd == "record":\n'
             ' def arg(name): return sys.argv[sys.argv.index(name)+1]\n'
             ' rows.append({"arm":arg("--arm"),"block":int(arg("--block")),"wall":float(arg("--wall"))})\n'
@@ -348,42 +345,35 @@ class WarmupCampaignTests(unittest.TestCase):
         return dict(os.environ, LINGREP_DICTIONARY_PATH='test-dictionary', FAIL_ON=str(fail_on))
 
     def run_campaign(self, root, env):
-        shell = 'PERF_CAMPAIGN_LIB_ONLY=1 source "$1"; build_tool() { :; }; tool="$2/tool"; cmd_run --dir "$2" --catalog patterns/test.lx --blocks 3'
+        shell = 'PERF_CAMPAIGN_LIB_ONLY=1 source "$1"; build_tool() { :; }; tool="$2/tool"; cmd_run --dir "$2" --catalog patterns/test.lx --blocks 1'
         return subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', shell, 'test',
             str(SCRIPT.with_name('perf_campaign.sh')), str(root)], env=env, capture_output=True, text=True)
 
-    def test_slow_first_execution_is_excluded_from_fixed_block_estimate(self):
-        results = []
-        for slow in (False, True):
-            with tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                result = self.run_campaign(root, self.campaign(root, slow=slow, warmups=1))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                rows = json.loads((root / 'records.json').read_text())
-                self.assertEqual(len(rows), 12)
-                for arm in ('a', 'b'):
-                    with self.subTest(slow=slow, arm=arm, check='measured arm is warm'):
-                        self.assertEqual([row['wall'] for row in rows if row['arm'] == arm], [1] * 6)
-                warmups = [json.loads(p.read_text()) for p in (root / 'warmups').glob('*/*.json')]
-                for arm in ('a', 'b'):
-                    with self.subTest(slow=slow, arm=arm, check='warm-up receipt per arm'):
-                        self.assertEqual(sum(row['arm'] == arm for row in warmups), 1)
-                self.assertEqual({row['phase'] for row in warmups}, {'warmup'})
-                samples = [[row['wall'] for arm in ('a', 'b') for row in rows
-                            if row['block'] == block and row['arm'] == arm] for block in range(3)]
-                path = root / 'samples.json'
-                path.write_text(json.dumps(samples))
-                result = subprocess.run([self.estimator, 'estimate', str(path)], check=True, capture_output=True, text=True)
-                results.append(json.loads(result.stdout))
-        with self.subTest(check='same estimate and interval'):
-            self.assertEqual(results[0], results[1])
-        with self.subTest(check='no cold cost in estimate'):
-            self.assertEqual((results[1]['ratio'], results[1]['low'], results[1]['high']), (1, 1, 1))
+    def test_cold_first_execution_is_excluded_from_fixed_block_estimate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_campaign(root, self.campaign(root, blocks=3))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads((root / 'records.json').read_text())
+            self.assertEqual(len(rows), 12)
+            warmups = [json.loads(p.read_text()) for p in (root / 'warmups').glob('*/*.json')]
+            for arm in ('a', 'b'):
+                with self.subTest(arm=arm):
+                    self.assertEqual([row['wall_seconds'] for row in warmups if row['arm'] == arm], [9])
+                    self.assertEqual([row['wall'] for row in rows if row['arm'] == arm], [1] * 6)
+            self.assertEqual({row['phase'] for row in warmups}, {'warmup'})
+            samples = [[row['wall'] for arm in ('a', 'b') for row in rows
+                        if row['block'] == block and row['arm'] == arm] for block in range(3)]
+            path = root / 'samples.json'
+            path.write_text(json.dumps(samples))
+            result = subprocess.run([self.estimator, 'estimate', str(path)], check=True, capture_output=True, text=True)
+            estimate = json.loads(result.stdout)
+            self.assertEqual((estimate['ratio'], estimate['low'], estimate['high']), (1, 1, 1))
 
     def test_nondefault_warmup_count_applies_to_each_arm(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            result = self.run_campaign(root, self.campaign(root, slow=True, warmups=2))
+            result = self.run_campaign(root, self.campaign(root, warmups=2))
             self.assertEqual(result.returncode, 0, result.stderr)
             receipts = [json.loads(p.read_text()) for p in (root / 'warmups').glob('*/*.json')]
             for arm in ('a', 'b'):
@@ -408,7 +398,7 @@ class WarmupCampaignTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             receipts = [json.loads(p.read_text()) for p in (root / 'warmups').glob('*/*.json')]
             self.assertEqual(sum(row['phase'] == 'resumed-warmup' for row in receipts), 4)
-            self.assertEqual(len(json.loads((root / 'records.json').read_text())), 12)
+            self.assertEqual(len(json.loads((root / 'records.json').read_text())), 4)
             count = len(receipts)
             self.assertEqual(self.run_campaign(root, env).returncode, 0)
             self.assertEqual(len(list((root / 'warmups').glob('*/*.json'))), count)

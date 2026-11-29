@@ -61,13 +61,12 @@ async fn export(Path((status, _revision)): Path<(u16, u64)>) -> axum::response::
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn export_links_display_rejections_and_save_without_extra_tabs() -> WebDriverResult<()> {
     let endpoint = if let Ok(endpoint) = std::env::var("LINGREP_WEB_EXPORT_WEBDRIVER_URL") {
         endpoint
-    } else if let Some(endpoint) = crate::chromedriver_url().await {
-        endpoint
     } else {
-        return Ok(());
+        crate::chromedriver_url().await
     };
     let directory = tempfile::tempdir().unwrap();
     let browser = std::env::var("LINGREP_WEB_EXPORT_BROWSER").unwrap_or_else(|_| "chrome".into());

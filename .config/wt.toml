@@ -9,3 +9,5 @@
 # What gets copied is bounded by .worktreeinclude at the repository root. A file
 # is copied only if it is BOTH gitignored and matched there.
 post-start = "wt step copy-ignored"
+
+pre-merge = "nix develop .#ci --command scripts/check-merge-smoke.sh {{ target }}"

@@ -164,10 +164,8 @@ async fn serve() -> Served {
     }
 }
 
-async fn driver(width: u32) -> WebDriverResult<Option<WebDriver>> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(None);
-    };
+async fn driver(width: u32) -> WebDriverResult<WebDriver> {
+    let driver_url = crate::chromedriver_url().await;
     let mut capabilities = DesiredCapabilities::chrome();
     for arg in [
         "--headless",
@@ -190,7 +188,7 @@ async fn driver(width: u32) -> WebDriverResult<Option<WebDriver>> {
         )
         .await?;
     crate::resize(&driver, width, 900).await?;
-    Ok(Some(driver))
+    Ok(driver)
 }
 
 async fn wait_for(driver: &WebDriver, script: &str, what: &str) -> WebDriverResult<Value> {
@@ -255,11 +253,10 @@ fn address(base: &str, entries: &[(&str, &str)]) -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_compare_page_loads_an_address_as_written_and_round_trips_its_state()
 -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     let written = address(
         &served.base,
@@ -423,10 +420,9 @@ async fn the_compare_page_loads_an_address_as_written_and_round_trips_its_state(
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_compare_page_states_identical_and_empty_scopes() -> WebDriverResult<()> {
-    let Some(driver) = driver(420).await? else {
-        return Ok(());
-    };
+    let driver = driver(420).await?;
     let served = serve().await;
     for (w, v, relation, note) in [
         (
@@ -485,11 +481,10 @@ async fn the_compare_page_states_identical_and_empty_scopes() -> WebDriverResult
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_slow_ranking_keeps_the_previous_answer_in_place_and_aborts_a_superseded_request()
 -> WebDriverResult<()> {
-    let Some(driver) = driver(420).await? else {
-        return Ok(());
-    };
+    let driver = driver(420).await?;
     let served = serve().await;
     let written = address(
         &served.base,
@@ -552,10 +547,9 @@ async fn a_slow_ranking_keeps_the_previous_answer_in_place_and_aborts_a_supersed
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn show_more_during_a_reload_leaves_only_the_reloaded_first_page() -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     driver
         .cdp()
@@ -626,10 +620,9 @@ async fn show_more_during_a_reload_leaves_only_the_reloaded_first_page() -> WebD
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn value_search_ignores_errors_for_an_earlier_query() -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     driver
         .cdp()
@@ -700,11 +693,10 @@ async fn value_search_ignores_errors_for_an_earlier_query() -> WebDriverResult<(
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_rejected_clause_keeps_the_edit_and_blanks_buttons_and_the_typed_clause()
 -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     driver
         .goto(address(&served.base, &[("pattern", "noun")]))
@@ -752,10 +744,9 @@ async fn a_rejected_clause_keeps_the_edit_and_blanks_buttons_and_the_typed_claus
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_failed_reload_removes_the_previous_answer() -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     driver
         .goto(address(&served.base, &[("pattern", "noun")]))
@@ -794,10 +785,9 @@ async fn a_failed_reload_removes_the_previous_answer() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_sentence_redraw_keeps_focus_on_the_same_control() -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     let result: WebDriverResult<()> = async {
         driver
@@ -842,11 +832,10 @@ async fn a_sentence_redraw_keeps_focus_on_the_same_control() -> WebDriverResult<
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_late_or_failed_metadata_reply_raises_no_page_error_on_the_compare_page()
 -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     driver
         .cdp()
@@ -920,10 +909,9 @@ async fn a_late_or_failed_metadata_reply_raises_no_page_error_on_the_compare_pag
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_locale_switch_during_a_request_keeps_the_more_button_disabled() -> WebDriverResult<()> {
-    let Some(driver) = driver(1280).await? else {
-        return Ok(());
-    };
+    let driver = driver(1280).await?;
     let served = serve().await;
     driver
         .cdp()

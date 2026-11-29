@@ -136,10 +136,9 @@ const CHECKED: &str = "const status = document.querySelector('#sample-pattern-st
 const STATUS: &str = "return document.querySelector('[data-sample-status]').textContent";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_sample_page_posts_one_run_on_arrival() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     driver
         .cdp()
@@ -233,10 +232,9 @@ async fn the_sample_page_posts_one_run_on_arrival() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn tab_moves_focus_out_of_the_pattern_editor_without_editing_it() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let result: WebDriverResult<()> = async {
         driver.goto(&served.base).await?;
@@ -259,11 +257,10 @@ async fn tab_moves_focus_out_of_the_pattern_editor_without_editing_it() -> WebDr
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_sample_sentence_becomes_an_example_and_a_counterexample_that_are_checked()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let set = "const field = document.querySelector(arguments[0]); field.value = arguments[1]; \
                field.dispatchEvent(new Event('input', {bubbles: true}));";
@@ -342,11 +339,10 @@ async fn a_sample_sentence_becomes_an_example_and_a_counterexample_that_are_chec
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let theme = "return [document.documentElement.dataset.theme ?? null, \
                  getComputedStyle(document.documentElement).colorScheme, \
@@ -393,11 +389,10 @@ async fn the_theme_switch_overrides_the_system_theme_and_is_kept_across_pages()
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_pattern_error_marks_the_previous_results_until_the_pattern_compiles_again()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let set = "const field = document.querySelector(arguments[0]); field.value = arguments[1]; \
                field.dispatchEvent(new Event('input', {bubbles: true}));";
@@ -452,11 +447,10 @@ async fn a_pattern_error_marks_the_previous_results_until_the_pattern_compiles_a
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn sample_annotations_fit_on_mobile_and_keep_full_names_on_selection() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let result: WebDriverResult<()> = async {
         let name = "an_annotation_name_that_cannot_fit_inside_a_single_token_cell";
@@ -515,11 +509,10 @@ async fn sample_annotations_fit_on_mobile_and_keep_full_names_on_selection() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_match_token_and_the_pattern_element_that_consumed_it_highlight_each_other()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let set = "const field = document.querySelector(arguments[0]); field.value = arguments[1]; \
                field.dispatchEvent(new Event('input', {bubbles: true}));";
@@ -581,10 +574,9 @@ async fn a_match_token_and_the_pattern_element_that_consumed_it_highlight_each_o
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_editor_shows_the_diagram_of_the_definition_at_the_cursor() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let set = "const field = document.querySelector(arguments[0]); field.value = arguments[1]; \
                field.dispatchEvent(new Event('input', {bubbles: true}));";
@@ -659,11 +651,10 @@ async fn the_editor_shows_the_diagram_of_the_definition_at_the_cursor() -> WebDr
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_failed_sample_run_shows_the_servers_reason_but_not_a_gateway_page() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let run = "document.querySelector('.sample-form button[type=submit]').click()";
     let result: WebDriverResult<()> = async {
@@ -715,10 +706,9 @@ async fn a_failed_sample_run_shows_the_servers_reason_but_not_a_gateway_page() -
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_reload_shows_the_draft_and_a_followed_link_shows_its_pattern() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let index = format!("{}workbench", served.base.trim_end_matches("sample"));
     let link = |pattern: &str| {
@@ -768,11 +758,10 @@ async fn a_reload_shows_the_draft_and_a_followed_link_shows_its_pattern() -> Web
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_overlapping_matches_option_changes_which_patterns_are_counted() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let index = format!("{}workbench", served.base.trim_end_matches("sample"));
     let counts = "const rows = [...document.querySelectorAll('#pattern-table tbody tr')] \
@@ -819,11 +808,10 @@ async fn the_overlapping_matches_option_changes_which_patterns_are_counted() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is_edited()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let query = lingrep_web::permalink::encode_query_only(HANDED, "default", None, None).unwrap();
     let index = format!("{}workbench{query}", served.base.trim_end_matches("sample"));
@@ -947,11 +935,10 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_comparison_panel_posts_the_last_searched_and_the_edited_pattern() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let index = format!("{}workbench", served.base.trim_end_matches("sample"));
     let note = "return document.querySelector('[data-compare-note]').dataset.i18n";
@@ -1057,11 +1044,10 @@ async fn the_comparison_panel_posts_the_last_searched_and_the_edited_pattern() -
 const JAPANESE: &str = "try { localStorage.setItem('lingrep-web:locale:v1', 'ja'); } catch {}";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn japanese_is_applied_to_stream_swaps_replaced_elements_and_attribute_slots()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let index = format!("{}workbench", served.base.trim_end_matches("sample"));
     driver
@@ -1188,13 +1174,12 @@ async fn japanese_is_applied_to_stream_swaps_replaced_elements_and_attribute_slo
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn missing_and_abandoned_search_streams_close_without_retries_or_lost_notices()
 -> WebDriverResult<()> {
     use askama::Template as _;
     use lingrep_web::revision::{AttemptPhase, CancelReason, WorkbenchId};
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let registry = &served.store.coordinators;
     let permit = registry.acquire_scan_permit().await;
@@ -1257,10 +1242,9 @@ async fn missing_and_abandoned_search_streams_close_without_retries_or_lost_noti
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn export_links_follow_locale_changes_and_new_result_swaps() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve().await;
     let result: WebDriverResult<()> = async {
         driver.goto(format!("{}workbench",served.base.trim_end_matches("sample"))).await?;
@@ -1306,11 +1290,10 @@ async fn hover_lint_warning(driver: &WebDriver) -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn command_summaries_keep_kwic_wide_and_cluster_controls_preserve_focus()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_sectioned(true).await;
     let result = std::panic::AssertUnwindSafe(async {
         driver.set_window_rect(0, 0, 1440, 1000).await?;
@@ -1365,11 +1348,10 @@ async fn command_summaries_keep_kwic_wide_and_cluster_controls_preserve_focus()
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn pattern_metadata_categories_preserve_controls_and_exact_section_counts()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_sectioned(true).await;
     let result = std::panic::AssertUnwindSafe(async {
         driver.goto(format!("{}workbench", served.base.trim_end_matches("sample"))).await?;

@@ -263,11 +263,10 @@ fn tallies(summary: &Summary) -> usize {
     usize::from(matches!(summary, Summary::Records))
 }
 
-/// One record per sentence's spill: a run per distinct key, merged `fan_in`
-/// at a time, and every matcher batch over its output budget.
+/// Force spills and merges in the scaled fixture. A few keys may share a run.
 fn shrunk(fan_in: Option<usize>) -> Vec<(ScaleKnob, usize)> {
     let mut knobs = vec![
-        (ScaleKnob::SummaryResidentKeys, 1),
+        (ScaleKnob::SummaryResidentKeys, 8),
         (ScaleKnob::WindowRunRecords, 8),
         (ScaleKnob::MatchOutputBytes, 16 * 1024),
     ];

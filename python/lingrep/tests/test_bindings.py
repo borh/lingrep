@@ -1,4 +1,5 @@
 import json
+import random
 import subprocess
 import sys
 import unittest
@@ -210,15 +211,45 @@ with ling.search(query, text="猫") as results:
 
     def test_columns_and_batch_search(self):
         tok = Tokenizer(workers=2)
-        texts = ["🍣 猫 が眠る。", "", "猫。"] * 100
         query = Query("noun := (?<cat> [lemma=猫]).")
         compiled = query.compile()
-        retained = tok.analyze(texts[0])
+        text = "🍣 猫 が眠る。"
+        retained = tok.analyze(text)
         self.assertEqual(retained.column("surface")[1], "猫")
         self.assertEqual(retained.char_spans[1], span(2, 3))
-        expected = [compiled.find_matches(s) for s in tok.analyze_pipe(texts)]
-        self.assertEqual(list(tok.match_pipe(iter(texts), query)), expected)
-        self.assertEqual(list(tok.match_pipe(texts, compiled)), expected)
-        self.assertEqual(list(tok.match_pipe(texts, "noun := (?<cat> [lemma=猫]).")), expected)
+        expected = [compiled.find_matches(retained)]
+        self.assertEqual(list(tok.match_pipe(iter([text]), query)), expected)
+        self.assertEqual(list(tok.match_pipe([text], "noun := (?<cat> [lemma=猫]).")), expected)
         self.assertEqual(len(tok.dictionary_digest), 64)
         self.assertTrue(tok.dictionary_path.is_file())
+
+    def test_generated_batch_and_projection_matches_equal_single_sentence_results(self):
+        tok = Tokenizer(workers=2)
+        query = Query("cat := (?<animal> [surface=猫]).\ndog := (?<animal> [surface=犬]).").compile()
+        rng = random.Random(20261129)
+        fragments = ("🍣", "U\u0304\u0304", "は", "猫", "犬", "。", "𠮷", "\u3000")
+        texts = ["", "🍣 猫 犬。"]
+        texts.extend(" ".join(rng.choices(fragments, k=rng.randrange(15))) for _ in range(511))
+        expected = [query.find_matches(tok.analyze(text)) for text in texts]
+
+        for length in (0, 1, 255, 256, 257, len(texts)):
+            with self.subTest(length=length):
+                self.assertEqual(list(tok.match_pipe(iter(texts[:length]), query)), expected[:length])
+
+        padding = " " * (2**17 - 1)
+        long_texts = [padding + "猫", padding + "犬", "", "🍣 猫", padding + "犬"]
+        self.assertEqual(list(tok.match_pipe(iter(long_texts), query)),
+                         [query.find_matches(tok.analyze(text)) for text in long_texts])
+
+        extra = ["text", "lemma", "norm", "upos", "xpos"]
+        for index, text in enumerate(texts[:64]):
+            attributes = ["surface", *rng.sample(extra, rng.randrange(len(extra) + 1))]
+            rng.shuffle(attributes)
+            with self.subTest(index=index, attributes=attributes):
+                projected = tok.analyze(text, attributes=attributes)
+                matches = query.find_matches(projected)
+                self.assertEqual(matches, expected[index])
+                for match in matches:
+                    surface = {"cat": "猫", "dog": "犬"}[match["pattern"]]
+                    for match_span in (match["char_span"], match["captures"][0]["char_span"]):
+                        self.assertEqual(text[match_span["start"]:match_span["end"]], surface)

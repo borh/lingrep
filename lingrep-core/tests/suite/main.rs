@@ -13,9 +13,6 @@ static TEST_ALLOCATOR: std::alloc::System = std::alloc::System;
 #[path = "../support/mod.rs"]
 mod support;
 
-#[path = "../fixtures/mod.rs"]
-mod fixtures;
-
 mod admitted_corpus_events;
 mod alternation_lx_test;
 mod analysis_view_contract;
@@ -51,7 +48,6 @@ mod execution_limits;
 mod execution_runner;
 mod execution_source;
 mod external_protocol_contract;
-mod fixtures_test;
 mod fsm_kernel_characterization;
 mod golden_output_tests;
 mod intersection_test;

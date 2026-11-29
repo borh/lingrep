@@ -1,4 +1,4 @@
-//! `ling coverage` against the real dictionary.
+//! CLI coverage reports and their source and output contracts.
 // Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(
     clippy::string_slice,
@@ -13,16 +13,16 @@
 )]
 
 use std::io::{Read, pipe};
+use std::path::Path;
 use std::process::Stdio;
 
 use lingrep_core::testing::MiniDictionary;
+use lingrep_core::token_match::{AttributeKey, TokenSchema};
 use tempfile::TempDir;
 
 use crate::support::{assert_success, dict_path, fixture, lingrep, lingrep_std, parse_jsonl};
 
-/// No dictionary entry can supply `pron` for this, so every attribute the
-/// dictionary would have carried is absent on its tokens.
-const OUT_OF_VOCABULARY: &str = "これはqwertyzxcvです";
+const OUT_OF_VOCABULARY: &str = "qwertyzxcv";
 
 struct Corpus {
     _directory: TempDir,
@@ -42,10 +42,10 @@ fn corpus_of(text: &str) -> Corpus {
 /// Invoke the binary over a one-sentence direct corpus. `--patterns` values
 /// are resolved through `fixture()` so the test does not depend on the
 /// process working directory.
-fn run_on_text(args: &[&str], text: &str) -> String {
-    let corpus = corpus_of(text);
+fn run_on_text(args: &[&str], dictionary: &Path) -> String {
+    let corpus = corpus_of(OUT_OF_VOCABULARY);
     let mut command = lingrep();
-    command.arg("coverage").arg("--dict-path").arg(dict_path());
+    command.arg("coverage").arg("--dict-path").arg(dictionary);
     let mut arguments = args.iter().peekable();
     while let Some(argument) = arguments.next() {
         command.arg(argument);
@@ -73,19 +73,24 @@ fn catalog_path(value: &str) -> std::path::PathBuf {
     }
 }
 
-/// The command's reason to exist: every attribute reported, so a researcher
-/// can see which are partial without writing a probe.
 #[test]
-fn coverage_reports_every_attribute() {
-    let output = run_on_text(&["--json"], OUT_OF_VOCABULARY);
-
-    assert_eq!(
-        output
-            .lines()
-            .filter(|line| line.contains(r#""type":"coverage""#))
-            .count(),
-        33
-    );
+fn coverage_reports_every_schema_attribute_once() {
+    let output = run_on_text(&["--json"], MiniDictionary::new().path());
+    let records = parse_jsonl(output.as_bytes());
+    let mut actual = records
+        .iter()
+        .filter(|record| record["type"] == "coverage")
+        .map(|record| record["data"]["attribute"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    let schema = TokenSchema::unidic_morphology();
+    let mut expected = schema
+        .keys()
+        .iter()
+        .map(AttributeKey::as_str)
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 /// Pretokenized input already carries the values coverage is meant to count.
@@ -125,7 +130,7 @@ fn catalog_free_conllu_coverage_counts_pretokenized_attributes() {
 fn an_exclusion_over_a_partial_attribute_is_reported_exposed() {
     let output = run_on_text(
         &["--json", "--patterns", "fixtures/pron-exclusion.lx"],
-        OUT_OF_VOCABULARY,
+        MiniDictionary::new().path(),
     );
 
     let exclusion = output
@@ -149,7 +154,7 @@ fn an_exclusion_over_a_partial_attribute_is_reported_exposed() {
 fn a_complemented_exclusion_is_not_reported_at_all() {
     let output = run_on_text(
         &["--json", "--patterns", "fixtures/pron-complement.lx"],
-        OUT_OF_VOCABULARY,
+        MiniDictionary::new().path(),
     );
 
     assert!(!output.contains(r#""type":"exclusion""#), "{output}");
@@ -161,7 +166,7 @@ fn a_complemented_exclusion_is_not_reported_at_all() {
 fn the_double_wo_catalog_is_clean_under_the_stock_dictionary() {
     let output = run_on_text(
         &["--json", "--patterns", "patterns/double-wo.lx"],
-        OUT_OF_VOCABULARY,
+        &dict_path(),
     );
 
     let exclusions: Vec<&str> = output
@@ -190,7 +195,7 @@ fn a_clause_admitting_nothing_reports_unknown() {
             "--where",
             "@document.genre = ジャンルなし",
         ],
-        OUT_OF_VOCABULARY,
+        MiniDictionary::new().path(),
     );
 
     assert!(output.contains(r#""admitted_tokens":0"#), "{output}");
@@ -205,6 +210,7 @@ fn a_clause_admitting_nothing_reports_unknown() {
 /// files read directly and over a prepared artifact.
 #[test]
 fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
+    let dictionary = MiniDictionary::new();
     let directory = TempDir::new().unwrap();
     let documents = directory.path().join("documents");
     std::fs::create_dir(&documents).unwrap();
@@ -215,7 +221,7 @@ fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
     .unwrap();
     let build = lingrep()
         .args(["corpus", "build", "--dict-path"])
-        .arg(dict_path())
+        .arg(dictionary.path())
         .arg(&documents)
         .current_dir(directory.path())
         .output()
@@ -237,7 +243,7 @@ fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
     for source in [
         vec![
             "--dict-path".into(),
-            dict_path().into_os_string(),
+            dictionary.path().as_os_str().to_owned(),
             documents.clone().into_os_string(),
         ],
         vec!["--corpus".into(), artifact.into_os_string()],
@@ -271,7 +277,7 @@ fn explain_reports_the_catalog_when_one_is_given() {
             "--patterns",
             "fixtures/pron-exclusion.lx",
         ],
-        OUT_OF_VOCABULARY,
+        MiniDictionary::new().path(),
     );
 
     assert!(output.contains("pron-exclusion.lx"), "{output}");
@@ -281,13 +287,15 @@ fn explain_reports_the_catalog_when_one_is_given() {
 /// is gone before the run starts.
 #[test]
 fn the_tsv_and_human_projections_report_every_attribute_too() {
-    let tsv = run_on_text(&["--tsv"], OUT_OF_VOCABULARY);
-    assert_eq!(tsv.lines().count(), 33, "{tsv}");
+    let dictionary = MiniDictionary::new();
+    let attributes = TokenSchema::unidic_morphology().keys().len();
+    let tsv = run_on_text(&["--tsv"], dictionary.path());
+    assert_eq!(tsv.lines().count(), attributes, "{tsv}");
 
-    let human = run_on_text(&[], OUT_OF_VOCABULARY);
+    let human = run_on_text(&[], dictionary.path());
     assert_eq!(
         human.lines().filter(|line| line.starts_with("  ")).count(),
-        33,
+        attributes,
         "{human}"
     );
 }
@@ -307,6 +315,7 @@ fn the_tsv_and_human_projections_report_every_attribute_too() {
 #[cfg(unix)]
 #[test]
 fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
+    let dictionary = MiniDictionary::new();
     for (flags, expected, diagnosed) in [
         (vec!["--json"], Some(1), true),
         (vec!["--tsv"], Some(1), false),
@@ -315,7 +324,10 @@ fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
         let corpus = corpus_of(OUT_OF_VOCABULARY);
         let (reader, writer) = pipe().unwrap();
         let mut command = lingrep_std();
-        command.arg("coverage").arg("--dict-path").arg(dict_path());
+        command
+            .arg("coverage")
+            .arg("--dict-path")
+            .arg(dictionary.path());
         command
             .args(&flags)
             .arg(&corpus.path)
@@ -335,13 +347,13 @@ fn closing_stdout_distinguishes_protocol_failure_tsv_and_human_output() {
 
         let stderr = String::from_utf8_lossy(&stderr);
         assert_eq!(status.code(), expected, "{flags:?}: {stderr}");
-        // Without this the machine cases would accept an exit of 1 reached for
-        // any other reason, which is most of what could go wrong here.
-        assert_eq!(
-            stderr.contains("broken_pipe"),
-            diagnosed,
-            "{flags:?}: {stderr}"
-        );
+        if diagnosed {
+            let diagnostics = parse_jsonl(stderr.as_bytes());
+            assert_eq!(diagnostics.len(), 1, "{flags:?}: {stderr}");
+            assert_eq!(diagnostics[0]["data"]["code"], "broken_pipe");
+        } else {
+            assert!(stderr.is_empty(), "{flags:?}: {stderr}");
+        }
     }
 }
 

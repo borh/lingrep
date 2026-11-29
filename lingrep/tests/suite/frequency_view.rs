@@ -10,6 +10,7 @@
     clippy::unwrap_used
 )]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -53,6 +54,8 @@ struct Fixture {
     root: PathBuf,
     catalog: PathBuf,
     table: PathBuf,
+    summaries: RefCell<BTreeMap<String, Vec<Value>>>,
+    matches: RefCell<BTreeMap<String, Vec<Value>>>,
 }
 
 fn build_artifact(
@@ -110,6 +113,8 @@ fn fixture_with(source: &str, documents: &str) -> Fixture {
         root,
         catalog,
         table,
+        summaries: RefCell::default(),
+        matches: RefCell::default(),
     }
 }
 
@@ -270,8 +275,11 @@ struct Expected {
 }
 
 fn expected(fixture: &Fixture, clause: &str) -> BTreeMap<String, Expected> {
-    let all = summarize(fixture, clause, &["--top", "all"]);
     let by_document = summarize(fixture, clause, &["--by-document"]);
+    let mut summaries = fixture.summaries.borrow_mut();
+    let all = summaries
+        .entry(clause.to_owned())
+        .or_insert_with(|| summarize(fixture, clause, &["--top", "all"]));
     let mut works = BTreeMap::<(String, String), u64>::new();
     let mut documents = BTreeMap::<String, BTreeSet<u64>>::new();
     for record in &by_document {
@@ -457,7 +465,11 @@ fn check(server: &Server, fixture: &Fixture, conditions: &Conditions, sort: &str
 }
 
 fn expected_occurrences(fixture: &Fixture, clause: &str, pattern: &str) -> u64 {
-    summarize(fixture, clause, &["--top", "all"])
+    fixture
+        .summaries
+        .borrow_mut()
+        .entry(clause.to_owned())
+        .or_insert_with(|| summarize(fixture, clause, &["--top", "all"]))
         .iter()
         .filter(|record| record["pattern"] == pattern)
         .map(|record| record["count"].as_u64().unwrap())
@@ -660,12 +672,7 @@ fn frequency_rows_equal_summarize_where_for_every_condition_set() {
     .run();
 }
 
-fn expected_values(
-    fixture: &Fixture,
-    clause: &str,
-    pattern: &str,
-    key: &str,
-) -> Vec<(String, u64)> {
+fn summarize_metadata(fixture: &Fixture, clause: &str, key: &str) -> Vec<Value> {
     let mut command = crate::support::lingrep_without_dictionary();
     command
         .args(["--json", "summarize", "--patterns"])
@@ -678,11 +685,15 @@ fn expected_values(
     }
     let output = command.output().unwrap();
     assert_success(&output);
+    parse_jsonl(&output.stdout)
+        .into_iter()
+        .filter(|record| record["type"] == "metadata_value")
+        .collect()
+}
+
+fn expected_values(records: &[Value], pattern: &str, key: &str) -> Vec<(String, u64)> {
     let mut counts = BTreeMap::<String, u64>::new();
-    for record in parse_jsonl(&output.stdout) {
-        if record["type"] != "metadata_value" {
-            continue;
-        }
+    for record in records {
         let Some(value) = record["data"]["value"].as_str() else {
             continue;
         };
@@ -726,10 +737,11 @@ fn condition_values_count_the_pattern_under_the_other_conditions() {
         ]),
         named(&[("year", Condition::Range(Some(1999), Some(1999)))]),
     ] {
-        for pattern in PATTERNS {
-            for key in ["genre", "tags", "year"] {
-                let mut others = conditions.clone();
-                others.remove(key);
+        for key in ["genre", "tags", "year"] {
+            let mut others = conditions.clone();
+            others.remove(key);
+            let records = summarize_metadata(&fixture, &clause(&others), key);
+            for pattern in PATTERNS {
                 let reply = get_json(
                     &server,
                     &format!(
@@ -756,11 +768,7 @@ fn condition_values_count_the_pattern_under_the_other_conditions() {
                         )
                     })
                     .collect::<Vec<_>>();
-                assert_eq!(
-                    got,
-                    expected_values(&fixture, &clause(&others), pattern, key),
-                    "{context}"
-                );
+                assert_eq!(got, expected_values(&records, pattern, key), "{context}");
             }
         }
     }
@@ -1653,12 +1661,7 @@ fn record_group_text(data: &Value) -> (String, String) {
     (kind.into(), text.into())
 }
 
-fn matched_lines(
-    fixture: &Fixture,
-    pattern: &str,
-    group: &Value,
-    clause: &str,
-) -> Vec<(u64, u64, u64, String)> {
+fn match_records(fixture: &Fixture, clause: &str) -> Vec<Value> {
     let mut command = crate::support::lingrep_without_dictionary();
     command
         .args(["--json", "matches", "--patterns"])
@@ -1670,18 +1673,32 @@ fn matched_lines(
     }
     let output = command.output().unwrap();
     assert_success(&output);
+    parse_jsonl(&output.stdout)
+        .into_iter()
+        .filter(|record| record["type"] == "match")
+        .collect()
+}
+
+fn matched_lines(
+    fixture: &Fixture,
+    pattern: &str,
+    group: &Value,
+    clause: &str,
+) -> Vec<(u64, u64, u64, String)> {
     let text = (
         group["kind"].as_str().unwrap().to_owned(),
         group_text(group),
     );
-    parse_jsonl(&output.stdout)
-        .into_iter()
+    fixture
+        .matches
+        .borrow_mut()
+        .entry(clause.to_owned())
+        .or_insert_with(|| match_records(fixture, clause))
+        .iter()
         .filter(|record| {
-            record["type"] == "match"
-                && record["data"]["pattern"] == pattern
-                && record_group_text(&record["data"]) == text
+            record["data"]["pattern"] == pattern && record_group_text(&record["data"]) == text
         })
-        .map(|record| match_line(&record))
+        .map(match_line)
         .collect()
 }
 

@@ -64,13 +64,14 @@ fn render(artifact: &Path, root: &Path, sidecar: &Path) {
     );
 }
 
-fn fixture() -> Fixture {
+fn fixture(extra_documents: &[(&str, &str)]) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("papers");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("a.md"), PAPER).unwrap();
-    fs::write(root.join("b.md"), long_paper()).unwrap();
-    fs::write(root.join("c.md"), "# 見出しだけ\n").unwrap();
+    for (path, source) in extra_documents {
+        fs::write(root.join(path), source).unwrap();
+    }
     let dictionary = MiniDictionary::new();
     let artifact = build(directory.path(), &dictionary, &root, "papers");
     let sidecar = directory.path().join("papers.reading");
@@ -212,7 +213,7 @@ fn compare_documents(
 
 #[test]
 fn the_reader_shows_the_headings_and_paragraphs_of_the_source_rendering() {
-    let fixture = fixture();
+    let fixture = fixture(&[("b.md", &long_paper()), ("c.md", "# 見出しだけ\n")]);
     let server = served(&fixture, &[&"--reading-sidecar", &fixture.sidecar]);
     let (compared, equal, most) =
         compare_documents(&server, &fixture.sidecar, &fixture.artifact, &fixture.root);
@@ -262,7 +263,7 @@ fn copy_sidecar(from: &Path, to: &Path) {
 
 #[test]
 fn a_sidecar_that_matches_no_served_corpus_stops_startup() {
-    let fixture = fixture();
+    let fixture = fixture(&[]);
     let other_root = fixture.directory.path().join("other");
     fs::create_dir(&other_root).unwrap();
     fs::write(other_root.join("x.md"), "# 別\n\n別の文です。\n").unwrap();
@@ -350,7 +351,7 @@ fn a_sidecar_that_matches_no_served_corpus_stops_startup() {
 
 #[test]
 fn without_a_sidecar_the_reader_shows_the_stored_sentences() {
-    let fixture = fixture();
+    let fixture = fixture(&[]);
     let server = served(&fixture, &[]);
     let (status, page) = get(&server, "/api/read/default/1/0/1/document");
     assert_eq!(status, 200, "{page}");
@@ -393,7 +394,7 @@ fn without_a_sidecar_the_reader_shows_the_stored_sentences() {
 
 #[test]
 fn reader_requests_outside_the_corpus_are_rejected_and_leave_it_served() {
-    let fixture = fixture();
+    let fixture = fixture(&[]);
     let server = served(&fixture, &[&"--reading-sidecar", &fixture.sidecar]);
     for path in [
         "/api/read/default/1000000/0/1/document",

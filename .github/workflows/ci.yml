@@ -59,9 +59,6 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
-      - name: Fetch the dictionary
-        run: nix build --no-link .#vibrato-dict-cwj
-
       - name: Check the CLI package source
         run: |
           source="$(nix eval --raw .#lingrep.src)"

@@ -23,7 +23,11 @@ use crate::support::{lingrep, lingrep_without_dictionary, parse_jsonl};
 
 /// Each written spelling, the plain spelling it folds to, and the sentence
 /// Vibrato analyzes it in as one token.
-const SPELLINGS: [(&str, &str); 3] = [("ｶﾞﾗｽ", "ガラス"), ("ＮＨＫ", "NHK"), ("長～い", "長〜い")];
+const SPELLINGS: [(&str, &str, &str); 3] = [
+    ("glass", "ｶﾞﾗｽ", "ガラス"),
+    ("nhk", "ＮＨＫ", "NHK"),
+    ("long", "長～い", "長〜い"),
+];
 const TEXT: &str = "ｶﾞﾗｽが割れた。ＮＨＫを見た。長～い道だ。\n";
 
 fn write(directory: &Path, name: &str, content: &str) -> PathBuf {
@@ -63,43 +67,56 @@ fn run(command: &str, catalog: &Path, corpus: &Path, format: &str) -> Output {
 }
 
 #[test]
-fn a_folded_text_literal_finds_the_plain_spellings_records_and_the_run_names_it() {
+fn folded_text_literals_preserve_records_and_regexes_use_the_authored_spelling() {
     let directory = TempDir::new().unwrap();
     let corpus = write(directory.path(), "corpus.txt", TEXT);
-    for (written, plain) in SPELLINGS {
-        let catalog = |name: &str, value: &str| {
-            write(
-                directory.path(),
-                name,
-                &format!("g := (?<w> [text={value}]).\n"),
-            )
-        };
-        let plain_catalog = catalog("plain.lx", plain);
-        let written_catalog = catalog("written.lx", written);
-        let plain_output = run("matches", &plain_catalog, &corpus, "plain");
-        let expected = events(&plain_output, "match");
-        assert_eq!(expected.len(), 1, "{plain}");
-        let output = run("matches", &written_catalog, &corpus, "plain");
-        assert_eq!(events(&output, "match"), expected, "{written}");
-        let messages = notices(&output, "literal_folded");
-        assert_eq!(messages.len(), 1, "{messages:?}");
+    let catalog = |name, authored| {
+        let mut source = SPELLINGS
+            .iter()
+            .map(|(definition, written, plain)| {
+                let value = if authored { written } else { plain };
+                format!("{definition} := (?<w> [text={value}]).\n")
+            })
+            .collect::<String>();
+        source.push_str("exact_regex := [text~/ＮＨＫ/].\n");
+        write(directory.path(), name, &source)
+    };
+    let plain_catalog = catalog("plain.lx", false);
+    let written_catalog = catalog("written.lx", true);
+    for (command, kind) in [("matches", "match"), ("summarize", "summary")] {
+        let plain = run(command, &plain_catalog, &corpus, "plain");
+        let written = run(command, &written_catalog, &corpus, "plain");
+        let expected = events(&plain, kind);
+        assert_eq!(expected.len(), SPELLINGS.len(), "{command}: {expected:?}");
+        assert_eq!(events(&written, kind), expected, "{command}");
+        assert!(notices(&plain, "literal_folded").is_empty(), "{command}");
+        let messages = notices(&written, "literal_folded");
+        assert_eq!(messages.len(), SPELLINGS.len(), "{command}: {messages:?}");
+        for (definition, written, plain) in SPELLINGS {
+            assert_eq!(
+                expected
+                    .iter()
+                    .filter(|row| row["pattern"] == definition)
+                    .count(),
+                1,
+                "{command}: {definition}: {expected:?}"
+            );
+            let name = format!("`{definition}`");
+            let detail = messages
+                .iter()
+                .find(|message| message.contains(&name))
+                .unwrap();
+            assert!(
+                detail.contains(written) && detail.contains(plain),
+                "{command}: {detail}"
+            );
+        }
+        let regex = notices(&written, "regex_not_folded");
+        assert_eq!(regex.len(), 1, "{command}: {regex:?}");
         assert!(
-            messages[0].contains("`g`")
-                && messages[0].contains(written)
-                && messages[0].contains(plain),
-            "{}",
-            messages[0]
+            regex[0].contains("`exact_regex`") && regex[0].contains("/NHK/"),
+            "{command}: {regex:?}"
         );
-        assert!(notices(&plain_output, "literal_folded").is_empty());
-
-        let summary = run("summarize", &written_catalog, &corpus, "plain");
-        let expected = events(
-            &run("summarize", &plain_catalog, &corpus, "plain"),
-            "summary",
-        );
-        assert_eq!(expected.len(), 1, "{plain}");
-        assert_eq!(events(&summary, "summary"), expected, "{written}");
-        assert_eq!(notices(&summary, "literal_folded").len(), 1, "{written}");
     }
 }
 
@@ -211,22 +228,6 @@ fn over_sudachi_a_folded_text_literal_finds_the_written_spelling() {
         );
         assert!(notices(&output, "text_unfolded").is_empty());
     }
-}
-
-#[test]
-fn a_text_regex_the_fold_changes_is_used_as_written_and_named() {
-    let directory = TempDir::new().unwrap();
-    let corpus = write(directory.path(), "corpus.txt", TEXT);
-    let catalog = write(directory.path(), "g.lx", "g := [text~/ＮＨＫ/].\n");
-    let output = run("matches", &catalog, &corpus, "plain");
-    assert_eq!(events(&output, "match"), Vec::<Value>::new());
-    let messages = notices(&output, "regex_not_folded");
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert!(
-        messages[0].contains("`g`") && messages[0].contains("/NHK/"),
-        "{}",
-        messages[0]
-    );
 }
 
 #[test]

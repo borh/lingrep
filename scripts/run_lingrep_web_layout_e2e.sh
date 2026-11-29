@@ -17,10 +17,11 @@ fi
 
 layout_log="$(mktemp)"
 driver_stdout="$(mktemp)"
-TMPDIR="${TMPDIR:-/tmp}" chromedriver --port=0 --log-path="$layout_log" >"$driver_stdout" 2>&1 &
-driver_pid=$!
+driver_pid=
 cleanup() {
-    kill "$driver_pid" 2>/dev/null || true
+    if [ -n "$driver_pid" ]; then
+        kill "$driver_pid" 2>/dev/null || true
+    fi
     rm -f "$layout_log" "$driver_stdout"
 }
 trap cleanup EXIT
@@ -28,12 +29,23 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 driver_port=
-for _ in $(seq 1 100); do
-    driver_port=$(sed -n 's/^ChromeDriver was started successfully on port \([0-9][0-9]*\)\.$/\1/p' "$driver_stdout")
-    if [ -n "$driver_port" ] || ! kill -0 "$driver_pid" 2>/dev/null; then
+for _ in 1 2 3; do
+    : >"$layout_log"
+    TMPDIR="${TMPDIR:-/tmp}" chromedriver --port=0 --log-path="$layout_log" >"$driver_stdout" 2>&1 &
+    driver_pid=$!
+    for _ in $(seq 1 100); do
+        driver_port=$(sed -n 's/^ChromeDriver was started successfully on port \([0-9][0-9]*\)\.$/\1/p' "$driver_stdout")
+        if [ -n "$driver_port" ] || ! kill -0 "$driver_pid" 2>/dev/null; then
+            break
+        fi
+        sleep 0.05
+    done
+    if [ -n "$driver_port" ] || kill -0 "$driver_pid" 2>/dev/null ||
+        ! grep -qF 'Address already in use' "$driver_stdout" "$layout_log"; then
         break
     fi
-    sleep 0.05
+    wait "$driver_pid" || true
+    driver_pid=
 done
 if [ -z "$driver_port" ]; then
     echo "Chromedriver did not start"
@@ -45,8 +57,10 @@ fi
 test_threads=1
 if [ "$platform" = Linux ] && [ "${RUST_TEST_THREADS:-}" != 1 ]; then
     test_threads=2
+    if [ "$(nproc)" -ge 4 ]; then
+        test_threads=4
+    fi
 fi
 
 export LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL="http://127.0.0.1:$driver_port"
-export LINGREP_WEB_LAYOUT_REQUIRE_DRIVER=1
-"$repo_root/scripts/cargo-test-selected.py" --config .cargo/test.toml --workspace --test browser -- --test-threads="$test_threads" --nocapture
+"$repo_root/scripts/cargo-test-selected.py" --config .cargo/test.toml --workspace --test browser -- --ignored --test-threads="$test_threads" --nocapture "$@"

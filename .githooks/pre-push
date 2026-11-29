@@ -5,4 +5,4 @@
 # branch finish; fuzz and performance are independent opt-in commands.
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
-exec nix develop "$repo_root" --command "$repo_root/ci.sh" --fast
+exec nix develop "${repo_root}#ci" --command "$repo_root/ci.sh" --fast

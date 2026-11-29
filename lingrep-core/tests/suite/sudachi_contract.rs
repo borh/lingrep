@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use lingrep_core::analysis::{
-    AnalyzerPlan, AnalyzerSession, ExtractionProfile, InputUnitId, NormalizationPolicy,
-    SegmentationMode, SudachiConfig, SudachiEdition, SudachiPlan, SudachiResources, SudachiSplit,
-    TextUnit, TextUnitKind,
+    AnalyzedInput, AnalyzerPlan, AnalyzerSession, ExtractionProfile, InputUnitId,
+    NormalizationPolicy, SegmentationMode, SudachiConfig, SudachiEdition, SudachiPlan,
+    SudachiResources, SudachiSplit, TextUnit, TextUnitKind,
 };
-use lingrep_core::token_match::{AttributeKind, DenseStorageKind, TokenSequence};
+use lingrep_core::token_match::{AttributeKind, AttributeOrdinal, DenseStorageKind, TokenSequence};
 
 fn config(
     edition: SudachiEdition,
@@ -256,6 +256,15 @@ fn load_plan_with(
     .unwrap()
 }
 
+static CORE_A_MORPHOLOGY: LazyLock<SudachiPlan> = LazyLock::new(|| {
+    load_plan(
+        SudachiEdition::Core,
+        SudachiSplit::A,
+        ExtractionProfile::Morphology,
+        SegmentationMode::Input,
+    )
+});
+
 static CORE_C_MORPHOLOGY: LazyLock<SudachiPlan> = LazyLock::new(|| {
     load_plan(
         SudachiEdition::Core,
@@ -305,8 +314,13 @@ fn analyze_forms(plan: &SudachiPlan, kind: TextUnitKind, text: &str) -> Vec<Vec<
     let batch = session
         .analyze_bounded_batch(vec![input], &projection)
         .unwrap();
-    let analyzed = &batch.inputs()[0];
-    let surface_ordinal = projection.ordinal_key("surface").unwrap();
+    surface_forms(
+        &batch.inputs()[0],
+        projection.ordinal_key("surface").unwrap(),
+    )
+}
+
+fn surface_forms(analyzed: &AnalyzedInput, surface_ordinal: AttributeOrdinal) -> Vec<Vec<String>> {
     analyzed
         .sentences()
         .iter()
@@ -340,24 +354,17 @@ fn analyze_forms(plan: &SudachiPlan, kind: TextUnitKind, text: &str) -> Vec<Vec<
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn built_in_resources_match_the_pinned_resource_directory() {
     let text = "ｱｲｳ　国家公務員が𠮷野家で働いた。";
-    for split in [SudachiSplit::A, SudachiSplit::C] {
-        let from_directory = if split == SudachiSplit::C {
-            CORE_C_MORPHOLOGY.clone()
-        } else {
-            load_plan(
-                SudachiEdition::Core,
-                split,
-                ExtractionProfile::Morphology,
-                SegmentationMode::Input,
-            )
-        };
+    for (split, from_directory) in [
+        (SudachiSplit::A, &*CORE_A_MORPHOLOGY),
+        (SudachiSplit::C, &*CORE_C_MORPHOLOGY),
+    ] {
         let built_in = builtin_core_morphology(split);
         assert_eq!(
             from_directory.descriptor().semantic_identity(),
             built_in.descriptor().semantic_identity()
         );
         assert_eq!(
-            analyze_forms(&from_directory, TextUnitKind::Sentence, text),
+            analyze_forms(from_directory, TextUnitKind::Sentence, text),
             analyze_forms(&built_in, TextUnitKind::Sentence, text)
         );
     }
@@ -365,43 +372,32 @@ fn built_in_resources_match_the_pinned_resource_directory() {
 
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
-fn sudachi_core_preserves_exact_surfaces_for_every_split() {
-    for (split, expected) in [
-        (SudachiSplit::A, vec!["国家", "公務", "員"]),
-        (SudachiSplit::B, vec!["国家", "公務員"]),
-        (SudachiSplit::C, vec!["国家公務員"]),
-    ] {
-        let plan = if split == SudachiSplit::C {
-            CORE_C_TOKENIZE.clone()
-        } else {
-            load_plan(
-                SudachiEdition::Core,
-                split,
-                ExtractionProfile::Tokenize,
-                SegmentationMode::Input,
-            )
-        };
-        assert_eq!(
-            analyze_forms(&plan, TextUnitKind::Sentence, "国家公務員"),
-            [expected]
-        );
-    }
+fn sudachi_tokenize_returns_exact_surfaces_in_split_c() {
+    assert_eq!(
+        analyze_forms(&CORE_C_TOKENIZE, TextUnitKind::Sentence, "国家公務員"),
+        [vec!["国家公務員"]]
+    );
 }
 
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_DICT_CORE"]
-fn sudachi_coarser_units_cover_the_configured_tokens() {
-    for (split, expected) in [
+fn sudachi_splits_preserve_exact_surfaces_and_coarser_ranges() {
+    for (split, expected_surfaces, expected_spans) in [
         (
             SudachiSplit::A,
+            vec!["国家", "公務", "員"],
             vec![
                 ("sudachi.c", 0, 3),
                 ("sudachi.b", 0, 1),
                 ("sudachi.b", 1, 3),
             ],
         ),
-        (SudachiSplit::B, vec![("sudachi.c", 0, 2)]),
-        (SudachiSplit::C, vec![]),
+        (
+            SudachiSplit::B,
+            vec!["国家", "公務員"],
+            vec![("sudachi.c", 0, 2)],
+        ),
+        (SudachiSplit::C, vec!["国家公務員"], vec![]),
     ] {
         let plan = builtin_core_morphology(split);
         let projection = plan
@@ -418,7 +414,13 @@ fn sudachi_coarser_units_cover_the_configured_tokens() {
             .create_session()
             .analyze_bounded_batch(vec![input], &projection)
             .unwrap();
-        let words = batch.inputs()[0].sentences()[0].words();
+        let analyzed = &batch.inputs()[0];
+        assert_eq!(
+            surface_forms(analyzed, projection.ordinal_key("surface").unwrap()),
+            [expected_surfaces],
+            "{split:?}"
+        );
+        let words = analyzed.sentences()[0].words();
         let spans = words
             .spans()
             .iter()
@@ -430,7 +432,7 @@ fn sudachi_coarser_units_cover_the_configured_tokens() {
                 (span.kind.as_str(), span.start, span.end)
             })
             .collect::<Vec<_>>();
-        assert_eq!(spans, expected);
+        assert_eq!(spans, expected_spans, "{split:?}");
     }
 }
 
@@ -700,17 +702,10 @@ fn sudachi_tokens_carry_the_exact_surface_and_its_folded_key() {
 }
 
 fn sudachi_batch(
-    split: SudachiSplit,
-    segmentation: SegmentationMode,
+    plan: &SudachiPlan,
     kind: TextUnitKind,
     texts: &[&str],
 ) -> lingrep_core::analysis::ValidatedAnalysisBatch {
-    let plan = load_plan(
-        SudachiEdition::Core,
-        split,
-        ExtractionProfile::Morphology,
-        segmentation,
-    );
     let projection = plan
         .schema()
         .bind_projection(plan.schema().keys().iter().cloned())
@@ -731,8 +726,7 @@ fn sudachi_batch(
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_input_segmentation_batch_matches_snapshot() {
     insta::assert_debug_snapshot!(sudachi_batch(
-        SudachiSplit::A,
-        SegmentationMode::Input,
+        &CORE_A_MORPHOLOGY,
         TextUnitKind::Sentence,
         &["国家公務員がＡＢＣを読んだ。", "ｶﾀｶﾅ"],
     ));
@@ -741,9 +735,14 @@ fn sudachi_input_segmentation_batch_matches_snapshot() {
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_analyzer_segmentation_batch_matches_snapshot() {
-    insta::assert_debug_snapshot!(sudachi_batch(
+    let plan = load_plan(
+        SudachiEdition::Core,
         SudachiSplit::C,
+        ExtractionProfile::Morphology,
         SegmentationMode::Analyzer,
+    );
+    insta::assert_debug_snapshot!(sudachi_batch(
+        &plan,
         TextUnitKind::Segment,
         &["国家公務員。猫！末尾", ""],
     ));

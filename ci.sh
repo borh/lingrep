@@ -83,7 +83,7 @@ run_common_checks() {
         scripts/test/test_cargo_test_selected.py scripts/test/test_rewind_test.py \
         scripts/test/test_web_file_limit.py \
         scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py \
-        scripts/test/test_soranoha_archives.py
+        scripts/test/test_soranoha_archives.py scripts/test/test_merge_smoke.py
 
     if ! command -v python3 >/dev/null; then
         echo "python3 is required for performance campaign tests" >&2
@@ -109,8 +109,8 @@ run_common_checks() {
     echo "Running clippy on all targets and features"
     cargo clippy --workspace --all-targets --all-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy.log"
 
-    echo "Checking ling without the web feature"
-    cargo clippy -p lingrep --all-targets --no-default-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy-no-web.log"
+    echo "Checking the CLI build without the web feature"
+    cargo clippy -p lingrep --lib --bins --no-default-features -- -D warnings 2>&1 | tee "${TMPDIR:-/tmp}/cargo-clippy-no-web.log"
 }
 
 run_shared_tests() {
@@ -129,10 +129,51 @@ run_fast_tests() {
         tee "${TMPDIR:-/tmp}/cargo-test-fast.log"
 }
 
+stop_adapter_checks() {
+    local status=$1 pid
+    shift
+    trap '' INT TERM HUP
+    for pid in "$@"; do
+        [[ -z $pid ]] || kill -TERM -- "-$pid" 2>/dev/null || true
+    done
+    for pid in "$@"; do
+        [[ -z $pid ]] || wait "$pid" || true
+    done
+    exit "$status"
+}
+
+run_full_adapter_checks() {
+    local binary=$1 spacy_pid= stanza_pid= spacy_status=0 stanza_status=0
+    # Separate process groups let cancellation reach the adapter subprocesses.
+    set -m
+    trap 'stop_adapter_checks 130 "$spacy_pid" "$stanza_pid"' INT
+    trap 'stop_adapter_checks 143 "$spacy_pid" "$stanza_pid"' TERM
+    trap 'stop_adapter_checks 129 "$spacy_pid" "$stanza_pid"' HUP
+
+    echo "Running the locked spaCy and Stanza adapter suites"
+    LINGREP_WORKFLOW_BINARY="$binary" scripts/check-spacy-adapter.sh full &
+    spacy_pid=$!
+    LINGREP_WORKFLOW_BINARY="$binary" scripts/check-stanza-adapter.sh full &
+    stanza_pid=$!
+
+    wait "$spacy_pid" || spacy_status=$?
+    spacy_pid=
+    wait "$stanza_pid" || stanza_status=$?
+    stanza_pid=
+    trap - INT TERM HUP
+    set +m
+
+    if [[ $spacy_status -ne 0 ]]; then
+        return "$spacy_status"
+    fi
+    return "$stanza_status"
+}
+
 run_full_tests_and_extras() {
     echo "Running complete workspace Rust test inventory"
-    cargo test --config .cargo/test.toml --workspace --tests --example measure_spacy_process \
-        --bench prepared_tokens --quiet 2>&1 | tee "${TMPDIR:-/tmp}/cargo-test-full.log"
+    LINGREP_CI_CLI_TEST_THREADS="${RUST_TEST_THREADS:-4}" \
+        cargo test --config .cargo/test.toml --workspace --tests --example measure_spacy_process \
+            --bench prepared_tokens --quiet 2>&1 | tee "${TMPDIR:-/tmp}/cargo-test-full.log"
 
     echo "Checking the DuckDB examples against the native measures"
     local ling_target=${CARGO_TARGET_DIR:-target}
@@ -149,18 +190,16 @@ run_full_tests_and_extras() {
     scripts/cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- sudachi_contract:: --ignored
 
     echo "Checking the installed Python bindings with Vibrato and ling"
-    local bindings=(uv run --project python/lingrep --isolated --locked --all-extras --no-editable python -m)
     PATH="$ling_target/debug:$PATH" \
-        "${bindings[@]}" unittest discover -s python/lingrep/tests
-    "${bindings[@]}" mypy --config-file python/lingrep/pyproject.toml \
-        python/lingrep/python/lingrep python/lingrep/tests/typing_usage.py \
-        python/lingrep/tests/typing_polars.py
+        uv run --project python/lingrep --isolated --locked --all-extras --no-editable \
+        bash -ec '
+            python -m unittest discover -s python/lingrep/tests
+            python -m mypy --config-file python/lingrep/pyproject.toml \
+                python/lingrep/python/lingrep python/lingrep/tests/typing_usage.py \
+                python/lingrep/tests/typing_polars.py
+        '
 
-    echo "Running the locked spaCy adapter suite"
-    LINGREP_WORKFLOW_BINARY="$ling_target/debug/ling" scripts/check-spacy-adapter.sh full
-
-    echo "Running the locked Stanza adapter suite"
-    LINGREP_WORKFLOW_BINARY="$ling_target/debug/ling" scripts/check-stanza-adapter.sh full
+    run_full_adapter_checks "$ling_target/debug/ling"
 
     uv run --project python/spacy-adapter --frozen --extra cpu --extra spacy --with ./python/lingrep \
         python -m unittest discover -s python/lingrep/tests -p test_interop.py -k spacy

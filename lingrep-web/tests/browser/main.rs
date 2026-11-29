@@ -17,29 +17,19 @@ pub(crate) const MOD: thirtyfour::Key = if cfg!(target_os = "macos") {
     thirtyfour::Key::Control
 };
 
-async fn chromedriver_url() -> Option<String> {
-    let required = std::env::var_os("LINGREP_WEB_LAYOUT_REQUIRE_DRIVER").is_some();
-    let Ok(url) = std::env::var("LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL") else {
-        assert!(
-            !required,
-            "LINGREP_WEB_LAYOUT_REQUIRE_DRIVER is set but LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL is not"
-        );
-        eprintln!("SKIP: LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL is unset");
-        return None;
-    };
+async fn chromedriver_url() -> String {
+    let url = std::env::var("LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL").expect(
+        "set LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL or run scripts/run_lingrep_web_layout_e2e.sh",
+    );
     let address = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
         .unwrap_or(&url);
-    if tokio::net::TcpStream::connect(address).await.is_err() {
-        assert!(
-            !required,
-            "LINGREP_WEB_LAYOUT_REQUIRE_DRIVER is set but no Chromedriver at {url}"
-        );
-        eprintln!("SKIP: Chromedriver is unavailable at {url}");
-        return None;
-    }
-    Some(url)
+    assert!(
+        tokio::net::TcpStream::connect(address).await.is_ok(),
+        "cannot connect to ChromeDriver at {url}"
+    );
+    url
 }
 
 pub(crate) async fn session(

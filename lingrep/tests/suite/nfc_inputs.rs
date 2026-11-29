@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use lingrep_core::testing::MiniDictionary;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -72,31 +73,45 @@ fn an_nfd_literal_matches_as_its_nfc_form_and_the_run_names_it() {
         "glass.txt",
         "ガラスが割れた。\n",
     );
-    let catalogs: [fn(&str) -> String; 3] = [
-        |value| format!("g := [text={value}].\n"),
-        |value| format!("g := [text in {{{value}, 窓}}].\n"),
-        |value| format!("g := {value}.\n"),
-    ];
-    for (operator, catalog) in catalogs.iter().enumerate() {
-        let nfc = write(directory.path(), "nfc", "g.lx", &catalog(GLASS_NFC));
-        let nfd = write(directory.path(), "nfd", "g.lx", &catalog(GLASS_NFD));
-        let nfc_output = matches(&nfc, &corpus);
-        let expected = events(&nfc_output, "match");
-        assert_eq!(expected.len(), 1, "{operator}");
-        let output = matches(&nfd, &corpus);
-        assert_eq!(events(&output, "match"), expected, "{operator}");
-        let notices: Vec<Value> = parse_jsonl(&output.stderr)
-            .into_iter()
-            .filter(|event| event["data"]["code"] == "literal_normalized")
-            .collect();
-        assert_eq!(notices.len(), 1, "{operator}: {notices:?}");
-        let message = notices[0]["data"]["message"].as_str().unwrap();
-        assert!(
-            message.contains("`g`") && message.contains(GLASS_NFD) && message.contains(GLASS_NFC),
-            "{message}"
+    let catalog = |value| {
+        format!(
+            "equality := [text={value}].\nmembership := [text in {{{value}, 窓}}].\nshorthand := {value}.\n"
+        )
+    };
+    let nfc = write(directory.path(), "nfc", "g.lx", &catalog(GLASS_NFC));
+    let nfd = write(directory.path(), "nfd", "g.lx", &catalog(GLASS_NFD));
+    let nfc_output = matches(&nfc, &corpus);
+    let expected = events(&nfc_output, "match");
+    assert_eq!(expected.len(), 3, "{expected:?}");
+    let output = matches(&nfd, &corpus);
+    assert_eq!(events(&output, "match"), expected);
+    let notices: Vec<Value> = parse_jsonl(&output.stderr)
+        .into_iter()
+        .filter(|event| event["data"]["code"] == "literal_normalized")
+        .collect();
+    assert_eq!(notices.len(), 3, "{notices:?}");
+    for definition in ["equality", "membership", "shorthand"] {
+        assert_eq!(
+            expected
+                .iter()
+                .filter(|record| record["pattern"] == definition)
+                .count(),
+            1,
+            "{definition}: {expected:?}"
         );
-        assert!(!String::from_utf8_lossy(&nfc_output.stderr).contains("literal_normalized"));
+        let name = format!("`{definition}`");
+        let messages = notices
+            .iter()
+            .filter_map(|notice| notice["data"]["message"].as_str())
+            .filter(|message| message.contains(&name))
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 1, "{definition}: {notices:?}");
+        assert!(
+            messages[0].contains(GLASS_NFD) && messages[0].contains(GLASS_NFC),
+            "{messages:?}"
+        );
     }
+    assert!(!String::from_utf8_lossy(&nfc_output.stderr).contains("literal_normalized"));
 }
 
 #[test]
@@ -168,7 +183,11 @@ const NAME_NFD: &str = "\u{30ab}\u{3099}\u{30e9}\u{30b9}.txt";
 
 /// The match records and the `complete` record's identities of a run of
 /// `w := [].` over `corpus`.
-fn token_run(corpus: &Path, format: &str) -> (Vec<Value>, Value, Value) {
+fn token_run(
+    dictionary: &MiniDictionary,
+    corpus: &Path,
+    format: &str,
+) -> (Vec<Value>, Value, Value) {
     let output = lingrep()
         .args([
             "--json",
@@ -178,6 +197,8 @@ fn token_run(corpus: &Path, format: &str) -> (Vec<Value>, Value, Value) {
             "--pattern",
             "w := [].",
         ])
+        .arg("--dict-path")
+        .arg(dictionary.path())
         .arg(corpus)
         .output()
         .unwrap();
@@ -209,6 +230,7 @@ fn soranoha(path: &Path, member: &str) {
 #[test]
 fn a_source_named_in_nfd_has_the_identity_and_records_of_its_nfc_name() {
     let directory = TempDir::new().unwrap();
+    let dictionary = MiniDictionary::new();
     let text = "ガラスが割れた。\n";
     for (format, nfc, nfd) in [
         (
@@ -268,9 +290,9 @@ fn a_source_named_in_nfd_has_the_identity_and_records_of_its_nfc_name() {
             soranoha(&nfc, NAME_NFC);
             soranoha(&nfd, NAME_NFD);
         }
-        let expected = token_run(&nfc, format);
+        let expected = token_run(&dictionary, &nfc, format);
         assert!(!expected.0.is_empty(), "{format}");
-        let observed = token_run(&nfd, format);
+        let observed = token_run(&dictionary, &nfd, format);
         if format == "soranoha" {
             // An archive's source identity is the digest of its bytes, and
             // the two archives differ in the bytes of a member name.

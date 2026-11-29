@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use lingrep::examples::{CommandExample, all_examples};
+use lingrep_core::testing::MiniDictionary;
 
 fn materialize(example: &CommandExample, values: &BTreeMap<&str, String>) -> Vec<String> {
     example
@@ -19,8 +20,9 @@ fn materialize(example: &CommandExample, values: &BTreeMap<&str, String>) -> Vec
 }
 
 #[test]
-fn every_published_example_parses_and_executes() {
+fn every_published_example_executes() {
     let temp = tempfile::tempdir().unwrap();
+    let dictionary = MiniDictionary::new();
     let root = temp.path().join("root");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("one.md"), "猫。\n").unwrap();
@@ -35,10 +37,7 @@ fn every_published_example_parses_and_executes() {
             "patterns",
             crate::support::fixture("one.lx").display().to_string(),
         ),
-        (
-            "dictionary",
-            crate::support::dict_path().display().to_string(),
-        ),
+        ("dictionary", dictionary.path().display().to_string()),
         ("root", root.display().to_string()),
         ("artifact", artifact.display().to_string()),
         ("artifact_output", artifact_output.display().to_string()),
@@ -47,10 +46,6 @@ fn every_published_example_parses_and_executes() {
 
     for example in all_examples() {
         let argv = materialize(example, &values);
-        let mut parse_argv = vec!["ling".to_owned()];
-        parse_argv.extend(argv.clone());
-        lingrep::Cli::try_parse_from(parse_argv)
-            .unwrap_or_else(|error| panic!("{} did not parse: {error}", example.id));
         let mut command = if example
             .placeholders
             .iter()

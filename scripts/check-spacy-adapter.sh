@@ -32,7 +32,7 @@ case "$mode" in
       "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test external_process_contract \
       locked_spacy_adapter_runs_through_the_verified_rust_process_owner \
       -- --exact --ignored
-    uv run --project "$project" --frozen ruff check \
+    uv run --project "$project" --frozen --extra cpu --extra spacy ruff check \
       "$project/src" "$repo_root/python/adapter-protocol/src" "$project/tests" \
       "$project/bin/lingrep-spacy-adapter" "$project/bin/ginza-gpu"
 

@@ -279,10 +279,9 @@ const READER_STATE: &str = "const h = new URLSearchParams(location.hash.slice(1)
       focused: document.activeElement.closest('li')?.dataset.i ?? null, y: scrollY, lines: document.querySelectorAll('.fq-kwic li').length}";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let text = paper();
     let markdown =
         support::markdown_fixture(&[("a.md", &text), ("b.md", "# 別\n\n犬が鳴く。\n")]).await;
@@ -660,10 +659,9 @@ async fn follow_analysis_tools(driver: &WebDriver) -> WebDriverResult<serde_json
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let markdown = support::markdown_fixture(&[("a.md", "# 猫\n\n猫が鳴く。\n")]).await;
     let plain = plain_fixture().await;
     let served = serve(&markdown, &plain, false).await;

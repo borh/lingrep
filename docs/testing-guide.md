@@ -98,10 +98,20 @@ and each child CLI process inherits them. To reproduce this locally, run
 
 Run `./ci.sh --full` before finishing a branch. It adds the complete
 integration inventory, the prepared-storage smoke test, the adapter suites,
-and the browser layout checks. The browser checks need Chromium and ChromeDriver on
+and the browser layout checks. The `lingrep` CLI suite uses four test threads
+and serializes launches that can load the large dictionary. Set
+`RUST_TEST_THREADS=1` to run the suite serially. The locked spaCy and Stanza
+suites run at the same time, and both must pass before the Python interop checks.
+The browser checks need Chromium and ChromeDriver on
 Linux and only ChromeDriver on macOS, whose dev shell provides the matching
 Chrome; see [development-environment.md](development-environment.md).
 Fuzz and performance are independent `--fuzz` and `--performance` modes.
+
+Before `wt merge` updates the target branch, its project hook checks two browser
+workflows for changes that affect the browser and checks the installed Python
+wheel for changes that affect the bindings. On first use, Worktrunk asks you to
+review and approve the hook. For a direct Git merge, run the same check from the
+committed branch with `nix develop .#ci --command scripts/check-merge-smoke.sh main`.
 
 ### Soranoha corpus validation
 

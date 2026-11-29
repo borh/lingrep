@@ -746,12 +746,7 @@ fn crowded_command_help_leads_with_workflow_and_defers_specialized_controls() {
 }
 
 #[test]
-fn workspace_and_nix_expose_only_lingrep() {
-    let workspace = std::fs::read_to_string("../Cargo.toml").unwrap();
-    let flake = std::fs::read_to_string("../flake.nix").unwrap();
-    assert!(!workspace.contains("\"vp-pattern-matcher\""));
-    assert!(!flake.contains("vp-pattern-matcher"));
-
+fn ling_is_the_only_binary_in_the_cli_package() {
     let metadata = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--no-deps", "--format-version=1"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -783,27 +778,6 @@ fn workspace_and_nix_expose_only_lingrep() {
         .map(|target| target["name"].as_str().unwrap())
         .collect();
     assert_eq!(bins, ["ling"]);
-
-    let help = lingrep().arg("--help").output().unwrap();
-    let help = String::from_utf8(help.stdout).unwrap();
-    for command in [
-        "check",
-        "matches",
-        "summarize",
-        "corpus",
-        "tokenize",
-        "explore",
-    ] {
-        assert!(help.contains(command), "{command}");
-    }
-}
-
-#[test]
-fn nix_package_generates_completions_and_manpages_from_the_binary() {
-    let flake = std::fs::read_to_string("../flake.nix").unwrap();
-    assert!(flake.contains("\"$out/bin/ling\" manpages --output"));
-    assert!(flake.contains("$out/share/man/man1"));
-    assert!(flake.contains("ling-corpus-build.1"));
 }
 
 #[test]

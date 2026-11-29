@@ -19,9 +19,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
 use lingrep_core::corpus::TraversalLimits;
-use lingrep_core::corpus::bccwj::{
-    BccwEvents, BccwjInventory, Sampling, Subcorpus, basename_from_entry, zip_file_stat,
-};
+use lingrep_core::corpus::bccwj::{BccwEvents, BccwjInventory, Sampling, Subcorpus, zip_file_stat};
 use lingrep_core::corpus::structured::{CorpusEvent, MetadataScalar, MetadataValue};
 
 /// The synthetic `Joined_info` table (20 columns per the reference,
@@ -225,14 +223,6 @@ fn a_missing_basename_fails_naming_zip_and_entry() {
     assert!(message.contains("C-XML/FIXED/LB/LB.zip"), "{message}");
     assert!(message.contains("LBa/two.xml"), "{message}");
     assert!(message.contains("two"), "{message}");
-}
-
-#[test]
-fn the_basename_rule_cuts_at_the_first_dash() {
-    assert_eq!(basename_from_entry("LBa/LBa0_00002.xml"), "LBa0_00002");
-    assert_eq!(basename_from_entry("LB/LBa0_00002.xml"), "LBa0_00002");
-    assert_eq!(basename_from_entry("a/b-1.xml"), "b");
-    assert_eq!(basename_from_entry("x-1-2.xml"), "x");
 }
 
 #[test]

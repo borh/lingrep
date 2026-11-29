@@ -314,10 +314,9 @@ async fn submit_source(driver: &WebDriver, source: &str) -> WebDriverResult<()> 
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn query_library_uses_real_indexeddb_and_enhanced_editor() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
 
     let counter = Arc::new(AtomicUsize::new(0));
     let address = fixture(Arc::clone(&counter)).await;
@@ -552,10 +551,9 @@ async fn open_fixture(driver_url: &str, address: &str) -> WebDriverResult<WebDri
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_submit_gate_rejects_an_empty_pattern() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let counter = Arc::new(AtomicUsize::new(0));
     let address = fixture(Arc::clone(&counter)).await;
     let driver = open_fixture(&driver_url, &address).await?;
@@ -578,10 +576,9 @@ async fn the_submit_gate_rejects_an_empty_pattern() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn typing_in_the_editor_shows_the_edited_marker() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let address = fixture(Arc::new(AtomicUsize::new(0))).await;
     let driver = open_fixture(&driver_url, &address).await?;
     let result: WebDriverResult<()> = async {
@@ -604,10 +601,9 @@ async fn typing_in_the_editor_shows_the_edited_marker() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_submit_gate_releases_one_request_for_a_typed_pattern() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let counter = Arc::new(AtomicUsize::new(0));
     let address = fixture(Arc::clone(&counter)).await;
     let driver = open_fixture(&driver_url, &address).await?;
@@ -684,10 +680,9 @@ async fn enter_checked_pattern(driver: &WebDriver) -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_submit_gate_reports_a_pattern_edited_during_its_check() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let counter = Arc::new(AtomicUsize::new(0));
     let address = fixture(Arc::clone(&counter)).await;
     let driver = open_fixture(&driver_url, &address).await?;
@@ -762,10 +757,9 @@ async fn the_submit_gate_reports_a_pattern_edited_during_its_check() -> WebDrive
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_submit_gate_posts_when_its_format_and_check_never_settle() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let counter = Arc::new(AtomicUsize::new(0));
     let address = fixture(Arc::clone(&counter)).await;
     let driver = open_fixture(&driver_url, &address).await?;
@@ -801,10 +795,9 @@ const RECORD_STORAGE_WRITES: &str = r#"window.__writes = []; const set = Storage
     };"#;
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_edit_from_outside_the_editor_stores_its_draft_once() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let address = fixture(Arc::new(AtomicUsize::new(0))).await;
     let driver = open_fixture(&driver_url, &address).await?;
     let result: WebDriverResult<()> = async {
@@ -826,10 +819,9 @@ async fn an_edit_from_outside_the_editor_stores_its_draft_once() -> WebDriverRes
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_edit_stores_its_draft_once_and_a_reload_restores_it() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let address = fixture(Arc::new(AtomicUsize::new(0))).await;
     let driver = open_fixture(&driver_url, &address).await?;
     let result: WebDriverResult<()> = async {
@@ -870,11 +862,10 @@ async fn an_edit_stores_its_draft_once_and_a_reload_restores_it() -> WebDriverRe
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn undo_that_collides_with_a_resubmitted_query_reports_failure_and_stays_available()
 -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let counter = Arc::new(AtomicUsize::new(0));
     let address = fixture(Arc::clone(&counter)).await;
     let driver = open_fixture(&driver_url, &address).await?;
@@ -999,9 +990,9 @@ impl Harness {
     }
 }
 
-fn start_harness_with_catalogs() -> Option<Harness> {
+fn start_harness_with_catalogs() -> Harness {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let driver_url = runtime.block_on(crate::chromedriver_url())?;
+    let driver_url = runtime.block_on(crate::chromedriver_url());
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("alpha.lx"), "alpha := [].\n").unwrap();
@@ -1023,21 +1014,17 @@ fn start_harness_with_catalogs() -> Option<Harness> {
         .block_on(wait_for_count(&driver, "[data-query-list] p", 1))
         .unwrap();
 
-    Some(Harness {
+    Harness {
         driver,
         runtime,
         _dir: dir,
-    })
+    }
 }
 
-/// Selecting a catalog replaces the editor buffer. Guarded by the same
-/// chromedriver check the rest of this file uses.
 #[test]
+#[ignore = "requires a browser and WebDriver"]
 fn selecting_a_catalog_loads_it_into_the_editor() {
-    let Some(harness) = start_harness_with_catalogs() else {
-        eprintln!("chromedriver unavailable; skipping");
-        return;
-    };
+    let harness = start_harness_with_catalogs();
     harness.click("[data-query-library] summary");
     harness.click("[data-query-tab=\"catalogs\"]");
     harness.click("button[data-catalog-key=\"alpha.lx\"]");
@@ -1054,11 +1041,9 @@ fn selecting_a_catalog_loads_it_into_the_editor() {
 /// stays visible across the load (the switch is never allowed to look like a
 /// save), while the editor content still changes to the catalog's source.
 #[test]
+#[ignore = "requires a browser and WebDriver"]
 fn loading_a_catalog_over_unsaved_edits_keeps_the_edited_marker_visible() {
-    let Some(harness) = start_harness_with_catalogs() else {
-        eprintln!("chromedriver unavailable; skipping");
-        return;
-    };
+    let harness = start_harness_with_catalogs();
     harness.set_editor_text("scratch := [].");
     harness.click("[data-query-library] summary");
     assert!(harness.is_visible("[data-query-edited]"));

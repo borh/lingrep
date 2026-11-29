@@ -241,10 +241,8 @@ fn assert_label_invariants(labels: &Value) {
     }
 }
 
-pub(crate) async fn driver() -> WebDriverResult<Option<WebDriver>> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(None);
-    };
+pub(crate) async fn driver() -> WebDriverResult<WebDriver> {
+    let driver_url = crate::chromedriver_url().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
     capabilities.add_arg("--no-sandbox")?;
@@ -262,7 +260,7 @@ pub(crate) async fn driver() -> WebDriverResult<Option<WebDriver>> {
         )
         .await?;
     driver.set_window_rect(0, 0, 1280, 900).await?;
-    Ok(Some(driver))
+    Ok(driver)
 }
 
 pub(crate) struct Served {
@@ -344,10 +342,9 @@ async fn serve_artifact(
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn frequency_view_round_trips_its_address_and_keeps_labels_distinct() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve(&[]).await;
     let base = served.base.clone();
 
@@ -556,10 +553,9 @@ async fn frequency_view_round_trips_its_address_and_keeps_labels_distinct() -> W
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn frequency_value_search_finds_options_outside_the_first_page() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let metadata = (0..80)
         .map(|n| vec![("genre".into(), scalar(&format!("v{:02}", n / 2)))].into_boxed_slice())
         .collect();
@@ -662,11 +658,10 @@ return {
 };";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn frequency_view_names_keys_by_their_labels_in_english_and_japanese() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let labels = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(labels.path(), LABEL_FILE).unwrap();
     let served = serve(&["--metadata-labels".as_ref(), labels.path().as_os_str()]).await;
@@ -817,10 +812,9 @@ async fn frequency_view_names_keys_by_their_labels_in_english_and_japanese() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn exclusions_explain_missing_fields_in_both_languages() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let mut rows = metadata();
     rows[4] = rows[4]
         .iter()
@@ -1088,10 +1082,9 @@ fn assert_bar_labels(charts: &Value) -> usize {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_double_click_on_the_table_more_button_appends_one_page() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     driver
         .cdp()
@@ -1134,11 +1127,10 @@ async fn a_double_click_on_the_table_more_button_appends_one_page() -> WebDriver
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_entry_profile_previews_without_moving_the_page_and_names_every_value()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let base = format!("{}#pattern=noun", served.base);
     open(&driver, &base, ROWS).await?;
@@ -1534,10 +1526,9 @@ async fn an_entry_profile_previews_without_moving_the_page_and_names_every_value
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn escape_in_the_help_dialog_keeps_the_entry_open() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
     driver
@@ -1600,10 +1591,9 @@ pub(crate) async fn observed(
 pub(crate) const PAGE_ERRORS: &str = "return window.__pageErrors || []";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_condition_picker_keeps_keyboard_focus_and_typed_bounds() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve(&[]).await;
     let focused =
         |selector: &str| format!("return !!document.activeElement?.matches('{selector}')");
@@ -1791,10 +1781,9 @@ async fn the_condition_picker_keeps_keyboard_focus_and_typed_bounds() -> WebDriv
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_table_reply_leaves_focus_outside_the_open_condition_menu() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve(&[]).await;
     let result: WebDriverResult<()> = async {
         open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
@@ -1860,10 +1849,9 @@ async fn a_table_reply_leaves_focus_outside_the_open_condition_menu() -> WebDriv
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_sentence_redraw_keeps_the_filter_text_and_caret_being_typed() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve(&[]).await;
     driver
         .cdp()
@@ -1936,10 +1924,9 @@ async fn a_sentence_redraw_keeps_the_filter_text_and_caret_being_typed() -> WebD
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn every_restyled_button_shows_a_focus_ring_for_keyboard_focus() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     // Keyboard focus indication persists across script focus changes
     // (https://drafts.csswg.org/selectors-4/#the-focus-visible-pseudo).
@@ -2016,10 +2003,9 @@ async fn every_restyled_button_shows_a_focus_ring_for_keyboard_focus() -> WebDri
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_filter_reload_during_an_entry_load_still_shows_the_entry() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     driver
         .cdp()
@@ -2069,10 +2055,9 @@ async fn a_filter_reload_during_an_entry_load_still_shows_the_entry() -> WebDriv
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_unparsable_clause_in_an_entry_address_shows_the_parse_error() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let url = format!(
         "{}#pattern=noun&entry=%7B%22kind%22%3A%22surface%22%2C%22value%22%3A%22%E7%8C%AB%22%7D&where=%40%40",
@@ -2103,10 +2088,9 @@ async fn an_unparsable_clause_in_an_entry_address_shows_the_parse_error() -> Web
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_failed_next_page_is_reported_in_the_state_line() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     driver
         .cdp()
@@ -2158,11 +2142,10 @@ async fn a_failed_next_page_is_reported_in_the_state_line() -> WebDriverResult<(
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_late_or_failed_metadata_reply_raises_no_page_error_on_the_frequency_page()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve(&[]).await;
     driver
         .cdp()
@@ -2234,10 +2217,9 @@ async fn a_late_or_failed_metadata_reply_raises_no_page_error_on_the_frequency_p
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn superseded_frequency_requests_are_aborted() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
@@ -2286,11 +2268,10 @@ async fn superseded_frequency_requests_are_aborted() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_locale_switch_during_a_next_page_request_keeps_its_button_disabled()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     driver
         .cdp()
@@ -2379,10 +2360,9 @@ async fn a_locale_switch_during_a_next_page_request_keeps_its_button_disabled()
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_superseded_next_page_request_leaves_its_button_enabled() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     driver
         .cdp()
@@ -2482,11 +2462,10 @@ async fn a_superseded_next_page_request_leaves_its_button_enabled() -> WebDriver
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn malformed_url_conditions_show_an_error_and_allow_reopening_the_view() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     crate::resize(&driver, 390, 844).await?;
     let served = serve(&[]).await;
     for condition in [
@@ -2514,11 +2493,10 @@ async fn malformed_url_conditions_show_an_error_and_allow_reopening_the_view() -
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn frequency_profiles_explain_overlapping_values_and_help_covers_analysis_pages()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries_with_tags(true).await;
     let result: WebDriverResult<()> = async {
         crate::resize(&driver, 390, 900).await?;
@@ -2612,12 +2590,11 @@ async fn frequency_profiles_explain_overlapping_values_and_help_covers_analysis_
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn unsupported_frequency_conditions_keep_their_explanation_after_a_locale_switch()
 -> WebDriverResult<()> {
     use futures::FutureExt as _;
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result = std::panic::AssertUnwindSafe(async {
         driver
@@ -2651,10 +2628,9 @@ async fn unsupported_frequency_conditions_keep_their_explanation_after_a_locale_
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_opened_or_restored_entry_takes_focus_at_its_name() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         let focused = "return document.activeElement?.classList.contains('fq-entry-name') ?? false";
@@ -2812,10 +2788,9 @@ return {
 };";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_phone_width_table_keeps_each_header_over_its_own_values() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     crate::resize(&driver, 390, 844).await?;
     let served = serve_key_table().await;
     let result: WebDriverResult<()> = async {
@@ -2873,10 +2848,9 @@ async fn a_phone_width_table_keeps_each_header_over_its_own_values() -> WebDrive
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let cats = (0..WORKS.len())
         .map(|document| work_sentences(document).len())
@@ -2972,11 +2946,10 @@ async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<(
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_page_filter_names_the_lines_it_filters_and_links_an_empty_result_to_frequencies()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
@@ -3103,10 +3076,9 @@ async fn serve_count_first(extra: &[&std::ffi::OsStr]) -> Served {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn frequencies_open_on_the_first_definition_that_is_not_count_only() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_count_first(&[]).await;
     let result: WebDriverResult<()> = async {
         let chosen = "return document.querySelector('[data-fq-sentence] select[data-b=pattern]')?.value ?? null";
@@ -3123,11 +3095,10 @@ async fn frequencies_open_on_the_first_definition_that_is_not_count_only() -> We
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_table_starts_above_the_fold_with_the_pattern_machinery_folded() -> WebDriverResult<()>
 {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     driver.set_window_rect(0, 0, 1280, 800).await?;
     let served = serve_key_table().await;
     let result: WebDriverResult<()> = async {
@@ -3159,10 +3130,9 @@ async fn the_table_starts_above_the_fold_with_the_pattern_machinery_folded() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_exact_value_without_entries_offers_to_clear_the_exact_values() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_key_table().await;
     let result: WebDriverResult<()> = async {
         open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
@@ -3224,10 +3194,9 @@ async fn an_exact_value_without_entries_offers_to_clear_the_exact_values() -> We
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn each_inspect_link_names_its_line_and_work() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         open(&driver, &format!("{}#pattern=noun", served.base), ROWS).await?;
@@ -3287,10 +3256,9 @@ async fn select_question_kwic(driver: &WebDriver) -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn question_actions_fit_and_keep_save_available_at_narrow_widths() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(served.base.trim_end_matches("frequencies")).await?;
@@ -3329,10 +3297,9 @@ async fn question_actions_fit_and_keep_save_available_at_narrow_widths() -> WebD
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn sorted_question_pages_retry_and_keep_the_sort_when_inspecting() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -3396,11 +3363,10 @@ async fn sorted_question_pages_retry_and_keep_the_sort_when_inspecting() -> WebD
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn by_work_wraps_overlapping_hits_and_preserves_inspection_across_views()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -3493,10 +3459,9 @@ async fn by_work_wraps_overlapping_hits_and_preserves_inspection_across_views()
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn by_work_pages_matching_examples_and_offers_one_per_work() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -3534,10 +3499,9 @@ async fn by_work_pages_matching_examples_and_offers_one_per_work() -> WebDriverR
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn by_work_summary_uses_the_full_result_scope_after_scoped_kwic() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -3567,10 +3531,9 @@ async fn by_work_summary_uses_the_full_result_scope_after_scoped_kwic() -> WebDr
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_definition_limit_survives_an_edit_that_breaks_the_source() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver
@@ -3607,10 +3570,9 @@ async fn a_definition_limit_survives_an_edit_that_breaks_the_source() -> WebDriv
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_source_editor_opens_on_the_selected_definition() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let filler = (0..40).map(|n| format!("# note {n}\n")).collect::<String>();
     let source = format!(
@@ -3653,10 +3615,9 @@ async fn the_source_editor_opens_on_the_selected_definition() -> WebDriverResult
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn printing_the_question_page_leaves_out_its_controls() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver
@@ -3696,10 +3657,9 @@ async fn printing_the_question_page_leaves_out_its_controls() -> WebDriverResult
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_first_tab_leads_to_the_question_sentence() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver
@@ -3734,10 +3694,9 @@ async fn the_first_tab_leads_to_the_question_sentence() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_definition_blank_is_a_menu_of_the_catalogs_definitions() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let catalog = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(catalog.path(), COUNT_FIRST_CATALOG).unwrap();
     let served = serve_count_first(&["--patterns".as_ref(), catalog.path().as_os_str()]).await;
@@ -3800,10 +3759,9 @@ async fn the_definition_blank_is_a_menu_of_the_catalogs_definitions() -> WebDriv
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_question_page_searches_only_when_asked() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -3851,11 +3809,10 @@ async fn the_question_page_searches_only_when_asked() -> WebDriverResult<()> {
 /// Safari does not focus a button on mouse click, so after a token click focus
 /// is on `#results`; the test focuses `#results` to reproduce that in Chromium.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn escape_closes_the_example_when_a_token_click_leaves_focus_on_the_results()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -3896,10 +3853,9 @@ async fn escape_closes_the_example_when_a_token_click_leaves_focus_on_the_result
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     driver
         .cdp()
@@ -3945,11 +3901,10 @@ async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverRe
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_address_for_a_changed_catalog_searches_only_once_the_reader_chooses()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let catalog = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(catalog.path(), COUNT_FIRST_CATALOG).unwrap();
     let served = serve_count_first(&["--patterns".as_ref(), catalog.path().as_os_str()]).await;
@@ -4041,10 +3996,9 @@ async fn an_address_for_a_changed_catalog_searches_only_once_the_reader_chooses(
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_clamped_reading_option_is_announced() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -4082,11 +4036,10 @@ async fn a_clamped_reading_option_is_announced() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_question_source_editor_checks_the_source_against_the_selected_corpus()
 -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -4137,10 +4090,9 @@ async fn the_question_source_editor_checks_the_source_against_the_selected_corpu
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_short_result_leaves_the_example_count_for_the_next_search() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         let root = served.base.trim_end_matches("frequencies");
@@ -4176,10 +4128,9 @@ async fn a_short_result_leaves_the_example_count_for_the_next_search() -> WebDri
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let text = "猫".repeat(14 * 1024);
     let artifact = support::build_artifact_with_metadata(
         (0..30)
@@ -4240,10 +4191,9 @@ async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebD
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_repeated_search_does_not_shift_the_page() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         for (width, height) in [(1280, 800), (390, 844)] {
@@ -4280,10 +4230,9 @@ async fn a_repeated_search_does_not_shift_the_page() -> WebDriverResult<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_result_list_is_one_tab_stop_crossed_with_arrow_keys() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
@@ -4362,10 +4311,9 @@ async fn the_result_list_is_one_tab_stop_crossed_with_arrow_keys() -> WebDriverR
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_oversized_example_keeps_its_place_beside_readable_rows() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let lemma = "x".repeat(1024 * 1024 + 1);
     let artifact = support::build_artifact_with_metadata(
         (0..6)
@@ -4435,10 +4383,9 @@ async fn an_oversized_example_keeps_its_place_beside_readable_rows() -> WebDrive
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn clicking_the_jsonl_link_saves_every_result_and_keeps_the_page() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let directory = tempfile::tempdir().unwrap();
     driver
         .cdp()
@@ -4571,10 +4518,9 @@ fn write_keyed_table(artifact: &std::path::Path, destination: &std::path::Path) 
 /// A table row keyed by `text` names the key; its lines, the reader and the
 /// question page show each occurrence's exact surface.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_folded_key_lists_and_reads_each_exact_surface() -> WebDriverResult<()> {
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve_artifact(
         support::build_artifact(vec![("work.txt", 0, false, variant_sentences())]),
         KEYED_CATALOG,

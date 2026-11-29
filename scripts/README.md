@@ -32,7 +32,6 @@ Each script's header describes its purpose and arguments.
   helpers. Performance decisions are made by the campaign tooling described in
   [`docs/PERFORMANCE_REQUIREMENTS.md`](../docs/PERFORMANCE_REQUIREMENTS.md).
 - `test/`, `tests/`, `test_*.sh` and `run_*`: local validation helpers.
-- `generate_*`: fixture preparation helpers.
 - `package-release.sh` and `third-party-notices.py`: release packaging, run by
   `.github/workflows/release.yml` on a tag. They need a built binary
   (`PROFILE_DIR`, default `target/release`) and no dictionary.

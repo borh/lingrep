@@ -32,7 +32,18 @@ printf 'script:%s\n' "$name" >>"$LINGREP_CI_TEST_LOG"
 if [[ $# -gt 0 ]]; then
     printf 'script-args:%s %s\n' "$name" "$*" >>"$LINGREP_CI_TEST_LOG"
 fi
-if [[ ${LINGREP_CI_FAIL_STEP:-} == "$name" ]]; then
+if [[ $name == check-*-adapter.sh && ${1:-} == full && -n ${LINGREP_CI_ADAPTER_BARRIER:-} ]]; then
+    trap 'printf "adapter-terminated:%s\n" "$name" >>"$LINGREP_CI_TEST_LOG"; exit 143' TERM
+    touch "$LINGREP_CI_ADAPTER_BARRIER/$name"
+    deadline=$((SECONDS + 10))
+    until [[ -f $LINGREP_CI_ADAPTER_BARRIER/check-spacy-adapter.sh &&
+             -f $LINGREP_CI_ADAPTER_BARRIER/check-stanza-adapter.sh &&
+             ! -f $LINGREP_CI_ADAPTER_BARRIER/hold ]]; do
+        [[ $SECONDS -lt $deadline ]] || exit 43
+        sleep 0.01
+    done
+fi
+if [[ ${LINGREP_CI_FAIL_STEP:-} == "$name" || ${LINGREP_CI_FAIL_STEP:-} == "$name $*" ]]; then
     exit 42
 fi
 EOF
@@ -144,6 +155,7 @@ assert_full_contract() {
     assert_has "script-args:cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- portable_catalog_realization::real_vibrato_and_sudachi_realize_the_same_portable_catalog --exact --ignored"
     assert_has "script-args:cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- direct_protocol::sudachi_portable_catalog_publishes_nonzero_context_without_unidic_fields --exact --ignored"
     assert_has "script-args:cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- sudachi_contract:: --ignored"
+    assert_has "script-args:check-spacy-adapter.sh full"
     assert_has "script-args:check-stanza-adapter.sh full"
     assert_lacks_prefix "script-args:check-stanza-adapter.sh static"
     assert_lacks_prefix "cargo:build -p lingrep --bin ling"
@@ -160,7 +172,8 @@ assert_full_contract() {
 run_mode
 assert_full_contract
 
-run_mode --full
+mkdir "$temporary/adapter-barrier"
+LINGREP_CI_ADAPTER_BARRIER="$temporary/adapter-barrier" run_mode --full
 assert_full_contract
 
 CARGO_TARGET_DIR="build cache" run_mode --full
@@ -186,6 +199,7 @@ assert_has "script:test_ci_modes.sh"
 assert_has "script:test_fuzz_smoke.sh"
 assert_has "cargo:fmt --check --all"
 assert_has "cargo:clippy --workspace --all-targets --all-features -- -D warnings"
+assert_has "cargo:clippy -p lingrep --lib --bins --no-default-features -- -D warnings"
 assert_has "cargo:test --config .cargo/test.toml --workspace --lib --bins --example measure_spacy_process --quiet"
 assert_has "script-args:check-stanza-adapter.sh static"
 assert_lacks_prefix "script-args:check-stanza-adapter.sh full"
@@ -259,6 +273,46 @@ do
     assert_lacks_prefix "cargo:doc "
 done
 unset LINGREP_CI_FAIL_STEP
+
+for adapter in spacy stanza; do
+    if LINGREP_CI_FAIL_STEP="check-$adapter-adapter.sh full" run_mode --full; then
+        echo "the $adapter adapter suite failure must stop full CI" >&2
+        exit 1
+    else
+        [[ $? -eq 42 ]]
+    fi
+    assert_has "script-args:check-spacy-adapter.sh full"
+    assert_has "script-args:check-stanza-adapter.sh full"
+    assert_lacks_prefix "-p test_interop.py"
+done
+
+mkdir "$temporary/adapter-cancellation"
+touch "$temporary/adapter-cancellation/hold"
+: >"$LINGREP_CI_TEST_LOG"
+LINGREP_CI_ADAPTER_BARRIER="$temporary/adapter-cancellation" "$temporary/ci.sh" --full \
+    >"$temporary/stdout.log" 2>"$temporary/stderr.log" &
+ci_pid=$!
+deadline=$((SECONDS + 10))
+until [[ -f $temporary/adapter-cancellation/check-spacy-adapter.sh &&
+         -f $temporary/adapter-cancellation/check-stanza-adapter.sh ]]; do
+    if [[ $SECONDS -ge $deadline ]] || ! kill -0 "$ci_pid" 2>/dev/null; then
+        kill -TERM "$ci_pid" 2>/dev/null || true
+        wait "$ci_pid" || true
+        echo "both adapter suites must start before CI is interrupted" >&2
+        exit 1
+    fi
+    sleep 0.01
+done
+kill -TERM "$ci_pid"
+if wait "$ci_pid"; then
+    echo "interrupted CI must return a failure status" >&2
+    exit 1
+else
+    [[ $? -eq 143 ]]
+fi
+assert_has "adapter-terminated:check-spacy-adapter.sh"
+assert_has "adapter-terminated:check-stanza-adapter.sh"
+assert_lacks_prefix "-p test_interop.py"
 
 rm "$temporary/bin/chromedriver"
 for command_name in bash cat dirname tee uname; do

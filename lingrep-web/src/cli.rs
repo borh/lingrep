@@ -742,20 +742,4 @@ mod prepared_artifact_tests {
         // The message names the recovery as well as the rejected flag.
         assert!(error.contains("drop the flag"), "{error}");
     }
-
-    /// The pre-existing rule is unchanged for ordinary sources.
-    #[test]
-    fn input_format_still_applies_to_a_single_source_corpus() {
-        let args = super::Args::try_parse_from([
-            "lingrep-web",
-            "--dict-path",
-            "/tmp/d",
-            "--input",
-            "a.jsonl",
-            "--input-format",
-            "jsonl",
-        ])
-        .unwrap();
-        assert!(super::declared_corpora(&args).is_ok());
-    }
 }

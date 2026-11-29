@@ -243,6 +243,7 @@
               # only when this is set, because forcing a ROCm derivation during
               # evaluation is what threw on darwin before they were gated.
               profilingExtras ? true,
+              fullSudachiDictionaries ? true,
             }:
             (craneLib.overrideToolchain rustToolchain).devShell (
               # `version` is dropped deliberately. stdenv turns a derivation's
@@ -252,7 +253,12 @@
               # so every direnv entry failed with `set: Tried to change the
               # read-only variable 'version'`. Nothing in a dev shell reads it;
               # the package builds that do still take it from `commonArgs`.
-              (builtins.removeAttrs commonArgs [ "version" ])
+              # Cargo resolves dependencies from the checkout's own manifests.
+              (builtins.removeAttrs commonArgs [
+                "version"
+                "src"
+                "cargoVendorDir"
+              ])
               // {
                 inherit packages;
 
@@ -262,9 +268,7 @@
                 # this one variable, so nothing needs a manual export in-shell.
                 LINGREP_DICTIONARY_PATH = "${vibratoDictCwj}/share/vibrato/unidic-cwj-202512.dic";
                 LINGREP_SUDACHI_RESOURCES = "${sudachiRs}/share/sudachi/resources";
-                LINGREP_SUDACHI_DICT_SMALL = "${sudachiDictSmall}/share/sudachi/system_small.dic";
                 LINGREP_SUDACHI_DICT_CORE = "${sudachiDictCore}/share/sudachi/system_core.dic";
-                LINGREP_SUDACHI_DICT_FULL = "${sudachiDictFull}/share/sudachi/system_full.dic";
                 LINGREP_BASH_COMPLETION_PATH = "${pkgs.bash-completion}/share/bash-completion/bash_completion";
                 LINGREP_FISH_PATH = "${pkgs.fish}/bin/fish";
 
@@ -320,11 +324,13 @@
                   export CPLUS_INCLUDE_PATH=${pkgs.rocmPackages.rocthrust}/include:${pkgs.rocmPackages.rocprim}/include:${pkgs.rocmPackages.hipcub}/include''${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}
                 '';
               }
+              // lib.optionalAttrs fullSudachiDictionaries {
+                LINGREP_SUDACHI_DICT_SMALL = "${sudachiDictSmall}/share/sudachi/system_small.dic";
+                LINGREP_SUDACHI_DICT_FULL = "${sudachiDictFull}/share/sudachi/system_full.dic";
+              }
             );
 
-          # The full development shell: profiling, browser and GPU extras
-          # included, because that is what a developer reaches for and what
-          # `.githooks/pre-push` enters.
+          # The full development shell includes profiling, browser and GPU tools.
           fullDevPackages =
             buildDeps
             ++ runtimeDeps
@@ -945,6 +951,7 @@
               rustToolchain = pinnedToolchain;
               packages = ciDevDeps;
               profilingExtras = false;
+              fullSudachiDictionaries = false;
             };
 
             nightly = mkDevShell (

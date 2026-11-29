@@ -68,10 +68,9 @@ async fn fixture() -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn preparing_strip_swaps_to_ready_and_stops_polling() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let address = fixture().await;
     let mut caps = DesiredCapabilities::chrome();
     caps.add_arg("--headless=new")?;
@@ -292,10 +291,9 @@ where
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn selecting_a_corpus_navigates_to_it_and_reruns_the_query() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let address = selector_fixture().await;
     let mut caps = DesiredCapabilities::chrome();
     caps.add_arg("--headless=new")?;
@@ -436,10 +434,9 @@ async fn refusing_fixture() -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_refused_switch_reports_and_the_message_survives_a_poll_swap() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let address = refusing_fixture().await;
     let mut caps = DesiredCapabilities::chrome();
     caps.add_arg("--headless=new")?;
@@ -512,12 +509,11 @@ const CORPUS_LINE: &str = "const line = document.querySelector('.corpus-context-
     return line && line.offsetParent !== null && line.lastElementChild.textContent ? line.textContent : null";
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn every_page_names_its_corpus_in_the_same_words() -> WebDriverResult<()> {
     use crate::frequency_e2e_test::{driver, serve, wait_for};
 
-    let Some(driver) = driver().await? else {
-        return Ok(());
-    };
+    let driver = driver().await?;
     let served = serve(&[]).await;
     let root = served.base.trim_end_matches("frequencies");
     let result: WebDriverResult<()> = async {

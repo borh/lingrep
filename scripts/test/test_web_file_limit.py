@@ -3,6 +3,7 @@ import os
 import resource
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -49,3 +50,28 @@ class WebFileLimit(unittest.TestCase):
         self.assertEqual(
             self.limits("lingrep-core", (soft, hard)), [(soft, hard), (soft, hard)]
         )
+
+
+class CliSuiteThreads(unittest.TestCase):
+    def test_full_ci_threads_apply_only_to_the_cli_suite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for binary, package, threads, expected in (
+                ("suite-123", "lingrep", "4", "4"),
+                ("suite-123", "lingrep", "1", "1"),
+                ("suite-123", "lingrep", "", "2"),
+                ("ling-123", "lingrep", "4", "2"),
+                ("suite-123", "lingrep-core", "4", "2"),
+                ("suite-123", "lingrep-web", "4", "2"),
+            ):
+                with self.subTest(binary=binary, package=package, threads=threads):
+                    executable = Path(directory) / binary
+                    if not executable.exists():
+                        executable.symlink_to(sys.executable)
+                    result = subprocess.check_output(
+                        [sys.executable, str(RUNNER), str(executable), "-c",
+                         "import os; print(os.environ['RUST_TEST_THREADS'])"],
+                        env={**os.environ, "CARGO_PKG_NAME": package, "RUST_TEST_THREADS": "2",
+                             "LINGREP_CI_CLI_TEST_THREADS": threads},
+                        text=True,
+                    )
+                    self.assertEqual(result.strip(), expected)

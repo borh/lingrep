@@ -41,12 +41,11 @@ struct FixtureServer {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> WebDriverResult<()>
 {
     use lingrep_web::state::{Config, DetailLimits, RequestStore};
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let sentences = vec![vec![lingrep_core::token_match::TokenInfo::default().with_orth("HIT")]; 3];
     let artifact = reading_support::build_artifact_with_sections(
         vec![("fixture.md", 0, false, sentences)],
@@ -382,9 +381,6 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
             .await?
             .click()
             .await?;
-        driver
-            .screenshot(&std::env::temp_dir().join(format!("lingrep-search-scope-{width}.png")))
-            .await?;
     }
     driver
         .find(By::Css("[data-search-scope] summary"))
@@ -460,7 +456,12 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
         .await?
         .click()
         .await?;
-    wait_for_selector(&driver, "[data-exact-total='3']").await?;
+    crate::frequency_e2e_test::wait_for(
+        &driver,
+        r#"return !!document.querySelector(".results-explorer:has([data-exact-total='3']) .results-enhanced [data-kwic-sort] option[value='section']")"#,
+        "section sorting in the unrestricted concordance",
+    )
+    .await?;
     assert!(
         driver
             .find_all(By::Css("[data-search-scope-applied]"))
@@ -615,10 +616,9 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let (_artifact, fixture) = reader_fixture().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -707,9 +707,6 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
         crate::resize(&driver, width, 900).await?;
         let contained: bool = driver.execute("const d=document.querySelector('.reading-dialog').getBoundingClientRect();return d.left>=0&&d.right<=innerWidth&&document.documentElement.scrollWidth<=innerWidth", vec![]).await?.convert()?;
         assert!(contained, "reading dialog overflows at {width}px");
-        driver
-            .screenshot(&std::env::temp_dir().join(format!("lingrep-reading-{width}.png")))
-            .await?;
     }
     driver.execute("htmx.ajax('GET','api/hit-context/reading-browser/1/0/0/document?start=1000','#reading-body-0-0')", vec![]).await?;
     wait_for_selector(&driver, ".reading-dialog .alert-error").await?;
@@ -838,10 +835,9 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn escape_closes_the_reader_while_a_hit_is_selected() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let (_artifact, fixture) = reader_fixture().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -1757,11 +1753,10 @@ async fn wait_for_initialization(driver: &WebDriver) -> WebDriverResult<f64> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn compact_workspace_never_scrolls_horizontally_and_discloses_in_place() -> WebDriverResult<()>
 {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
 
     eprintln!("layout-e2e: starting fixture");
     let fixture = fixture_server().await;
@@ -2571,10 +2566,9 @@ return {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn editor_chrome_follows_light_and_dark_palette() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
 
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
@@ -2949,10 +2943,9 @@ async fn row_hidden(driver: &WebDriver, ordinal: u32) -> WebDriverResult<bool> {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -3150,10 +3143,9 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -3294,10 +3286,9 @@ async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriver
 /// cover the mapping; only a real editor proves the mapped diagnostics are
 /// actually handed to the linter.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_warning_on_a_valid_pattern_reaches_the_lint_gutter() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
 
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
@@ -3348,11 +3339,10 @@ async fn a_warning_on_a_valid_pattern_reaches_the_lint_gutter() -> WebDriverResu
 /// and the keymap registration are all invisible to the unit tests — a
 /// mistyped key name passes every one of them.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn editor_navigates_from_a_reference_to_its_definition_and_between_references()
 -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
 
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
@@ -3456,10 +3446,9 @@ async fn wait_for_settled_check(driver: &WebDriver) -> WebDriverResult<()> {
 /// while the source textarea stays hidden. Get that backwards and a long
 /// pattern becomes an unstyled textarea.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
 
     // The one caller that wants the production formatter: everything else
     // echoes, so that reformatting cannot shift the cursor offsets the other
@@ -3536,10 +3525,9 @@ async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverR
 /// an `overflow` other than `visible` or `clip` on any ancestor silently turns
 /// every `position: sticky` on the page into ordinary flow.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_query_band_stays_in_view_while_the_results_scroll() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -3649,11 +3637,10 @@ async fn the_query_band_stays_in_view_while_the_results_scroll() -> WebDriverRes
 /// The pattern's name and counts are its identity rather than a control, so
 /// they stay at the top of the panel and scroll away.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_concordance_controls_stick_to_the_concordance_and_nothing_above_it()
 -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -3724,11 +3711,10 @@ async fn displayed_views(driver: &WebDriver) -> WebDriverResult<String> {
 /// variations are searchable beside the pattern definition instead of beneath
 /// the catalog list.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition()
 -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4008,10 +3994,9 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
 /// the track is the scale. Every row is its own grid, so a content-sized column
 /// gave each row its own track and the right-hand edge came out jagged.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4055,10 +4040,9 @@ async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
 /// one section's counts to another's row and denominator — which is how this
 /// was first written, and what `data-matrix-index` exists to prevent.
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4189,10 +4173,9 @@ fn provenance_fixture_html() -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn provenance_grains_render_separately_and_escape_metadata() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4233,10 +4216,9 @@ async fn provenance_grains_render_separately_and_escape_metadata() -> WebDriverR
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn dendrogram_rotates_and_enters_and_leaves_fullscreen() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4313,11 +4295,10 @@ async fn dendrogram_rotates_and_enters_and_leaves_fullscreen() -> WebDriverResul
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn header_help_preserves_navigation_and_dialog_access_at_narrow_widths() -> WebDriverResult<()>
 {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4368,13 +4349,6 @@ async fn header_help_preserves_navigation_and_dialog_access_at_narrow_widths() -
                 fills_viewport,
                 "Help must fill the viewport without horizontal overflow at {width}px/{locale}"
             );
-            if width == 320 {
-                driver
-                    .screenshot(
-                        &std::env::temp_dir().join(format!("lingrep-help-{locale}-320.png")),
-                    )
-                    .await?;
-            }
             driver
                 .find(By::Css("[data-site-help-close]"))
                 .await?
@@ -4455,11 +4429,10 @@ async fn header_help_preserves_navigation_and_dialog_access_at_narrow_widths() -
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn kwic_sort_orders_all_retained_pages_and_keeps_filtered_hit_identity() -> WebDriverResult<()>
 {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4509,11 +4482,10 @@ async fn kwic_sort_orders_all_retained_pages_and_keeps_filtered_hit_identity() -
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn kwic_pending_requests_preserve_rollback_paging_and_pattern_restore() -> WebDriverResult<()>
 {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4604,10 +4576,9 @@ direction.value = 'descending'; direction.dispatchEvent(new Event('change', {bub
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn controls_display_focus_pressed_disabled_and_match_styles() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4717,11 +4688,10 @@ return ['.pattern-selector','.kwic-row'].map(selector=>{
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn request_feedback_clears_after_swaps_and_errors_and_respects_reduced_motion()
 -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4820,10 +4790,9 @@ return ['#results','#detail-body','#sample-results','#inspector-body'].map(selec
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn compound_key_picker_switches_one_field_and_keeps_the_others() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
@@ -4880,10 +4849,9 @@ async fn compound_key_picker_switches_one_field_and_keeps_the_others() -> WebDri
 }
 
 #[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn capture_key_picker_preserves_source_and_disables_invalid_drafts() -> WebDriverResult<()> {
-    let Some(driver_url) = crate::chromedriver_url().await else {
-        return Ok(());
-    };
+    let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
