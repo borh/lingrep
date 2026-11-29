@@ -194,6 +194,7 @@ mod tests {
         let mut cache = make_cache();
 
         let kwic = KwicLine {
+            sentence_ordinal: 0,
             pre: "前".to_string(),
             key: "だ".to_string(),
             post: "後".to_string(),

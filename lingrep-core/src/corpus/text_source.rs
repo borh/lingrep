@@ -169,13 +169,7 @@ struct JsonlEvents<R> {
 
 struct PlaintextEvents<R> {
     lines: std::io::Lines<R>,
-    /// Sentence segments produced by splitting the current physical line on
-    /// Japanese sentence delimiters (`。！？` and a following closing
-    /// quotation), via [`split_sentence_ja`]). Drained one `Sentence` event per
-    /// `next()` call before the next physical line is read, so a plain
-    /// corpus whose sentences share a physical line is still split into one
-    /// admitted sentence per delimiter, not one per line. Blank segments are
-    /// admitted as `Sentence` events and dropped by the admission layer.
+    /// Sentences awaiting emission from the current physical line.
     pending: VecDeque<String>,
     state: u8,
     source_name: String,
@@ -217,9 +211,6 @@ impl<R: BufRead> Iterator for PlaintextEvents<R> {
                         for segment in split_sentence_ja(&line) {
                             self.pending.push_back(segment);
                         }
-                        // Loop: drain the just-queued segments, or read the
-                        // next physical line if `split_sentence_ja` produced
-                        // none (e.g. a blank line).
                     }
                     Some(Err(error)) => return Some(Err(error)),
                     None => {

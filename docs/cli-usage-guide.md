@@ -741,6 +741,9 @@ source identity. An explicit `--corpus` query reads the artifact without
 rescanning the source or loading a dictionary. Its stored reader and
 analyzer settings apply, so pass different settings when rebuilding.
 
+Plain text, JSONL `text`, Soranoha, and TEI use ja-segmenter on each line.
+Rebuild existing artifacts to use the new sentence boundaries.
+
 Without `--output`, the build derives the canonical name from the input
 and settings and publishes beside the root. Its parent must be writable.
 An explicit destination skips the initial naming pass and must be absent.

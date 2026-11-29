@@ -29,10 +29,10 @@ use clap::ValueEnum;
 
 /// Fixed reader-configuration tag for the plain-text stream. See
 /// [`CorpusReadConfig::reader_tag`].
-const PLAIN_CONFIG_TAG: u64 = 0x3641_4fa1_649e_991au64;
+const PLAIN_CONFIG_TAG: u64 = 0x3641_4fa1_649e_991b;
 /// Fixed reader-configuration tag for the JSONL stream. See
 /// [`CorpusReadConfig::reader_tag`].
-const JSONL_CONFIG_TAG: u64 = 0x2c8b_1f5d_9e7a_04c5u64;
+const JSONL_CONFIG_TAG: u64 = 0x2c8b_1f5d_9e7a_04c6;
 /// Fixed reader tag for CoNLL-U with explicit metadata ownership and unavailable
 /// paragraph structure. Comment consumption remains unconditional.
 const CONLLU_CONFIG_TAG: u64 = 0x94d2_6c1e_58af_43b9u64;
@@ -42,7 +42,7 @@ const CONLLU_CONFIG_TAG: u64 = 0x94d2_6c1e_58af_43b9u64;
 const BCCWJ_CONFIG_TAG: u64 = 0x7d1c_9e4a_b3f2_8c6fu64;
 /// Fixed reader-configuration tag for a Soranoha bulk archive. Configuration
 /// only — the catalog policy is the format's, with no tunable knob.
-const SORANOHA_CONFIG_TAG: u64 = 0xd3e7_4e8e_1992_ecb3u64;
+const SORANOHA_CONFIG_TAG: u64 = 0xd3e7_4e8e_1992_ecb4;
 
 /// Uses `override_format` when supplied; otherwise infers from the path extension without filesystem access.
 ///
@@ -197,8 +197,8 @@ impl CorpusReadConfig {
             Self::Conllu => CONLLU_CONFIG_TAG,
             Self::Bccwj => BCCWJ_CONFIG_TAG,
             Self::Soranoha => SORANOHA_CONFIG_TAG,
-            Self::SoranohaTei => 0x4431_8972_e91b_1691,
-            Self::Tei => 0x785d_1c80_2e96_4bb3,
+            Self::SoranohaTei => 0x4431_8972_e91b_1692,
+            Self::Tei => 0x785d_1c80_2e96_4bb4,
         }
     }
 

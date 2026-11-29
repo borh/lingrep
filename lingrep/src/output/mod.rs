@@ -33,6 +33,7 @@ pub use tsv::{
 /// A single key-word-in-context output row.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct KwicLine {
+    pub sentence_ordinal: u64,
     pub pre: String,
     pub key: String,
     pub post: String,

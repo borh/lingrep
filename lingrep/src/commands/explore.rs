@@ -29,10 +29,18 @@ pub fn run(
     config: &ExecutionCliConfig,
     terminal_state: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
+    if args.sample_analyzer_config.is_some() && !cfg!(unix) {
+        return Err(CliError::InvalidArgs(
+            "external sample analyzers require Unix".to_owned(),
+        ));
+    }
     // Catalog validation intentionally precedes terminal takeover so a syntax
     // error is an ordinary usage diagnostic with no alternate-screen bytes.
     let catalog = load_and_compile(&args.query.catalog.catalog_input()?)?;
-    let execution = Arc::new(InteractiveExecution::new(&args.query.input, config)?);
+    let execution = Arc::new(
+        InteractiveExecution::new(&args.query.input, config)?
+            .with_sample_analyzer(args.sample_analyzer_config.as_deref()),
+    );
     if !execution.is_reopenable() {
         return Err(CliError::InvalidArgs(
             "explore requires a reopenable direct root or prepared corpus; stdin cannot support detail rescans"
@@ -55,17 +63,19 @@ pub fn run(
         let backend = CrosstermBackend::new(io::stderr());
         let mut terminal = Terminal::new(backend)?;
         let mut model = tui::Model::new().with_pattern_text(catalog.source.text);
+        model.prepared = execution.is_prepared();
         if let Some(path) = &args.query.catalog.patterns {
             model = model.with_pattern_file(path.clone());
         }
         tui::run(
             &mut terminal,
             model,
-            execution,
+            Arc::clone(&execution),
             terminal_state.cancellation(),
             &mut workers,
         )
     })();
+    execution.cancel_playground();
     let restored = session.restore();
     workers.shutdown(WORKER_SHUTDOWN_WAIT);
     restored.map_err(CliError::Io)?;

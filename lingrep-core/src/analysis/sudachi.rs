@@ -222,7 +222,9 @@ impl SudachiConfig {
         let component_closure_digest = digest(b"components", [ADAPTER_REVISION]);
         let boundary_policy = match segmentation {
             SegmentationMode::Input => "input-v1",
-            SegmentationMode::Analyzer => "ja-delimiter-v1",
+            SegmentationMode::Analyzer => {
+                super::segmentation::JapaneseSegmentationPolicy::BOUNDARY_POLICY
+            }
         };
         let descriptor = AnalyzerDescriptor::new(
             AnalyzerFamily::Sudachi,

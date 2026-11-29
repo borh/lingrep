@@ -121,16 +121,29 @@ without scanning the corpus again.
 
 1. Use `Tab` or `Shift+Tab` to switch focus between Pattern and Sample.
 2. Type into the focused field; `Backspace` removes the final character.
-3. Press `Enter` to tokenize the sample and display published matches.
+3. Press `Enter` to display the matches the pattern publishes.
 4. Press `Esc` to return to Frequencies.
 
 For example, enter `pattern verb := [upos=VERB].` as the pattern and
 `猫が走る。` as the sample.
 
-Playground samples run only in direct mode over text input. A session opened
-with `--corpus` can browse the prepared tokens, but running a Playground sample
-reports that the artifact does not retain a tokenizer. A session over a CoNLL-U
-root reports that pretokenized input supplies no tokenizer.
+In a prepared corpus, highlight a row in Context and press `g` to open the
+whole sentence in the Playground. Edit the pattern and press `Enter` to
+search the stored analysis again. The results identify the analysis source.
+
+For edited or pasted text, start the explorer with the external analyzer
+bundle that prepared the corpus:
+
+```bash
+ling explore --corpus corpus.lingcorpus --patterns patterns.lx \
+  --sample-analyzer-config /path/to/analyzer.toml
+```
+
+The explorer uses the corpus's recorded extraction, segmentation, and
+normalization settings and checks the resulting analyzer identity.
+Restore the original sentence to use stored analysis again. For direct
+input, the Playground uses Vibrato. To use stored CoNLL-U analysis in the
+Playground, prepare the corpus first.
 
 ## Cancel work, dismiss errors, or exit
 

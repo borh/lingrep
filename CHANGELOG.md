@@ -9,68 +9,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Discover contiguous token sequences with `ling mine` and count how many
-  documents or source units contain them. Pool prepared corpora in one run
-  and optionally limit the scan to selected units. Use a lexical value list
-  to mix lexical and fallback attributes, or count fixed sequences per unit.
+- Press `g` on a prepared-corpus Context row in `ling explore` to open its
+  stored sentence in the Playground. Use `--sample-analyzer-config` for edits.
+  [Playground](docs/tui-guide.md#test-a-pattern-in-the-playground)
+- Mine token sequences across prepared corpora with `ling mine`. Select units,
+  mix lexical and fallback attributes, or count fixed sequences per unit.
   [Sequence mining](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
-- Use `ling mine-significance` to test candidate support with stratified label
-  permutations and family-wide critical values.
-- Stream stored corpus tokens from Python as Arrow batches, with token
-  coordinates, stored sentence flags, and the option to skip or flag sentences
-  using the CLI exclusion file.
-  [Python guide](docs/python-guide.md#read-tokens-from-a-prepared-corpus)
-- Skip selected prepared sentences with `--exclude-sentences`. For window
-  counts, add `--window-position-basis all-tokens` to keep the original
-  window ordinals. [Sentence selection](docs/cli-usage-guide.md#skip-specific-prepared-sentences)
-- Count published matches by token width with `summarize --by-token-width`.
-  [Width counts](docs/cli-usage-guide.md#counting-by-match-width)
-- Import token-aligned labels with `corpus build --token-labels` and use them
-  in patterns and token exports.
-  [Standoff labels](docs/cli-usage-guide.md#add-standoff-token-labels)
+- Test sequence support with `ling mine-significance` using stratified
+  permutations or Pearson III scoring.
+  [Significance testing](docs/cli-usage-guide.md#test-support-with-stratified-label-permutations)
+- Stream prepared tokens from Python as Arrow batches with token coordinates
+  and sentence flags. Use the CLI exclusion file to flag or skip sentences.
+  [Python token export](docs/python-guide.md#read-tokens-from-a-prepared-corpus)
+- Skip prepared sentences with `--exclude-sentences`. Use
+  `--window-position-basis all-tokens` to preserve window ordinals.
+  [Sentence selection](docs/cli-usage-guide.md#skip-specific-prepared-sentences)
+- Count published matches with `summarize --by-token-width` and import
+  token-aligned labels with `corpus build --token-labels`.
+  [Width counts](docs/cli-usage-guide.md#counting-by-match-width) · [Standoff labels](docs/cli-usage-guide.md#add-standoff-token-labels)
 - Use `unidic.lemmaid` in patterns and summaries with Vibrato and UniDic CWJ
-  202512. Rebuild prepared corpora to include the attribute.
-- Pack a word-vector bundle to speed up `near` and Similar Words queries
-  while keeping the same similarity scores.
-  [Pack word vectors](docs/cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
-- Register multiple live analyzers for the browser Sample debugger. When you
-  edit a corpus sentence, **Automatic** uses the corpus’s analyzer and settings
-  if a matching configuration is available.
-- Use `ling doctor --analyzer-config` to check an analyzer bundle and compare it
-  with a prepared corpus. Add `--probe-text` to test the analyzer on a sample.
-  `ling corpus inspect` shows the settings recorded in the corpus.
-- Build corpora faster with external CPU analyzers using
-  `ling corpus build --adapter-workers N`. The corpus keeps the same sentence
-  order and identity.
-- Find older prepared corpora for the same source in the web server logs.
-  The logs include their sizes when available and a cleanup preview that
-  keeps the corpus in use by the server.
-- Match paths of one or more enhanced dependency edges, including paths through
-  CoNLL-U empty nodes.
-  [Enhanced graph constraints](docs/pattern-language-reference.md#enhanced-graph-constraints)
+  202512. Rebuild prepared corpora to include it.
+- Match paths of enhanced dependency edges, including paths through CoNLL-U
+  empty nodes. [Enhanced graph constraints](docs/pattern-language-reference.md#enhanced-graph-constraints)
+- Register analyzers for the Sample debugger. **Automatic** uses a matching
+  configuration for edited corpus text when available.
+  [Sample analyzer setup](docs/deployment-guide.md#configure-live-analysis-for-the-sample-debugger)
+- Check analyzer bundles against prepared corpora with
+  `ling doctor --analyzer-config`. Use `--probe-text` for a sample and
+  `ling corpus inspect` for recorded settings.
+- Build with multiple external CPU analyzer processes using
+  `ling corpus build --adapter-workers N`. Sentence order and artifact identity
+  stay the same.
+- Web server logs list retained corpus revisions, available sizes, and a
+  cleanup preview.
 
 ### Changed
 
-- Speed up short dependency patterns with unrestricted gaps by following
-  the dependency edges between their captures.
-- Rust callers of `CompiledCatalog` can use the fallible `try_*` methods for
-  published matches, enhanced graphs, and sentence explanations. The older
-  methods for those operations and the NFA `Trace` API have been removed.
-  Use `FsmBuilder::add_document` for input that includes catalog declarations.
-- Question-run snapshots and event patches drop `bodies`, `started`,
-  `elapsed`, and `counters`. Diagnostics omit `related_locations` when empty.
+- Use ja-segmenter for plaintext, JSONL `text`, Soranoha, TEI, and native
+  analyzer segmentation. Rebuild prepared corpora to apply the new boundaries.
+- Follow dependency edges for short patterns with unrestricted gaps. Skip
+  prepared token blocks for selective conjunctive queries.
+- Pack word vectors for faster `near` and Similar Words queries with exact
+  scores. [Pack word vectors](docs/cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
+- Use `FsmBuilder::add_document` for input with catalog declarations.
+- Question-run snapshots and event patches omit `bodies`, `started`,
+  `elapsed`, and `counters`. Diagnostics omit empty `related_locations`.
 
 ### Fixed
 
 - `ling diff` compares lexicon matches and rejects runs with different
   sentence exclusion files.
-- Count-table builds store temporary aggregation files beside the output.
-  Use a disk-backed destination to keep those files off tmpfs.
-- The Sample debugger uses stored enhanced dependencies and neighboring
-  sentences when testing corpus text. If you open a hit from the current
-  Workbench search, the debugger uses that search’s scope.
-- `ling corpus build` and `--cache` preserve the analyzer’s sentence boundaries
-  and each sentence’s range in the source text with `--segmentation analyzer`.
+- Python search validates each CLI record before yielding it.
+- Count-table builds put temporary aggregation files beside the output.
+  A disk-backed destination keeps the files off tmpfs.
+- The Sample debugger uses stored dependencies and nearby sentences for
+  corpus text. It carries over the scope when opened from a Workbench hit.
+  Restored searches retain their submitted scope and corpus identity.
+- With `--segmentation analyzer`, `ling corpus build` and `--cache` preserve
+  analyzer boundaries and source ranges.
+
+### Removed
+
+- Use `--analyzer-config` for external adapters. The CLI removed
+  `--analyzer external`, `--external-executable`, and `--external-arg`.
+- Removed NFA `Trace` and the infallible published-match, enhanced-graph,
+  and explanation methods. Use `CompiledCatalog::try_*`.
 
 ## [0.10.0] - 2026-11-24
 

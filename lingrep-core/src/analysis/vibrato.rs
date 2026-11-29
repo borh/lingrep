@@ -118,7 +118,9 @@ impl VibratoPlan {
             "ja",
             match segmentation {
                 SegmentationMode::Input => "input-v1",
-                SegmentationMode::Analyzer => "ja-delimiter-v1",
+                SegmentationMode::Analyzer => {
+                    super::segmentation::JapaneseSegmentationPolicy::BOUNDARY_POLICY
+                }
             },
             digest(&[b"lingrep.vibrato-adapter/v2", &ViewFold::rules_identity()]),
             dictionary_digest,

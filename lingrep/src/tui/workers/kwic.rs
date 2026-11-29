@@ -135,6 +135,7 @@ impl MatchSink for KwicSink {
             let before = matched.start.saturating_sub(KWIC_CONTEXT_SIZE)..matched.start;
             let after = matched.end..(matched.end + KWIC_CONTEXT_SIZE).min(sentence.len());
             let line = KwicLine {
+                sentence_ordinal: location.corpus_sentence_ordinal,
                 pre: displayed_text(sentence, before, location)
                     .map_err(RenderSinkError::Display)?,
                 key: displayed_text(sentence, matched.start..matched.end, location)

@@ -2389,6 +2389,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "ja-segmenter"
+version = "0.1.0"
+source = "git+https://github.com/borh/ja-segmenter.git?rev=4fd058cffef2a039d25e5485394c203553b5b0a1#4fd058cffef2a039d25e5485394c203553b5b0a1"
+dependencies = [
+ "aho-corasick",
+ "itoa",
+ "memchr",
+ "simdutf8",
+]
+
+[[package]]
 name = "jiff"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2725,6 +2736,7 @@ dependencies = [
  "hegeltest",
  "indexmap",
  "insta",
+ "ja-segmenter",
  "libc",
  "lingrep-core",
  "log",

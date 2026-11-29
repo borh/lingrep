@@ -27,6 +27,11 @@ pub(crate) enum Command {
         request_id: RequestId,
         pattern_text: String,
         sample_text: String,
+        stored: Option<Arc<crate::interactive_execution::StoredPlaygroundSentence>>,
+    },
+    OpenStoredPlayground {
+        request_id: RequestId,
+        ordinal: u64,
     },
     ReloadPatternFile {
         path: PathBuf,

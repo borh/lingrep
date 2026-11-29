@@ -139,29 +139,31 @@ fn vibrato_rejects_segment_input_and_non_native_scalar_projection() {
 }
 
 #[test]
-fn native_japanese_segmentation_returns_source_ranges_matching_legacy_slices() {
-    for (id, text) in [
-        (40, "一。二！」末尾"),
-        (41, "  一。  "),
-        (42, ""),
-        (43, "e\u{301}。末尾"),
-    ] {
-        let unit = TextUnit::admit(
-            InputUnitId::new(id),
-            TextUnitKind::Segment,
-            text,
-            NormalizationPolicy::None,
-        )
-        .unwrap();
-        let ranges = JapaneseSegmentationPolicy::V1
-            .sentence_ranges(&unit)
-            .unwrap();
-        let actual: Vec<_> = ranges
+fn native_japanese_segmentation_reports_byte_ranges_in_normalized_text() {
+    let unit = TextUnit::admit(
+        InputUnitId::new(40),
+        TextUnitKind::Segment,
+        " \u{3000}e\u{301}。猫！？\n猫！？ ",
+        NormalizationPolicy::Nfc,
+    )
+    .unwrap();
+    let policy = JapaneseSegmentationPolicy::V2;
+    let ranges = policy.sentence_ranges(&unit).unwrap();
+    assert_eq!(policy.sentence_count(&unit), 3);
+    assert_eq!(
+        ranges
             .iter()
-            .map(|range| unit.slice(*range).unwrap().to_owned())
-            .collect();
-        assert_eq!(actual, lingrep_core::utils::split_sentence_ja(text));
-    }
+            .map(|range| range.start()..range.end())
+            .collect::<Vec<_>>(),
+        [0..9, 9..18, 19..29],
+    );
+    assert_eq!(
+        ranges
+            .iter()
+            .map(|range| unit.slice(*range).unwrap())
+            .collect::<Vec<_>>(),
+        [" \u{3000}é。", "猫！？", "猫！？ "],
+    );
 }
 
 #[test]

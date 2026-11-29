@@ -537,17 +537,17 @@ mod reader_identity_tests {
             (
                 &CorpusReadConfig::Jsonl,
                 NormalizationPolicy::Nfc,
-                "65d0a037af9c05ba6473371af4f3b1c10aa6c6131335f6e8fcad4f3cddeb735b",
+                "c94e6b094f8d6d1047b77c277cfde69e8225f457bc2f2c33bad2d268c4995aa8",
             ),
             (
                 &CorpusReadConfig::Jsonl,
                 NormalizationPolicy::None,
-                "3343fdcf585975f8e90f93cd0b6b33130bdce35a857e58d3cb9b1a134b7043e8",
+                "47b4314deac532ceabd3ab570d24b9ad82301a6e483ea43d5f2de7688f5064d7",
             ),
             (
                 &CorpusReadConfig::Plain,
                 NormalizationPolicy::Nfc,
-                "18b44ebcafc39c7a5f8404a926547ee19d68272648f13633dd1c0ff3c65440ff",
+                "3d3479d397e59d80140cb182cb907bad83010b58be9869918304e680b2788e54",
             ),
             (
                 &markdown,

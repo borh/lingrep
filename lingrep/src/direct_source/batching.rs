@@ -561,7 +561,7 @@ where
                 let analyzed_sentences = if oversized_unit {
                     1
                 } else {
-                    JapaneseSegmentationPolicy::V1.sentence_count(unit).max(1)
+                    JapaneseSegmentationPolicy::V2.sentence_count(unit).max(1)
                 };
                 if analyzed_sentences > limits.max_stage_sentences {
                     let failure = TerminalFailure::SegmentSentenceLimit {

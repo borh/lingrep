@@ -1529,11 +1529,11 @@ mod tests {
 
         assert_eq!(
             hex(&build_reader_identity(&CorpusReadConfig::Jsonl)),
-            "3343fdcf585975f8e90f93cd0b6b33130bdce35a857e58d3cb9b1a134b7043e8"
+            "47b4314deac532ceabd3ab570d24b9ad82301a6e483ea43d5f2de7688f5064d7"
         );
         assert_eq!(
             hex(&build_reader_identity(&CorpusReadConfig::Plain)),
-            "5a4d1c6a050c122622698d3b92d69abbbf4feb0ac8020e79baa725341714c954"
+            "a1d310bf887c4b50cfc4814f0f95c4b304a9e69eb476c66456a49c3fc11ddda1"
         );
 
         let markdown = CorpusReadConfig::Markdown(

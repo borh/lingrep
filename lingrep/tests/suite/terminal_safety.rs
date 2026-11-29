@@ -23,6 +23,7 @@ fn terminal_controls_are_visible_before_width_measurement() {
 #[test]
 fn aligned_output_sanitizes_every_dynamic_surface_before_layout() {
     let line = KwicLine {
+        sentence_ordinal: 0,
         pre: "left\u{1b}[2J".into(),
         key: "\u{202e}key".into(),
         post: "\u{0085}right".into(),
@@ -39,6 +40,7 @@ fn aligned_output_sanitizes_every_dynamic_surface_before_layout() {
 #[test]
 fn aligned_zwj_sequences_are_never_split() {
     let line = KwicLine {
+        sentence_ordinal: 0,
         pre: "before".into(),
         key: "👩‍💻".into(),
         post: "after".into(),
@@ -53,6 +55,7 @@ fn aligned_zwj_sequences_are_never_split() {
 #[test]
 fn aligned_truncation_never_emits_half_of_a_flag_grapheme() {
     let line = KwicLine {
+        sentence_ordinal: 0,
         pre: String::new(),
         key: "K".into(),
         post: "🇯🇵🇯🇵".into(),

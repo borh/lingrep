@@ -55,6 +55,7 @@ pub struct TeiReading {
     annotations: Vec<TextAnnotation>,
     active: BTreeMap<usize, TextAnnotation>,
     next_annotation: usize,
+    pending_sentences: Vec<Range<usize>>,
     position: usize,
     max_record_bytes: usize,
     pub(crate) metadata: Metadata,
@@ -161,6 +162,7 @@ impl TeiReading {
             annotations,
             active: BTreeMap::new(),
             next_annotation: 0,
+            pending_sentences: Vec::new(),
             position: 0,
             max_record_bytes,
             metadata: metadata_from_json(metadata.into(), "TEI header")?,
@@ -173,58 +175,61 @@ impl TeiReading {
 impl Iterator for TeiReading {
     type Item = io::Result<AnnotatedText>;
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if self.position >= self.text.len() {
-                return None;
+        let range = loop {
+            if let Some(range) = self.pending_sentences.pop() {
+                break range;
             }
             let start = self.position;
-            let Some(remaining) = self.text.get(start..) else {
-                self.position = self.text.len();
-                return Some(Err(invalid("invalid TEI sentence start")));
-            };
-            let line = remaining.split('\n').next().unwrap_or_default();
-            let sentence = crate::utils::sentence_boundaries(line)
-                .next()
-                .map_or(0, |sentence| sentence.end);
-            let end = start + sentence;
-            let newline_follows = sentence == line.len() && line.len() < remaining.len();
-            self.position = end + usize::from(newline_follows);
-            let Some(text) = self.text.get(start..end) else {
-                self.position = self.text.len();
-                return Some(Err(invalid("invalid TEI sentence range")));
-            };
-            if text.trim().is_empty() {
-                continue;
+            let remaining = self.text.get(start..)?;
+            if remaining.is_empty() {
+                return None;
             }
-            self.active.retain(|_, a| a.range.end > start);
-            while let Some(annotation) = self.annotations.get(self.next_annotation) {
-                if annotation.range.start >= end {
-                    break;
-                }
-                if annotation.range.end > start {
-                    self.active.insert(self.next_annotation, annotation.clone());
-                }
-                self.next_annotation += 1;
+            let (line, rest) = remaining.split_once('\n').unwrap_or((remaining, ""));
+            self.position = self.text.len() - rest.len();
+            crate::utils::for_each_sentence_range(line, |range| {
+                self.pending_sentences
+                    .push(start + range.start..start + range.end);
+            });
+            self.pending_sentences.reverse();
+        };
+        let (start, end) = (range.start, range.end);
+        let text = self.text.get(range)?;
+        self.active.retain(|_, a| a.range.end > start);
+        while let Some(annotation) = self.annotations.get(self.next_annotation) {
+            if annotation.range.start >= end {
+                break;
             }
-            let annotations = self
-                .active
-                .values()
-                .map(|a| TextAnnotation {
-                    range: a.range.start.max(start) - start..a.range.end.min(end) - start,
-                    attribute: a.attribute.clone(),
-                    values: a.values.clone(),
-                })
-                .collect();
-            let result=AnnotatedText::new(text.to_owned(),annotations)
-                .map_err(|e|invalid(e.to_string())).and_then(|value| {
-                    if value.resident_bytes()>self.max_record_bytes {Err(invalid(format!("TEI sentence text and annotations exceed {}-byte input-record memory limit",self.max_record_bytes)))}
-                    else {Ok(value)}
-                });
-            if result.is_err() {
-                self.position = self.text.len();
+            if annotation.range.end > start {
+                self.active.insert(self.next_annotation, annotation.clone());
             }
-            return Some(result);
+            self.next_annotation += 1;
         }
+        let annotations = self
+            .active
+            .values()
+            .map(|a| TextAnnotation {
+                range: a.range.start.max(start) - start..a.range.end.min(end) - start,
+                attribute: a.attribute.clone(),
+                values: a.values.clone(),
+            })
+            .collect();
+        let result = AnnotatedText::new(text.to_owned(), annotations)
+            .map_err(|error| invalid(error.to_string()))
+            .and_then(|value| {
+                if value.resident_bytes() > self.max_record_bytes {
+                    Err(invalid(format!(
+                        "TEI sentence text and annotations exceed {}-byte input-record memory limit",
+                        self.max_record_bytes
+                    )))
+                } else {
+                    Ok(value)
+                }
+            });
+        if result.is_err() {
+            self.pending_sentences.clear();
+            self.position = self.text.len();
+        }
+        Some(result)
     }
 }
 
@@ -587,6 +592,7 @@ mod tests {
                 annotations: Vec::new(),
                 active: super::BTreeMap::new(),
                 next_annotation: 0,
+                pending_sentences: Vec::new(),
                 position: 0,
                 max_record_bytes: usize::MAX,
                 metadata: Box::new([]),
@@ -597,13 +603,6 @@ mod tests {
             .collect()
         }
 
-        fn nonblank(sentences: impl IntoIterator<Item = String>) -> Vec<String> {
-            sentences
-                .into_iter()
-                .filter(|sentence| !sentence.trim().is_empty())
-                .collect()
-        }
-
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(1024))]
 
@@ -612,7 +611,7 @@ mod tests {
                 let direct = split_sentence_ja(&text);
                 let unit = TextUnit::sentence(InputUnitId::new(0), text.clone(), NormalizationPolicy::None)
                     .unwrap();
-                let analyzer = JapaneseSegmentationPolicy::V1
+                let analyzer = JapaneseSegmentationPolicy::V2
                     .sentence_ranges(&unit)
                     .unwrap()
                     .iter()
@@ -623,14 +622,31 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 prop_assert_eq!(&analyzer, &direct);
-                prop_assert_eq!(tei_sentences(&text), nonblank(direct));
+                prop_assert_eq!(tei_sentences(&text), direct);
             }
 
             #[test]
             fn tei_segments_each_line_and_drops_blank_sentences(text in texts(true)) {
-                let expected = nonblank(text.split('\n').flat_map(split_sentence_ja));
+                let expected = text.lines().flat_map(split_sentence_ja).collect::<Vec<_>>();
                 prop_assert_eq!(tei_sentences(&text), expected);
             }
+        }
+    }
+
+    #[test]
+    fn sentence_ranges_preserve_tei_whitespace_and_annotations() {
+        let values = sentences("<p><hi rend='bouten'>　猫！？　犬。　</hi></p>");
+        assert_eq!(
+            values.iter().map(AnnotatedText::text).collect::<Vec<_>>(),
+            ["　猫！？", "　犬。　"],
+        );
+        for sentence in values {
+            let emphasis = sentence
+                .annotations()
+                .iter()
+                .find(|annotation| annotation.attribute.as_str() == "tei.rend")
+                .unwrap();
+            assert_eq!(emphasis.range, 0..sentence.text().len());
         }
     }
     #[test]

@@ -79,6 +79,7 @@ mod tests {
 
     fn line(pre: &str, key: &str, post: &str) -> KwicLine {
         KwicLine {
+            sentence_ordinal: 0,
             pre: pre.into(),
             key: key.into(),
             post: post.into(),

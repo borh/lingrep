@@ -1,55 +1,51 @@
 use std::ops::Range;
 
-/// Byte ranges of the sentences in `text`, in order, covering it without gaps.
-///
-/// A sentence ends after a sentence delimiter, or after the closing quotation
-/// that immediately follows one; the last sentence runs to the end of `text`.
-/// No range is empty.
+/// UTF-8 byte ranges of nonblank sentences in source order, with source whitespace.
 pub fn sentence_boundaries(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let mut characters = text.char_indices().peekable();
-    let mut start = 0;
-    std::iter::from_fn(move || {
-        (start < text.len()).then(|| {
-            let end = characters
-                .find(|&(_, character)| is_sentence_delimiter(character))
-                .map_or(text.len(), |(offset, delimiter)| {
-                    characters
-                        .next_if(|&(_, character)| is_sentence_closing_quotation(character))
-                        .map_or(offset + delimiter.len_utf8(), |(offset, quote)| {
-                            offset + quote.len_utf8()
-                        })
-                });
-            let sentence = start..end;
-            start = end;
-            sentence
-        })
-    })
+    let mut ranges = Vec::new();
+    for_each_sentence_range(text, |range| ranges.push(range));
+    ranges.into_iter()
 }
 
-pub fn split_sentence_ja(s: &str) -> Vec<String> {
-    sentence_boundaries(s)
-        .map(|sentence| {
-            s.get(sentence)
-                .expect("sentence boundaries fall on character boundaries")
-                .to_owned()
-        })
-        .collect()
+pub(crate) fn for_each_sentence_range(text: &str, mut emit: impl FnMut(Range<usize>)) {
+    for_each_sentence(text, |sentence| {
+        emit(
+            text.substr_range(sentence)
+                .expect("sentence borrows the source text")
+                .into(),
+        );
+    });
 }
 
-/// All delimiters must remain NFC starters.
-///
-/// Streaming callers frame before normalizing each sentence, so a delimiter
-/// that can compose with the preceding scalar would make streamed boundaries
-/// differ from whole-input NFC boundaries.
-pub fn is_sentence_delimiter(character: char) -> bool {
-    matches!(character, '!' | '?' | '。' | '！' | '？')
+pub(crate) fn for_each_sentence<'a>(text: &'a str, mut emit: impl FnMut(&'a str)) {
+    for line in text.lines() {
+        let mut start = 0;
+        let mut previous_end = None;
+        ja_segmenter::sentences(line, |sentence| {
+            let end = line
+                .substr_range(sentence)
+                .expect("sentence borrows the source line")
+                .end;
+            if let Some(previous_end) = previous_end.replace(end) {
+                emit(
+                    line.get(start..previous_end)
+                        .expect("sentence range lies in the source line"),
+                );
+                start = previous_end;
+            }
+        });
+        // Keep whitespace for source spans and TEI annotations. The gap between
+        // two sentences belongs to the second one.
+        if previous_end.is_some() {
+            emit(line.get(start..).expect("sentence ends in the source line"));
+        }
+    }
 }
 
-pub fn is_sentence_closing_quotation(character: char) -> bool {
-    matches!(
-        character,
-        ')' | '）' | '」' | '』' | '】' | '］' | '〕' | '〉' | '》' | ']'
-    )
+pub fn split_sentence_ja(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    for_each_sentence(text, |sentence| sentences.push(sentence.to_owned()));
+    sentences
 }
 
 fn is_cjk_or_fullwidth(character: char) -> bool {
@@ -119,16 +115,23 @@ mod sentence_boundary_tests {
     use super::split_sentence_ja;
 
     #[test]
-    fn a_sentence_ends_after_a_delimiter_and_at_most_one_closing_quotation() {
+    fn japanese_sentence_rules_handle_punctuation_and_preserve_source_whitespace() {
         for (text, sentences) in [
             ("", &[][..]),
             ("猫", &["猫"][..]),
             ("猫。犬", &["猫。", "犬"][..]),
-            ("「猫。」犬", &["「猫。」", "犬"][..]),
-            ("猫。」』犬", &["猫。」", "』犬"][..]),
-            ("猫」犬。", &["猫」犬。"][..]),
-            ("猫！？", &["猫！", "？"][..]),
+            (
+                "「待て。戻れ」と言う。次へ。",
+                &["「待て。", "戻れ」と言う。", "次へ。"][..],
+            ),
+            ("猫。」』犬", &["猫。」』犬"][..]),
+            ("猫！？", &["猫！？"][..]),
+            (
+                " 価格は3.14円。　次へ。 ",
+                &[" 価格は3.14円。", "　次へ。 "][..],
+            ),
             ("Yes! No?", &["Yes!", " No?"][..]),
+            ("猫\n　\r\n犬", &["猫", "犬"][..]),
         ] {
             assert_eq!(split_sentence_ja(text), sentences, "{text:?}");
         }

@@ -145,6 +145,7 @@ pub struct Model {
     pub sort_mode: SortMode,
     pub selected_kwic_line: usize,
     pub show_detail_panel: bool,
+    pub prepared: bool,
     pub playground: PlaygroundInput,
     pub playground_result: PlaygroundResult,
     pub pattern_file: Option<PathBuf>,
@@ -199,6 +200,7 @@ pub struct PlaygroundInput {
     pub pattern: String,
     pub sample: String,
     pub focus: PlaygroundFocus,
+    pub(crate) stored: Option<Arc<crate::interactive_execution::StoredPlaygroundSentence>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,7 +216,10 @@ pub enum PlaygroundResult {
     #[default]
     Idle,
     Pending(RequestId),
-    Matched(Vec<PlaygroundMatch>),
+    Matched {
+        matches: Vec<PlaygroundMatch>,
+        source: &'static str,
+    },
     Failed(String),
 }
 
@@ -225,11 +230,11 @@ impl PlaygroundResult {
     pub fn settled(
         self,
         request_id: RequestId,
-        outcome: Result<Vec<PlaygroundMatch>, String>,
+        outcome: Result<(Vec<PlaygroundMatch>, &'static str), String>,
     ) -> Self {
         match self {
             Self::Pending(pending) if pending == request_id => match outcome {
-                Ok(matches) => Self::Matched(matches),
+                Ok((matches, source)) => Self::Matched { matches, source },
                 Err(error) => Self::Failed(error),
             },
             unchanged => unchanged,
@@ -550,6 +555,7 @@ mod tests {
             key,
             PagedResult::from_rows(&[
                 KwicLine {
+                    sentence_ordinal: 0,
                     pre: "first-left".into(),
                     key: "first".into(),
                     post: "first-right".into(),
@@ -557,6 +563,7 @@ mod tests {
                     match_end: 1,
                 },
                 KwicLine {
+                    sentence_ordinal: 0,
                     pre: "second-left".into(),
                     key: "second".into(),
                     post: "second-right".into(),
@@ -597,6 +604,7 @@ mod tests {
         model.cache.kwic.put(
             key,
             PagedResult::from_rows(&[KwicLine {
+                sentence_ordinal: 0,
                 pre: "a".into(),
                 key: "match".into(),
                 post: "b".into(),
@@ -651,6 +659,7 @@ mod tests {
             PagedResult::from_rows(
                 &(0..rows)
                     .map(|index| KwicLine {
+                        sentence_ordinal: 0,
                         pre: String::new(),
                         key: index.to_string(),
                         post: String::new(),

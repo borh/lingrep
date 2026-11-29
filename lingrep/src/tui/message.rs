@@ -75,6 +75,11 @@ pub(crate) enum ExplorerMessage {
     PlaygroundComplete {
         request_id: RequestId,
         matches: Vec<PlaygroundMatch>,
+        source: &'static str,
+    },
+    StoredPlaygroundOpened {
+        request_id: RequestId,
+        sentence: std::sync::Arc<crate::interactive_execution::StoredPlaygroundSentence>,
     },
     PlaygroundFailed {
         request_id: RequestId,
@@ -104,6 +109,7 @@ pub enum UiMsg {
     DismissError,
     Exit,
 
+    OpenStoredPlayground,
     PlaygroundToggleFocus,
     SubmitPlayground,
 }

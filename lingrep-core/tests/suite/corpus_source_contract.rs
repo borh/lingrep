@@ -83,6 +83,36 @@ fn single_file_uses_the_declared_format() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn raw_text_readers_share_sentence_rules_and_jsonl_keeps_authored_sentences() -> io::Result<()> {
+    let directory = tempdir()?;
+    let path = directory.path().join("corpus");
+    let text = "　猫！？　犬\n「待て。戻れ」と言う。次へ。";
+    let expected = ["　猫！？", "　犬", "「待て。", "戻れ」と言う。", "次へ。"];
+    for (config, bytes) in [
+        (CorpusReadConfig::Plain, text.to_owned()),
+        (
+            CorpusReadConfig::Jsonl,
+            serde_json::json!({"text": text}).to_string(),
+        ),
+        (
+            CorpusReadConfig::Tei,
+            format!(
+                "<TEI xmlns='http://www.tei-c.org/ns/1.0'><text><body><p>{text}</p></body></text></TEI>"
+            ),
+        ),
+    ] {
+        fs::write(&path, bytes)?;
+        let source = CorpusSource::discover(&path, config)?;
+        assert_eq!(source.stream().collect::<io::Result<Vec<_>>>()?, expected);
+    }
+
+    fs::write(&path, serde_json::json!({"sentences": [text]}).to_string())?;
+    let source = CorpusSource::discover(&path, CorpusReadConfig::Jsonl)?;
+    assert_eq!(source.stream().collect::<io::Result<Vec<_>>>()?, [text]);
+    Ok(())
+}
+
 /// A directory selects Markdown files recursively in deterministic depth-first
 /// order, case-insensitive on the extension. Sidecars and non-`.md` files are
 /// ignored while nested Markdown is admitted.

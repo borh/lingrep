@@ -1688,6 +1688,9 @@ pub enum TokenizeOutputFormat {
 
 #[derive(Debug, Args)]
 pub struct ExploreArgs {
+    /// External analyzer bundle for edited Playground text in a prepared corpus.
+    #[arg(long, value_name = "FILE", requires = "corpus")]
+    pub sample_analyzer_config: Option<PathBuf>,
     #[command(flatten)]
     pub query: InteractiveQueryArgs,
 }

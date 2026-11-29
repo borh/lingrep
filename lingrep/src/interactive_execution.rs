@@ -18,13 +18,13 @@ use lingrep_core::dictionary::{create_tokenizer, load_dictionary_data};
 #[cfg(test)]
 use lingrep_core::execution::ExecutionLimits;
 use lingrep_core::execution::{
-    AnalysisBinding, CancellationFlag, ExecutionProgress, ExecutionRun, MatchSink, PolicySelection,
-    RunOutcome, SentenceAdmission, execute_analyzed,
+    AnalysisBinding, BoundSentenceInput, CancellationFlag, EnhancedGraphInput, ExecutionProgress,
+    ExecutionRun, MatchSink, PolicySelection, RunOutcome, SentenceAdmission, execute_analyzed,
 };
 use lingrep_core::fsm::{BoundCatalog, CompiledCatalog};
 use lingrep_core::spill::TempBudget;
 use lingrep_core::token_match::{
-    BoundProjection, TokenInfo, TokenSchema, display_surface_attributes,
+    BoundProjection, BoundTokenSentence, TokenInfo, TokenSchema, display_surface_attributes,
 };
 use lingrep_corpus::CorpusArtifact;
 
@@ -92,6 +92,145 @@ pub(crate) struct InteractiveExecution {
     config: ExecutionCliConfig,
     temp_budget: Arc<TempBudget>,
     stdin_opened: AtomicBool,
+    sample_cancellation: CancellationFlag,
+    #[cfg(unix)]
+    sample_analyzer: Option<Result<PreparedPlaygroundAnalyzer, String>>,
+}
+
+const PLAYGROUND_TEXT_LIMIT: usize = 64 * 1024;
+
+#[derive(Debug)]
+pub(crate) struct StoredPlaygroundSentence {
+    pub(crate) text: String,
+    pub(crate) schema: TokenSchema,
+    pub(crate) input: BoundSentenceInput,
+}
+
+#[cfg(unix)]
+struct PreparedPlaygroundAnalyzer {
+    plan: lingrep_cli_common::external_analyzer::ExternalPlan,
+    limits: lingrep_core::execution::ExecutionLimits,
+    cancel: CancellationFlag,
+    projection: BoundProjection,
+    worker: std::sync::Mutex<Option<PlaygroundWorker>>,
+}
+
+#[cfg(unix)]
+struct PlaygroundWorker {
+    session: lingrep_core::execution::ExternalAnalyzerSession,
+    next_input: u64,
+    sample: Option<(String, Arc<[BoundTokenSentence]>)>,
+}
+
+#[cfg(unix)]
+impl PreparedPlaygroundAnalyzer {
+    fn load(
+        path: &Path,
+        corpus: &lingrep_corpus::AnalyzerRecord,
+        config: &ExecutionCliConfig,
+        cancel: &CancellationFlag,
+    ) -> Result<Self, CliError> {
+        use lingrep_core::analysis::{ExtractionProfile, NormalizationPolicy, SegmentationMode};
+        let mut config = config.clone();
+        config.profile = match corpus.profile.as_str() {
+            "tokenize" => ExtractionProfile::Tokenize,
+            "syntax" => ExtractionProfile::Syntax,
+            _ => ExtractionProfile::Morphology,
+        };
+        config.normalization = if corpus.normalization == "nfc" {
+            NormalizationPolicy::Nfc
+        } else {
+            NormalizationPolicy::None
+        };
+        config.segmentation = if corpus.segmentation == "analyzer" {
+            SegmentationMode::Analyzer
+        } else {
+            SegmentationMode::Input
+        };
+        let plan = lingrep_cli_common::external_analyzer::ExternalPlan::load(
+            path,
+            config.profile,
+            config.segmentation,
+            config.normalization,
+        )
+        .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
+        let record = lingrep_corpus::AnalyzerRecord::from_descriptor(&plan.descriptor);
+        if record.semantic_identity != corpus.semantic_identity {
+            return Err(CliError::InvalidArgs(format!(
+                "sample analyzer differs from the corpus in {}. Restore the original sentence or supply the matching --sample-analyzer-config",
+                corpus.differing_settings(&record).join(", ")
+            )));
+        }
+        let projection = plan
+            .schema
+            .bind_projection(plan.schema.keys().iter().cloned())
+            .map_err(CliError::corpus)?;
+        Ok(Self {
+            plan,
+            projection,
+            limits: config.limits,
+            cancel: cancel.clone(),
+            worker: std::sync::Mutex::new(None),
+        })
+    }
+
+    fn analyze(&self, text: &str) -> Result<Arc<[BoundTokenSentence]>, CliError> {
+        use lingrep_core::analysis::{InputUnitId, SegmentationMode, TextUnit, TextUnitKind};
+        if text.len() > PLAYGROUND_TEXT_LIMIT {
+            return Err(CliError::InvalidArgs(
+                "Playground text exceeds 64 KiB".to_owned(),
+            ));
+        }
+        let mut worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = worker.get_or_insert_with(|| PlaygroundWorker {
+            session: self.plan.session(
+                self.limits,
+                Arc::new(|_| Ok(())),
+                lingrep_core::execution::ExternalAdapterCancellation::from_flag(&self.cancel),
+            ),
+            next_input: 0,
+            sample: None,
+        });
+        if let Some((sample, words)) = &active.sample
+            && sample == text
+        {
+            return Ok(Arc::clone(words));
+        }
+        let kind = match self.plan.descriptor.segmentation() {
+            SegmentationMode::Input => TextUnitKind::Sentence,
+            SegmentationMode::Analyzer => TextUnitKind::Segment,
+        };
+        let id = InputUnitId::new(active.next_input);
+        let input = TextUnit::admit(id, kind, text, self.plan.descriptor.normalization())
+            .map_err(|error| CliError::InvalidArgs(format!("invalid sample text: {error:?}")))?;
+        let batch = match active
+            .session
+            .analyze_bounded_batch(vec![input], &self.projection)
+        {
+            Ok(batch) => batch,
+            Err(error) => {
+                *worker = None;
+                return Err(error.into());
+            }
+        };
+        active.next_input = active
+            .next_input
+            .checked_add(1)
+            .ok_or(lingrep_core::execution::ExecutionError::ResourceAccounting)?;
+        let words: Arc<[_]> = batch
+            .into_inputs()
+            .into_vec()
+            .into_iter()
+            .flat_map(|input| input.into_parts().1.into_vec())
+            .map(lingrep_core::analysis::AnalyzedSentence::into_words)
+            .collect::<Vec<_>>()
+            .into();
+        active.sample = Some((text.to_owned(), Arc::clone(&words)));
+        Ok(words)
+    }
 }
 
 impl InteractiveExecution {
@@ -166,6 +305,9 @@ impl InteractiveExecution {
             config: config.clone(),
             temp_budget: Arc::new(TempBudget::new(config.max_temp_bytes)),
             stdin_opened: AtomicBool::new(false),
+            sample_cancellation: CancellationFlag::new(),
+            #[cfg(unix)]
+            sample_analyzer: None,
         }
     }
 
@@ -198,6 +340,100 @@ impl InteractiveExecution {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn is_prepared(&self) -> bool {
+        matches!(self.input, InputSpec::Prepared { .. })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_sample_analyzer(mut self, path: Option<&Path>) -> Self {
+        if let (Some(path), InputSpec::Prepared { artifact }) = (path, &self.input) {
+            self.sample_analyzer = Some(
+                (|| {
+                    let corpus = CorpusArtifact::open(artifact)?;
+                    PreparedPlaygroundAnalyzer::load(
+                        path,
+                        corpus.analyzer(),
+                        &self.config,
+                        &self.sample_cancellation,
+                    )
+                })()
+                .map_err(|error| error.to_string()),
+            );
+        }
+        self
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn with_sample_analyzer(self, _path: Option<&Path>) -> Self {
+        self
+    }
+
+    pub(crate) fn cancel_playground(&self) {
+        self.sample_cancellation.cancel();
+    }
+
+    pub(crate) fn stored_sample(&self, ordinal: u64) -> Result<StoredPlaygroundSentence, CliError> {
+        let InputSpec::Prepared { artifact } = &self.input else {
+            return Err(CliError::InvalidArgs(
+                "open a prepared corpus to load stored analysis".to_owned(),
+            ));
+        };
+        let artifact = CorpusArtifact::open(artifact)?;
+        let schema = artifact.token_schema()?;
+        let limit = self.config.limits.max_tokenized_bytes;
+        let words = artifact
+            .token_reader()?
+            .sentence_attributes_bounded(ordinal, limit)?
+            .ok_or_else(|| {
+                CliError::InvalidArgs("stored analysis exceeds the Playground limit".to_owned())
+            })?;
+        let provenance = artifact.provenance_reader()?;
+        let text = provenance
+            .block_on(provenance.view().sentence_analysis_bounded(
+                lingrep_corpus::SentenceId::new(ordinal),
+                PLAYGROUND_TEXT_LIMIT,
+            ))?
+            .ok_or_else(|| {
+                CliError::InvalidArgs(
+                    "stored sentence text exceeds the Playground limit".to_owned(),
+                )
+            })?
+            .text;
+        let graph = artifact.enhanced_graph_observation(ordinal)?.map_or(
+            EnhancedGraphInput::NotRequested,
+            EnhancedGraphInput::Observation,
+        );
+        let input = BoundSentenceInput::new(words, graph);
+        if input.resident_bytes().is_none_or(|bytes| bytes > limit) {
+            return Err(CliError::InvalidArgs(
+                "stored analysis exceeds the Playground limit".to_owned(),
+            ));
+        }
+        Ok(StoredPlaygroundSentence {
+            text,
+            schema,
+            input,
+        })
+    }
+
+    pub(crate) fn analyze_edited_sample(
+        &self,
+        text: &str,
+    ) -> Result<Arc<[BoundTokenSentence]>, CliError> {
+        #[cfg(unix)]
+        if let Some(analyzer) = &self.sample_analyzer {
+            return match analyzer {
+                Ok(analyzer) => analyzer.analyze(text),
+                Err(error) => Err(CliError::InvalidArgs(error.clone())),
+            };
+        }
+        #[cfg(not(unix))]
+        let _ = text;
+        Err(CliError::InvalidArgs(
+            "restore the original sentence to use stored tokens, or start explore with a matching --sample-analyzer-config".to_owned()
+        ))
     }
 
     pub(crate) fn tokenize_sample(&self, text: &str) -> Result<Vec<TokenInfo>, CliError> {

@@ -265,8 +265,32 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
         ExplorerMessage::PlaygroundComplete {
             request_id,
             matches,
+            source,
         } => {
-            model.playground_result = model.playground_result.settled(request_id, Ok(matches));
+            model.playground_result = model
+                .playground_result
+                .settled(request_id, Ok((matches, source)));
+            (model, None)
+        }
+
+        ExplorerMessage::StoredPlaygroundOpened {
+            request_id,
+            sentence,
+        } => {
+            if model.playground_result != PlaygroundResult::Pending(request_id) {
+                return (model, None);
+            }
+            model.playground_result = PlaygroundResult::Idle;
+            if matches!(
+                model.mode,
+                AppMode::Viewing {
+                    tab: Tab::Playground
+                }
+            ) {
+                model.playground.sample.clone_from(&sentence.text);
+                model.playground.stored = Some(sentence);
+                return handle_ui(UiMsg::SubmitPlayground, model);
+            }
             (model, None)
         }
 
@@ -533,6 +557,39 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
             (model, None)
         }
 
+        UiMsg::OpenStoredPlayground => {
+            if !model.prepared
+                || matches!(model.playground_result, PlaygroundResult::Pending(_))
+                || !matches!(model.mode, AppMode::Viewing { tab: Tab::Context })
+            {
+                return (model, None);
+            }
+            let view = crate::tui::model::derive_viewmodel(&model, 0);
+            let Some(ordinal) = view
+                .selected_kwic_idx
+                .and_then(|index| view.kwic_lines.get(index))
+                .map(|line| line.sentence_ordinal)
+            else {
+                return (model, None);
+            };
+            let request_id = model.next_request_id();
+            model.mode = AppMode::Viewing {
+                tab: Tab::Playground,
+            };
+            model.playground = crate::tui::model::PlaygroundInput {
+                pattern: model.scanned_pattern.clone(),
+                ..Default::default()
+            };
+            model.playground_result = PlaygroundResult::Pending(request_id);
+            (
+                model,
+                Some(Command::OpenStoredPlayground {
+                    request_id,
+                    ordinal,
+                }),
+            )
+        }
+
         UiMsg::PlaygroundToggleFocus => {
             model.playground.focus = model.playground.focus.toggle();
             (model, None)
@@ -548,12 +605,14 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
             model.playground_result = PlaygroundResult::Pending(request_id);
             let pattern_text = model.playground.pattern.clone();
             let sample_text = model.playground.sample.clone();
+            let stored = model.playground.stored.clone();
             (
                 model,
                 Some(Command::StartPlayground {
                     request_id,
                     pattern_text,
                     sample_text,
+                    stored,
                 }),
             )
         }
@@ -730,6 +789,7 @@ mod tests {
             PagedResult::from_rows(
                 &(0..rows)
                     .map(|index| KwicLine {
+                        sentence_ordinal: index as u64,
                         pre: format!("pre-{index}"),
                         key: format!("key-{index}"),
                         post: format!("post-{index}"),
@@ -741,6 +801,25 @@ mod tests {
         );
         let cmd = model.clamp_scroll_and_plan_window_load();
         run_window_command(model, cmd)
+    }
+
+    #[test]
+    fn opens_the_selected_prepared_sentence_from_a_kwic_page() {
+        let mut model = paged_kwic_model(300, 260);
+        model.prepared = true;
+        model.scanned_pattern = "p := [].".into();
+        let (model, command) = update(ExplorerMessage::Ui(UiMsg::OpenStoredPlayground), model);
+        assert!(matches!(
+            model.mode,
+            AppMode::Viewing {
+                tab: Tab::Playground
+            }
+        ));
+        assert_eq!(model.playground.pattern, "p := [].");
+        assert!(matches!(
+            command,
+            Some(Command::OpenStoredPlayground { ordinal: 260, .. })
+        ));
     }
 
     #[test]
@@ -891,6 +970,7 @@ mod tests {
         let (model, _) = update(
             ExplorerMessage::PlaygroundComplete {
                 request_id,
+                source: "Direct analysis",
                 matches: vec![crate::tui::model::PlaygroundMatch {
                     start_token: 0,
                     end_token: 1,
@@ -943,6 +1023,7 @@ mod tests {
                 page_request_id: stale_page_id,
                 window_start: 11,
                 result: Ok(vec![KwicLine {
+                    sentence_ordinal: 0,
                     pre: "stale".into(),
                     key: "stale".into(),
                     post: "stale".into(),
@@ -996,6 +1077,7 @@ mod tests {
         kwic.tasks.kwic.pattern_id = Some(pattern);
         kwic.tasks.kwic.status = LoadStatus::Loading;
         let short_kwic = PagedResult::from_rows(&[KwicLine {
+            sentence_ordinal: 0,
             pre: "short-pre".into(),
             key: "short-key".into(),
             post: "short-post".into(),
@@ -1520,6 +1602,7 @@ mod tests {
                 request_id: RequestId(0),
                 pattern_text,
                 sample_text,
+                ..
             }) if pattern_text == "p := [text=猫]." && sample_text == "猫。"
         ));
     }
@@ -1638,6 +1721,7 @@ mod tests {
         let (model, _) = update(ExplorerMessage::Ui(UiMsg::TabChange(Tab::Context)), model);
         let kwic_req0 = model.tasks.kwic.request_id.unwrap();
         let old_kwic = PagedResult::from_rows(&[KwicLine {
+            sentence_ordinal: 0,
             pre: "old-pre".into(),
             key: "old-key".into(),
             post: "old-post".into(),
@@ -1715,6 +1799,7 @@ mod tests {
         assert_eq!(loading_vm.kwic_total, 0);
 
         let new_kwic = PagedResult::from_rows(&[KwicLine {
+            sentence_ordinal: 0,
             pre: "new-pre".into(),
             key: "new-key".into(),
             post: "new-post".into(),

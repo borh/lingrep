@@ -9,6 +9,7 @@ use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use lingrep_cli_common::sanitize_terminal;
 use lingrep_core::execution::CancellationFlag;
 use lingrep_core::fsm::CompiledCatalog;
+use lingrep_core::token_match::TokenSequence;
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -178,6 +179,7 @@ fn translate_event(ev: Event, model: &Model) -> Option<UiMsg> {
             (KeyModifiers::NONE, KeyCode::Char('k')) => Some(UiMsg::SelectPrevPattern),
             (KeyModifiers::NONE, KeyCode::Char('s')) => Some(UiMsg::ToggleSort),
             (KeyModifiers::NONE, KeyCode::Char('d')) => Some(UiMsg::ToggleDetailPanel),
+            (KeyModifiers::NONE, KeyCode::Char('g')) => Some(UiMsg::OpenStoredPlayground),
             (KeyModifiers::NONE, KeyCode::Char('e')) => {
                 if matches!(model.mode, AppMode::Viewing { .. }) {
                     Some(UiMsg::StartEditPattern)
@@ -282,16 +284,43 @@ fn run_command(
             request_id,
             pattern_text,
             sample_text,
+            stored,
         } => {
             let execution = Arc::clone(execution);
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let message = match execute_playground(&execution, &pattern_text, &sample_text) {
-                    Ok(matches) => ExplorerMessage::PlaygroundComplete {
+                let message = match execute_playground(
+                    &execution,
+                    &pattern_text,
+                    &sample_text,
+                    stored.as_deref(),
+                ) {
+                    Ok((matches, source)) => ExplorerMessage::PlaygroundComplete {
                         request_id,
                         matches,
+                        source,
                     },
                     Err(error) => ExplorerMessage::PlaygroundFailed { request_id, error },
+                };
+                let _ = tx.send(message);
+            });
+        }
+        Command::OpenStoredPlayground {
+            request_id,
+            ordinal,
+        } => {
+            let execution = Arc::clone(execution);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let message = match execution.stored_sample(ordinal) {
+                    Ok(sentence) => ExplorerMessage::StoredPlaygroundOpened {
+                        request_id,
+                        sentence: Arc::new(sentence),
+                    },
+                    Err(error) => ExplorerMessage::PlaygroundFailed {
+                        request_id,
+                        error: error.to_string(),
+                    },
                 };
                 let _ = tx.send(message);
             });
@@ -342,32 +371,67 @@ fn execute_playground(
     execution: &crate::interactive_execution::InteractiveExecution,
     pattern_text: &str,
     sample_text: &str,
-) -> Result<Vec<PlaygroundMatch>, String> {
+    stored: Option<&crate::interactive_execution::StoredPlaygroundSentence>,
+) -> Result<(Vec<PlaygroundMatch>, &'static str), String> {
     let matcher = compile_pattern(pattern_text)?;
+    let mut matches = Vec::new();
+    if execution.is_prepared() {
+        if let Some(stored) = stored
+            && stored.text == sample_text
+        {
+            let bound = matcher
+                .bind_with_projection(&stored.schema, stored.schema.keys().iter().cloned())
+                .map_err(|error| error.to_string())?;
+            let explanation = bound
+                .explain_input_in_windows(&stored.input, &[])
+                .map_err(|error| error.to_string())?;
+            matches.extend(playground_matches(
+                &stored.input,
+                explanation
+                    .candidates
+                    .into_vec()
+                    .into_iter()
+                    .filter_map(|candidate| candidate.published),
+                0,
+            ));
+            return Ok((matches, "Stored corpus analysis"));
+        }
+        let sentences = execution
+            .analyze_edited_sample(sample_text)
+            .map_err(|error| error.to_string())?;
+        let mut offset = 0;
+        for words in sentences.iter() {
+            let published = matcher
+                .try_find_published_matches(words)
+                .map_err(|error| error.to_string())?;
+            matches.extend(playground_matches(words, published, offset));
+            offset += words.len();
+        }
+        return Ok((matches, "Configured corpus analyzer"));
+    }
     let tokens = execution
         .tokenize_sample(sample_text)
         .map_err(|error| error.to_string())?;
-    // The playground previews what the pattern being edited would publish, so
-    // it shows published records — otherwise a catalog whose policy references
-    // a fragment previews synthesized `__policy__` names the researcher never
-    // wrote.
-    //
-    // A failure reaches the researcher as `PlaygroundFailed`, the same channel
-    // as a compile error, rather than as an empty preview: this function's
-    // whole contract is that an empty result means "matched nothing".
-    Ok(matcher
+    let published = matcher
         .try_find_published_matches(&tokens)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .map(|matched| PlaygroundMatch {
-            start_token: matched.start,
-            end_token: matched.end,
-            matched_text: (matched.start..matched.end.min(tokens.len()))
-                .filter_map(|index| lingrep_core::token_match::display_surface(&tokens[..], index))
-                .collect(),
-            pattern_name: Some(matched.pattern.to_string()),
-        })
-        .collect())
+        .map_err(|error| error.to_string())?;
+    matches.extend(playground_matches(&tokens, published, 0));
+    Ok((matches, "Direct analysis"))
+}
+
+fn playground_matches<'a>(
+    tokens: &'a dyn TokenSequence,
+    published: impl IntoIterator<Item = lingrep_core::fsm::Match> + 'a,
+    offset: usize,
+) -> impl Iterator<Item = PlaygroundMatch> + 'a {
+    published.into_iter().map(move |matched| PlaygroundMatch {
+        start_token: offset + matched.start,
+        end_token: offset + matched.end,
+        matched_text: (matched.start..matched.end.min(tokens.len()))
+            .filter_map(|index| lingrep_core::token_match::display_surface(tokens, index))
+            .collect(),
+        pattern_name: Some(matched.pattern.to_string()),
+    })
 }
 
 fn compile_pattern(pattern_text: &str) -> Result<CompiledCatalog, String> {
@@ -475,6 +539,9 @@ fn get_key_hints(model: &Model) -> String {
             }
             Tab::Surface => {
                 " Tab/Shift+Tab: switch | Up/Down: scroll | d: detail | q: quit ".to_string()
+            }
+            Tab::Context if model.prepared => {
+                " Tab: switch | Up/Down: scroll | g: open in Playground | q: quit ".to_string()
             }
             Tab::Context => {
                 " Tab/Shift+Tab: switch | Up/Down: scroll | d: detail | q: quit ".to_string()
@@ -836,8 +903,8 @@ fn view_playground_widget(f: &mut Frame, model: &Model, area: Rect) {
         PlaygroundResult::Failed(error) => format!("Error: {}", sanitize_terminal(error)),
         PlaygroundResult::Pending(_) => "Running…".to_string(),
         PlaygroundResult::Idle => "No matches yet".to_string(),
-        PlaygroundResult::Matched(matches) if matches.is_empty() => "No matches".to_string(),
-        PlaygroundResult::Matched(matches) => matches
+        PlaygroundResult::Matched { matches, .. } if matches.is_empty() => "No matches".to_string(),
+        PlaygroundResult::Matched { matches, .. } => matches
             .iter()
             .map(|matched| {
                 format!(
@@ -851,11 +918,13 @@ fn view_playground_widget(f: &mut Frame, model: &Model, area: Rect) {
             .collect::<Vec<_>>()
             .join("\n"),
     };
+    let heading = match &model.playground_result {
+        PlaygroundResult::Matched { source, .. } => format!("{source} · Results:"),
+        _ => "Results:".to_owned(),
+    };
     let para = Paragraph::new(format!(
         "Pattern {pattern_focus} {}\n\nSample  {sample_focus} {}\n\n\
-         Results:\n{}\n\n\
-         Enter executes samples in direct mode. Prepared artifacts do not retain a tokenizer and \
-         report that mode-specific limitation.",
+         {heading}\n{}",
         sanitize_terminal(&model.playground.pattern),
         sanitize_terminal(&model.playground.sample),
         result,
@@ -974,14 +1043,15 @@ mod tests {
         model.playground.pattern = hostile.into();
         model.playground.sample = "猫".into();
 
+        model.playground_result = PlaygroundResult::Matched {
+            matches: Vec::new(),
+            source: "Stored corpus analysis",
+        };
         let screen = rendered_screen(&model);
 
         assert!(screen.contains("Pattern > p\\u{001b}[2J"), "{screen}");
         assert!(screen.contains("Sample    猫"), "{screen}");
-        assert!(
-            screen.contains("Prepared artifacts do not retain"),
-            "{screen}"
-        );
+        assert!(screen.contains("Stored corpus analysis"), "{screen}");
         assert!(!screen.contains('\u{001b}'));
     }
 
@@ -1044,6 +1114,7 @@ mod tests {
         let complete = |request: u64, matches| ExplorerMessage::PlaygroundComplete {
             request_id: RequestId(request),
             matches,
+            source: "Direct analysis",
         };
         let failed = |request: u64| ExplorerMessage::PlaygroundFailed {
             request_id: RequestId(request),
@@ -1103,7 +1174,7 @@ mod tests {
     fn direct_playground_executes_with_the_retained_tokenizer() {
         let (_directory, execution) = crate::interactive_execution::direct_test_execution("猫。\n");
 
-        let matches = execute_playground(&execution, "p := [text=猫].", "猫。").unwrap();
+        let (matches, _) = execute_playground(&execution, "p := [text=猫].", "猫。", None).unwrap();
 
         assert_eq!(
             matches,
@@ -1133,6 +1204,7 @@ mod tests {
             PagedResult::from_rows(
                 &(0..300)
                     .map(|index| KwicLine {
+                        sentence_ordinal: 0,
                         pre: format!("pre-{index}"),
                         key: format!("key-{index}"),
                         post: format!("post-{index}"),
@@ -1199,6 +1271,7 @@ mod tests {
         model.tasks.kwic.request_id = Some(request);
         model.tasks.kwic.pattern_id = Some(pattern);
         let result = PagedResult::from_rows(&[KwicLine {
+            sentence_ordinal: 0,
             pre: "new-pre".into(),
             key: "new-key".into(),
             post: "new-post".into(),
@@ -1266,6 +1339,7 @@ mod tests {
         model.cache.kwic.put(
             (request_id, pattern_id),
             PagedResult::from_rows(&[KwicLine {
+                sentence_ordinal: 0,
                 pre: hostile.into(),
                 key: hostile.into(),
                 post: hostile.into(),
@@ -1366,6 +1440,7 @@ mod tests {
         model.tasks.kwic.request_id = Some(request);
         model.tasks.kwic.pattern_id = Some(pattern);
         let result = PagedResult::from_rows(&[KwicLine {
+            sentence_ordinal: 0,
             pre: "left-context-text".into(),
             key: "MATCHKEY".into(),
             post: "right-context-text".into(),
@@ -1424,6 +1499,7 @@ mod tests {
                     request_id: RequestId(99),
                     pattern_text: "p := [text=猫].".into(),
                     sample_text: "猫。".into(),
+                    stored: None,
                 },
                 &tx_for_run,
                 &mut handles,
@@ -1450,6 +1526,7 @@ mod tests {
             ExplorerMessage::PlaygroundComplete {
                 request_id: RequestId(99),
                 ref matches,
+                ..
             } if matches.len() == 1
                 && matches[0].matched_text == "猫"
                 && matches[0].pattern_name.as_deref() == Some("p")
@@ -1477,6 +1554,7 @@ mod tests {
         );
         let store = PagedResult::from_rows(&[
             KwicLine {
+                sentence_ordinal: 0,
                 pre: "p0".into(),
                 key: "k0".into(),
                 post: "a0".into(),
@@ -1484,6 +1562,7 @@ mod tests {
                 match_end: 1,
             },
             KwicLine {
+                sentence_ordinal: 0,
                 pre: "p1".into(),
                 key: "k1".into(),
                 post: "a1".into(),

@@ -294,7 +294,7 @@ fn sentence_ranges(
         SegmentationMode::Input => Ok(Box::new([input
             .source_range(0, input.len())
             .map_err(|_| AnalysisError::InvalidSourceRange)?])),
-        SegmentationMode::Analyzer => JapaneseSegmentationPolicy::V1.sentence_ranges(input),
+        SegmentationMode::Analyzer => JapaneseSegmentationPolicy::V2.sentence_ranges(input),
     }
 }
 
