@@ -1,66 +1,43 @@
 # lingrep patterns language reference
 
-This reference specifies the syntax and semantics of every construct that the
-compiler accepts. Read it before writing or editing a `.lx` catalog under
-`patterns/`, or when a pattern compiles but does not match intended tokens.
-
-To change the syntax itself, see
-[pattern-language-co-development.md](pattern-language-co-development.md); the
-grammar lives in a separate repository and syntax changes require updates in
-both. For worked examples of nearly everything below, see the tracked catalogs
-under `patterns/`.
+Use `ling check --help` for the syntax summary. This reference covers
+semantics and validation. The [tracked catalogs](../patterns/) supply
+worked examples. See [grammar co-development](pattern-language-co-development.md)
+before changing the language.
 
 ## Definitions
 
-Bare definitions and explicit `pattern` declarations emit matches. A `fragment` is
-referenceable but emits nothing:
+Bare definitions and explicit `pattern` declarations emit matches.
+A `fragment` supplies an expression to other definitions.
 
 ```pattern
 fragment ARU := [text in {ある, 有る}].
-pattern result := ^ not_preceded_by([unidic.cform=連用形-一般]) [text=そう] @ARU $.
-pattern contextual := [text=そう] followed_by([lemma=だ] $).
-excluded := [text not in {必ず, 決して}].
-pattern precedence := (a | b) c+.
-pattern reduplicated := (?<unit> [upos=ADV]{1,2}) same_as($unit, by=unidic.kana).
+pattern result := ^ not_preceded_by([text=そう]) @ARU $.
 ```
 
-lingrep patterns documents contain declarations, not standalone expressions.
-References are resolved across the whole document and may point forward;
-duplicate definitions, undefined references, and cycles are compile errors.
+A catalog contains declarations. References resolve across the whole
+catalog and may point forward. Duplicate names, undefined references,
+and cycles fail compilation.
 
-Each match and its captures belong to one sentence. Graph and span constraints
-use that sentence's analysis. [Scoped lookaround](#lookaround) can test tokens
-in neighboring sentences. To return both endpoints of an annotated relation
-across sentences, use an
-[external join](cli-usage-guide.md#joining-annotated-relations-across-sentences).
+A match and its captures belong to one sentence. Use
+[scoped lookaround](#lookaround) to test neighboring sentences and an
+[external join](cli-usage-guide.md#joining-annotated-relations-across-sentences)
+to recover both endpoints of a cross-sentence annotation.
 
 ### Which matches a definition publishes
 
-The matcher selects spans independently for each definition and sentence.
+Select spans independently for each definition and sentence.
 
-1. Keep the longest passing span at each start. An
-   [`any_order`](#operators-and-precedence) group has a longest span for each
-   matching permutation and can keep several spans at the same start. Apply a
-   `where` clause or span annotation before choosing the longest span. A
-   shorter passing span can therefore survive a longer span that fails the
-   constraint.
-2. Drop a selected span if another span from the same definition starts
-   strictly earlier and ends strictly later. Spans that share a start or an
-   end survive this comparison.
+1. Apply `where` clauses and span constraints, then keep the longest
+   passing span at each start. For `any_order`, select independently
+   for each permutation.
+2. Drop a span if another span starts strictly earlier and ends strictly
+   later. Spans sharing a start or end survive this comparison.
 
-Skip step 2 for any of these definition forms.
-
-- A definition with a [`where` clause](#dependency-constraints), including basic
-  or enhanced relations, comparisons between bound nodes, or a
-  [`span(…)` path](#paths-between-annotated-spans).
-- A definition with a `within_span` or `span_dependency` annotation.
-- A definition that uses `any_order` in its body or in the token expression
-  expanded from a reference.
-
-Captures, `&`, `measure`, `same_as`, and interpretations do not affect whether
-step 2 applies. A reference expands only the target's token expression. The
-target's own `where` clause and span annotations do not transfer to the
-definition that uses the reference.
+Skip step 2 for definitions with a `where` clause, `within_span`,
+`span_dependency`, or an `any_order` in their expanded body. Captures,
+intersection, `measure`, `same_as`, and interpretations leave step 2
+in effect. A reference expands only the target's token expression.
 
 ```pattern
 paw := [text=の] | [text=猫] [text=の] [text=手].
@@ -68,27 +45,14 @@ run := [text=a]+.
 object := (?<h> [upos=VERB]) []* (?<d> [upos=NOUN]) where $h -[obj]-> $d.
 ```
 
-On `猫 の 手`, `paw` matches all three tokens from `猫` and `の` alone from
-`の`. It publishes the three-token span only, because that span starts earlier
-and ends later. Appending `& []+`, a capture, or
-`measure count(match.words[]) as $n` to the body leaves the same single span.
-On `a a b`, `run` publishes `a a` and the second `a`: both end at the same
-token.
+On `猫 の 手`, `paw` publishes the three-token span only. On `a a b`,
+`run` publishes both spans ending at the second `a`. When `N2` is the
+object of `V2` and `N1` of `V1`, `object` publishes `V1 V2 N2 N1`
+and the nested `V2 N2`.
 
-`object` has a `where` clause. On a sentence `V1 V2 N2 N1` in which `N2` is
-the object of `V2` and `N1` the object of `V1`, it publishes `V1 V2 N2 N1` and
-`V2 N2`, with one observation for each relation instance.
-
-All records for a selected span proceed to the
-[policy block](#policy-block), including
-[readings with different measures](#occurrence-measurements). A span must
-consume at least one token. `ling matches --raw-matches` returns the records
-after span selection and before result policy. To publish a span excluded
-by step 2, write a separate definition for it. [Lexicons](#lexicons) publish
-every member occurrence.
-
-Rebuild count tables for matcher revision `lingrep-core-matcher/v3`. Through
-0.9.1, a definition with `&`, `measure`, or `same_as` skipped step 2.
+An emitted span must consume a token. Every record for a selected span
+enters the [policy block](#policy-block). `--raw-matches` stops after
+span selection. [Lexicons](#lexicons) publish every member occurrence.
 
 ## Reserved names
 
@@ -118,66 +82,29 @@ exactly one referent whichever kind `X` is.
 
 ## Similarity tests
 
-`[unidic.orthbase near 研究 >= 0.6]` holds for a token whose `unidic.orthbase`
-value has a word vector with a cosine similarity to the vector of `研究` of at
-least 0.6. `not near` is its negation over present values, as `not in` is: it
-holds for a value that is less similar or has no vector, and not for a token
-that lacks the attribute.
+`[unidic.orthbase near 研究 >= 0.6]` compiles to membership in the
+file's values with cosine similarity of at least 0.6 to `研究`.
+`not near` becomes `not in`, including present values without a vector.
+For missing attributes, both operators fail.
 
-The test is resolved when the catalog is compiled. The compiler reads a
-word-vector file, collects the file's values that reach the threshold, and
-compiles the test as `in` over that set; `not near` compiles as `not in`.
-Matching is therefore exact and repeatable for one file, and nothing about
-vectors is stored in a prepared corpus. Three consequences follow:
+Supply `--vectors` or `LINGREP_VECTORS_PATH`. A missing table or unusable
+query vector produces `WordVectorUnavailable`. An unreadable or malformed
+table produces `WordVectorTableUnreadable`. Separate the query word
+from `>=` with whitespace. Thresholds range from 0 to 1 with up to six
+decimal places. Similarity is rounded to six places before comparison.
 
-- A catalog with a `near` test compiles only with a word-vector file.
-  `ling matches`, `ling summarize` and `ling check` take `--vectors PATH`; every
-  command that compiles a catalog reads `LINGREP_VECTORS_PATH` otherwise. Without a file, or when the
-  file has no vector for the word, the test is `WordVectorUnavailable`.
-- Spell the file's values exactly as they appear in the tested attribute.
-- The same threshold can select different sets from different files.
-  Declare the file used to choose the thresholds with a header line, `vectors: {resource: "NAME", blake3: "DIGEST"}`. DIGEST
-  is the BLAKE3 digest of the file as 64 lowercase hex digits and is what
-  identifies it; NAME is a label for readers. Repeat the line to admit
-  alternatives. Reading a file with another digest is reported as
-  `warning[vectors_binding_mismatch]`, and a catalog file that has a `near`
-  test and no `vectors:` line as `warning[vectors_undeclared]`, which prints
-  the line to add. The run continues in both cases.
+A text vector row has a value and finite components. Invalid magnitude
+calculations are rejected. All-zero rows contribute no candidates.
+A query word uses its first row and requires a nonzero vector. A
+candidate value qualifies when any of its rows reaches the threshold.
+`ling neighbors --min-similarity T` uses the same selection.
+[Vector file and bundle formats](cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
 
-`ling serve` and `lingrep-web` take the same `--vectors PATH`, read
-`LINGREP_VECTORS_PATH` otherwise, pass the file to the `ling` processes they
-start, and stop at startup when it cannot be opened. `--vectors` on `ling
-matches` or `ling summarize` also applies to the server that `--serve` starts
-and to the catalog that `--link` checks. With a file, the Workbench reports the
-two `vectors:` warnings in its status line, its Definition tab lists the values
-each `near` test selects, and the Similar Words page ranks the values near one
-word.
-
-A CLI or Workbench share link for a compiled `near` query records the full
-digest of the table it used. Opening the link on a server with different
-table bytes, or with no table, restores the source and leaves execution paused.
-An identical table at another path satisfies the link.
-
-A file that cannot be read or parsed is `WordVectorTableUnreadable`, reported
-at each `near` test with the file's line number.
-
-The threshold is a number from 0 to 1 with at most six decimal places, and
-white space must separate the word from `>=`, because `>` and `=` are legal in
-an unquoted value. A similarity is rounded to six decimal places before it is
-compared, so a word whose first vector is nonzero is near itself at threshold 1.
-`ling neighbors --min-similarity T` lists exactly the values that
-`near WORD >= T` selects, with their similarities.
-
-In a word2vec text file, write a value, one space, and the numbers of its vector
-on each line, after an optional `count dimensions` first line. Components must
-be finite; components whose squares overflow or underflow, and squared norms
-that overflow, are rejected. All-zero rows never match. Query words use their
-first row and require a nonzero vector. A candidate value matches when any of
-its rows reaches the threshold.
-
-A run's `run` record carries `word_vectors` when the catalog has a `near`
-test: the file's path and digest, and for each distinct test its word,
-threshold and the number of values it selected. A [word-vector bundle](cli-usage-guide.md#sets-of-similar-words-ling-neighbors) also supplies the vocabulary attribute, sources, selection and encoding in the run's `word_vectors.provenance`.
+Declare `vectors: {resource: "NAME", blake3: "DIGEST"}` with a lowercase
+64-digit BLAKE3 digest. Repeat it to admit alternatives. A different
+digest gives `vectors_binding_mismatch`. A missing declaration gives
+`vectors_undeclared`. Both are warnings. A saved link pauses execution
+until the server has the recorded digest.
 
 ## Token tests
 
@@ -241,105 +168,56 @@ adjacency are syntax errors.
 
 ### `text` and `surface`
 
-`text`, `surface`, `lemma`, `norm`, `upos` and `xpos` are the portable
-attributes. `surface` is the exact source text of a token, or the FORM column
-of a CoNLL-U word, and `text` is its match key, the surface folded in this
-order:
+`surface` preserves the source spelling, including CoNLL-U FORM.
+`text` is the folded match key.
 
-1. variation selectors U+FE00..U+FE0F and U+E0100..U+E01EF removed;
-2. half-width katakana and punctuation U+FF61..U+FF9F widened, with ﾞ and ﾟ
-   composed onto the preceding kana, or as U+309B and U+309C when they compose
-   with nothing;
-3. U+FF5E FULLWIDTH TILDE as U+301C WAVE DASH;
-4. canonical composition (NFC);
-5. full-width ASCII U+FF01..U+FF5D as ASCII U+0021..U+007D. U+3000
-   IDEOGRAPHIC SPACE is kept.
+1. Remove variation selectors U+FE00..U+FE0F and U+E0100..U+E01EF.
+2. Widen U+FF61..U+FF9F. Compose dakuten and handakuten onto the
+   preceding kana where possible, or use U+309B and U+309C.
+3. Map U+FF5E to U+301C.
+4. Compose to NFC.
+5. Map U+FF01..U+FF5D to U+0021..U+007D. Preserve U+3000.
 
-The compiler folds every `text` literal the same way: in `=`, `!=`, `in`,
-`not in`, `~` and `!~`, in an inline or named set compared with `text`, and
-in a lexicon member read `by [text]`. `[text=ｶﾞﾗｽ]`
-and `[text=ガラス]` find the same tokens, `[text=ＮＨＫ]` finds `NHK`, and
-`[text=長～い]` finds 長〜い. Spellings that fold to one key, as in
-`{ＮＨＫ, NHK}`, are one set member. A literal that the fold changes is reported as
-`FoldedLiteral`, showing both spellings. A lexicon match reports the member as
-written. The fold applies to `text` alone: `lemma`, `norm` and provider
-attributes are compared as written.
+The compiler folds literals used with `text`, including named-set and
+lexicon members. Spellings with the same key are one member in a
+`text` set. `FoldedLiteral` reports changed spellings. A lexicon emits
+the authored member. Other attributes use the literal normalization
+described below. `surface` literals use exact comparison.
 
-Analyzers and the CoNLL-U reader publish `surface` and the folded `text`.
-A corpus prepared before 0.9 has unfolded `text` and no `surface`. Over such
-an artifact, `[text=ＮＨＫ]` tests for the folded key `NHK`, which does not match
-the stored value `ＮＨＫ`. `matches` and `summarize` report `warning[text_unfolded]`
-and list the definitions that reference `text`. A `surface` test binds as
-absent and the command reports `warning[attribute_unavailable]`. Rebuild the
-corpus from source with `ling corpus build` to make both attributes available.
+Regex source stays as written. `RegexNotFolded` identifies a literal
+character in the source that would change under folding. Escape
+spellings are outside that check. Write regexes over folded `text`, or
+match exact spelling with `surface`. Use bracketed `text` tests for
+bare-element spellings that fold.
 
-`surface` literals, including the members of a named set compared with
-`surface`, are compared exactly, without the fold or NFC. Over the source 葛
-U+E0100 城, `[text=葛城]` matches and `[surface=葛城]` does not.
-
-A regex on `text` is compiled as written, because folding a
-regex can change what it means: `[ｶﾞ]` is a class of two characters, ｶ and ﾞ,
-and neither occurs in the folded key ガ. A regex containing a character that the
-fold changes is reported as `RegexNotFolded`, with its folded spelling for
-comparison; the folded `text` never contains that character. Write the regex
-in the folded form, or test `surface` for the exact spelling. The check reads
-the regex source, so an escape such as `\x{FF5E}` is not reported. A bare token
-literal cannot contain a character that the fold changes.
-
-Vibrato and Sudachi analyze the same folded text, except that they keep
-full-width ASCII and keep a CJK compatibility ideograph inside an occurrence
-of a dictionary surface that contains it, such as 臭氣 with U+FA5C.
+Vibrato and Sudachi retain full-width ASCII and preserve compatibility
+ideographs in dictionary surfaces that contain them. The published
+`text` still uses the match key. If an artifact reports
+`text_unfolded` or lacks `surface`, rebuild it from source.
 
 ### Unquoted values and escapes
 
-There is no quoted-value form. An unquoted literal (in `=`, `!=`, `~`, `!~`,
-`in`, `not in`, and `set` members) does not accept a bare `.`, `(`, or `)`, so
-`[text=a.b]` and `set S := {a.b}.` are both `error[Syntax]`. Two escapes are
-decoded in all of those positions: `\uXXXX` (exactly four hexadecimal digits) and
-`\\` (one backslash). Every other `\x` is a compile error. `[text=a\u002eb]` and
-`set S := {a\u002eb}.` both decode to the literal `a.b`. `patterns/double-wo.lx`
-uses the same escape for U+3000, which is invisible in a diff. Regex operands are
-not decoded: their backslashes belong to the regex engine.
+Use unquoted attribute literals. Write `\uXXXX` for a code point
+represented by four hexadecimal digits and `\\` for a backslash. For
+example, `[text=a\u002eb]` matches the literal `a.b`. Bare dots and
+parentheses are invalid in literals. Regex operands use regex escapes.
 
-Two spellings are rejected with their own diagnostics:
+`&` separates adjacent predicates. Insert spaces around `|` in a
+disjunction, as in `[text=a | text=b]`, or write `\u007C` for a literal
+pipe. `PipeInBareValue` identifies the unspaced spelling. Use
+`\u0022` for an ASCII quote. `QuotedAttributeValue` also identifies
+typographic quote forms and reports their escapes.
 
-- An unquoted value is terminated by `&` and not by `|`, so `[text=a|text=b]` is
-  one atom whose value is the literal `a|text=b`. The compiler rejects it
-  (`PipeInBareValue`) and reports both recoveries: `\u007C` for a literal pipe, or
-  spacing (`[text=a | text=b]`) for a disjunction.
-- Metadata quotes every value and a token test quotes none, so `[text="の"]`
-  would test for the three-character literal `"の"`. The compiler rejects it
-  (`QuotedAttributeValue`) and reports the unquoted spelling and `\u0022` for a
-  literal quote character. The quotes that a Japanese IME or word processor
-  types are rejected the same way: `“…”` and `”…”`, `‘…’`, `「…」`, `『…』`,
-  `＂…＂`, and `＇…＇`, each with its own `\uXXXX` escapes.
+The compiler applies NFC to literals, sets, and lexicon members, except
+in `surface` comparisons. `NormalizedLiteral` reports the spelling
+change. Duplicate decoded set members fail compilation. Distinct
+members with the same NFC form are valid in a `surface` set and
+collide on a normalized reference. A `text` fold can merge distinct
+NFC spellings into one match key.
 
-The compiler normalizes literal values, `set` and lexicon members, and bare
-token literals to Unicode NFC, except a literal compared with `surface`. The
-`text` key is composed even where the corpus keeps its source unchanged, so a
-literal written as `カ` followed by U+3099 matches `ガ`. `NormalizedLiteral`
-identifies the definition and both spellings. A named set reports it at the
-member, unless the set is referenced and every reference compares it with
-`surface`. A set rejects repeated decoded spellings, including a literal
-repeated through an escape. Distinct spellings that share an NFC form,
-such as `カ\u3099` and `ガ`, can belong to one `surface` set. A reference
-comparing that set with `lemma` or `text` reports the collision. Distinct
-NFC forms that fold to the same `text` key, such as `ＮＨＫ` and `NHK`,
-still count as one member in a `text` comparison.
-
-The compiler preserves regex source and reports `RegexNotNfc` for non-NFC
-regexes. A class containing U+30AB and U+3099 as separate characters matches
-either character. A class containing only their composition U+30AC matches
-`ガ`. `matches` and `summarize` print these diagnostics as
-`literal_normalized`, `regex_not_nfc`, `literal_folded` and
-`regex_not_folded`. Catalogs whose source is already in NFC retain their
-0.8.1 fingerprints. The `text` fold changes no fingerprint; it advances the
-matcher semantics identity to `lingrep-core-matcher/v2`, so a count stored
-before it is stale.
-
-Syntax is ASCII. When a syntax error's span contains a full-width character
-(U+FF01 to U+FF5E, such as `［` or `＝`) or the ideographic space U+3000, the
-error carries a note at that character showing its ASCII replacement.
+Regex source is preserved. A non-NFC regex reports `RegexNotNfc`.
+Syntax uses ASCII punctuation. Syntax diagnostics show ASCII replacements
+for full-width punctuation and U+3000 in the error span.
 
 ## Operators and precedence
 
@@ -383,42 +261,31 @@ The compiler rejects three constructs:
 
 ## Lookaround
 
-`^` and `$` assert the exact boundaries of the supplied sentence-token slice.
-`preceded_by(E)` succeeds when `E` ends at the current boundary; `followed_by(E)`
-succeeds when `E` starts there. `not_preceded_by(E)` and `not_followed_by(E)`
-complement those existential facts. All four are zero-width and accept regular
-lingrep patterns expressions, including nullable ones and nested lookaround;
-captures and `same_as` are forbidden inside.
+`^` and `$` assert sentence-slice boundaries. `preceded_by(E)` tests
+whether `E` ends at the current boundary and `followed_by(E)` tests
+whether it starts there. `not_preceded_by` and `not_followed_by` are
+their complements. All four consume zero tokens and accept regular
+expressions with nullable and nested bodies. Captures and `same_as`
+inside a lookaround are invalid.
 
-Without a scope, a lookaround reads only the current sentence. With
-`, within=document`, as in `followed_by([text=。] [upos=NOUN], within=document)`,
-the body may also match tokens of the neighboring sentences of the same
-document, and `^` and `$` inside it hold at the boundaries between sentences.
-With `, within=KIND`, where `KIND` is a division kind such as `paragraph` or
-`section`, the neighbors are the sentences of the same innermost division of
-that kind; for a sentence in no such division, the lookaround reads only that
-sentence. When the corpus observes no division of that kind, the lookaround
-reads only the current sentence. `ling matches` and `ling summarize` then report
-`warning[division_unavailable]`, except after a direct-input `ling matches` run
-that `--limit` stopped; the browser and `ling explore` do not report it. A
-scoped body must have a maximum width and contain no lookaround
-(`ScopedLookaroundUnsupported`). Anchor exclusion fragments cannot contain scoped
-lookarounds, including through references.
+The default window is one sentence. `within=document` allows neighboring
+sentences in the same document.
+`within=KIND` uses the same innermost division of that kind. A sentence
+without that division keeps its own scope. A scoped body needs a maximum
+width and cannot contain lookaround. Anchor exclusions also reject
+scoped lookaround, including through references. Anchors inside scoped
+bodies match boundaries between sentences.
 
-A window ends at the first sentence excluded by a scope clause, `--sample`,
-`--sample-blocks` or an oversized-sentence skip. Results next to an excluded
-sentence can therefore differ from an unrestricted run.
-The browser's sample preview reads its lines as consecutive sentences of one
-document with no divisions.
+Missing division kinds restrict the window to the current sentence.
+`matches` and `summarize` report `division_unavailable`, except when a
+direct match stops at its limit. The browser and `explore` omit that
+warning. The sample preview treats lines as one document without
+divisions. Skipped sentences split the window. Retained sentences,
+including empty ones, count toward the tokenized byte budget. Exceeding
+the budget fails the query.
 
-Retained execution windows, including empty sentences, count toward the estimated
-tokenized byte limit. Execution fails if a required window exceeds that limit.
-
-The four construct names are reserved as bare elements, but remain valid
-bracketed values such as `[text=followed_by]`.
-
-Nullable fragments are legal, but emitting patterns must consume a token
-(`NullablePattern`) and no quantifier may repeat a nullable expression.
+Nullable fragments are valid. An emitting pattern must consume a
+token, and a quantifier cannot repeat a nullable expression.
 
 ## Sentence spans
 
@@ -458,10 +325,8 @@ lexicon is a compile error (`InvalidPolicyValue`).
 
 ### Paths between annotated spans
 
-Use `where span(layer, path)` to constrain a capture or connect several
-captures. The body determines word order. The arrow points from governor to
-dependent, as it does for token edges. For example, this requires a bunsetsu
-dependency and a token-level subject relation between the two captured heads.
+Use `where span(layer, path)` for annotated spans. Each arrow follows
+one governor-to-dependent link. The body sets token order.
 
 ```pattern
 subject_phrase := (?<noun> [upos=NOUN]) []* (?<verb> [upos=VERB])
@@ -469,43 +334,22 @@ subject_phrase := (?<noun> [upos=NOUN]) []* (?<verb> [upos=VERB])
         $verb -[nsubj]-> $noun.
 ```
 
-A bare `$capture` or `$capture.inside` must occupy a nonempty interval
-inside the span. Use `.whole` for equality with its interval and `.head`
-for its single head token. A variable-width capture may select a head if it
-can match one token. `@label` tests the exact phrase label. Quote labels that
-contain punctuation, as in `$noun.whole@"名詞-普通名詞-一般"`. Layer names can
-be identifiers, dotted names such as `sudachi.c`, or quoted strings.
+A capture uses `.inside` by default. Use `.whole` for the full interval.
+Use `.head` for the head token when the capture can match one token.
+Add `@label` for an exact phrase label. Quote labels containing punctuation
+or leading or trailing spaces. Layers may be identifiers, dotted names,
+or strings.
 
-```pattern
-modified_argument := (?<modifier> []) []* (?<noun> [upos=NOUN]) []* (?<verb> [upos=VERB])
-  where span(bunsetsu, $verb -> $noun -> $modifier),
-        span(luw, $noun.whole).
-```
+Two edges in one path share the middle span. Separate clauses choose
+witnesses independently, so overlapping spans can satisfy separate
+constraints on one capture. Span-only clauses use the span layer
+without requiring token dependency attributes. When all sentences
+lack the layer, CLI queries report `span_kind_unavailable`.
 
-Both edges in a path pass through the same middle span. Separate clauses
-choose independently: in `span(chunk, $a -> $b), span(chunk, $a -> $c)`,
-two different overlapping chunks containing `$a` can witness the two edges.
-A span-only clause works with the span layer alone, including on a corpus
-without token dependency attributes. A sentence missing the requested layer
-yields no matches for that definition and produces no warning of its own. When no sentence of a `ling matches` or `ling summarize` run carries the layer,
-the run ends with `warning[span_kind_unavailable]`, which lists the definitions.
-Other definitions can still match. If the catalog also contains token dependency
-clauses, those require a corpus schema with `dep.head` and `dep.rel` before
-matching starts.
-
-The `within_span` shorthand and the `span_dependency` map, quoted path and
-list annotations remain available. For example,
-`span_dependency: "bunsetsu: $v.head -> $n.head"` has the same matching
-behavior as `where span(bunsetsu, $v.head -> $n.head)`. A quoted path ignores
-whitespace around the layer, `$`, `.`, `@` and `->`, as the native form does.
-Its label is the text after `@` without surrounding whitespace; write a label
-that begins or ends with a space as a quoted label in the native form.
-
-Span layers retain intervals and any recorded governor links. Each step in a
-span path requires one recorded link. Nested and coextensive intervals can
-satisfy interval and label selectors independently. Use external analysis
-for immediate dominance, sisterhood, phrase precedence, c-command, unary
-chains, and variable-length governor paths.
+The metadata form `span_dependency: "bunsetsu: $v.head -> $n.head"`
+uses the same path matching. The metadata path ignores whitespace
+around its punctuation. Every step requires a recorded governor
+link. For other phrase relations, use external annotations.
 
 ## Dependency constraints
 
@@ -596,45 +440,30 @@ basic-dependency observation described above.
 
 ### A graph-node binder at one endpoint
 
-Either endpoint of a positive basic edge may be a graph-node binder
-`(?<name> [TOKEN_TEST])` instead of a capture reference. The binder binds one
-word anywhere in the sentence and has no surface span; the other endpoint must
-be a capture of statically exactly one token:
+A positive basic edge can introduce one `(?<name> [TOKEN_TEST])` binder
+for a word anywhere in the sentence. It has no surface span. Use a
+one-token surface capture or a previously bound graph node at the other
+endpoint. Later constraints can name the binder as `$name`.
 
 ```pattern
 key: [$h.lemma, $d.dep.rel, $d.lemma]
 pattern edge := (?<d> []) where (?<h> []) -[*]-> $d.
 ```
 
-Each binding is a separate match, so `edge` matches every basic edge of the
-sentence once, regardless of the distance or order between head and dependent.
-A token whose `dep.head` is `0`, missing, unparseable, or outside the sentence
-contributes no edge, and the sentence root cannot be bound. A key reads a binder's `text`,
-`lemma`, `upos`, `xpos`, `node.id` and `node.kind`. Only one endpoint of an edge may be a binder, and the form has no `not`
-polarity. A later edge may reference an earlier binder as `$name`, so one clause
-can bind every word of a connected subtree that is reached from one surface
-capture. The binders of basic edges bind distinct words, and none binds the
-token of a surface capture that a basic edge references.
+Each assignment is a separate match. A root attachment or unusable
+HEAD supplies no edge. Basic binders bind distinct words and exclude
+the tokens of surface captures referenced by basic edges. For key
+projections, see [graph node values](#enhanced-graph-constraints).
 
-Graph enumeration has a [sentence-scoped resource budget](fsm-development.md#supported-architecture).
-A search that exceeds it fails with `graph_assignment_limit`; no truncated set
-of assignments is returned as a successful result. Narrow the token or graph
-predicates, or add ordering constraints between binders to reduce enumeration.
+`-[*]->` matches any present label and stands alone. Join literal labels,
+set references, or subtype wildcards with `|`. `obl:*` matches
+subtypes only, so use `obl|obl:*` for the base and its subtypes.
+A dependent's `dep.rel` is the matched basic label. A head-only
+binding's `dep.rel` describes its own incoming relation.
 
-The bracket contains either `*` (any present basic `dep.rel`) or one or more
-terms joined by `|`. The any-label form is written `-[*]->`, does not match a
-missing `dep.rel`, and cannot be combined with other terms.
-
-A term is a literal label (exact or subtype-qualified, such as `obl:tmod`) or a
-`@name` reference to a `set` declaration, resolved exactly where `[x in @S]`
-resolves, so `-[@SUBJ|expl]->` is legal. A literal may carry `*` in the subtype
-position: `-[obl:*]->` matches any subtype of `obl`, and not bare `obl`. Write
-`-[obl|obl:*]->` for either.
-
-`key: [$d.dep.rel]` publishes the label that matched, because a token carries
-exactly one `dep.rel`. The matched label is available this way only on a
-dependent operand. On a head-only capture, `$v.dep.rel` is that token's own
-relation to its head.
+Exceeding the sentence graph budget fails the query with
+`graph_assignment_limit`. Narrow predicates or order the binders to
+reduce enumeration.
 
 ### SUD deep features on dependency edges
 
@@ -715,69 +544,36 @@ pattern argument_edge := (?<d> []) where (?<v> [upos=VERB]) -[nsubj|obj]-> $d.
 
 ### Static validation
 
-The clause's own diagnostics:
+| Diagnostic | Rejected input |
+|---|---|
+| `DuplicateRelationLabel` | A repeated term after expanding sets. |
+| `InvalidRelationEndpoint` | Anonymous heads, anonymous endpoints after binders or on enhanced edges or paths, `basic_head(…)` on a basic edge, or new binders at both ends of a basic edge. |
+| `InvalidRelationModifier` | `as $edge` outside a positive enhanced edge, or `first` or `last` outside a basic path. |
+| `InvalidQuantifier` | A count or count binding without a dependent token test, or either on a negative relation. |
+| `EnhancedGraphBindingUndefined` | A new binder in a negative relation. |
+| `InvalidRelationLabel` | A malformed label, including an expanded set member. |
+| `UndefinedReference` | A reference that fails to resolve to a literal set. |
 
-- `DuplicateRelationLabel` reports a term repeated in one bracket, after set
-  expansion.
-- `InvalidRelationEndpoint` reports an endpoint the relation does not take:
-  `_` or a token test as a head, as the dependent of a `+` path or an enhanced
-  edge, or after a graph-node binder; `basic_head(…)` in a basic relation; and
-  binders at both ends of a basic edge.
-- `InvalidRelationModifier` reports `as $edge` outside a positive enhanced
-  edge and `first` or `last` outside a basic `+` path.
-- `InvalidQuantifier` reports a count or `as $n` on a relation whose dependent
-  is not a token test, a count after `not`, and `as $n` after `not`.
-- `EnhancedGraphBindingUndefined` reports a graph-node binder in a negative
-  relation.
-- `InvalidRelationLabel` reports a `set` member that is not a well-formed label.
-  A set holds arbitrary literals, so `set S := {動詞}.` is legal and `-[@S]->` is
-  not.
-- A `@name` that resolves to a definition or a `test` produces `UndefinedReference`.
-  The diagnostic reports the kind found, as in the `in` case.
-- `WhereContradictoryLabels`: two positive constraints share a dependent capture
-  but have disjoint label sets; a token carries one `dep.rel`, so both cannot hold.
-  Write `-[a|b]->` when either label is acceptable.
-- `WhereContradictoryExistence`: a positive and negative anonymous constraint
-  share a head and the negative label set covers the positive set. A positive
-  captured edge counts as positive too. Mere overlap is satisfiable through a
-  positive label outside the exclusion. Subtype coverage is semantic: `obl:tmod`
-  is covered by `obl:*`, while bare `obl` is not. Two
-  negative constraints remain legal. A captured negative constraint contradicts
-  a positive captured edge only when both endpoints match and its labels cover
-  the positive labels.
-- `WhereExclusiveCaptures`: the clause's operands cannot all bind in one match; a
-  capture in an alternation branch binds only when that branch is taken, so
-  `((?<a> …) | (?<b> …)) where $a -[obj]-> $b` can never bind both. It applies to
-  the whole clause, not per constraint, because `$c -[x]-> $a, $c -[y]-> $b`
-  fails for the same reason. An alternation under a repeating quantifier
-  (`+`, `*`, `{2,4}`) stays legal, because two iterations can take two
-  branches; under `?` it is rejected.
+`WhereContradictoryLabels` reports disjoint required labels on one
+basic dependent. Use one bracket with `|` for alternatives.
+`WhereContradictoryExistence` reports an exclusion that covers the
+required positive labels at a shared head. For a captured negative
+edge, both endpoints must coincide. Coverage respects subtype
+wildcards.
+
+`WhereExclusiveCaptures` reports operands that cannot coexist in a
+whole clause. Distinct branches of one alternation are exclusive. A
+repeated alternation can bind both captures on separate iterations.
 
 ### Ordering against publication
 
-The clause filters candidate matches before
-[match selection](#which-matches-a-definition-publishes) and before policy, so
-a shorter passing candidate survives a longer failing one. An assignment that
-fails the clause does not hide a passing assignment reaching the same position.
-
-A relation instance can be published inside a longer instance from the same
-definition. See [match publication rules](#which-matches-a-definition-publishes)
-for a nested object example and the longest-match rule for candidates that share
-a start.
-
-A catalog with a basic token dependency constraint requires `dep.head` and `dep.rel` at binding, so a
-morphology-only corpus is rejected by name before matching. Only basic edges are
-consulted; `dep.enhanced` is not.
-
-Optional captured edges and negated labels are unsupported. `patterns/ud-dependency.lx` is the tracked exemplar; its
-`verbal_argument` carries all three term forms in one bracket:
-`-[@CORE_ARGUMENT|obl|obl:*]->`. `patterns/ud-object-realization.lx` exercises
-anonymous existence. `patterns/double-wo-dep.lx` expresses `double-wo.lx`'s
-candidate set over dependencies: one pattern over a shared skeleton fragment, two
-label sets, and `key: [$n1.dep.rel, $n2.dep.rel]` to publish the pair. A fragment
-cannot declare a `where` clause, but its captures are legal operands in the
-including pattern's clause. Because `double-wo-dep.lx` requires `dep.head` and
-`dep.rel`, `double-wo.lx` remains the catalog for morphology-only corpora.
+Apply `where` before longest-match selection and policy, as described
+under [match publication](#which-matches-a-definition-publishes).
+Basic dependency clauses require `dep.head` and `dep.rel` at binding
+and consult only basic edges. A fragment's captures may supply
+operands to the emitting pattern. Declare the clause on that pattern.
+Optional captured edges are unsupported.
+[`ud-dependency.lx`](../patterns/ud-dependency.lx)
 
 ### Basic dependency paths
 
@@ -932,10 +728,9 @@ empty-node motifs without declaring every absence an annotation error.
 
 ## Analytical interpretations
 
-Use `interpret $capture as role {labels}` when alternative readings of the
-same match matter. Give each capture one public role. Several captures may
-supply the same role. Add `classify by role` to project that role's labels
-onto the whole reading. Both declarations apply to the following pattern.
+Declare `interpret $capture as role {labels}` to expose alternative
+readings of a selected match. Add `classify by role` to project the
+role's distinct label values onto each reading.
 
 ```pattern
 interpret $possible as reading {voice: "potential"}
@@ -944,37 +739,24 @@ classify by reading
 rareru := (?<possible> [text=られる]) | (?<affected> [text=られる]).
 ```
 
-On one token られる, this example emits one match with two interpretations.
-A reading carries its own role occurrences, each with a public name,
-a half-open token range in the original sentence, and string, boolean or
-signed integer labels. Equal joint assignments appear once. Every occurrence
-of a repeated role is retained. An absent optional role contributes no
-occurrence. Classification collects the distinct values of each label on the
-designated role in each reading. A reading without that role has no
-classification. The emitting pattern's declaration supplies the public role
-name, including for captures from a referenced fragment.
+One token produces one match with two readings. Each reading retains
+the distinct joint assignment, including repeated role occurrences
+and their half-open token spans. Missing roles contribute no
+occurrence or classification. Labels are strings, booleans, or signed
+integers. The emitting definition declares the roles, including for
+captures inside references.
 
-`ling matches --json` publishes the readings in the match's `interpretations`
-array. Ordinary match counts still count that record once. To count each
-interpretation by voice in this example, pipe the JSONL through:
-
-```sh
-jq -r 'select(.type == "match") | .data.interpretations[]? | .classification.voice[]?' |
-  sort | uniq -c
-```
-
-Interpretation extraction supports token tests, named captures, sequences,
-alternation and repetition. A `where` clause filters each reading using that reading's capture assignments
-and the published graph bindings. Role declarations reference surface
-captures. If extraction exceeds the per-sentence resource limit, the query
-fails before publishing that sentence's results. The Workbench hit inspector shows the same roles and classifications.
+Ordinary match counts count the record once. Count the JSONL
+`interpretations` entries to count readings. Extraction supports token
+tests, captures, sequence, alternation, and repetition. A `where`
+clause filters each reading using its own captures and the published
+graph bindings. Exceeding the sentence budget fails the query before
+publishing that sentence.
 
 ## Metadata
 
-A `key: value` annotation binds to the definition that follows it; a run of
-annotations binds as a group, and comments and blank lines do not break a run.
-One optional `defaults` block supplies file-level values, and one optional
-`schema` block declares the catalog's own keys. Both must precede the first
+Annotations apply to the next definition, across comments and blank
+lines. Place optional `defaults` and `schema` blocks before the first
 annotation or definition.
 
 ```pattern
@@ -996,37 +778,20 @@ source: "corpus-study@2026"
 pattern ようである := [text=よう] [lemma=だ].
 ```
 
-Values are typed by the grammar: `string`, `number`, `boolean`, `list`, and `map`.
-Strings are always quoted; the only unquoted tokens are `true`, `false`, numbers,
-and `none`. There is no `null`; omit the key instead. In a definition's
-annotation run, `KEY: none` removes a file default, and `override KEY: none`
-removes a bundle value.
-Using `none` without an inherited value or inside a list or map is a compile error.
+Values have types `string`, `number`, `boolean`, `list`, and `map`.
+Quote strings. Use `KEY: none` to remove a file default and
+`override KEY: none` to remove an inherited bundle value. `none` needs
+an inherited value and is invalid inside a list or map.
 
-Without a `schema` block, any key is accepted. A `schema` block closes the
-catalog's descriptive key set, so an undeclared key is rejected; an empty `schema`
-block closes it to compiler-owned keys alone. A declaration specifies one of the
-five value types; `map` admits any map, whatever its keys. Compiler-owned keys
-(`output_name`, `groups`, `priority_order`, `key`, `skip`, `publish`,
-`transform`, `tags`, `render`, `dictionary`, `anchor`, `within_span`,
-`span_dependency`, and `max_nesting`) are admitted without declaration, and
-declaring any of them in `schema` is a compile error. `examples` and
-`counterexamples` are authored content, not compiler-owned, and stay declarable.
-A `pattern` or `fragment` prefix scopes `required`, so a key can be obligatory
-on patterns and absent from every fragment. Declared keys do not affect matching.
-
-Diagnostics about a metadata value point at the key that carried it. A defect in
-the definition (such as a fragment declaring a publication policy) points at the
-definition.
-
-`ling summarize --by-section --pattern-filter KEY=VALUE` selects published
-patterns by an authored string metadata value. `--group-patterns-by KEY` sums
-section counts by that value. The section-analysis page uses the same selection.
-Missing or non-string values are omitted and reported. Aggregated sentence counts
-sum member pattern–sentence occurrences rather than distinct sentences: two
-patterns matching one sentence contribute two, even at the same span. These
-options operate after publication policy and do not infer metadata from referenced
-fragments. See [section summaries](cli-usage-guide.md#counting-per-section).
+A schema closes the descriptive key set. An empty schema allows only
+compiler-owned keys. Those keys also remain available in a nonempty
+schema and cannot be declared there. They are `output_name`, `groups`,
+`priority_order`, `key`, `skip`, `publish`, `transform`, `tags`,
+`render`, `dictionary`, `anchor`, `within_span`, `span_dependency`,
+and `max_nesting`. `examples` and `counterexamples` are declarable.
+A `pattern` or `fragment` prefix scopes `required` to that kind.
+Schema declarations validate annotations. They leave matching unchanged.
+[Count by authored metadata](cli-usage-guide.md#counting-per-section)
 
 ### Reusing annotations
 
@@ -1204,9 +969,9 @@ independent of this diagnostic.
 
 ## Label sets
 
-A `labels:` entry declares, per attribute, the label set to which the file's
-literals belong. It precedes every annotation and definition, and a file has at
-most one.
+Declare at most one `labels:` entry before annotations and definitions.
+A value names a set, unions a list of named sets, or gives an explicit
+`{…}` set.
 
 ```pattern
 labels: {
@@ -1219,9 +984,6 @@ labels: {
 pattern passive := (?<v> [upos=VERB]) (?<s> []) where $v -[nsubjpass | nsubj:pass]-> $s.
 ```
 
-A value is a named set, a list of named sets whose union applies, or an
-explicit `{…}` set:
-
 | Name | Attribute | Values |
 |---|---|---|
 | `ud-v2` | `upos` | the 17 UD v2 universal POS tags |
@@ -1230,28 +992,17 @@ explicit `{…}` set:
 | `clearnlp` | `dep.rel` | the relations of spaCy's English parsers, with the root as `ROOT` or `root` |
 | `penn` | `xpos` | the Penn Treebank tags of spaCy's English taggers |
 
-Every literal of a declared attribute in the file's definitions must be in its
-set: values after `=`, `!=`, `in`, `not in`, `has` and `has any`, members of a
-referenced `set`, and basic and enhanced `where` relation labels, where
-`nsubj:*` is checked as `nsubj`. For a deep-feature term, `dep.rel` declarations
-check the label portion (`comp:aux` in `comp:aux@pass`). A term like `*@pass`
-has no label literal to check. Deep-feature names use the spelling rule above.
-A literal outside the set is a compile error.
-Regex and substring tests are not checked. The declaration applies to the file
-it appears in, so a catalog built from several files can combine files written
-for different schemes.
+The compiler checks literal values and referenced set members, including
+basic and enhanced relation labels. For subtype wildcards it checks the
+base. For a qualified SUD term it checks the label before `@`.
+Regex and substring tests are outside these checks. The declaration
+applies per file, so an accumulated catalog may use several schemes.
 
-A `matches` or `summarize` run also counts, over the sentences it reads, the
-tokens whose value of a declared attribute is outside its set, and reports them
-after the run as `warning[label_outside_declared_set]`, listing up to eight
-values with token counts. A `dep.rel` value with a well-formed deep suffix is
-admitted if the declaration admits either the complete value or its label.
-The warning does not change the exit status. Such
-values show that the corpus uses labels outside the catalog's scheme, as when a
-ClearNLP catalog runs over a UD parse and its `dobj` tests match nothing.
-Over a prepared corpus, a run can read only the sentences that the posting
-index selects for the catalog's `lemma` and `unidic.pos1` tests, and the counts
-then cover those sentences alone.
+CLI queries count observed values outside the sets and report
+`label_outside_declared_set` without changing exit status. A well-formed
+deep feature allows either the complete relation or its label to match
+the set. On an indexed prepared query, the counts cover the sentences
+the run reads.
 
 ## Policy block
 
@@ -1348,29 +1099,9 @@ carries `overlaps` when the value is not `catalog`.
 
 ### Tracked catalogs with a policy block
 
-`patterns/alternation.lx` declares three statements for distinctive collexeme
-analysis. Its `resolve all partition: alternation` keeps a negation record from
-deleting the conditional record it overlaps.
-
-`patterns/sf-experimental.lx` declares six and no `resolve`, so overlapping
-definitions are all counted and `--overlaps longest` selects one record per
-overlapping set:
-
-```pattern
-policy
-  exclude @ている with: @NEG, relation: after, evidence: raw.
-  exclude @される with: %aspect, relation: after, evidence: current.
-  detach %trailing_copula with: @DA, relation: at_end, evidence: raw.
-  admit all terminal: {within: 5, anchor: propositional_end}.
-  admit @という terminal: {exact: true, anchor: propositional_end}.
-  require %s0_conditional with: %upper_layer, relation: in_sentence, evidence: current.
-end
-```
-
-The sentence-final distance and the `という` rule are two `admit`s over one
-anchor. `%upper_layer` is derived (`group upper_layer := layer in {"S1", "S2",
-"S3"}.`), while `aspect`, `trailing_copula`, and `s0_conditional` are literal
-`groups:` lists: they are curated memberships, not functions of any metadata key.
+See [`alternation.lx`](../patterns/alternation.lx) for partitioned
+resolution and [`sf-experimental.lx`](../patterns/sf-experimental.lx)
+for several `admit` rules sharing one anchor.
 
 ### Anchors
 

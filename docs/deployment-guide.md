@@ -1,23 +1,13 @@
 # lingrep-web deployment guide
 
-This guide explains how to run `lingrep-web` as a NixOS service behind a reverse
-proxy (Caddy is the worked example; Nginx follows the same shape). The
-recommended deployment is loopback plus a reverse proxy on the same host:
-`lingrep-web` binds only `127.0.0.1`, Caddy terminates TLS, and access control
-(basic auth, OIDC, IP allowlists) is configured at the proxy.
-
-Without Nix, `ling serve` from the release archives runs the same server with
-the same arguments as `lingrep-web`; the proxy guidance below applies to it
-unchanged.
+Deploy the NixOS service or run `ling serve` from a release archive. Both
+use the same server options. Run `ling serve --help-all` for the flags.
 
 ## Bind loopback behind a reverse proxy
 
-`lingrep-web` has no built-in authentication, rate limiting, or TLS. Bound
-directly to a routable interface, every endpoint is reachable without access
-control: every declared corpus is readable, every pattern catalog is
-browseable, and any client can submit search requests without limit. The
-systemd unit provides process isolation; transport-layer protection is the
-operator's responsibility.
+Bind to loopback. Configure TLS, authentication, and rate limiting at
+the reverse proxy. Anyone who can reach the server directly can read
+every declared corpus, browse every catalog, and submit searches.
 
 ## Minimal NixOS configuration
 
@@ -41,106 +31,65 @@ in
       (inputs.lingrep.outPath + "/patterns")
     ];
   };
-
-  # Open the firewall only if the proxy lives on a different host. With
-  # loopback + local proxy, leave this off.
-  # services.lingrep-web.settings.openFirewall = false;
 }
 ```
 
-Write each corpus `path` as a Nix string; an unquoted path literal copies the
-corpus into the store.
+Use Nix strings for corpus paths. Path literals copy input into the Nix
+store. The unit runs as `lingrep-web`, mounts configured inputs read-only,
+and links corpora and catalogs under `/var/lib/lingrep-web/`. The default
+listener is `127.0.0.1:3000`.
 
-`lingrep-web` binds `127.0.0.1:3000` by default. The NixOS module's systemd unit
-runs as the system user `lingrep-web` with `ProtectSystem=strict`; corpora and
-the dictionary are mounted with `ReadOnlyPaths=`, and an activation script
-symlinks corpora and pattern catalogs under `/var/lib/lingrep-web/`.
-
-On SIGTERM, which `systemctl stop` sends, `lingrep-web` stops accepting
-connections and lets in-flight requests and open progress streams run for up
-to 10 seconds. It then cancels running scans and waits up to 3 seconds for
-them, stops a running corpus build and waits up to 10 seconds for it to remove
-its staging directory, and exits 0. A second signal ends these waits at once.
-`ling serve` stops the same way on SIGTERM or SIGINT.
+On SIGTERM or SIGINT, the server stops accepting connections and gives
+in-flight requests and progress streams up to 10 seconds. It then allows
+up to 3 seconds for cancelled scans and up to 10 seconds for build cleanup.
+A second signal bypasses those waits.
 
 ## Serving under a subpath
 
-Set `services.lingrep-web.settings.basePath` when the application is mounted below
-the proxy's root. The value may be a nested path such as
-`/temp-lingrep-web-proxy`, without a trailing slash. `lingrep-web` serves its
-routes under that prefix and emits browser-relative links, requests, assets,
-and permalinks, so one process can serve both a public subpath and a second
-proxy that rewrites its own root into that prefix. The start page is at the
-prefix with a trailing slash, `/temp-lingrep-web-proxy/`, where those relative
-links resolve inside the prefix; `lingrep-web` redirects the bare prefix there.
+Set the mount path without a trailing slash. The browser starts at the
+slash-terminated URL. Keep the prefix when proxying a public subpath.
+
 
 ```nix
-services.lingrep-web.settings.basePath = "/temp-lingrep-web-proxy";
+services.lingrep-web.settings.basePath = "/lingrep";
 ```
 
-For a public subpath, redirect the no-slash path and preserve the prefix while
-proxying:
-
 ```caddyfile
-redir /temp-lingrep-web-proxy /temp-lingrep-web-proxy/
-route /temp-lingrep-web-proxy/* {
+redir /lingrep /lingrep/
+route /lingrep/* {
   reverse_proxy 127.0.0.1:3000
 }
 ```
 
-For a root-facing virtual host that shares the same process, rewrite each
-request to the internal mount before proxying:
+To share the process with a virtual host served at its root, rewrite
+requests to the same prefix before proxying.
 
 ```caddyfile
 route {
-  rewrite * /temp-lingrep-web-proxy{uri}
+  rewrite * /lingrep{uri}
   reverse_proxy 127.0.0.1:3000
 }
 ```
 
 ## Question documents
 
-The start page is a question document with linked investigations, continuous
-concordance, document conditions, and expandable sentence context. The pattern
-workbench is served at `workbench`; the Frequencies, Compare, and Sample pages
-are served at `frequencies`, `compare`, and `sample`.
+Saved questions store queries, conditions, corpus identities, and links
+between investigations. Search results can expire with their session.
+Reopen a saved question to rerun it explicitly. A corpus identity mismatch
+stops the rerun. For a saved `near` query, a word-vector mismatch also stops
+the scan. Use **Search with the current word vectors** to accept a different
+table. Each linked search records its own table digest.
 
-Saved question files preserve queries, document conditions, corpus identities,
-and the links between investigations. Results belong to the current server
-session and can expire when the server reclaims old sessions or restarts.
-Reopening a saved document then offers to rerun its queries; it does not run
-them automatically. A corpus identity mismatch stops the rerun without searching
-different data.
-
-A saved question with a `near` test records the BLAKE3 digest of its word-vector
-table. Replaying it on a server with different vectors stops before scanning.
-Choose “Search with the current word vectors” to run it with the replacement
-table. A server without vectors reports the digest that the saved query requires. Each linked
-search retains its own table identity. A completed search that uses vectors also
-includes `vectors_blake3` in the run record of its JSON Lines export.
-
-Complete question results use a temporary index capped at 128 MiB per search.
-If a search exceeds that limit, narrow its pattern or document conditions and
-run it again. The initial preview holds up to 4 MiB of examples. Use the
-concordance pages to browse all indexed hits. Sorting uses a separate 128 MiB
-index. If sorting exceeds that limit, narrow the query or sort within one
-document.
-
-If a row exceeds the display budget, it keeps its place and links to the JSONL
-export. The export streams all indexed matches using
-`lingrep.question-results/v1`, including sentences above the 1 MiB limit for
-loading a preview. Export memory grows with the largest matched sentence.
+Results and sorted views have separate 128 MiB indexes. Narrow the pattern
+or scope if either fills. Use concordance pages beyond the 4 MiB preview.
+An oversized preview row keeps its position and links to JSONL.
+`lingrep.question-results/v1` exports all indexed matches. Export memory
+depends on the largest matched sentence.
 
 ## Configure live analysis for the Sample debugger
 
-Register the same analyzer configuration that built the corpus to analyze
-pasted or edited text interactively. On Unix, pass a trusted spaCy, GiNZA,
-Stanza, or protocol adapter configuration as `--sample-analyzer-config`.
-The setting applies to the standalone Sample debugger and Workbench's
-**Test on sample** drawer.
-
-For a local GiNZA setup, save a few UTF-8 test sentences in `samples.txt`
-and run:
+On Unix, register the same analyzer settings used to build the corpus so
+you can edit its sample sentences.
 
 ```bash
 ling analyzer prepare ginza --output ./analyzers/ginza
@@ -150,61 +99,34 @@ ling serve --corpus demo=demo.lingcorpus \
   --sample-analyzer-config "$PWD/analyzers/ginza/analyzer.toml"
 ```
 
-Open `http://127.0.0.1:3000/workbench`, select **demo**, search for
-`word := [].`, and open a hit in the Sample debugger. Change the pattern to
-check the stored tokens. Then edit the sample sentence and check that the
-result shows **GiNZA** and **Matches the corpus configuration**.
+Open a Workbench hit in the Sample debugger. Edit the pattern to test its
+stored tokens, then edit the sentence and check for **Matches the corpus
+configuration**. **Automatic** checks analyzer version, model, resources,
+profile, segmentation, and normalization. Use
+`ling doctor --analyzer-config FILE --corpus ARTIFACT` when they differ.
 
-To configure Sudachi, pass `--sample-sudachi-dict PATH` with a
-`system_small.dic`, `system_core.dic`, or `system_full.dic` file. Supply
-`--sample-sudachi-resources DIR` and `--sample-sudachi-split a|b|c` when
-the corpus was built with custom resources or a split other than `c`.
-Repeat `--sample-analyzer-config` to register several external bundles.
-You can also register Sudachi. When you edit a corpus sentence,
-**Automatic** uses the corpus’s analyzer if available and matches the
-recorded profile, sentence splitting, and normalization. The analyzer
-version, model, and resources must also match. The debugger analyzes each
-nonempty line separately. An analyzer with its own sentence splitting can
-return several sentences from one line.
+For Sudachi or multiple analyzer bundles, see the sample flags in
+`ling serve --help-all`. Without a corpus, **Automatic** selects the first
+configured external analyzer, then Sudachi, then Vibrato. Named selections
+use morphology and one input sentence per nonempty line.
 
-Choose an analyzer by name to use morphology and treat each line as one
-sentence. Use `--sample-nfc` to normalize those inputs to NFC. When you
-open a sample without a corpus, **Automatic** uses the first configured
-external analyzer, then Sudachi if configured, then Vibrato.
-
-For the NixOS service, set
-`services.lingrep-web.environment.LINGREP_WEB_SAMPLE_ANALYZER_CONFIG` to
-the absolute path of the bundle configuration. For Sudachi, set
-`LINGREP_WEB_SAMPLE_SUDACHI_DICT` in the same environment. The optional
-`LINGREP_WEB_SAMPLE_SUDACHI_RESOURCES` and `LINGREP_WEB_SAMPLE_SUDACHI_SPLIT`
-variables mirror their CLI flags. Set `LINGREP_WEB_SAMPLE_NFC=true` for
-standalone samples and analyzers selected by name. Keep the bundle and
-interpreter in a service-readable location such as `/var/lib/lingrep` or
-the Nix store. The unit hides home directories.
-
-If **Automatic** cannot find the corpus’s analyzer, the debugger lists
-any settings that differ. Use
-`ling doctor --analyzer-config FILE --corpus ARTIFACT` to compare a bundle
-from the CLI. Choose an analyzer by name to use a different configuration
-or edit text from a pretokenized corpus. Return to **Automatic** and restore
-the original text to use the stored analysis.
-[Use saved corpus sentences](cli-usage-guide.md#catalogs-and-matching)
-
-Give the service read access to the bundle and execute access to the
-interpreter. The configuration selects executable code, so use paths
-and bundles that you control.
+For NixOS set `services.lingrep-web.environment.LINGREP_WEB_SAMPLE_ANALYZER_CONFIG`
+to the bundle's absolute configuration path. The Sudachi and NFC options
+have corresponding environment variables listed in server help. The unit
+hides home directories. Put the bundle and interpreter in a location that
+the service can read and execute. Use configuration files you control.
 
 ## Frequencies view
 
-`services.lingrep-web.countTables` lists count tables written by
-`ling summarize --write-table`; the module passes each as `--count-table` and
-mounts it read-only. A non-empty list adds the Frequencies view at
-`frequencies` under the base path, and the Compare page at `compare`. Each
-table binds to a prepared `.lingcorpus` corpus and a catalog by the identities
-it records, so declare that corpus in `corpora` and its catalog in
-`patterns.catalogs`. A table also
-records the matcher revision, so write it with the `ling` from the same lingrep
-release as the unit's `lingrep-web`:
+Build a table with the same release as the server. Declare its artifact
+and catalog. The server binds by analysis identity, catalog fingerprint,
+and matcher revision. Rebuild after those inputs change.
+
+```bash
+ling summarize --patterns patterns/collexeme.lx \
+  --corpus /srv/corpora/works.lingcorpus \
+  --write-table /srv/tables/works.collexeme.lingtable
+```
 
 ```nix
 services.lingrep-web = {
@@ -214,30 +136,11 @@ services.lingrep-web = {
 };
 ```
 
-```bash
-ling summarize --patterns patterns/collexeme.lx \
-  --corpus /srv/corpora/works.lingcorpus \
-  --write-table /srv/tables/works.collexeme.lingtable
-```
+The CLI takes repeatable `--count-table` paths. A table that fails to bind
+stops startup. The view needs the table for counts and the prepared corpus
+to reconstruct concordance lines.
 
-A table that does not bind stops the unit at startup; `journalctl -u
-lingrep-web` shows the error identifying it. The binding rules and errors are in
-[the CLI usage guide](cli-usage-guide.md#frequency-view-from-count-tables).
-Rebuild a table after changing its corpus or catalog, and after an upgrade
-that the startup error reports as a different matcher revision or count table
-version.
-
-Selecting a row opens the entry's charts and lines. The server matches its lines
-from the corpus at request time over only the sentences that the table records
-for the entry, so the service requires both the corpus and the table. A request
-matches only the sentences that hold its page of lines: 50 by default, at most
-200.
-
-`services.lingrep-web.metadataLabels` lists display-label files; the module
-passes each as `--metadata-labels` and mounts it read-only. The question document,
-Frequencies, and Compare use the key labels in English and Japanese; the question
-document also uses configured value labels. Clauses, commands, and addresses keep
-the raw keys. The package installs the Soranoha catalog labels:
+Add display labels with `--metadata-labels` or the NixOS option.
 
 ```nix
 services.lingrep-web.metadataLabels = [
@@ -245,27 +148,43 @@ services.lingrep-web.metadataLabels = [
 ];
 ```
 
-A file that is not a valid label file stops the unit at startup with an error
-identifying it. The file format is in
-[the CLI usage guide](cli-usage-guide.md#frequency-view-from-count-tables).
+A label file has nonempty `vocabulary`, `edition`, `source`, and `licence`
+strings. In `keys`, use an `@document` key with English or Japanese labels
+for the key, its exact stored string values, or both.
 
-The workbench's capture-key picker runs fresh summaries through a companion
-`ling` executable beside `lingrep-web`; the Nix package includes it. A CLI whose
-matcher semantics differ is rejected. Each live summary counts all admitted
-input, shows at most 50 groups per pattern, and uses the selected search scope.
-The web path allows 1 GiB of temporary aggregation, a 16 MiB response, and
-120 seconds of execution. Use `ling summarize` directly for larger runs.
-Capture-key edits in the workbench do not modify saved count tables.
+```json
+{
+  "vocabulary": "corpus-labels",
+  "edition": "1",
+  "source": "Corpus metadata",
+  "licence": "MIT",
+  "keys": {
+    "@document.genre": {
+      "labels": { "en": "Genre", "ja": "ジャンル" },
+      "values": { "lit": { "labels": { "en": "Literature", "ja": "文学" } } }
+    }
+  }
+}
+```
+
+Use one file per key and distinct key labels within each locale. Invalid
+files stop startup. Labels affect display. Conditions and shareable URLs
+retain the original keys and values.
+[Packaged labels](../lingrep-web/labels/soranoha-catalog.json)
+
+The Workbench capture-key picker uses a companion `ling` from the same
+release. For summaries above the web limits, run `ling summarize` directly.
 
 ## Rendered documents
 
-`services.lingrep-web.readingSidecars` lists reading sidecars written by
-`ling corpus render`; the module passes each as `--reading-sidecar` and mounts
-it read-only. The reader displays each rendered document with its headings and
-paragraphs. Each sidecar binds to a prepared `.lingcorpus` entry in `corpora` by
-the identities that it records, and also records the renderer revision. Render
-each sidecar with the same `--md-*` options that built the corpus and with the
-`ling` binary from the same lingrep release as `lingrep-web`:
+Render with the source and Markdown settings that built the corpus. Use
+the same release as the server. Declare one sidecar per prepared corpus
+through `--reading-sidecar` or the NixOS option.
+
+```bash
+ling corpus render /srv/corpora/papers.lingcorpus --source-root /srv/papers \
+  --md-recover-conversion-artifacts --output /srv/reading/papers.reading
+```
 
 ```nix
 services.lingrep-web = {
@@ -274,20 +193,9 @@ services.lingrep-web = {
 };
 ```
 
-```bash
-ling corpus render /srv/corpora/papers.lingcorpus --source-root /srv/papers \
-  --md-recover-conversion-artifacts --output /srv/reading/papers.reading
-```
-
-Startup fails and identifies any sidecar that the service cannot load or
-bind to a served corpus. The binding rules are in
-[the CLI usage guide](cli-usage-guide.md#rendered-documents-from-reading-sidecars).
-
-`api/read`, which the Frequencies view uses to open a line, returns any
-sentence of a served corpus, and the document text around it, by its ordinal,
-with or without a sidecar. Anyone who can reach the server can therefore read
-every document of every served corpus, so put the same access control in
-front of the unit as the corpora require.
+Startup fails on an unbound or unreadable sidecar. Without one, the app
+uses the sentence reader. The reader exposes documents by ordinal with
+either configuration, so apply the corpus's access policy at the proxy.
 
 ## Caddy vhost
 
@@ -304,15 +212,12 @@ lingrep.example.com {
 }
 ```
 
-- Leave `flush_interval` unset. Caddy flushes `text/event-stream` responses
-  immediately; no extra flush setting is needed. See [Caddy's streaming documentation](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming).
-- A workbench with no open event stream is canceled after a 30-second grace
-  period. Reconnecting and leaving starts a new grace period. Keep client-abort
-  propagation enabled through every proxy between the browser and `lingrep-web`,
-  and check cancellation after changing the deployed proxy configuration or version.
-- `request_body` limits requests to the server's 4 MiB API body cap.
-- Basic auth is the simplest access control. Caddy also supports OIDC through
-  the `caddy-security` plugin.
+Leave `flush_interval` unset for server-sent events and preserve
+client-abort propagation through each proxy. A Workbench search without
+a progress stream is cancelled after 30 seconds. Reconnecting and
+disconnecting restarts the grace period. Check cancellation after
+proxy changes. The 4 MiB body cap matches the API.
+[Caddy streaming settings](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
 
 ## Nginx equivalent
 
@@ -338,6 +243,11 @@ server {
 
 ## Multiple corpora
 
+```bash
+ling serve --corpus news=/srv/corpora/news.lingcorpus \
+  --corpus papers=/srv/corpora/papers.lingcorpus --pattern-root patterns
+```
+
 ```nix
 services.lingrep-web.corpora = {
   default = { path = "/var/lib/lingrep-web/corpora/main.jsonl"; };
@@ -345,116 +255,53 @@ services.lingrep-web.corpora = {
 };
 ```
 
-The entry named `default` is passed as `--input`; every other entry is passed
-as `--corpus NAME=PATH`. Names match `[A-Za-z0-9_-]{1,64}`. The UI's corpus
-selector starts at `k=default`, and the selection is encoded in the URL, so a
-link to a result reproduces the corpus and pattern pair.
-
-`format` is forwarded as `--input-format`, a single global override, so it is
-accepted only on the `default` entry and only when one corpus is declared.
-With several corpora, leave `format` unset and `lingrep-web` infers each
-corpus's format from its path. The module checks this at evaluation time.
-
-`default` is optional. When only named corpora are declared, the first in
-attribute-set order is the default; Nix sorts attribute names, so
-`bccwj` comes before `science` regardless of their order in the file. Only the
-default corpus is prepared at startup; every other corpus is prepared on first
-selection.
+In NixOS, `default` becomes `--input`. With only named corpora, attribute-set
+order determines the initial corpus. The initial corpus prepares at
+startup and the others prepare when selected. Set `format` only on a
+single `default` source. With several sources the server infers each format.
 
 ## Prepared artifacts, and how BCCWJ is served
 
-A `corpora.<name>.path` is either a corpus source or a prepared V1 artifact,
-a directory containing a `manifest.json`. `lingrep-web` distinguishes them by
-that file; the module has no option for it.
+A prepared corpus is a directory with a manifest. The server reads
+declared artifacts in place. It leaves artifacts that fail to open at
+startup, including incomplete copies beside a source, in place and marks
+the corpus failed. Publish complete directories with an atomic rename.
+Use `ling corpus inspect --verify` to check component contents.
 
-`lingrep-web` reads declared artifacts in place and never writes beside them.
-Any existing artifact that cannot be opened at startup, including an incomplete
-copy beside a declared source, is left unchanged and its corpus is marked
-failed. Finish or quarantine that copy before restarting; publish complete
-artifact directories with an atomic rename rather than copying into a live
-artifact path.
+If the server detects corruption after opening an artifact that it
+prepared beside a declared source, it deletes and rebuilds it once.
+A corrupt replacement fails the corpus until restart. Correct permission
+errors, unsupported versions, and incomplete copies before restarting.
 
-If corruption is detected during a read of an artifact that this process
-already opened successfully beside a declared source, the server deletes
-and rebuilds it once. If the replacement is corrupt, it is deleted and the
-corpus fails until restart.
-
-Other open errors leave the artifact unchanged and mark its corpus failed:
-permission or I/O errors, missing components, symbolic-link components,
-SQLite `-wal`, `-shm` or `-journal` files beside `provenance.sqlite`, or
-unsupported manifest or component versions. Correct the cause, or delete
-the artifact directory, and restart.
-
-Use a prepared artifact to serve a format that `lingrep-web` cannot read directly.
-BCCWJ is read only by `ling`, and `lingrep-web` rejects a BCCWJ distribution
-root. Prepare it once, then declare the result:
+Prepare BCCWJ with `ling`, then declare the artifact in `corpora`.
 
 ```sh
-# On the deployment host, as a user who can write beside the root:
-ling corpus build \
-  --input-format bccwj \
-  --dict-path "$LINGREP_DICTIONARY_PATH" \
-  /data/bccwj
-# publishes /data/bccwj.g3.a1.<analysis-identity>.locally-executed.lingcorpus
+ling corpus build --input-format bccwj --output /srv/corpora/bccwj.lingcorpus /data/bccwj
 ```
 
 ```nix
-services.lingrep-web.corpora.bccwj = {
-  # The artifact directory, not the distribution root. Leave `format`
-  # unset: lingrep-web rejects `--input-format` for an artifact, and the
-  # module rejects it at evaluation time for a path ending in `.lingcorpus`.
-  path = "/data/lingrep-web/corpora/bccwj.g3.a1.<identity>.locally-executed.lingcorpus";
-};
+services.lingrep-web.corpora.bccwj.path = "/srv/corpora/bccwj.lingcorpus";
 ```
 
-The artifact name embeds an analysis identity that changes with the dictionary,
-the analyzer, and a `ling` release that changes how tokens are analyzed, so
-rebuilding under a new dictionary or such a release produces a new directory
-beside the previous directory. Update `path` to the new directory, rebuild its
-count tables, and delete the previous directory.
-
-At startup `lingrep-web` checks a declared artifact's manifest and component
-lengths without hashing its contents. Run `ling corpus inspect --verify` for a
-complete check.
-
-When the server opens or builds a prepared corpus beside its source, look
-in the logs for other artifacts from that source and their sizes when
-available. The logged `ling corpus prune` command previews cleanup while
-keeping the active artifact. Check which artifacts other processes use
-before applying the plan.
+With a new analysis identity, deploy the new artifact and rebuild the
+corresponding count tables. Check the cleanup preview before pruning an
+artifact other processes may still use.
 
 ## Interrupted corpus builds
 
-A build writes a sibling directory named `.NAME.staging-PID-N` before publishing
-its artifact, and holds an exclusive lock on a sibling file named
-`.NAME.stagelock-PID-N` until that directory is published or removed.
+An interrupted build can leave a sibling `.NAME.staging-PID-N` and a lock
+`.NAME.stagelock-PID-N`. A later build of the same artifact can reclaim
+a lock from its own host when it can acquire that lock. On Unix it can
+reclaim lockless staging after confirming the recorded PID is absent
+locally. A failed cleanup can leave lockless staging.
 
-A server stopped by SIGTERM or SIGINT stops its builds and waits up to 10
-seconds for them to remove their staging directories and lock files before it
-exits. A build that is killed, or that has not stopped when that wait ends or
-a second signal arrives, leaves its staging directory and lock file behind.
-A later build of the same artifact can remove the staging directory in either
-of these cases.
+Keep builders with distinct PID namespaces that omit staging locks in
+separate directories. Shared builders need unique host names and a
+filesystem that propagates `flock` across hosts.
 
-- The lock file records the current hostname and the new build can acquire
-  the exclusive lock.
-- On Unix, the lock file is absent and the new build confirms that the process
-  ID in the directory name is absent locally. Releases before 0.8.0 did not
-  create lock files. A failed cleanup can also leave a lockless directory.
-
-Use the manual cleanup procedure below for other leftovers, including those
-for an artifact whose name changed with the dictionary or analyzer. Run
-concurrent builds from a pre-0.8.0 release and a current release in separate
-directories if they use different hosts or PID namespaces. A local process ID
-check cannot identify a pre-0.8.0 build running in another namespace.
-Two hosts that report the same host name must not build into one shared
-directory on a filesystem that does not propagate `flock` locks between hosts.
-
-Stop the service and every other corpus builder using the directory before
-cleanup. Inspect the candidates; the name alone does not establish that a build
-has stopped. Replace the example removal paths with an inspected staging
-directory from a stopped build and its lock file. Remove neither published
-`.lingcorpus` artifacts nor unrelated directories.
+For manual cleanup, stop all builders using the directory. Inspect the
+listed paths and remove only the confirmed staging directory and lock
+of a stopped build. Preserve published artifacts.
 
 ```sh
 sudo systemctl stop lingrep-web
@@ -466,108 +313,50 @@ sudo systemctl start lingrep-web
 
 ## Pattern catalogs
 
-`patterns.catalogs` accepts paths or Nix packages, each a directory searched
-recursively for `*.lx` files. The module's activation script symlinks each
-catalog under `/var/lib/lingrep-web/patterns/<basename>/` and passes that root
-as `--pattern-root`.
-
-The editor seed is not resolved against that root. `editorSeed` is
-forwarded verbatim as `--patterns`, which `lingrep-web` resolves against its
-working directory, `/var/lib/lingrep-web`. Write the value as
-`patterns/<catalog-basename>/<file>.lx`, including the leading `patterns/`:
+The module links catalog directories by basename below
+`/var/lib/lingrep-web/patterns/`. Use distinct basenames. `editorSeed`
+resolves relative to `/var/lib/lingrep-web`, so include the leading
+`patterns/`. For this repository's own directory, that gives
+`patterns/patterns/sf-experimental.lx`.
 
 ```nix
 services.lingrep-web.patterns.editorSeed = "patterns/lingrep-patterns-default/sf-experimental.lx";
 ```
 
-The Sample debugger opens with the seed file only when `editorSeed` is set.
-Without it, the Sample debugger opens with a two-line starter pattern that
-matches its default sentences, and the Workbench editor opens with
-`patterns/sentence-final.lx`.
-
-If a catalog directory is itself named `patterns` (such as this repository's
-own `patterns/`, passed as `inputs.lingrep.outPath + "/patterns"`), its files
-appear under `patterns/patterns/`, for example
-`patterns/patterns/sf-experimental.lx`.
-
-When `editorSeed` is empty, the default, `lingrep-web` reads
-`patterns/sentence-final.lx` relative to its working directory. A seed that
-resolves to no file only logs an "empty editor" warning, so check the unit's
-log after changing it.
-
-Two catalogs with the same basename fail a module assertion at
-`nixos-rebuild` time. Rename the package or
-directory so the basenames are unique.
+Without a custom seed, Workbench uses `patterns/sentence-final.lx` and
+Sample uses its starter pattern. Check the log if the editor opens empty.
 
 ## Dictionary preparation
 
-The flake ships seven UniDic 202512 variants:
-
-```sh
-nix build .#vibrato-dict-cwj --no-link --print-out-paths
-# → /nix/store/…-vibrato-dict-cwj-202512
-# use: /nix/store/…-vibrato-dict-cwj-202512/share/vibrato/unidic-cwj-202512.dic
-```
-
-See [`DICTIONARIES.md`](../DICTIONARIES.md) for the full list. `lingrep-web`
-opens the dictionary on first corpus selection, not at startup. A server whose
-declared corpora are all prepared artifacts uses the dictionary only for the
-Workbench sample test, and starts without one when none resolves.
+Choose the packaged dictionary for the source's domain. A server with only
+prepared artifacts can start without a dictionary. Configure one for live
+Vibrato samples.
+[Dictionary locations and editions](../DICTIONARIES.md)
 
 ## Markdown corpus dialect
 
-`lingrep-web` reads `.md` files using the pandoc dialect (one sentence per line).
-The section policy used during preparation determines which lines become
-sentences, so the same file read under two section policies produces two
-different artifacts. The module's default, `markdown.excludeSections = [
-"references" ]`, excludes only `references`; `lingrep-web` run without the
-module excludes `references` and ten other labels. Set `excludeSections = []`
-to read unfiltered text. See [the dialect contract](markdown-corpus-dialect.md)
-for the section labels.
+Section filters are part of the reader identity. The NixOS module
+excludes `references` by default. Standalone serving uses the reader's
+broader default exclusion list. Match the admission settings and use
+`--md-recover-conversion-artifacts` when building an artifact that should
+match one the server prepares from the same Markdown source.
+[Markdown admission rules](markdown-corpus-dialect.md)
 
 ## Tuning
 
-| Option | Default | When to raise |
-|---|---|---|
-| `settings.maxKwicLinesPerPattern` | 1000 | A catalog whose matches include rare patterns with very long KWIC lists |
-| `settings.maxActiveSessions` | 256 | Concurrent research use; raise or lower to bound memory |
-| `settings.maxRecordBytes` | 1 MiB | Markdown or JSONL documents that exceed 1 MiB |
-| `markdown.excludeSections` | `[ "references" ]` | `[]` reads unfiltered text |
-
-Each option maps to the `lingrep-web` flag of the same name.
+Use `ling serve --help-all` for session, record, and KWIC limits. Increase
+the record limit only for inputs that require it.
 
 ## Authentication, rate limiting, and state
 
-- Authentication and rate limiting: `lingrep-web` provides neither; configure
-  them at the proxy.
-- `lingrep-web` stores prepared artifacts built by the service under
-  `/var/lib/lingrep-web/corpora/`. Keep the original sources and configuration
-  needed to rebuild them. Sessions expire when the service restarts.
+Apply access controls and request limits at the proxy. Retain the source
+and configuration used to build each artifact. A server restart expires
+sessions.
 
 ## Logs and observability
 
-The unit writes to journald:
-
-```sh
-journalctl -u lingrep-web -f
-```
-
-`RUST_LOG` defaults to `info`. Raise it to `debug` to trace corpus
-preparation:
-
-```nix
-services.lingrep-web.environment.RUST_LOG = "info,lingrep_web=debug";
-```
-
-A catalog with a `near` test requires a word-vector file. Configure its path
-for the server and the `ling` processes it starts:
-
-```nix
-services.lingrep-web.environment.LINGREP_VECTORS_PATH = "/var/lib/lingrep/vectors.vec";
-```
-
-For a pinned installation, set the same variable to the absolute directory of a
-[word-vector bundle](cli-usage-guide.md#sets-of-similar-words-ling-neighbors).
-Install each revision at a new path and restart the service to select it. The
-server checks the manifest and table digest at startup. With vectors
-configured, the navigation includes a Similar Words page.
+Use `journalctl -u lingrep-web -f` and set `RUST_LOG=info,lingrep_web=debug`
+to inspect preparation. Set `LINGREP_VECTORS_PATH` in the service
+environment for catalogs with `near` tests. Use an absolute path to an
+immutable bundle and restart to select a new revision.
+[Vector bundles](cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
