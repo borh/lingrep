@@ -193,6 +193,7 @@ fn mining_error(error: MiningError) -> CliError {
     match error {
         MiningError::Argument(message) => CliError::InvalidArgs(message),
         MiningError::Io(error) => CliError::Io(error),
+        MiningError::Input { path, source } => CliError::InputIo { path, source },
         MiningError::Corpus(error) => error.into(),
         MiningError::Execution(error) => error.into(),
         MiningError::Publication(error) => CliError::MiningPublication(error),

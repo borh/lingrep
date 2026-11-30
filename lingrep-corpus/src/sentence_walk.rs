@@ -64,8 +64,8 @@ impl OrdinalWalk {
     /// sample admit, and moves the cursor past it.
     ///
     /// `block_of` returns the first sentence ordinal and the sentence count
-    /// of the token block that holds an ordinal; it is called only when a
-    /// sample is set.
+    /// of the token block that contains the ordinal. The cursor calls
+    /// `block_of` only when sampling by block.
     pub(crate) fn next_sampled(
         &mut self,
         mut block_of: impl FnMut(u64) -> Result<(u64, u64), CorpusError>,
@@ -161,8 +161,8 @@ pub(crate) fn pack(
     })
 }
 
-/// Keeps the ordinals the postings may contain and every ordinal whose
-/// resident size exceeds `max_bytes`; appends the others to `absent`.
+/// Keeps ordinals that the postings may contain or whose resident size
+/// exceeds `max_bytes`. Appends the remaining ordinals to `absent`.
 pub(crate) fn retain_candidates(
     ordinals: Vec<u64>,
     mut resident: impl FnMut(u64) -> Result<usize, CorpusError>,

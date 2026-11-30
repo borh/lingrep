@@ -1003,7 +1003,7 @@ pub fn run(
         );
     }
 
-    // `surface` is read by `--by surface`; a schema without it drops it.
+    // Project `surface` for `--by surface` when the schema includes it.
     let projected_attributes = projection_keys(
         cached_run_attributes(&compiled.matcher),
         [attribute_key("surface")],
@@ -1175,8 +1175,6 @@ pub fn run(
             .iter()
             .copied()
             .collect::<Vec<_>>();
-        // A degraded run does not publish a successful completion: a total
-        // missing a sentence nobody was told about is worse than no total.
         let finished = finish_run(
             terminal,
             || {

@@ -1146,9 +1146,11 @@ fn read_web_build_window(
     events: &mut AdmittedCorpus<ArtifactCorpusEvents>,
     documents: &DiscoveredDocuments,
     window: &mut Vec<BuildEntry>,
+    held: &mut Option<(BuildEntry, usize)>,
 ) -> Result<bool, CacheFailureCategory> {
     read_build_window(
         window,
+        held,
         BUILD_WINDOW_EVENTS,
         BUILD_WINDOW_BYTES,
         || {
@@ -1232,9 +1234,10 @@ fn build_artifact(
     // drained source still registers exactly where it did before; only the
     // tokenizing half moved off this thread.
     let mut window = Vec::new();
+    let mut held = None;
     let mut reached_end = false;
     while !reached_end {
-        reached_end = read_web_build_window(&mut events, &documents, &mut window)?;
+        reached_end = read_web_build_window(&mut events, &documents, &mut window, &mut held)?;
 
         let inputs = window
             .iter()
@@ -1481,7 +1484,10 @@ mod tests {
             )
             .unwrap();
             let mut window = Vec::new();
-            assert!(!read_web_build_window(&mut events, &documents, &mut window).unwrap());
+            let mut held = None;
+            assert!(
+                !read_web_build_window(&mut events, &documents, &mut window, &mut held).unwrap()
+            );
             assert!(window.len() <= BUILD_WINDOW_EVENTS);
             if count < BUILD_WINDOW_EVENTS {
                 assert!(window.len() < count);
@@ -1499,7 +1505,8 @@ mod tests {
                 if reached_end {
                     break;
                 }
-                reached_end = read_web_build_window(&mut events, &documents, &mut window).unwrap();
+                reached_end =
+                    read_web_build_window(&mut events, &documents, &mut window, &mut held).unwrap();
             }
             assert_eq!(headings, count);
         }

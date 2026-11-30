@@ -115,8 +115,7 @@ python3 scripts/check-adapter-wheels.py --update-exports
 ./ci.sh --fast
 ```
 
-Write `docs/release-notes/v<VERSION>.md`. After the fast checks pass, tag the
-exact commit you want to release and push it with the tag.
+Write `docs/release-notes/v<VERSION>.md`. After the fast checks pass, tag and push the release commit.
 
 ```bash
 git tag -a v<VERSION> -m "lingrep <VERSION>" <COMMIT>

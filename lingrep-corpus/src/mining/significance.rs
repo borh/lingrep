@@ -447,7 +447,8 @@ impl Scorer<'_> {
                     present,
                     z: moment.score(present),
                     p,
-                    score: Some(pearson::score(p)),
+                    // Rounded to f32 like the permutation maxima it is compared with.
+                    score: Some(f64::from(pearson::score(p) as f32)),
                     maximum_score: Some(pearson::score(pearson::tail(
                         moment,
                         moment.maximum_count,
@@ -853,7 +854,7 @@ fn argument(message: impl Into<String>) -> MiningError {
 
 fn read_manifest(bundle: &Path) -> Result<(MineData, String), MiningError> {
     let mut bytes = Vec::new();
-    File::open(bundle.join(MANIFEST))?
+    super::open_input(&bundle.join(MANIFEST))?
         .take(MAX_LIST_ROW_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_LIST_ROW_BYTES {
@@ -874,10 +875,10 @@ fn verified_component(
 ) -> Result<BufReader<File>, MiningError> {
     let component = mine.components.get(name).ok_or_else(|| {
         argument(format!(
-            "mining bundle requires {name}; run mine with --bitmaps"
+            "missing {name} in the mining bundle. Rebuild it with ling mine --bitmaps"
         ))
     })?;
-    let mut file = File::open(bundle.join(name))?;
+    let mut file = super::open_input(&bundle.join(name))?;
     if file.metadata()?.len() != component.bytes {
         return Err(argument(format!(
             "{name} length differs from the mining manifest"
@@ -921,6 +922,45 @@ mod tests {
             }
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn a_pearson_score_never_exceeds_the_maximum_of_its_own_labelling() {
+        let labels = vec![0, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1];
+        let units = Units {
+            names: vec!["a".into(), "b".into()],
+            labels: labels.clone(),
+            strata: vec![Stratum {
+                positions: (0..12).collect(),
+                label_counts: vec![(0, 5), (1, 7)],
+            }],
+            ordinals: (0..12).collect(),
+            stratum_by_position: vec![0; 12],
+            full: true,
+        };
+        let assignments = [labels];
+        let scorer = Scorer {
+            units: &units,
+            assignments: &assignments,
+            floors: &[],
+        };
+        let mut maxima = pearson::Maxima::new(2, 1, Some(0));
+        let mut observed = Vec::new();
+        for size in 1..=11 {
+            for start in 0..12 {
+                let candidate = Candidate {
+                    id: 0,
+                    positions: (0..size).map(|step| (start + step * 5) % 12).collect(),
+                };
+                let scored = scorer
+                    .score_pearson(&candidate, &mut maxima, &CancellationFlag::default())
+                    .unwrap();
+                observed.extend(scored.scores.into_iter().filter_map(|score| score.score));
+            }
+        }
+        let maximum = f64::from(maxima.permutation(0)[0]);
+        assert!(observed.len() > 100);
+        assert!(observed.iter().all(|&score| score <= maximum));
     }
 
     #[test]

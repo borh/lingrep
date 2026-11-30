@@ -516,7 +516,7 @@ pub struct ExecutionRun<'a, A> {
     pub catalog: &'a BoundCatalog,
     /// Resource limits enforced on every source batch.
     pub limits: ExecutionLimits,
-    /// Sentences per logical publication batch; must be greater than zero.
+    /// Sentences per logical publication batch. Pass a positive value.
     pub logical_batch_sentences: usize,
     /// The sentences presented to matching.
     pub admission: &'a SentenceAdmission,

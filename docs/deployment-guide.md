@@ -82,9 +82,10 @@ table. Each linked search records its own table digest.
 
 Each result or sort index is capped at 128 MiB. The server reserves that space
 while building an index and charges the final file size until the last reader
-releases it. The shared limit is 2 GiB. Older idle results expire as space is
-needed. Narrow the search if its index fills, or retry after other searches or
-exports finish if the server limit is reached. Use concordance pages beyond the 4 MiB preview.
+releases it. The shared limit is 2 GiB. The server expires older idle results
+to free space. If the search fills its index, narrow the query. If the
+server reaches its limit, retry after other searches or exports finish.
+Use concordance pages beyond the 4 MiB preview.
 An oversized preview row keeps its position and links to JSONL.
 `lingrep.question-results/v1` exports all indexed matches. Export memory
 depends on the largest matched sentence.
@@ -140,8 +141,8 @@ services.lingrep-web = {
 ```
 
 The CLI takes repeatable `--count-table` paths. A table that fails to bind
-stops startup. The view needs the table for counts and the prepared corpus
-to reconstruct concordance lines.
+stops startup. The server reads counts from the table and reconstructs
+concordance lines from the prepared corpus.
 
 Add display labels with `--metadata-labels` or the NixOS option.
 
@@ -288,7 +289,7 @@ services.lingrep-web.corpora.bccwj.path = "/srv/corpora/bccwj.lingcorpus";
 
 With a new analysis identity, deploy the new artifact and rebuild the
 corresponding count tables. Check the cleanup preview before pruning an
-artifact other processes may still use.
+artifact that other processes may still use.
 
 ## Interrupted corpus builds
 
@@ -299,8 +300,8 @@ reclaim lockless staging after confirming the recorded PID is absent
 locally. A failed cleanup can leave lockless staging.
 
 Keep builders with distinct PID namespaces that omit staging locks in
-separate directories. Shared builders need unique host names and a
-filesystem that propagates `flock` across hosts.
+separate directories. If builders share a directory across hosts, use
+distinct host names and a filesystem that propagates `flock` across hosts.
 
 For manual cleanup, stop all builders using the directory. Inspect the
 listed paths and remove only the confirmed staging directory and lock

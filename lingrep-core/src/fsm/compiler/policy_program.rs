@@ -742,32 +742,19 @@ impl<'src> PolicyLowerer<'_, 'src> {
                 diagnostics.push(self.error(
                     node,
                     DiagnosticCode::Syntax,
-                    format!(
-                        "`rank:` names `{name}` twice; the second decides nothing the first has not \
-                         already decided"
-                    ),
+                    format!("duplicate ranking criterion `{name}`. Include each criterion once in `rank:`"),
                 ));
             }
         }
 
-        // `longest` and `shortest` are opposite orders on one dimension.
-        // Whichever comes first decides every pair of unequal width, so the
-        // other is unreachable — and a rank declaring both reads as though it
-        // expressed a preference it cannot express.
         if rank.contains(&Criterion::Longest) && rank.contains(&Criterion::Shortest) {
             diagnostics.push(self.error(
                 node,
                 DiagnosticCode::Syntax,
-                "`rank:` names both `longest` and `shortest`, which are opposite orders on one \
-                 dimension; whichever comes first decides every pair of unequal width, so the \
-                 other can never be reached",
+                "both `longest` and `shortest` in `rank:`. Select one order for spans of different widths",
             ));
         }
 
-        // Exactly one of these fires. A rank carrying the tail somewhere other
-        // than the end *is* total — the tail decides every pair the moment it
-        // is reached — so calling it non-total would name the wrong defect.
-        // What is wrong is that nothing after `pattern` can ever run.
         if !rank_is_total(rank) {
             if rank
                 .windows(TOTAL_TAIL.len())
@@ -776,9 +763,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
                 diagnostics.push(self.error(
                     node,
                     DiagnosticCode::Syntax,
-                    "`rank:` names criteria after `pattern`, which can never be reached: \
-                     `start, end, pattern` already orders every pair of distinct records, so \
-                     nothing follows it",
+                    "criteria after `pattern` are unreachable. End `rank:` with those three criteria",
                 ));
             } else {
                 diagnostics.push(self.error(

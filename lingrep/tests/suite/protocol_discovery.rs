@@ -503,8 +503,11 @@ fn summarize_tsv_describes_its_canonical_typed_group_order() {
     };
     assert_eq!(
         spec.ordering,
-        "Authored definition; optional token width ascending; count descending; group kind surface, rendered unit, lexical term, projected key; \
-         keyed field-name vector in authored order; keyed value vector."
+        concat!(
+            "Sort by authored definition, token width if selected (ascending), count (descending), ",
+            "and group kind (surface, rendered unit, lexical term, projected key). ",
+            "For projected keys, compare field names in authored order, then field values."
+        )
     );
 }
 

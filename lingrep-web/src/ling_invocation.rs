@@ -150,7 +150,7 @@ pub(crate) enum LingRunError {
     Protocol,
 }
 
-/// Where a `ling` child's standard output goes.
+/// Destination for a `ling` subprocess's standard output.
 pub(crate) enum LingOutput {
     /// Returned, failing the run past this many bytes.
     Capture(u64),

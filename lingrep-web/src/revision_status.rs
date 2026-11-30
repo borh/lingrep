@@ -34,14 +34,14 @@ pub struct RevisionStatus {
     pub stale_export_revision: Option<u64>,
     pub terminal: bool,
     pub kind: RevisionStatusKind,
-    /// The attempt a Stop request addresses; absent once the attempt is terminal.
+    /// Attempt addressed by Stop. Present only while the attempt is active.
     pub active: Option<ActiveAttempt>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveAttempt {
     pub revision: u64,
-    /// Sentences admitted so far; absent before the scan starts.
+    /// Sentences admitted so far. Present while the scan is running.
     pub sentences_scanned: Option<u64>,
 }
 

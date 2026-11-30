@@ -101,7 +101,7 @@ dependencies separately from Clippy's `-D warnings`.
 
 The `fast` job runs Clippy on all targets with all features and on workspace
 libraries and binaries with default features disabled. Both passes use the
-toolchain that `rust-toolchain.toml` pins. Run the same command locally:
+toolchain that `rust-toolchain.toml` pins. Run the same command locally.
 
 ```bash
 nix develop .#ci -c ./ci.sh --fast

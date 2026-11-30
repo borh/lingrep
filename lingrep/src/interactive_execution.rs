@@ -260,8 +260,15 @@ impl InteractiveExecution {
             .ok_or_else(|| CliError::Dictionary("dictionary path is not UTF-8".into()))?;
         let tokenizer = create_tokenizer_from_path(dictionary_path)
             .map_err(|error| CliError::Dictionary(error.to_string()))?;
-        let plan = VibratoPlan::new(tokenizer, &dict_path)
-            .map_err(|error| CliError::Dictionary(format!("{error}: {}", error.source)))?;
+        let plan = VibratoPlan::configured(
+            tokenizer,
+            &dict_path,
+            [0; 32],
+            lingrep_core::analysis::ExtractionProfile::Morphology,
+            lingrep_core::analysis::SegmentationMode::Input,
+            config.normalization,
+        )
+        .map_err(|error| CliError::Dictionary(format!("{error}: {}", error.source)))?;
         let analysis = DirectAnalysis::vibrato(Arc::new(plan), direct_format(args))?;
         Self::direct(args, config, analysis)
     }
@@ -906,6 +913,24 @@ mod tests {
             "the fixture has an object dependency"
         );
         assert_eq!(scan(&prepared, &matcher).0, expected.0);
+    }
+
+    #[test]
+    fn a_direct_scan_built_from_the_command_line_analyzes_nfc_text() {
+        let directory = tempfile::tempdir().expect("temporary direct corpus");
+        std::fs::write(directory.path().join("a.md"), "猫。\n").expect("write direct corpus");
+        let dictionary = lingrep_core::testing::MiniDictionary::new();
+        let input = input_args(
+            Some(directory.path().to_path_buf()),
+            Some(dictionary.path().to_path_buf()),
+        );
+        let execution =
+            InteractiveExecution::new(&input, &test_config()).expect("build the direct execution");
+        let matcher = crate::tui::compile_catalog_source("any.lx", "pattern any := [].").unwrap();
+
+        let recorded = scan(&execution, &matcher);
+
+        assert!(!recorded.0.is_empty());
     }
 
     #[test]

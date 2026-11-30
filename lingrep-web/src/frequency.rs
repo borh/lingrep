@@ -1164,8 +1164,7 @@ impl FrequencyPair {
         self.ling_command(LingInvocation::new(["table"]), &options)
     }
 
-    /// `head` followed by the page size, each non-empty option, and this
-    /// pair's corpus and catalog; empty when the pair's inputs are not shown.
+    /// Returns an empty command when the pair's inputs are hidden.
     fn ling_command(&self, head: LingInvocation, options: &[(&str, &str)]) -> String {
         let Some([table, corpus, catalog]) = &self.command_inputs else {
             return String::new();

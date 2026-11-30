@@ -52,12 +52,14 @@ pub(crate) fn summarize_contract() -> crate::protocol::discovery::ContractSpec {
         &["summarize"],
         "Headerless ranked typed-group frequency rows.",
         &SUMMARY_SPECS,
-        "Authored definition; optional token width ascending; count descending; group kind surface, rendered unit, lexical term, projected key; \
-         keyed field-name vector in authored order; keyed value vector.",
         concat!(
-            "Exact aggregate, optionally top-N per pattern. ",
-            "With --by-token-width the group cell contains the typed group and its token_width, ",
-            "and top-N applies to each width."
+            "Sort by authored definition, token width if selected (ascending), count (descending), ",
+            "and group kind (surface, rendered unit, lexical term, projected key). ",
+            "For projected keys, compare field names in authored order, then field values."
+        ),
+        concat!(
+            "Exact aggregate, optionally top N per pattern. With `--by-token-width`, ",
+            "the group cell contains the typed group and its `token_width`. Top N applies to each width."
         ),
         &["summarize/catalog-file-direct-root"],
     )

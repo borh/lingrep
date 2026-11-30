@@ -10,4 +10,5 @@
 # is copied only if it is BOTH gitignored and matched there.
 post-start = "wt step copy-ignored"
 
-pre-merge = "nix develop .#ci --command scripts/check-merge-smoke.sh {{ target }}"
+# The browser checks run chromium and chromedriver, which `.#ci` omits.
+pre-merge = "nix develop --command scripts/check-merge-smoke.sh {{ target }}"

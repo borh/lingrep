@@ -343,3 +343,38 @@ fn a_nested_specialized_preceded_by_matches_only_when_the_inner_context_holds() 
          nested assertion that is silently ignored would still match here"
     );
 }
+
+/// The matcher skips a sentence of 256 tokens or more that lacks a literal
+/// that the pattern requires.
+#[test]
+fn sentences_around_256_tokens_publish_the_same_required_literal_matches() {
+    let fsm = compile_catalog(
+        PatternSource::named("run.lx", "pattern run := [text=a]+ [text=z]."),
+        CompileLimits::default(),
+    )
+    .unwrap()
+    .matcher;
+    for length in [255, 256, 257] {
+        let run = vec![token("a", "X"); length - 1];
+        for (last, matching) in [("z", true), ("a", false), ("b", false)] {
+            let mut tokens = run.clone();
+            tokens.push(token(last, "X"));
+            let expected = (0..length - 1)
+                .filter(|_| matching)
+                .map(|start| lingrep_core::fsm::Match {
+                    pattern: "run".into(),
+                    start,
+                    end: length,
+                    captures: Box::default(),
+                    graph_bindings: Box::default(),
+                    interpretations: Box::default(),
+                    lexical: None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(nfa_matches(&fsm, &tokens), expected, "{length} {last}");
+        }
+        let mut without_run = vec![token("b", "X"); length - 1];
+        without_run.push(token("z", "X"));
+        assert_eq!(nfa_matches(&fsm, &without_run), [], "{length}");
+    }
+}

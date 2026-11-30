@@ -261,8 +261,8 @@ impl SourceProfile {
         }
     }
 
-    /// Whether a direct Markdown root skips an oversized sentence and fails
-    /// after the run instead of stopping at it.
+    /// Whether a direct Markdown run skips oversized sentences, then fails
+    /// after processing the remaining input.
     fn skips_oversized_direct_markdown(self) -> bool {
         matches!(self, Self::Matching(QueryMode::Matches) | Self::FullMatches)
     }
@@ -285,7 +285,7 @@ pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) block_sample: Option<CorpusSample>,
     pub(crate) needs_provenance: bool,
     pub(crate) decode_pool: Option<Arc<ThreadPool>>,
-    /// Attached to a prepared source; a direct source does not read it.
+    /// Applied only to prepared sources.
     pub(crate) cancellation: Option<CancellationFlag>,
 }
 

@@ -67,7 +67,7 @@ pub fn format_pattern_source(
         });
     }
 
-    let formatted = render(tree.root_node(), parser_source.as_ref());
+    let formatted = render(tree.root_node(), parser_source.as_ref(), source.text);
     Ok(FormatOutcome {
         changed: formatted != source.text,
         source: formatted,
@@ -105,7 +105,7 @@ fn closes_a_level(text: &str) -> bool {
     matches!(text, ")" | "]" | "}")
 }
 
-fn render(root: Node<'_>, source: &str) -> String {
+fn render(root: Node<'_>, source: &str, authored: &str) -> String {
     let mut leaves = Vec::new();
     collect_document(root, source, 0, &mut leaves);
     let mut output = String::with_capacity(source.len() + 1);
@@ -133,7 +133,12 @@ fn render(root: Node<'_>, source: &str) -> String {
                 // this did — it ran every paragraph of every tracked catalog
                 // together, which is the structure a reader navigates a long
                 // catalog by.
-                if original_gap.matches('\n').count() > 1 && !output.ends_with("\n\n") {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "the parser view keeps every byte offset of the authored text"
+                )]
+                let line_breaks = authored[previous.end..leaf.start].matches('\n').count();
+                if line_breaks > 1 && !output.ends_with("\n\n") {
                     output.push('\n');
                 }
                 output.push_str(&indentation_for(original_gap, leaf));
@@ -483,7 +488,7 @@ mod tests {
             CompileLimits::default(),
         )
         .unwrap();
-        assert!(!output.source.contains('\r'));
+        assert_eq!(output.source, "category: \"test\"\nitem := [upos=VERB].\n");
     }
 
     /// Expression-level `&` and attribute conjunction use the same spacing.

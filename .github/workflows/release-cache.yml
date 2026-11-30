@@ -1,7 +1,7 @@
 name: Release build cache
 
-# Save on main so GitHub can restore the cache for release tags. Keep the
-# rust-cache key, job ID, and CARGO_* settings in sync with release.yml.
+# Save on main so GitHub can restore the cache for release tags. When
+# changing the rust-cache key, job ID, or CARGO_* settings, update release.yml too.
 
 on:
   push:

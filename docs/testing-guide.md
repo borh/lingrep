@@ -57,7 +57,7 @@ Worktrunk runs browser and installed-wheel smoke checks when relevant paths
 change. For a direct Git merge, run the same check on the committed branch.
 
 ```bash
-nix develop .#ci --command scripts/check-merge-smoke.sh main
+nix develop --command scripts/check-merge-smoke.sh main
 ```
 
 ### Soranoha corpus validation
@@ -133,9 +133,9 @@ measurement from process RSS. For process RSS, record the GNU Time
 executable, production command, input scope, redirection, exit status, wall
 time, and peak RSS. Leave RSS unmeasured if GNU Time is unavailable.
 
-The ignored adversarial probe needs a dictionary. It checks five 64 KiB
-records against the tokenized budget and verifies that each 64 KiB + 1
-variant fails before tokenization.
+Configure a dictionary before running the ignored adversarial probe. The
+probe checks five 64 KiB records against the tokenized budget and verifies
+that each 64 KiB + 1 variant fails before tokenization.
 
 ```bash
 cargo test -p lingrep-core --test suite -- \
@@ -171,6 +171,6 @@ arguments, exit status, and streams. Add integration tests to an existing
 
 Use `crate::session` for cleanup, `crate::MOD` for platform shortcuts, and
 `crate::resize` for viewport widths, including below 500 px. After a layout
-event, wait for `two_frames` and poll any additional state the assertion
-requires. After an htmx swap, wait for `.htmx-added` to clear before clicking
-a new htmx control. For a hover preview, test its dwell threshold.
+event, wait for `two_frames` and poll any additional state that the
+assertion requires. After an htmx swap, wait for `.htmx-added` to clear
+before clicking a new htmx control. For a hover preview, test its dwell threshold.

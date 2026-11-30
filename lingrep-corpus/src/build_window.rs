@@ -7,22 +7,36 @@ use crate::{CorpusBuilder, CorpusError};
 
 pub type BuildEntry = (Vec<SourceDocument>, Option<AdmittedCorpusEvent>);
 
+/// An entry that would take a non-empty window past `max_bytes` is stored in
+/// `held` and starts the next window, so only a window of one entry can exceed
+/// `max_bytes`. Pass the same `held` to every call over one source.
 pub fn read_build_window<E>(
     window: &mut Vec<BuildEntry>,
+    held: &mut Option<(BuildEntry, usize)>,
     max_events: usize,
     max_bytes: usize,
     mut next: impl FnMut() -> Result<BuildEntry, E>,
     measure_error: impl Fn(io::Error) -> E,
 ) -> Result<bool, E> {
     window.clear();
-    let mut bytes = 0;
+    let mut bytes = 0_usize;
     while window.len() < max_events && bytes < max_bytes {
-        let entry = next()?;
-        bytes += entry
-            .1
-            .as_ref()
-            .map_or(Ok(0), event_bytes)
-            .map_err(&measure_error)?;
+        let (entry, entry_bytes) = if let Some(held) = held.take() {
+            held
+        } else {
+            let entry = next()?;
+            let entry_bytes = entry
+                .1
+                .as_ref()
+                .map_or(Ok(0), event_bytes)
+                .map_err(&measure_error)?;
+            (entry, entry_bytes)
+        };
+        if !window.is_empty() && bytes.saturating_add(entry_bytes) > max_bytes {
+            *held = Some((entry, entry_bytes));
+            return Ok(false);
+        }
+        bytes = bytes.saturating_add(entry_bytes);
         let eof = entry.1.is_none();
         window.push(entry);
         if eof {

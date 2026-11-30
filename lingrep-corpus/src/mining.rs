@@ -70,6 +70,12 @@ pub enum MiningError {
     Argument(String),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("cannot read '{path}': {source}")]
+    Input {
+        path: std::path::PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error(transparent)]
     Corpus(#[from] CorpusError),
     #[error(transparent)]
@@ -814,12 +820,19 @@ fn project_symbol<'a>(
 const MAX_LIST_ROW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LIST_BYTES: u64 = 64 * 1024 * 1024;
 
+fn open_input(path: &Path) -> Result<File, MiningError> {
+    File::open(path).map_err(|source| MiningError::Input {
+        path: path.to_owned(),
+        source,
+    })
+}
+
 fn read_input_list(
     path: &Path,
     cancellation: &CancellationFlag,
     mut accept: impl FnMut(u64, &[u8]) -> io::Result<()>,
 ) -> Result<InputList, MiningError> {
-    let mut source = BufReader::new(File::open(path)?);
+    let mut source = BufReader::new(open_input(path)?);
     let mut row = Vec::new();
     let mut hasher = blake3::Hasher::new();
     let mut bytes = 0;
@@ -919,7 +932,7 @@ fn read_included_units(
     let invalid = |message: &str| {
         MiningError::Argument(format!("included units {}: {message}", path.display()))
     };
-    let mut source = BufReader::new(File::open(path)?);
+    let mut source = BufReader::new(open_input(path)?);
     let mut row = Vec::new();
     let mut units = RoaringBitmap::new();
     loop {
@@ -1053,7 +1066,7 @@ fn read_unit_map(
 
     let invalid =
         |message: &str| MiningError::Argument(format!("unit map {}: {message}", path.display()));
-    let mut source = BufReader::new(File::open(path)?);
+    let mut source = BufReader::new(open_input(path)?);
     let mut row = Vec::new();
     read_mapping_line(&mut source, &mut row, &invalid)?;
     let header: Header = serde_json::from_slice(&row)
@@ -1115,9 +1128,9 @@ struct UnitReader {
 }
 
 impl UnitReader {
-    fn new(path: &Path) -> io::Result<Self> {
+    fn new(path: &Path) -> Result<Self, MiningError> {
         Ok(Self {
-            source: BufReader::new(File::open(path)?),
+            source: BufReader::new(open_input(path)?),
             current: None,
         })
     }

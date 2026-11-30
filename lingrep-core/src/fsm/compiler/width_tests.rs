@@ -1,10 +1,7 @@
-//! Token widths of every expression construct, as each compiler pass that
-//! reads a width projects it.
-//!
-//! A row is one construct; a column is one pass. Each cell is that pass's
-//! projection of the construct's width in the form the pass reads: `a..b` for
-//! an interval, `a..` for an unbounded one, `..b` or `a..?` where the pass
-//! reads only one end, and `overflow` and `empty` for a rejected width.
+//! Each row compares the width that each compiler pass computes for one
+//! construct. The table uses `a..b` for an interval, `a..` for an unbounded
+//! interval, and `..b` or `a..?` when a pass uses only one bound. The cells
+//! `overflow` and `empty` record rejected widths.
 
 use std::collections::BTreeMap;
 

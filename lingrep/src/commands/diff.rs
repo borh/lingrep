@@ -183,6 +183,7 @@ fn record(mut data: MatchData, level: DiffLevel) -> Result<Record, String> {
         DiffLevel::Span => {}
         DiffLevel::Roles => record.roles = role_positions(&data),
         DiffLevel::Record => {
+            record.roles = role_positions(&data);
             data.sequence = 0;
             data.char_span = None;
             data.tokens.clear();

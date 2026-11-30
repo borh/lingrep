@@ -582,7 +582,8 @@ if (typeof document !== "undefined") {
                 return;
             }
             if (event.target.closest("[data-sample-drawer-open]")) {
-                setOpen(true);
+                // After the listener that unfolds the workspace, so the input can take focus.
+                setTimeout(() => setOpen(true), 0);
                 return;
             }
             if (event.target.closest("[data-sample-drawer-close]")) {
@@ -702,6 +703,8 @@ if (typeof document !== "undefined") {
         document.addEventListener("htmx:afterRequest", (event) => {
             const submitted = event.detail.elt.matches?.("form[data-corpus-search]");
             if (!submitted || !event.detail.successful) return;
+            // For a search it rejects, the server returns an alert without `#search-stream`.
+            if (!event.detail.xhr?.responseText.includes('id="search-stream"')) return;
             // A rerun from the scope panel leaves the panel open for the next adjustment.
             const submitter = event.detail.requestConfig?.triggeringEvent?.submitter;
             if (submitter?.closest("[data-search-scope]")) return;
@@ -765,6 +768,10 @@ if (typeof document !== "undefined") {
             } else {
                 bar.max = view.max;
                 bar.value = view.value;
+            }
+            if (view.revision === null && document.activeElement === stop) {
+                const bar = document.querySelector("[data-editor-collapsed-bar]");
+                (bar && !bar.hidden ? bar : form.querySelector(".btn-primary"))?.focus();
             }
             stop.hidden = view.revision === null;
             if (stop.dataset.revision !== String(view.revision)) stop.disabled = false;

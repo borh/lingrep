@@ -133,7 +133,8 @@ artifact created before this attribute was available.
 
 ### Attribute keys
 
-A key is one of three spellings, with no white space or comment inside it:
+Use a portable key, UD feature, or provider key. Omit whitespace and
+comments within the key.
 
 - a portable key: `text`, `surface`, `lemma`, `norm`, `upos`, or `xpos`;
 - a UD feature: `feat.Name` or `feat.Name[layer]`, where `Name` starts with an
@@ -442,7 +443,7 @@ basic-dependency observation described above.
 
 A positive basic edge can introduce one `(?<name> [TOKEN_TEST])` binder
 for a word anywhere in the sentence. It has no surface span. Use a
-one-token surface capture or a previously bound graph node at the other
+one-token surface capture or an already bound graph node at the other
 endpoint. Later constraints can name the binder as `$name`.
 
 ```pattern
@@ -780,8 +781,8 @@ pattern ようである := [text=よう] [lemma=だ].
 
 Values have types `string`, `number`, `boolean`, `list`, and `map`.
 Quote strings. Use `KEY: none` to remove a file default and
-`override KEY: none` to remove an inherited bundle value. `none` needs
-an inherited value and is invalid inside a list or map.
+`override KEY: none` to remove an inherited bundle value. Use `none` only
+when the key has an inherited value. Inside a list or map, `none` is invalid.
 
 A schema closes the descriptive key set. An empty schema allows only
 compiler-owned keys. Those keys also remain available in a nonempty
@@ -944,9 +945,9 @@ subject `patterns` selects ordinary patterns and excludes lexicons.
 
 ## Analyzer declarations
 
-An `analyzer:` entry names an analyzer configuration the catalog was written
-for. Entries precede every annotation and definition, and repeated entries are
-alternatives:
+Use an `analyzer:` entry to declare an analyzer configuration for the catalog.
+Place entries before all annotations and definitions. Each entry declares an
+alternative.
 
 ```pattern
 analyzer: { family: "vibrato", resource: "unidic-cwj", segmentation: ["input", "analyzer"] }
@@ -957,13 +958,13 @@ pattern noun := [upos=NOUN].
 
 | Field | Value |
 |---|---|
-| `family` | required; the analyzer engine, such as `"vibrato"`, `"sudachi"`, `"spacy"`, or `"stanza"` |
-| `resource` | the dictionary or model, such as `"unidic-cwj"`; a Vibrato dictionary compares by its name without the release suffix |
+| `family` | Required. The analyzer engine, such as `"vibrato"`, `"sudachi"`, `"spacy"`, or `"stanza"`. |
+| `resource` | The dictionary or model, such as `"unidic-cwj"`. For Vibrato, use the dictionary name without its release suffix. |
 | `split` | the Sudachi split mode, `"A"`, `"B"`, or `"C"` |
 | `segmentation` | a list of `"input"` and `"analyzer"`, the `--segmentation` values the catalog admits |
 
-Omit a field to admit any value for it. Specify each field at most once per
-entry. If no entry admits the loaded Vibrato dictionary, the CLI reports
+Omit an optional field to admit any value for it. Specify each field at
+most once per entry. If no entry admits the loaded Vibrato dictionary, the CLI reports
 `warning[dictionary_binding_mismatch]`. Matching and the exit status are
 independent of this diagnostic.
 

@@ -278,8 +278,6 @@ where
     // that carries attempts started at earlier positions. Each frontier
     // element keeps its own start_token, so the merged pass emits exactly
     // the per-start-position match set.
-    // Taken from scratch so the position loop can hold them across calls
-    // that also borrow `scratch`; returned before it is recycled.
     let mut current_states = std::mem::take(&mut scratch.frontier);
     let mut closed_buf = std::mem::take(&mut scratch.frontier_next);
     let mut next_states = std::mem::take(&mut scratch.next_states);
@@ -496,21 +494,9 @@ pub(crate) fn epsilon_closure_into<
     assertion_holds: &mut F,
     closure: &mut Vec<StateInfo>,
 ) {
-    // Owned for the call so grouping can borrow the seeds while stamping
-    // `visited`; returned to scratch at the end so capacity survives.
     let mut seeds = std::mem::take(&mut scratch.closure_seeds);
     seeds.clear();
 
-    // Collecting the seeds and deciding whether to order them is one pass,
-    // not two: `distinct` counts how many carry a start token no earlier
-    // seed carried.
-    //
-    // Ordering only pays when two seeds share a provenance, and provenance
-    // includes `start_token`, so an all-distinct seed set cannot be
-    // coalesced at all and must not be charged for trying. That is not a
-    // corner case --- `[text=a]+ [text=z]` keeps every attempt alive, so the
-    // frontier at position *k* carries *k* distinct start tokens, and
-    // ordering it turns an O(n^2) match into O(n^2 log n).
     let token_count = tokens.map_or(0, |(sequence, _)| sequence.len());
     let mut distinct = 0;
     if token_count > 0 {
@@ -529,9 +515,7 @@ pub(crate) fn epsilon_closure_into<
         return;
     }
 
-    // Grouping is by adjacent run, so unordered seeds stay correct --- a
-    // fragmented group deduplicates less, which costs traversal but never
-    // changes what is emitted.
+    // A start token that occurs once already forms its own group.
     let provenance = |seed: &StateInfo| (seed.start_token, seed.position);
     if token_count == 0 || distinct < seeds.len() {
         seeds.sort_unstable_by_key(provenance);
@@ -546,9 +530,6 @@ pub(crate) fn epsilon_closure_into<
         }
 
         scratch.begin_generation();
-        // `closure` is its own work queue: every state the traversal would
-        // enqueue is appended here anyway, in the same order, so a cursor
-        // over the tail replaces the second copy a `VecDeque` held.
         let mut cursor = closure.len();
         for seed in &seeds[group_start..group_end] {
             closure.push(*seed);

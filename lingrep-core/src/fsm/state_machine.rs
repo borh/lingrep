@@ -8,13 +8,13 @@ use compact_str::CompactString;
 pub(crate) struct StateMachineData {
     /// Outgoing transitions of each state, in the order lowering added them.
     pub(crate) transitions: Vec<Vec<(TransitionLabel, usize)>>,
-    /// The pattern each state accepts; the lowest name when several do.
+    /// The lexicographically first accepted pattern name for each final state.
     pub(crate) final_pattern: Vec<Option<CompactString>>,
 }
 
 /// Lowers `patterns` to the recognition NFA.
 ///
-/// Empty input yields a machine with no states, not just a start state.
+/// Empty input yields a machine with zero states.
 pub(crate) fn lower<'a>(
     patterns: impl IntoIterator<Item = (&'a CompactString, &'a PatternElement)>,
 ) -> StateMachineData {

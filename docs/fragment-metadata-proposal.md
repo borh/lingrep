@@ -11,17 +11,16 @@ refs:
 
 # Fragment metadata and match evidence
 
-The proposal recommended keeping authored metadata on its owning definition.
-Use metadata on emitting patterns for definition-level categories. Use shared
-defaults or bundles to avoid repeating those annotations. See
+Put definition-level categories on emitting patterns. Use defaults or
+bundles for categories that several definitions share. See
 [metadata](pattern-language-reference.md#metadata) and
 [analytical interpretations](pattern-language-reference.md#analytical-interpretations)
-for the shipped forms.
+for syntax and examples.
 
 A reference can occur in an optional branch, repetition, or assertion. Two
 successful derivations can produce one published span while using different
-fragments. The reference graph therefore gives dependencies at compile time.
-An analysis of individual matches needs evidence from a successful derivation.
+fragments. To identify the fragments used in an individual match, inspect
+a successful derivation.
 
 The proposal considered these independent extensions.
 
@@ -31,7 +30,7 @@ The proposal considered these independent extensions.
 | A role on one published match | Opt-in evidence for a selected fragment occurrence | A named analysis has an ambiguous or repeated example that existing captures cannot express. |
 | Every successful derivation | A separate ambiguity analysis | The caller requires all witnesses and can specify separate output, identity, and resource limits. |
 
-For selected-occurrence evidence, define which witness wins, how assertions
+For selected-occurrence evidence, define which witness to select, how assertions
 and transformations affect it, and which occurrences fit within the output
 budget. Keep the witness separate from definition metadata and from match
 identity. Test the distinction with a reference whose use differs across

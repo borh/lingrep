@@ -1056,6 +1056,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "ja-segmenter"
+version = "0.1.0"
+source = "git+https://github.com/borh/ja-segmenter.git?rev=4fd058cffef2a039d25e5485394c203553b5b0a1#4fd058cffef2a039d25e5485394c203553b5b0a1"
+dependencies = [
+ "aho-corasick",
+ "itoa",
+ "memchr",
+ "simdutf8",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1168,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "lingrep-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "aho-corasick",
  "blake3",
@@ -1176,6 +1187,7 @@ dependencies = [
  "compact_str",
  "encoding_rs",
  "indexmap",
+ "ja-segmenter",
  "libc",
  "log",
  "lzma-sys",

@@ -218,8 +218,8 @@ export function restoreSource(
 }
 
 /**
- * Where Tab goes when it would leave a modal panel: the other end of `stops`,
- * or `null` when focus stays inside without help.
+ * Returns the opposite end of `stops` when Tab would leave the modal panel.
+ * Returns `null` when the default focus movement stays inside.
  */
 export function dialogTabTarget(stops, active, backwards) {
   if (stops.length === 0) return null;

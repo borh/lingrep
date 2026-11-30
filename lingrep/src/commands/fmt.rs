@@ -59,7 +59,7 @@ pub(super) fn run(args: &FmtArgs, output: OutputMode) -> Result<CommandOutcome, 
         if formatted.changed {
             writeln!(
                 io::stderr().lock(),
-                "{} needs formatting",
+                "Formatting would change {}",
                 SafeText::from_untrusted(&name)
             )?;
             return Ok(CommandOutcome::Failure);

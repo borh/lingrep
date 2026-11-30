@@ -132,7 +132,7 @@ whole sentence in the Playground. Edit the pattern and press `Enter` to
 search the stored analysis again. The results identify the analysis source.
 
 For edited or pasted text, start the explorer with the external analyzer
-bundle that prepared the corpus:
+bundle that prepared the corpus.
 
 ```bash
 ling explore --corpus corpus.lingcorpus --patterns patterns.lx \

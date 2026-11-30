@@ -34,8 +34,9 @@ Add examples and counterexamples to patterns or fragments. Patterns are
 also checked after result policy. Fragments are checked for a matching span.
 An unavailable attribute or an analysis error stops verification. A
 `vacuous_counterexamples` finding means the sentence still fails to match
-after each supported single-constraint relaxation. It leaves the exit status
-unchanged. Use the reported stopping element to revise a failed claim.
+after each supported single-constraint relaxation. The finding leaves the
+exit status unchanged. Use the reported stopping element to revise a
+failed claim.
 [Pattern language reference](pattern-language-reference.md)
 
 Open a Workbench match in the Sample debugger to use its stored tokens and
@@ -43,6 +44,19 @@ inspect which catalog element matched each token. A link from the current
 search carries its scope. Edit the sample text to switch to live analysis.
 The sentence reader also offers **Debug sentence**.
 [Sample analyzer setup](deployment-guide.md#configure-live-analysis-for-the-sample-debugger)
+
+### Format a pattern file
+
+```bash
+ling fmt catalog.lx > formatted.lx
+ling fmt --check catalog.lx
+ling fmt - < catalog.lx
+```
+
+`ling fmt` writes the formatted source to standard output and leaves the file
+unchanged. `--check` writes no source and exits with status 1 when
+formatting would change the file. `ling fmt` exits with status 2 and the
+position of the first error for an invalid file.
 
 ### Pattern diagrams
 
@@ -233,8 +247,9 @@ must carry section labels to use this mode.
 Grouped `pattern_sentences` sums each member pattern's matched-sentence
 count. Two patterns matching the same sentence contribute two occurrences.
 A rate using admitted sentences as the denominator can therefore exceed
-100%. Definitions that share an `output_name` must agree on any selected
-metadata key. A missing or non-string grouping value omits the pattern.
+100%. Definitions that share an `output_name` must have the same value for
+the selected metadata key. If the grouping value is missing or is not a
+string, the summary omits the pattern.
 
 ### Counting per metadata value
 
@@ -276,9 +291,10 @@ The bundle contains a manifest and `patterns.jsonl`. With `--bitmaps`, each
 row's `bitmap.offset` and `bitmap.bytes` locate its portable Roaring bitmap
 in `support.roaring`. With a unit map, `units.u32le` maps each global
 document ordinal to its unit. Verify component sizes and digests before
-reading them. Consult the corpus's sharing terms before distributing a
-bundle, since its rows can contain source words and its bitmaps identify
-where they occur. Use `ling contracts lingrep.mine/v1 --json` for the manifest.
+reading the components. Consult the corpus's sharing terms before
+distributing a bundle because its rows can contain source words and its
+bitmaps identify where they occur. Use `ling contracts lingrep.mine/v1 --json`
+for the manifest.
 
 #### Mix lexical values with another attribute
 
@@ -324,7 +340,7 @@ approximation.
 
 In Pearson III mode, first restrict to candidates whose `maximum_score`
 reaches the manifest's `testability_cut`, then compare observed scores
-with `critical_overall`. This mode gives one cutoff across labels. Reuse a
+with `critical_overall`, the cutoff across all labels. Reuse a
 `--testability-cut` only for the same candidate family. Use
 `ling contracts lingrep.mine-significance/v1 --json` for the manifest.
 
@@ -452,9 +468,10 @@ tests membership in that set. `@section = x` and `@section != x` are
 complements when the input records section labels. Ordered comparisons
 and `contains` are invalid for section labels.
 
-Reader settings decide which sentences exist before a scope applies.
-If the Markdown reader drops references, a later `@section = references`
-clause cannot restore them. A scoped query may skip entire token blocks.
+The reader applies its admission settings before the query applies the
+scope. To select references with `@section = references`, configure the
+Markdown reader to admit references. A scoped query may skip entire token
+blocks.
 Use `ling corpus inspect --verify` to check the whole artifact.
 [Markdown admission rules](markdown-corpus-dialect.md)
 
@@ -683,7 +700,9 @@ ling analyzer prepare stanza --output ./analyzers/stanza-fr \
 
 Keep the bundle at its original path. Run preparation with a new output
 directory to change its packages, model, or release. Use
-`--segmentation analyzer` to retain analyzer sentence boundaries.
+`--segmentation analyzer` to retain analyzer sentence boundaries. A build
+stops when the analyzer returns more sentences for one batch than
+`--batch-sentences` allows. Raise `--batch-sentences` if that happens.
 `--adapter-workers` can speed up supported CPU builds. Each worker
 loads a model, so choose a count that fits available memory.
 
@@ -775,9 +794,9 @@ The headerless UTF-8 TSV has four columns.
 | Label | A nonempty literal value |
 
 Sort by document ordinal and then start offset. Use input segmentation.
-Calculate offsets by concatenating each document's admitted, normalized
-sentences without separators. A row labels a token only if their spans
-coincide. Several rows can label the same token. A partial row overlaps
+For each document, concatenate its admitted sentences after normalization,
+with no separators. Count offsets in that text. A row labels a token
+only when their spans coincide. Several rows can label the same token. A partial row overlaps
 a token without matching its boundaries. Use the build's matched, partial,
 and unmatched counts to check the import. The label file contributes to
 the artifact's analysis identity.

@@ -169,7 +169,7 @@ impl DenseMachine {
         self.final_pattern.get(state).copied().flatten()
     }
 
-    /// The number of indexed definitions; every [`PatternIndex`] is below it.
+    /// Upper bound of the valid range of [`PatternIndex`] values, exclusive.
     pub(crate) fn pattern_count(&self) -> usize {
         self.pattern_names.len()
     }

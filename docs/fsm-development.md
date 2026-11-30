@@ -126,8 +126,9 @@ recognized by the dense NFA.
 
 Use the [match publication rules](pattern-language-reference.md#which-matches-a-definition-publishes)
 when changing either executor. The dense matcher applies the nested-match
-filter in `filter_and_collect_matches`. The tree evaluator applies the filter
-in `Program::matches_with` before building captures and records, when
+filter in `filter_spans`, or in `retain_spans` for a sentence of at least
+`MIN_AGGREGATION_TOKENS` tokens. The tree evaluator applies the filter
+in `Program::matches` before building captures and records, when
 `ExecutionDefinition::publishes_nested_matches` is false. Both paths use
 `EarlierStarts` in `matcher/emit.rs`. The lexical recognizer publishes every
 member occurrence.

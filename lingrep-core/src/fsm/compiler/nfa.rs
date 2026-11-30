@@ -111,10 +111,7 @@ impl<'a> CompatibilityLowerer<'a> {
                     &source_label,
                 )?;
 
-                // Charge every source-derived owned clone made after compatibility
-                // lowering before the catalog or state-machine builder allocates it.
-                // Fixed state/transition structures are bounded by their count
-                // budgets; this dimension covers their variable-sized payloads.
+                // Charge variable-size payloads before generating the catalog and NFA.
                 let deferred_owned_bytes = generated_output_owned_bytes(
                     definition.name.as_str(),
                     &definition.metadata,

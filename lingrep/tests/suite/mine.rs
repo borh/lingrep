@@ -765,3 +765,58 @@ fn mine_significance_preserves_strata_and_calibrates_maxima() {
     assert!(!run(&invalid, "1").status.success());
     assert!(!invalid.exists());
 }
+
+#[test]
+fn an_unreadable_mining_input_is_reported_with_its_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let input = root.join("source.conllu");
+    let artifact = root.join("source.lingcorpus");
+    let bundle = root.join("mine");
+    let missing = root.join("absent.jsonl");
+    write_trees(&input);
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--input-format", "conllu", "--output"])
+            .arg(&artifact)
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let mine = |output: &Path, unit_map: Option<&Path>| {
+        let mut command = lingrep_without_dictionary();
+        command
+            .args(["mine", "--attribute", "lemma", "--max-width", "1"])
+            .args(["--bitmaps", "--corpus"])
+            .arg(&artifact)
+            .arg("--output")
+            .arg(output);
+        if let Some(unit_map) = unit_map {
+            command.arg("--unit-map").arg(unit_map);
+        }
+        command.output().unwrap()
+    };
+    let significance = |bundle: &Path| {
+        lingrep_without_dictionary()
+            .args(["mine-significance", "--permutations", "9", "--bundle"])
+            .arg(bundle)
+            .arg("--unit-labels")
+            .arg(&missing)
+            .arg("--output")
+            .arg(root.join("significance"))
+            .output()
+            .unwrap()
+    };
+    assert_success(&mine(&bundle, None));
+
+    let absent_bundle = root.join("absent-bundle");
+    for (output, path) in [
+        (mine(&root.join("mapped"), Some(&missing)), &missing),
+        (significance(&absent_bundle), &absent_bundle),
+        (significance(&bundle), &missing),
+    ] {
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&path.display().to_string()), "{stderr}");
+    }
+}

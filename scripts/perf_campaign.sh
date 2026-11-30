@@ -151,10 +151,8 @@ cmd_new() {
             --input) input=$2; shift 2 ;;
             --affinity) affinity=$2; shift 2 ;;
             --workers) workers=$2; shift 2 ;;
-            # Seal extra `ling` flags at `new` so both arms use the same
-            # limits, including when a workload needs a different
-            # `--max-tokenized-bytes`. `record` checks each run's argv against
-            # the sealed template.
+            # `record` verifies each run's arguments against the template
+            # saved by `new`.
             --target-flag) target_flags+=("$2"); shift 2 ;;
             # Which `ling` subcommand every run executes: `matches`
             # (default) or `summarize`. Sealed into the command template, so

@@ -6614,7 +6614,7 @@ fn where_clause_diagnostics_in_a_later_document_name_that_document() {
     }
 }
 
-/// Keys on which the pinned grammar and `AttributeKey::new` must agree.
+/// Keys used to compare validation by the pinned grammar and `AttributeKey::new`.
 const ATTRIBUTE_KEY_VERDICTS: &[(&str, bool)] = &[
     ("text", true),
     ("surface", true),

@@ -2509,28 +2509,9 @@ fn repeat<
         .collect()
 }
 
-/// Collapse candidates that are indistinguishable to everything downstream.
-///
-/// The key is the position **and the whole slot vector**, because a capture
-/// assignment is observable: `same_as` reads one slot mid-expression, and a
-/// `where` clause reads several after the walk. Keying on position alone
-/// would discard a satisfying assignment whenever a failing one reached the
-/// same position first — the defect `matches_with`'s comment guards against
-/// one level up, at end position rather than at assignment.
-///
-/// Widening cannot move what a relation-free definition publishes, which is
-/// why this is not a behaviour change outside `where`. This keeps the *first*
-/// candidate of each key group and preserves order, so a wider key only ever
-/// adds survivors; `matches_with` then takes `accepted.first()` after a
-/// **stable** sort by descending position, and the first candidate at the
-/// maximum position is the one the narrow key already kept. `extract_with`'s
-/// `find` on an exact end position is the same argument. For a
-/// relation-bearing definition the added survivors reach the filter, so its
-/// published set can only grow.
-///
-/// The slot clone per surviving candidate is the cost, and it is
-/// unmeasurable: five catalogs publishing 400k records are byte-identical and
-/// inside run-to-run noise, and the counted-work screen does not move.
+// Keep the first candidate for each position and capture assignment, in
+// input order. A later `where` or `same_as` can distinguish assignments at
+// the same position.
 fn deduplicate(candidates: Vec<Candidate>) -> Vec<Candidate> {
     if candidates.len() < 2
         || candidates
@@ -2749,6 +2730,65 @@ mod tests {
             assert_eq!(directed, surface.unwrap(), "{name}\n{sentence}");
         }
         tc.target(published as f64);
+    }
+
+    const DIRECTED_SHAPES: &str = r"
+        pattern pair := (?<h> [upos=VERB]) []* (?<d> [upos=NOUN]) where $h -[obj]-> $d.
+        pattern pair_any := any_order((?<h> []), (?<d> [upos=NOUN])) where $h -[obj|nmod]-> $d.
+        pattern nested := (?<a> []) []* (?<b> []) []* (?<c> []) []* (?<d> [])
+            where $a -[*]-> $d, $b -[*]-> $c.
+        pattern star := any_order((?<h> []), (?<a> []), (?<b> []), (?<c> []))
+            where $h -[obj]-> $a, $h -[*]-> $b, $h -[nmod]-> $c.
+        pattern chain := any_order((?<a> []), (?<b> []), (?<c> []), (?<d> []))
+            where $a -[*]-> $b, $b -[*]-> $c, $c -[*]-> $d.
+    ";
+
+    #[hegel::test(test_cases = 240, derandomize = true)]
+    fn dependency_shapes_publish_the_surface_evaluator_matches(tc: hegel::TestCase) {
+        let mut sentence = draw_sentence(&tc);
+        // Replace one head with `_`, an index past the sentence, or the word's own index.
+        if tc.draw(generators::booleans()) {
+            let lines = sentence.lines().map(str::to_owned).collect::<Vec<_>>();
+            let at = tc.draw(generators::integers::<usize>().max_value(lines.len() - 1));
+            let head = tc.draw(generators::sampled_from(vec!["_", "99", "self"]));
+            sentence = lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    let mut fields = line.split('\t').collect::<Vec<_>>();
+                    if index == at && !fields[0].contains('.') {
+                        fields[6] = if head == "self" { fields[0] } else { head };
+                        fields[8] = "_";
+                    }
+                    fields.join("\t") + "\n"
+                })
+                .collect();
+        }
+        tc.note(&sentence);
+        let bound = compile_catalog(
+            PatternSource::named("shapes.lx", DIRECTED_SHAPES),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .bind(&crate::corpus::conllu::token_schema())
+        .unwrap();
+        let Some(Ok(read)) =
+            crate::corpus::conllu::Reader::new(sentence.as_bytes(), "shapes").next()
+        else {
+            tc.assume(false);
+            return;
+        };
+        let input = BoundSentenceInput::new(
+            read.project(bound.projection()).unwrap(),
+            EnhancedGraphInput::Observation(read.enhanced_graph().clone()),
+        );
+        let directed = bound.find_matches_input(&input).unwrap();
+        UNPRUNED_ORACLE.set(true);
+        let surface = bound.find_matches_input(&input);
+        UNPRUNED_ORACLE.set(false);
+        assert_eq!(directed, surface.unwrap(), "{sentence}");
+        tc.target(directed.len() as f64);
     }
 
     const UPOS: [&str; 3] = ["VERB", "NOUN", "NOUN"];

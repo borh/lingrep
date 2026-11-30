@@ -304,13 +304,13 @@ pub enum DiagnosticCode {
     EnhancedGraphBindingUndefined,
     /// An enhanced graph component has no exact-width-one surface anchor.
     EnhancedGraphComponentUnanchored,
-    /// A `where` relation endpoint of a kind that relation does not take:
-    /// `_` or a token test as a head, as the dependent of a path or an
-    /// enhanced edge, or after a graph-node binder; `basic_head(…)` in a
-    /// basic relation; or graph-node binders at both ends of a basic edge.
+    /// An invalid endpoint in a `where` relation. An anonymous endpoint or
+    /// token test is allowed only as the dependent of a basic edge without a
+    /// graph-node binder. A basic relation cannot use `basic_head(…)`, and a
+    /// basic edge can introduce at most one graph-node binder.
     InvalidRelationEndpoint,
-    /// A `where` relation modifier its relation does not take: `as $edge`
-    /// outside a positive enhanced edge, or `first`/`last` outside a basic path.
+    /// An invalid modifier in a `where` relation. Use `as $edge` on positive
+    /// enhanced edges and `first` or `last` on basic paths.
     InvalidRelationModifier,
     LimitExceeded,
     /// An attribute literal outside the label set its file's `labels:` entry

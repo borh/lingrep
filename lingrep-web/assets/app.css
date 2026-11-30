@@ -983,7 +983,7 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   position: relative;
   line-height: 1.35;
 }
-/* Equal on both sides: the keyword stays centred in the cell. */
+/* Equal outer columns center the keyword. */
 .kwic-concordance td.kwic-sentence-cell { padding-inline: calc(var(--kwic-expand-size) + var(--space-2)); }
 .kwic-sentence {
   min-width: 0;
@@ -1890,7 +1890,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   .run-options { position: static; }
   .run-options-panel { inset-inline: var(--space-3); inline-size: auto; grid-template-columns: minmax(0, 1fr); }
 }
-/* Link copying and editor sizing are occasional; they sit apart from the run controls. */
 .permalink-controls > .copy-permalink { margin-inline-start: auto; }
 .permalink-controls > :is(.copy-permalink, .editor-size-toggle, .editor-fold-toggle) {
   border-color: transparent;
@@ -2400,7 +2399,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .search-scope fieldset { margin: var(--space-2) 0; padding: var(--space-2); border: 1px solid var(--border-light); }
 .search-scope .scope-options { max-height: 12rem; overflow: auto; }
 .search-scope .scope-presets { margin-top: var(--space-2); }
-/* A corpus without labelled sections has no section choice to offer. */
 .search-scope:has([data-search-scope-options]:empty) :is(.scope-presets, fieldset) { display: none; }
 .scope-pending { color: var(--text-muted); font-size: var(--text-sm); margin-block: var(--space-1); }
 .applied-search-scope { grid-column: 1 / -1; margin: 0; padding: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; border-bottom: 1px solid var(--border-light); }
@@ -2448,7 +2446,7 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .empty-run-cause p { margin-block-end: var(--space-2); font-weight: 600; }
 .pattern-detail-summary h2 { font-size: var(--font-size-title); }
 
-/* Last in the file so it outranks the compact sizes above: 44px at the 15px root. */
+/* The final rule overrides compact sizes at the touch breakpoint. */
 @media (pointer: coarse) {
   .btn, .link-button, .pattern-selector, .export-download, .editor-collapsed-bar,
   .site .routes a, .site .site-tools button, .site button.locale-toggle, .site button,

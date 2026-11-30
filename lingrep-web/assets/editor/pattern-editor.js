@@ -209,6 +209,7 @@ function markDraftResults(state) {
   );
   const notice = document.getElementById("results-stale");
   if (!notice || !document.querySelector("#results:not(:empty)")) return;
+  if (document.querySelector("#results [data-idle-start]")) return;
   if (state.completedSource === state.source()) {
     notice.querySelector("[data-key-draft]")?.remove();
     return;
@@ -1851,9 +1852,8 @@ export function localSyntaxMessage(errorText, preceding = "[") {
 const CLOSERS = { "[": "]", "(": ")", "{": "}" };
 
 /**
- * The innermost bracket `text` opens and never closes, as `{ open, close,
- * index }`, or null. Brackets inside a `"…"` string, a `/…/` regex operand or
- * a `#` comment do not count.
+ * Returns the innermost unclosed bracket in `text`, or null. Skips brackets
+ * in strings, regex operands, and comments.
  */
 export function unclosedBracket(text) {
   const open = [];

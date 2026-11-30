@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
+See the [0.11.0 release notes](docs/release-notes/v0.11.0.md) for an overview and the upgrade steps.
+
 ### Added
 
 - Press `g` on a prepared-corpus Context row in `ling explore` to open its
@@ -42,17 +46,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stay the same.
 - Web server logs list retained corpus revisions, available sizes, and a
   cleanup preview.
+- Format a pattern file with `ling fmt`. `--check` exits with status 1 when
+  formatting would change the file.
+  [Formatting](docs/cli-usage-guide.md#format-a-pattern-file)
+- Order `resolve` ties by a string metadata key with a map in the rank list,
+  and repeat a `require` over adjacent predecessors with `until: stable`.
+  [Policy block](docs/pattern-language-reference.md#policy-block)
+- Check the examples of chosen definitions with
+  `ling check --verify-examples --name`. Fragments accept examples.
+  [Catalogs and matching](docs/cli-usage-guide.md#catalogs-and-matching)
+- Track scan progress and stop a running search from Workbench. If a
+  search finds no matches and the query uses an unknown `upos` value,
+  Workbench identifies the value. Choose **Test on sample** to open the
+  sample tester.
+- Workbench completes and navigates bundle and group names, lists definitions
+  in a searchable outline, and checks a definition's examples from it.
 
 ### Changed
 
-- Use ja-segmenter for plaintext, JSONL `text`, Soranoha, TEI, and native
-  analyzer segmentation. Rebuild prepared corpora to apply the new boundaries.
+- **Breaking:** Use ja-segmenter for plaintext, JSONL `text`, Soranoha, TEI,
+  and native analyzer segmentation. Sentence boundaries and ordinals differ
+  from 0.10. Rebuild prepared corpora, count tables and exclusion files.
 - Follow dependency edges for short patterns with unrestricted gaps. Skip
   prepared token blocks for selective conjunctive queries.
 - Pack word vectors for faster `near` and Similar Words queries with exact
   scores. [Pack word vectors](docs/cli-usage-guide.md#sets-of-similar-words-ling-neighbors)
 - Use `FsmBuilder::add_document` for input with catalog declarations.
-- Question-run snapshots and event patches omit `bodies`, `started`,
+- Workbench folds the query editor after each search and compresses
+  concordance responses.
+- **Breaking:** Question-run snapshots and event patches omit `bodies`, `started`,
   `elapsed`, and `counters`. Diagnostics omit empty `related_locations`.
 
 ### Fixed
@@ -67,13 +89,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Restored searches retain their submitted scope and corpus identity.
 - With `--segmentation analyzer`, `ling corpus build` and `--cache` preserve
   analyzer boundaries and source ranges.
+- `ling mine-significance --statistic pearson-iii` treats a score equal to
+  the cutoff as not exceeding it.
+- `ling fmt` and the Workbench formatter keep single line breaks in a file
+  with CRLF line endings.
+- With `ling corpus build --analyzer-config`, a batch reaches at most
+  `--batch-raw-bytes` unless a single input exceeds the limit.
+- `ling mine` and `ling mine-significance` name the input file they cannot
+  read.
+- `ling explore --normalization nfc` scans a directory of source text.
 
 ### Removed
 
-- Use `--analyzer-config` for external adapters. The CLI removed
-  `--analyzer external`, `--external-executable`, and `--external-arg`.
-- Removed NFA `Trace` and the infallible published-match, enhanced-graph,
-  and explanation methods. Use `CompiledCatalog::try_*`.
+- **Breaking:** Use `--analyzer-config` for external adapters. The CLI
+  removed `--analyzer external`, `--external-executable`, and
+  `--external-arg`.
+- **Breaking:** Removed NFA `Trace` and the infallible published-match,
+  enhanced-graph, and explanation methods. Use `CompiledCatalog::try_*`.
 
 ## [0.10.0] - 2026-11-24
 

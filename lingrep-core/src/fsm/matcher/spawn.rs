@@ -907,9 +907,6 @@ tail := [unidic.pos1=VERB] $.
         assert!(total_matches > 100, "vacuous differential: {total_matches}");
     }
 
-    /// The merged pass visits transitions position-major rather than
-    /// restart-major; the accepted-transition multiset and the matches equal
-    /// the fallback path's.
     #[test]
     fn spawn_table_matches_fallback_transition_multiset() {
         let (dense, predicates) = dense_for(DIFFERENTIAL_PATTERN);

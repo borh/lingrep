@@ -74,7 +74,8 @@ pub(crate) fn match_progress<S, W: Write>(
     }
 }
 
-/// The `run` record fields a query command chooses; the rest come from its session.
+/// Fields supplied by the query command. The session supplies the other
+/// fields of the `run` record.
 pub(crate) struct QueryRunFields {
     pub(crate) mode: QueryMode,
     pub(crate) catalog_fingerprint: String,

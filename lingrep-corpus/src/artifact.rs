@@ -998,8 +998,7 @@ impl CorpusBuilder {
         Ok(())
     }
 
-    /// Records one admitted structural event; a sentence event returns the
-    /// handle that stores its tokens.
+    /// Returns a handle for storing tokens when the event admits a sentence.
     pub fn push_corpus_event(
         &mut self,
         event: &AdmittedCorpusEvent,
@@ -1461,8 +1460,7 @@ impl PendingSentence<'_> {
     }
 
     /// Writes one validated native-analysis sentence in its complete typed schema.
-    /// Takes the analysis by value: the token writer buffers the sentence
-    /// until its block flushes, and every caller already owns the value.
+    /// The token writer retains the sentence until it flushes the block.
     pub fn push_analyzed_sentence(
         self,
         analyzed: AnalyzedInput,

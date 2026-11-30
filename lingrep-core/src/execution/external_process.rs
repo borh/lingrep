@@ -1658,7 +1658,9 @@ fn spawn_stderr_worker(
                 };
                 for byte in &buffer[..read] {
                     if *byte == b'\n' {
-                        deliver(&line);
+                        if !line.is_empty() {
+                            deliver(&line);
+                        }
                         line.clear();
                     } else {
                         line.push(*byte);
@@ -1715,7 +1717,7 @@ mod tests {
             b"one\ntwo\n".as_slice(),
             b"thr",
             b"ee\nfour",
-            b"\n",
+            b"\n\n",
             b"0123456789",
             b"tail",
         ]));

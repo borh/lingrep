@@ -30,9 +30,8 @@ impl std::fmt::Display for TrustedFragmentHtml {
     }
 }
 
-/// The run-option controls a Workbench page renders. A shared link's `d`,
-/// `g`, `n` and `o` keys set them; the category control keeps its value while
-/// compound derivation is off.
+/// Shared links set these Workbench options with `d`, `g`, `n`, and `o`.
+/// The category value is retained when compound derivation is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunControls {
     pub derive_compounds: bool,

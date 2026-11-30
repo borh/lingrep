@@ -79,8 +79,8 @@ pub(super) fn lower_document_with_stats(
     lower_document_at(source, limits, SourceId::new(0))
 }
 
-/// Every span in the result carries `source_id`; pass the id the caller's
-/// registry assigns when it appends this document's source.
+/// Pass the `source_id` assigned by the caller's source registry. Every
+/// span in the result carries that ID.
 pub(super) fn lower_document_at(
     source: &PatternSource<'_>,
     limits: &CompileLimits,
@@ -2681,7 +2681,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }))
     }
 
-    /// A count or a count binding outside a basic edge to a token test.
     fn reject_count(
         &self,
         syntax: &RelationSyntax<'_>,
@@ -2691,14 +2690,12 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             (Some(node), _) | (None, Some(node)) => Err(self.error(
                 node,
                 DiagnosticCode::InvalidQuantifier,
-                format!("{relation} takes no count; count the dependents a token test matches"),
+                format!("count on {relation}. Use a positive basic edge with a dependent token test to count dependents"),
             )),
             (None, None) => Ok(()),
         }
     }
 
-    /// Lowers a basic edge from a captured head to a capture, `_` or a token
-    /// test.
     fn lower_basic_edge(
         &mut self,
         syntax: &RelationSyntax<'_>,
@@ -2739,8 +2736,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     return Err(self.error(
                         count,
                         DiagnosticCode::InvalidQuantifier,
-                        "a basic edge to a capture takes no count; count the dependents a \
-                         token test matches",
+                        "count on a basic edge to a capture. Use a dependent token test to count dependents",
                     ));
                 }
                 let dependent_name = required_field(
@@ -2756,8 +2752,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         syntax.node,
                         DiagnosticCode::WhereSelfEdge,
                         format!(
-                            "a basic `where` constraint requires distinct capture \
-                             operands; both endpoints name `${head}`"
+                            "both endpoints of this basic edge name `${head}`. Use distinct captures"
                         ),
                     ));
                 }
@@ -2772,7 +2767,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     return Err(self.error(
                         count,
                         DiagnosticCode::InvalidQuantifier,
-                        "`_` takes no count; count the dependents a token test matches",
+                        "count on an anonymous dependent. Use a dependent token test to count dependents",
                     ));
                 }
                 ParsedRelationTarget::Anonymous {
@@ -3546,8 +3541,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             AttributeMode::Near => {
                 let value_node =
                     required_field(self.source, &self.source_label, node, "value", "value")?;
-                // A `near` word is looked up in a word-vector table, not
-                // compared with the attribute.
+                // Resolve the `near` operand as a word-vector vocabulary key.
                 let word = self.lower_literal_value(value_node, negated, LiteralKey::Other)?;
                 let threshold_node = required_field(
                     self.source,

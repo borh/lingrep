@@ -1,7 +1,7 @@
 <section class="live-results" aria-label="Matches so far" data-i18n-aria-label="results.live_label"{% if !stopped %} data-live-running{% endif %}>
   {% if stopped %}
   <h2 data-i18n="results.stopped_heading">Matches before the search was stopped</h2>
-  <p class="muted" data-i18n="results.stopped_note">Exact for the sentences scanned. Search again for the whole corpus and its concordance.</p>
+  <p class="muted" data-i18n="results.stopped_note">Counts cover the sentences scanned before you stopped the search. Run the search to completion to open its concordance.</p>
   {% else %}
   <h2 data-i18n="results.live_heading">Matches so far</h2>
   <p class="muted" data-i18n="results.live_note">Exact for the scanned prefix; counts may increase until the scan completes.</p>

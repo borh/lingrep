@@ -181,7 +181,7 @@ token. With a PyArrow version that supports string views, token and match
 structs are converted to Polars in batches through Arrow. The `char_start` and
 `char_end` fields are half-open Python string offsets into that row's sentence. `matches` accepts a pattern string, a `Query` or a
 `CompiledQuery`, compiles once for the expression, and analyzes only the
-attributes the query reads. Spans are `{start, end}` structs of `UInt32`.
+attributes that the query reads. Spans are `{start, end}` structs of `UInt32`.
 
 Each hit includes the pattern, token and character spans, captures and lexical
 identity. The `interpretations_json` and `graph_bindings_json` fields contain

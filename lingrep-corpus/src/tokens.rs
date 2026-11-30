@@ -1470,9 +1470,6 @@ impl PreparedSentenceSource {
 
     /// Selects and packs the next batch of ordinals from the walk.
     fn pack_next(&mut self, limits: &ExecutionLimits) -> Result<Packed, OrdinalError> {
-        // Bound a graph-bearing pull to the native token/enhanced block
-        // granularity. This avoids retaining several decoded graph blocks
-        // in one source batch while still amortizing ordinary dense runs.
         let max_sentences = if self.projection.graph_requested {
             limits.max_stage_sentences.min(BLOCK_SENTENCE_LIMIT)
         } else {
@@ -1543,8 +1540,7 @@ impl PreparedSentenceSource {
         Ok(retained)
     }
 
-    /// Decodes `ordinals` and composes their batch; `None` when the oversize
-    /// policy omits every sentence.
+    /// Returns `None` if the size policy skips every selected sentence.
     fn decode_batch(
         &mut self,
         ordinals: Vec<u64>,
@@ -2240,10 +2236,9 @@ impl DecodedCells {
     }
 }
 
-/// Decodes the `locals` of a block. Without `index`, every record of the block
-/// is read and validated and the index of that scan is returned; with the
-/// index of an earlier scan of the same bytes, only the selected sentences'
-/// records are read.
+/// Without `index`, reads and validates every record in the block and
+/// returns an index. Reuse that index with the same block bytes to read
+/// only the records selected by `locals`.
 #[allow(clippy::too_many_arguments)]
 fn decode_block_indexed(
     raw: &[u8],

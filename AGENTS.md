@@ -24,9 +24,9 @@ criterion. Do not add performance numbers to this guide.
 
 - `patterns/`: the tracked catalogs. Every `.lx` file in the tree is
   discovered rather than listed, so adding one requires its entries in the
-  claim-count, definition-count, compiler-stats, execution-attribute,
-  spawn-table, dispatch-shape and browser-projection pins, plus three
-  baseline snapshots.
+  pins for claim counts, definition counts, compiler statistics, execution
+  attributes, spawn tables, dispatch shape, and browser projection. Update
+  all three baseline snapshots.
   `collexeme.lx` and `alternation.lx` are a worked example of that checklist.
   The pins key each catalog by its repository-relative path, so moving a
   catalog requires the same checklist as adding one.

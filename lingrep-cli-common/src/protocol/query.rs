@@ -255,7 +255,7 @@ pub struct NearReport {
     pub word: String,
     /// The minimum cosine similarity, as a decimal.
     pub threshold: String,
-    /// How many values the test was resolved to; `ling neighbors` lists them.
+    /// Number of values selected by the test. Use `ling neighbors` to list them.
     pub value_count: u64,
 }
 
@@ -306,8 +306,8 @@ pub struct QueryRun {
     /// selected setting leaves the catalog's policy unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlaps: Option<OverlapsReport>,
-    /// Present only when the catalog has `near` tests; reproducing the run
-    /// requires a word-vector file with this digest.
+    /// Present only when the catalog has `near` tests. To reproduce the run,
+    /// use a word-vector file with this digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_vectors: Option<WordVectorsReport>,
 }
@@ -324,12 +324,12 @@ pub enum OverlapsReport {
     /// The policy block ran without its `resolve` statements.
     Keep,
     /// Append `resolve patterns rank: [longest, start, end, pattern]` only
-    /// when the block declares no `resolve`; otherwise run it unchanged.
+    /// when the block declares no `resolve`. Otherwise run it unchanged.
     Longest,
 }
 
 impl OverlapsReport {
-    /// The report of a run's overlap mode; `None` for the catalog's policy as written.
+    /// `None` uses the catalog's overlap policy as written.
     #[must_use]
     pub const fn of(overlaps: lingrep_core::fsm::policy_program::Overlaps) -> Option<Self> {
         use lingrep_core::fsm::policy_program::Overlaps;
@@ -341,7 +341,8 @@ impl OverlapsReport {
     }
 }
 
-/// Counts describe the selected sample; token-block draws also identify their physical layout.
+/// Counts describe the selected sample. Token-block samples record the
+/// digest of the artifact's token component.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "unit", rename_all = "snake_case")]
 pub enum SampleReport {
@@ -555,14 +556,8 @@ impl TokenAttributes {
         Self::from_token_projected(token, &PublishedProjection::everything())
     }
 
-    /// Collects the attributes a token carries **and** the run publishes, in
-    /// key order.
-    ///
-    /// Neither filter implies the other. A prepared run's token carries only
-    /// the projection, so `projection` admits everything present; a direct
-    /// run's token carries the whole schema, so `projection` narrows it.
-    /// Applying the same projection to both makes their published evidence
-    /// equal.
+    /// Returns attributes present on the token and selected by the projection,
+    /// in key order.
     #[must_use]
     pub fn from_token_projected(token: &TokenInfo, projection: &PublishedProjection) -> Self {
         Self::from_sequence_projected(std::slice::from_ref(token), 0, projection)
@@ -648,12 +643,7 @@ pub struct Capture {
     pub name: String,
     pub hygienic_path: String,
     pub span: SourceSpan,
-    /// This capture's code-point span in the sentence text.
-    ///
-    /// Per capture and not only per record because that is the granularity a
-    /// standoff consumer addresses: a collocation's noun, particle and verb are
-    /// three separate spans of the same record, and a record-level span alone
-    /// cannot express them.
+    /// Half-open code-point range of the capture within the sentence text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub char_span: Option<CharSpan>,
 }
@@ -838,9 +828,8 @@ macro_rules! define_match_data {
             pub tokens: $tokens,
             pub left_context: Option<$tokens>,
             pub right_context: Option<$tokens>,
-            /// The rendered unit, present only when the pattern's transform ran a
-            /// `join`. Distinct from `surface`, which stays the published span's
-            /// own text: a substitution changes the unit and not the span.
+            /// Text rendered by the pattern's `join` transform, if applied.
+            /// `surface` retains the text of the published span.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub unit: Option<$text>,
             /// Projected fields in declaration order.
@@ -852,12 +841,11 @@ macro_rules! define_match_data {
             /// Authored lexicon member and the projections that recognized it.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub lexical: $lexical,
-            /// Derived annotations, in catalog order. A tag whose source was
-            /// absent is omitted rather than emitted empty.
+            /// Derived annotations in catalog order. A tag is present only
+            /// when its source is present.
             #[serde(default, skip_serializing_if = $tags_empty)]
             pub tags: $tags,
-            /// The sentence and the words the match rests on, present only under
-            /// `matches --evidence`.
+            /// Sentence and word evidence, present only with `matches --evidence`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub evidence: Option<$crate::protocol::query::MatchEvidence>,
         }
@@ -883,8 +871,8 @@ define_match_data! {
     }
 }
 
-/// The words a match's relation judgment rests on, readable without the
-/// sentence's full token stream.
+/// The sentence and words used to interpret a match without loading its full
+/// token stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MatchEvidence {
     /// Sentence annotations indexed by a match's span IDs and each span's governor.
@@ -892,10 +880,9 @@ pub struct MatchEvidence {
     pub spans: Vec<EvidenceSpan>,
     /// The whole sentence's token spellings, joined with the same spacing as `surface`.
     pub sentence: String,
-    /// The span's words, every captured word, and every word a graph binding
-    /// names, in sentence order. A graph-bound word outside the span is
-    /// included whatever `--context` requests; an empty enhanced node has no
-    /// word and appears only in `graph_bindings`.
+    /// Words in the span, captures, or graph bindings, in sentence order.
+    /// Graph-bound words are included regardless of `--context`. Enhanced
+    /// empty nodes appear only in `graph_bindings`.
     pub words: Vec<EvidenceWord>,
 }
 
@@ -915,9 +902,8 @@ pub struct EvidenceWord {
     /// Sentence-local word number: the token index plus one, the identity
     /// CoNLL-U `ID` and `dep.head` use.
     pub word: u64,
-    /// Capture and graph-node names bound to this word, in name order; an
-    /// edge binding contributes `NAME.head` and `NAME.dependent`. Empty for
-    /// an unnamed word of the span.
+    /// Binding names for this word, in name order. Edge bindings contribute
+    /// `NAME.head` and `NAME.dependent` at the respective endpoints.
     pub roles: Vec<String>,
     /// Whether the word lies inside the published `span`.
     pub in_span: bool,
@@ -982,7 +968,7 @@ pub struct DocumentData {
 /// under each of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SectionData {
-    /// The section label; `null` for admitted sentences that carry no label.
+    /// `null` represents admitted sentences without a section label.
     pub label: Option<String>,
     pub sentences_admitted: u64,
     pub tokens_admitted: u64,
@@ -1022,8 +1008,8 @@ pub struct SectionPatternGroup {
 pub struct MetadataValueData {
     /// The `@document.KEY` selector the run counts by.
     pub key: String,
-    /// The value as `--where` compares it; `null` for documents without the
-    /// key or with an empty list.
+    /// Value in the form used by `--where`. A missing key or empty list
+    /// is counted under `null`.
     pub value: Option<String>,
     /// Documents with this value and at least one admitted sentence.
     pub documents_admitted: u64,
@@ -1064,9 +1050,8 @@ pub struct RunCounters {
     /// Admitted sentences with at least one match of any pattern, counted once
     /// per sentence however many patterns match it.
     pub sentences_matched: u64,
-    /// Tokens in the sentences the matcher ran, which excludes the sentences
-    /// counted in `sentences_proven_absent`; the admitted-token count is the
-    /// sum of `tokens_admitted` over the `document` records of `--by-document`.
+    /// Tokens in sentences passed to the matcher. To count tokens in all
+    /// admitted sentences, sum `tokens_admitted` over the `--by-document` records.
     pub tokens_scanned: u64,
     pub matches_found: u64,
     pub records_emitted: u64,
@@ -1104,13 +1089,8 @@ pub struct CommittedPrefix {
     pub sequence: u64,
 }
 
-/// What a scope report's counts cover.
-///
-/// A `--limit`ed run stops mid-stream, and by then the reader has run ahead of
-/// the matcher: a direct source crosses document boundaries to fill a batch
-/// while the runner can stop inside an earlier partition. Carrying the basis
-/// lets a consumer decide whether it holds a corpus denominator without
-/// knowing which path produced the record or reasoning about batch sizes.
+/// Coverage of the reported scope counts. Use `Corpus` counts as corpus
+/// denominators.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -1121,9 +1101,8 @@ pub enum ScopeBasis {
     /// input.
     #[default]
     Corpus,
-    /// The prefix the reader observed before the run stopped. Neither the
-    /// whole corpus nor the matched prefix, and its exact extent depends on
-    /// the batching limits in force.
+    /// The input prefix read before the run stopped, including any sentences
+    /// read ahead of matching to fill a batch.
     ObservedPrefix,
 }
 
@@ -1132,11 +1111,9 @@ pub use lingrep_core::scope::{ScopeOverflow, ScopeUniverse};
 /// The scope clause a run applied, and the universe it observed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ScopeReport {
-    /// The clause as parsed. A frequency under scope is a claim about the
-    /// scoped universe, so the output names it.
+    /// The parsed scope clause.
     pub clause: String,
-    /// What `documents` and `sentences` are counts *of*. Only
-    /// [`ScopeBasis::Corpus`] licenses using them as a corpus denominator.
+    /// Coverage of the document and sentence counts.
     pub basis: ScopeBasis,
     pub documents: ScopeUniverse,
     pub sentences: ScopeUniverse,
@@ -1255,9 +1232,6 @@ mod run_variance_tests {
         );
     }
 
-    /// Neutralizing is not blanking the record: a stream normalized this way
-    /// must still report a genuine difference, or the parity check it serves
-    /// would pass on anything.
     #[test]
     fn a_difference_outside_the_named_fields_survives() {
         let render = |sequence: u64| {
@@ -1270,10 +1244,6 @@ mod run_variance_tests {
         assert_ne!(render(0), render(1));
     }
 
-    /// Parallel aggregation can reach the same exact rows through different
-    /// spill schedules, so its temporary-storage high-water mark is a run
-    /// observation rather than semantic output. Performance parity must not
-    /// reject two otherwise identical streams on that value alone.
     #[test]
     fn temporary_storage_high_water_is_neutralized() {
         let render = |temporary_storage_bytes: u64| {

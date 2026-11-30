@@ -154,7 +154,7 @@ run.
 
 `./ci.sh --performance` uses the pinned Akutagawa plaintext archive and
 `patterns/sentence-final.lx` for the sentence-final CLI profile. For a
-shorter CPU run, use a pinned NDC archive:
+shorter CPU run, use a pinned NDC archive such as NDC 815.
 
 ```bash
 archive=$(python3 scripts/soranoha_archives.py fetch --downloads target/soranoha \

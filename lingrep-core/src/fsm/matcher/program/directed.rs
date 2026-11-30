@@ -419,11 +419,9 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
         Positions::Any
     }
 
-    /// The only position the placed captures leave for `capture`: its own when
-    /// placed, otherwise the head of a dependent whose position is determined.
-    /// The inner `None` means no position satisfies the edges; the outer one
-    /// that the placed captures do not determine it. `depth` bounds the walk
-    /// along a cycle of edges.
+    /// `Some(Some(position))` specifies the only possible position.
+    /// `Some(None)` means no position satisfies the constraints. `None`
+    /// means the placed captures leave the position undetermined.
     fn determined(
         &self,
         capture: CaptureId,

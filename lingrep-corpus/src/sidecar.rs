@@ -10,7 +10,6 @@ use crate::publication::{PublicationError, StagingDirectory};
 
 pub(crate) const HEADER: &str = "header.json";
 
-/// The envelope failures; each sidecar maps them onto its own error type.
 #[derive(Debug)]
 pub(crate) enum EnvelopeError {
     Io(std::io::Error),

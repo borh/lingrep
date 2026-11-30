@@ -472,8 +472,7 @@ fn set_result_kind(
     }
 }
 
-/// Parse and validate a complete query JSONL stream without allowing a caller
-/// to accidentally bypass schema or event-order checks.
+/// Validates the schema and event order of a complete query JSONL stream.
 pub fn validate_query_jsonl(bytes: &[u8]) -> Result<(), ProtocolError> {
     parse_query_jsonl(bytes).map(drop)
 }

@@ -549,10 +549,8 @@ fn measured(expr: &ExecutionExpr, root: &ExecutionExpr) -> Result<Width, Compile
 /// The innermost, leftmost intersection in `expr` whose operands admit no
 /// common width.
 ///
-/// The emptiness test is sound but incomplete: disjoint intervals prove there
-/// is no span both operands could match, while overlapping intervals prove
-/// nothing at all, because two operands can agree on every width and still
-/// share no string.
+/// Disjoint width intervals rule out a shared match. Overlapping intervals
+/// leave the existence of a shared match unresolved.
 fn first_empty_intersection(
     expr: &ExecutionExpr,
     root: &ExecutionExpr,
@@ -619,9 +617,6 @@ fn inspect_any_order_operands(
                 ));
             }
         } else {
-            // Source-shape validation reports the authored operand.
-            // Keep this defensive branch for a future materialization
-            // rewrite that might otherwise erase that invariant.
             diagnostics.push(diagnostic(
                 sources,
                 span,
@@ -701,10 +696,7 @@ fn inspect_intersection_operands(
                 sources,
                 *span,
                 DiagnosticCode::CaptureInsideIntersection,
-                "a capture may not appear inside `&`: the operands are intersected as \
-                 languages, not as bindings, so there is no defined answer for which \
-                 operand's match the name would refer to — bind the name outside the \
-                 intersection instead",
+                "capture inside an intersection. Bind the capture around the full `&` expression",
             )),
             ExecutionExpr::SameAs { span, .. } => diagnostics.push(diagnostic(
                 sources,

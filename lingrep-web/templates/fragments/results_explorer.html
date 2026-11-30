@@ -72,7 +72,7 @@
       <h2 data-i18n="results.empty_heading">No matches</h2>
       {% match coverage %}{% when Some with (coverage) %}<p data-i18n="results.empty_scanned" data-i18n-args='{"scanned": "{{ coverage.scanned_label }}"}'>None of the {{ coverage.scanned_label }} scanned sentences match.</p>{% when None %}{% endmatch %}
       <div class="empty-run-cause" data-empty-run-cause hidden></div>
-      <p data-i18n="results.empty_next">Run the pattern on a sentence you expect it to match. The sample tester shows which test stops the match and the value the token has.</p>
+      <p data-i18n="results.empty_next">Test the pattern on a sentence where you expect a match. Inspect the first failing test and the token’s value.</p>
       <button type="button" class="btn btn-primary" data-sample-drawer-open><span data-i18n="editor.test_sample">Test on sample</span></button>
     </section>{% endif %}
     {% match section_analysis %}{% when Some with (section_analysis) %}

@@ -255,6 +255,8 @@ fn records_that_differ_only_in_captures_are_shared_spans_and_distinct_records() 
         );
         assert_eq!(occurrences[0]["sentence"], "新聞を子どもが読む");
         assert_eq!(occurrences[0]["corpus_sentence_ordinal"], 0);
+        // Both records have the same span and different capture positions.
+        assert_ne!(occurrences[0]["unit"], occurrences[2]["unit"], "{level}");
         assert_eq!(of(&events, "complete")[0]["differences_found"], true);
     }
 }

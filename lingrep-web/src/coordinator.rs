@@ -52,7 +52,6 @@ pub struct RevisionRequest {
 pub(crate) struct Retained(usize);
 
 impl Retained {
-    /// `asked` clamped to `1..=ceiling`, or `ceiling` when nothing was asked.
     pub(crate) fn within(asked: Option<usize>, ceiling: usize) -> Self {
         Self(asked.map_or(ceiling, |asked| asked.clamp(1, ceiling)))
     }
@@ -2414,7 +2413,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_scan_refuses_a_mismatched_sentence_count() {
+    fn resolve_scan_rejects_a_mismatched_sentence_count() {
         let resolution = resolve_scan(
             ScanTaskResult::Finished(Ok((
                 RunOutcome::Completed(report(2)),

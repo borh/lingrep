@@ -320,6 +320,7 @@ pub(crate) fn ensure_artifact(
     // of empty divisions. Shared active division metadata remains bounded by
     // admission independently of this window.
     let mut window = Vec::new();
+    let mut held = None;
     let mut reached_end = false;
     let mut stored_sentences = 0_u64;
     while !reached_end {
@@ -328,6 +329,7 @@ pub(crate) fn ensure_artifact(
         }
         reached_end = read_build_window(
             &mut window,
+            &mut held,
             config.limits.max_stage_sentences,
             config.limits.max_stage_input_bytes,
             || {
@@ -895,7 +897,7 @@ fn analyze_window(
                     .ok_or(ExecutionError::ResourceAccounting)?;
                 if stage_sentences > config.limits.max_stage_sentences {
                     return Err(CliError::Corpus(format!(
-                        "analyzer produced more than {} sentences in a build batch",
+                        "analyzer produced more than {} sentences in a build batch; raise --batch-sentences",
                         config.limits.max_stage_sentences
                     )));
                 }

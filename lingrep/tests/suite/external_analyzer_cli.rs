@@ -263,6 +263,25 @@ fn parallel_adapter_workers_preserve_the_prepared_artifact() {
 }
 
 #[test]
+fn an_adapter_build_keeps_each_batch_within_the_raw_byte_limit() {
+    let line = "x".repeat(501);
+    let fixture = corpus_adapter_fixture("", &format!("{line}\n{line}\n{line}\n"));
+    for workers in ["1", "2"] {
+        let artifact = format!("bounded-{workers}");
+        let run = adapter_corpus_build(fixture.path())
+            .args(["--adapter-workers", workers, "--batch-raw-bytes", "1000"])
+            .args(["--output", &artifact])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
 fn parallel_adapters_share_the_tokenized_byte_limit() {
     use lingrep_core::token_match::{BoundTokenSentence, TokenSchema};
 
