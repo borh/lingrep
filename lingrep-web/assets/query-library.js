@@ -217,6 +217,20 @@ export function restoreSource(
   textarea.dispatchEvent(eventFactory("input", { bubbles: true }));
 }
 
+/**
+ * Where Tab goes when it would leave a modal panel: the other end of `stops`,
+ * or `null` when focus stays inside without help.
+ */
+export function dialogTabTarget(stops, active, backwards) {
+  if (stops.length === 0) return null;
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (!stops.includes(active)) return backwards ? last : first;
+  if (backwards && active === first) return last;
+  if (!backwards && active === last) return first;
+  return null;
+}
+
 const TABS = ["recent", "saved", "catalogs"];
 
 export function nextTab(current, key) {
@@ -737,6 +751,16 @@ export async function initializeQueryLibrary(root = document) {
     if (event.key === "Escape" && panel.open) {
       event.stopPropagation();
       closeLibrary();
+    }
+    if (event.key === "Tab" && panel.open) {
+      const body = panel.querySelector(".query-library-body");
+      const stops = [...body.querySelectorAll("a[href], button, input, select, textarea, [tabindex]")]
+        .filter((node) => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length > 0);
+      const edge = dialogTabTarget(stops, document.activeElement, event.shiftKey);
+      if (edge) {
+        event.preventDefault();
+        edge.focus();
+      }
     }
   });
 

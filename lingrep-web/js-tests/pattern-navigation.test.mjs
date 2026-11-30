@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PATTERN_NAVIGATION_QUERY, patternNavigationIndex } from "../assets/editor/pattern-editor.js";
+import { PATTERN_NAVIGATION_QUERY, navigationTarget, outlineEntries, patternCompletionContext, patternCompletionOptions, patternNavigationIndex } from "../assets/editor/pattern-editor.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const vendor = path.join(here, "../assets/editor/vendor");
@@ -49,15 +49,17 @@ test("the catalog index matches the compiler counts measured at this revision", 
   const { index, tree } = await navigate("patterns/sf-experimental.lx");
 
   assert.equal(tree.rootNode.hasError, false);
-  assert.equal(index.definitions.size, 109);
-  assert.equal(referenceSites(index), 106);
+  const definitionKinds = ({ kind }) => kind !== "group" && kind !== "bundle";
+  assert.equal([...index.definitions.values()].filter(definitionKinds).length, 109);
+  assert.equal([...index.references].filter(([key]) => !key.includes(":"))
+    .reduce((total, [, sites]) => total + sites.length, 0), 106);
 
   const fragments = [...index.definitions.values()].filter((d) => d.kind === "fragment");
   assert.equal(fragments.length, 18);
   assert.equal(index.references.get("KOTO").length, 19);
 
   // No name is declared twice in a catalog that compiles.
-  assert.equal(index.definitionSites.length, index.definitions.size);
+  assert.equal(index.definitionSites.filter(definitionKinds).length, 109);
 });
 
 // Task 10 named patterns/sfe.lx's one repeated lexicon as a set (VERBAL), which is
@@ -174,4 +176,69 @@ test("a lexicon declaration is indexed without reserving the name lexicon", asyn
   );
   assert.equal(index.definitions.get("words").kind, "lexicon");
   assert.equal(index.definitions.get("lexicon").kind, "pattern");
+});
+
+test("bundle, group and pattern references use separate namespaces", async () => {
+  const { index, source } = await navigateSource(`
+bundle shared
+  layer: "S1"
+end
+use @shared
+groups: ["literal"]
+shared := x.
+another := @shared.
+group shared := layer = "S1".
+policy
+  exclude %shared with: %literal, relation: before, evidence: raw.
+end
+`);
+  const jump = (prefix) => navigationTarget(index, source.indexOf(prefix) + prefix.length - 1, "definition").from;
+  assert.equal(jump("use @shared"), source.indexOf("bundle shared") + 7);
+  assert.equal(jump(":= @shared"), source.indexOf("shared :="));
+  assert.equal(jump("%shared"), source.indexOf("group shared") + 6);
+  assert.equal(jump("%literal"), source.indexOf('"literal"'));
+
+  const symbols = outlineEntries(index, "SHARED");
+  assert.deepEqual(symbols.map(({ kind }) => kind), ["bundle", "pattern", "group"]);
+  for (const [draft, kind] of [["use @sha", "bundle"], ["  exclude %sha", "group"]]) {
+    const context = patternCompletionContext(draft, draft.length);
+    assert.equal(context.kind, kind);
+    assert.deepEqual(patternCompletionOptions(context, { symbols }).map(({ label }) => label), ["shared"]);
+  }
+});
+
+test("a rename changes group declarations and references within their namespace", async () => {
+  const { planSymbolRename } = await import("../assets/editor/pattern-editor.js");
+  const { source, index } = await navigateSource(`
+bundle shared
+  groups: ["literal"]
+end
+use @shared
+shared := x.
+group shared := layer = "S1".
+policy
+  exclude %shared with: %literal, relation: before, evidence: raw.
+end
+`);
+  const group = (name) => planSymbolRename(index, source.indexOf("%shared") + 1, name);
+  assert.equal(group("literal").changes, undefined);
+  const { changes } = group("共通");
+  assert.deepEqual(changes.map(({ from, to, insert }) => [source.slice(from, to), insert]), [
+    ["shared", "共通"],
+    ["shared", "共通"],
+  ]);
+  const literalAt = source.indexOf("%literal") + 1;
+  assert.equal(planSymbolRename(index, literalAt, "・").changes, undefined);
+  const literal = planSymbolRename(index, literalAt, "別");
+  assert.deepEqual(literal.changes.map(({ from, to, insert }) => [source.slice(from, to), insert]), [
+    ['"literal"', '"別"'],
+    ["literal", "別"],
+  ]);
+  const bundle = planSymbolRename(index, source.indexOf("@shared") + 1, "renamed");
+  assert.equal(bundle.changes.length, 2);
+  assert.equal(planSymbolRename(index, source.indexOf("shared :="), "renamed").changes, undefined);
+  assert.equal(planSymbolRename(index, source.indexOf("@shared") + 1, "bad-name").changes, undefined);
+  const dangling = await navigateSource(source.replace("%literal, relation", "%missing, relation"));
+  assert.equal(planSymbolRename(dangling.index, source.indexOf("@shared") + 1, "missing").changes.length, 2);
+  assert.equal(planSymbolRename(dangling.index, source.indexOf("%shared") + 1, "missing").changes, undefined);
 });

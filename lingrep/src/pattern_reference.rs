@@ -484,8 +484,12 @@ POLICY PROGRAMS
 A SUBJECT is `all`, `patterns`, `@definition`, or `%group`. An OPERAND is
 `@definition` or `%group`. Relations are `at_start`, `at_end`, `after`,
 `before`, `within`, and `in_sentence`; evidence is `raw` or `current`.
-Rank criteria are `longest`, `shortest`, `priority_order`, `start`, `end`, and
-`pattern`; every rank list must end with `start, end, pattern`. `partition:` is optional.
+With `relation: before, evidence: current`, add `until: stable` to `require`
+to drop records whose adjacent predecessors also fail that requirement.
+Rank criteria include `longest`, `shortest`, `priority_order` and a metadata
+order such as `{layer: ["S3", "S2", "S1", "S0"]}`, highest preference first.
+Every contestant must carry a listed string value. End each list with
+`start, end, pattern`. `partition:` is optional.
 `admit` accepts `terminal: {exact: true, anchor: NAME}` or
 `terminal: {within: N, anchor: NAME}`. Policy statements run in source order.
 

@@ -460,6 +460,7 @@ function isErrorFragment(html) {
 }
 
 const sampleRequests = new WeakMap();
+const sampleSources = new WeakMap();
 
 function sampleRequestInputs(form) {
   return JSON.stringify([...new FormData(form)]);
@@ -1227,6 +1228,13 @@ function selectDetailView(name, { focus = false } = {}) {
     ?.focus();
 }
 
+/** Only the expand button of the row that holds focus is a tab stop. */
+function syncExpandTabStops(grid, current) {
+  for (const button of grid.querySelectorAll("[data-expand-sentence]")) {
+    button.tabIndex = button.closest(".kwic-row") === current ? 0 : -1;
+  }
+}
+
 function initializeHitGrids(root = document) {
   trackKwicHeader(root);
   applyDetailView();
@@ -1807,7 +1815,10 @@ if (typeof document !== "undefined") {
     if (form && event.detail.elt.closest("form") === form) beginCorpusRequest(form);
     const sampleForm = event.detail.elt.closest?.(".sample-form");
     if (sampleForm && event.detail.elt.closest("form") === sampleForm) {
-      if (event.detail.xhr) sampleRequests.set(event.detail.xhr, sampleRequestInputs(sampleForm));
+      if (event.detail.xhr) sampleRequests.set(event.detail.xhr, {
+        inputs: sampleRequestInputs(sampleForm),
+        pattern: sampleForm.elements.namedItem("pattern")?.value,
+      });
       beginSampleRequest(sampleForm);
     }
     if (event.detail.elt.closest?.(".pattern-selector")) {
@@ -1824,10 +1835,10 @@ if (typeof document !== "undefined") {
   });
 
   document.addEventListener("htmx:beforeSwap", (event) => {
-    const inputs = sampleRequests.get(event.detail.xhr);
+    const request = sampleRequests.get(event.detail.xhr);
     const sampleForm = document.querySelector(".sample-form");
-    if (event.detail.target?.id === "sample-results" && inputs !== undefined &&
-        sampleForm && inputs !== sampleRequestInputs(sampleForm)) {
+    if (event.detail.target?.id === "sample-results" && request &&
+        sampleForm && request.inputs !== sampleRequestInputs(sampleForm)) {
       event.detail.shouldSwap = false;
       event.detail.target.setAttribute("aria-busy", "false");
       const status = sampleForm.querySelector("[data-sample-status]");
@@ -1855,7 +1866,11 @@ if (typeof document !== "undefined") {
       finishDetailRequest(event.detail.target);
       restorePatternUi(event.detail.target);
     }
-    if (event.detail.target?.id === "sample-results") finishSampleRequest(event.detail.target);
+    if (event.detail.target?.id === "sample-results") {
+      const { target, xhr } = event.detail;
+      sampleSources.set(target, sampleRequests.get(xhr)?.pattern);
+      finishSampleRequest(target);
+    }
     if (event.detail.target?.id === "results") finishCorpusRequest(event.detail.target);
     if (event.detail.target?.matches?.("#inspector-body")) finishHitRequest(event.detail.target);
     if (event.detail.target?.matches?.("[data-section-analysis]")) applyDetailView();
@@ -1868,6 +1883,11 @@ if (typeof document !== "undefined") {
   // ends a corpus search, and the busy state `beginCorpusRequest` set was never
   // cleared. That was invisible while nothing was drawn for `aria-busy`; it is
   // a bar that never stops once something is.
+  document.addEventListener("focusin", (event) => {
+    const row = event.target.closest?.("[data-hit-grid] .kwic-row");
+    if (row) syncExpandTabStops(row.closest("[data-hit-grid]"), row);
+  });
+
   document.addEventListener("htmx:oobAfterSwap", (event) => {
     if (event.detail?.target?.id === "results") finishCorpusRequest(event.detail.target);
   });
@@ -1910,7 +1930,10 @@ if (typeof document !== "undefined") {
     void renderSampleReference(event.detail?.tokenKeys ?? null);
   });
   onLocaleChange(() => { void renderSampleReference(); });
-  document.addEventListener("sample:rendered", (event) => restoreSampleSelection(event.target));
+  document.addEventListener("sample:rendered", (event) => {
+    sampleSources.set(event.target, event.detail?.pattern);
+    restoreSampleSelection(event.target);
+  });
   // An edited corpus sentence is no longer the sentence the corpus stores.
   document.addEventListener("change", (event) => {
     if (event.target.id === "sample-analyzer") markPreviousSample();
@@ -2006,6 +2029,27 @@ if (typeof document !== "undefined") {
         void import("./editor/pattern-editor.js")
           .then((mod) => mod.jumpToDefinitionByName(textarea, name))
           .catch(() => textarea.focus());
+      }
+      return;
+    }
+
+    const sourceJump = event.target.closest("[data-why-not-source-start]");
+    if (sourceJump) {
+      const textarea = patternTextarea();
+      const results = sourceJump.closest("#sample-results, [data-inline-sample-results]");
+      const checkedSource = sampleSources.get(results);
+      const byteRange = {
+        start: Number(sourceJump.dataset.whyNotSourceStart),
+        end: Number(sourceJump.dataset.whyNotSourceEnd),
+      };
+      if (textarea) {
+        void import("./editor/pattern-editor.js").then(({ jumpToPatternSource }) => {
+          if (sourceJump.isConnected && !jumpToPatternSource(textarea, checkedSource, byteRange)) {
+            sourceJump.dataset.i18n = "sample.source_stale";
+            sourceJump.textContent = t("sample.source_stale");
+            sourceJump.disabled = true;
+          }
+        });
       }
       return;
     }

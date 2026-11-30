@@ -107,6 +107,32 @@ async fn real_dictionary_returns_a_rendered_match() {
         html.contains(&format!("<code>vibrato morphology · {name}</code>")),
         "{html}"
     );
+
+    let pattern = "examples: [\"猫\"] focus := 猫. examples: [\"犬\"] other := 猫.\n\
+        policy\nexclude @focus with: @other, relation: in_sentence, evidence: current.\nend";
+    let form = serde_urlencoded::to_string([
+        ("pattern", pattern),
+        ("sample", ""),
+        ("example_definition", "focus"),
+    ])
+    .unwrap();
+    let response = post(&app, form).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        html.contains(r#"data-i18n-args='{"failed": 1, "checked": 1}'"#),
+        "{html}"
+    );
+    assert!(html.contains("sample.claim_expected_publication"), "{html}");
 }
 
 #[cfg(unix)]

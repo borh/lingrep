@@ -98,6 +98,12 @@ static DOCTOR_EXAMPLES: &[CommandExample] = &[CommandExample {
     ],
     placeholders: &[DICTIONARY, PATTERNS, ARTIFACT],
 }];
+static FMT_EXAMPLES: &[CommandExample] = &[CommandExample {
+    id: "fmt/check",
+    purpose: "Check whether a pattern file is formatted.",
+    argv: &["fmt", "--check", "{patterns}"],
+    placeholders: &[PATTERNS],
+}];
 static MATCHES_EXAMPLES: &[CommandExample] = &[CommandExample {
     id: "matches/catalog-file-direct-root",
     purpose: "Search a direct corpus with a lingrep patterns catalog.",
@@ -220,6 +226,11 @@ static SEMANTICS: &[CommandSemantics] = &[
         command: "check",
         input_modes: &[],
         examples: ExamplePublication::Published(CHECK_EXAMPLES),
+    },
+    CommandSemantics {
+        command: "fmt",
+        input_modes: &["file", "stdin"],
+        examples: ExamplePublication::Published(FMT_EXAMPLES),
     },
     CommandSemantics {
         command: "matches",

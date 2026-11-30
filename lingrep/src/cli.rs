@@ -275,6 +275,8 @@ pub enum Command {
         after_long_help = crate::pattern_reference::PATTERN_REFERENCE
     )]
     Check(CheckArgs),
+    /// Format a pattern file to stdout, or check formatting without writing.
+    Fmt(FmtArgs),
     /// Print the values nearest a word in a word-vector file as a `set`
     /// definition.
     ///
@@ -307,6 +309,17 @@ pub enum Command {
     Completions(CompletionsArgs),
     /// Write a manual page for every command to a directory.
     Manpages(ManpagesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct FmtArgs {
+    /// Pattern file, or '-' to read stdin.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+
+    /// Write no source and exit with status 1 if formatting would change it.
+    #[arg(long)]
+    pub check: bool,
 }
 
 #[derive(Debug, Args)]
@@ -571,18 +584,14 @@ pub enum CompletionShell {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("named_check").args(["diagram", "verify_examples"])))]
 pub struct CheckArgs {
     /// Show recognition flow instead of the check report; references stay named unless --expand is set.
     #[arg(long, conflicts_with_all = ["json", "compare_with", "verify_examples", "schema"], help_heading = "Diagrams")]
     pub diagram: bool,
-    /// Definition to draw. Repeat to select more; defaults to all patterns and fragments in source order.
-    #[arg(
-        long = "name",
-        requires = "diagram",
-        value_name = "NAME",
-        help_heading = "Diagrams"
-    )]
-    pub diagram_names: Vec<String>,
+    /// Select a definition for diagrams or example verification. Repeat for multiple definitions.
+    #[arg(long = "name", requires = "named_check", value_name = "NAME")]
+    pub names: Vec<String>,
     /// Diagram output format. SVG on stdout requires exactly one selected definition.
     #[arg(
         long,
@@ -2662,6 +2671,7 @@ impl Cli {
                 ..ResourceArgs::default()
             },
             Command::Dictionary(_)
+            | Command::Fmt(_)
             | Command::Neighbors(_)
             | Command::Diff(_)
             | Command::Analyzer(_)

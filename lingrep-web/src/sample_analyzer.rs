@@ -23,7 +23,8 @@ use lingrep_core::execution::{
 };
 
 use crate::sample::{
-    ClaimBudget, SampleAnalysis, SampleReport, analyze_live_sample, compile_sample,
+    ClaimBudget, SampleAnalysis, SampleReport, SampleVerification, analyze_live_sample,
+    compile_sample,
 };
 
 const INPUT_BYTES: usize = 64 * 1024;
@@ -79,6 +80,25 @@ struct ConfiguredAnalyzer {
     source: SampleAnalyzerSource,
     default: Arc<LiveSampleAnalyzer>,
     variants: Mutex<HashMap<SampleMode, Option<Arc<LiveSampleAnalyzer>>>>,
+}
+
+impl ConfiguredAnalyzer {
+    fn at_mode(&self, mode: SampleMode) -> Option<Arc<LiveSampleAnalyzer>> {
+        if SampleMode::recorded(&self.default.record) == Some(mode) {
+            return Some(Arc::clone(&self.default));
+        }
+        self.variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(mode)
+            .or_insert_with(|| {
+                self.source
+                    .load(mode, Arc::clone(&self.default.worker))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+    }
 }
 
 type SampleWorker = Arc<tokio::sync::Mutex<Option<Worker>>>;
@@ -140,41 +160,26 @@ impl SampleAnalyzers {
     pub(crate) fn matching(
         &self,
         corpus: &lingrep_corpus::AnalyzerRecord,
+        claims_only: bool,
     ) -> Option<Arc<LiveSampleAnalyzer>> {
         let matches = |analyzer: &Arc<LiveSampleAnalyzer>| {
             analyzer.record.semantic_identity == corpus.semantic_identity
         };
-        if let Some(analyzer) = self
+        let mut mode = SampleMode::recorded(corpus)?;
+        let entry = self
             .configured
             .iter()
-            .map(|entry| &entry.default)
-            .find(|analyzer| matches(analyzer))
-        {
-            return Some(Arc::clone(analyzer));
+            .find(|entry| matches(&entry.default))
+            .or_else(|| {
+                self.configured
+                    .iter()
+                    .filter(|entry| entry.default.record.family == corpus.family)
+                    .find(|entry| entry.at_mode(mode).as_ref().is_some_and(matches))
+            })?;
+        if claims_only {
+            mode.segmentation = SegmentationMode::Input;
         }
-        let mode = SampleMode::recorded(corpus)?;
-        self.configured
-            .iter()
-            .filter(|entry| entry.default.record.family == corpus.family)
-            .filter(|entry| SampleMode::recorded(&entry.default.record) != Some(mode))
-            .find_map(|entry| {
-                let mut variants = entry
-                    .variants
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                variants
-                    .entry(mode)
-                    .or_insert_with(|| {
-                        entry
-                            .source
-                            .load(mode, Arc::clone(&entry.default.worker))
-                            .ok()
-                            .map(Arc::new)
-                    })
-                    .as_ref()
-                    .filter(|analyzer| matches(analyzer))
-                    .map(Arc::clone)
-            })
+        entry.at_mode(mode)
     }
 
     pub(crate) fn matching_vibrato(
@@ -183,18 +188,29 @@ impl SampleAnalyzers {
         fingerprint: [u8; 32],
         dictionary: &Path,
         corpus: &lingrep_corpus::AnalyzerRecord,
+        claims_only: bool,
     ) -> Option<Arc<LiveSampleAnalyzer>> {
         let mode = SampleMode::recorded(corpus)?;
-        let plan = plan.reconfigured(
+        let matched = plan.reconfigured(
             fingerprint,
             mode.profile,
             mode.segmentation,
             mode.normalization,
         );
-        let analyzer = lingrep_corpus::AnalyzerRecord::from_descriptor(plan.descriptor());
+        let analyzer = lingrep_corpus::AnalyzerRecord::from_descriptor(matched.descriptor());
         if analyzer.semantic_identity != corpus.semantic_identity {
             return None;
         }
+        let plan = if claims_only && mode.segmentation != SegmentationMode::Input {
+            plan.reconfigured(
+                fingerprint,
+                mode.profile,
+                SegmentationMode::Input,
+                mode.normalization,
+            )
+        } else {
+            matched
+        };
         let name = dictionary.file_name().map_or_else(
             || format!("vibrato {}", analyzer.profile),
             |file| format!("vibrato {} · {}", analyzer.profile, file.to_string_lossy()),
@@ -403,6 +419,7 @@ impl LiveSampleAnalyzer {
         self: Arc<Self>,
         pattern: String,
         sample: String,
+        definition: Option<String>,
         permit: tokio::sync::SemaphorePermit<'static>,
     ) -> Result<SampleReport, LiveSampleError> {
         let deadline = tokio::time::Instant::now() + RUN_TIMEOUT;
@@ -421,7 +438,7 @@ impl LiveSampleAnalyzer {
             let active = worker
                 .as_mut()
                 .expect("the analyzer worker was initialized");
-            let result = self.run(active, &pattern, &sample);
+            let result = self.run(active, &pattern, &sample, definition.as_deref());
             if result.is_err() {
                 *worker = None;
             }
@@ -456,6 +473,7 @@ impl LiveSampleAnalyzer {
         worker: &mut Worker,
         pattern: &str,
         sample: &str,
+        definition: Option<&str>,
     ) -> Result<SampleReport, String> {
         let output = match compile_sample(pattern) {
             Ok(output) => output,
@@ -467,11 +485,14 @@ impl LiveSampleAnalyzer {
             }
         };
         let segmentation = self.plan.descriptor().segmentation();
-        let binding = output.matcher.bind(&self.schema);
-        let claims: Vec<_> = if segmentation == SegmentationMode::Input
-            && binding.is_ok_and(|binding| binding.unavailable_attributes().is_empty())
-        {
-            lingrep_core::fsm::declared_claims(&output.matcher)
+        let selected = |name: &str| definition.is_none_or(|definition| name == definition);
+        let mut verification =
+            SampleVerification::new(&output, &self.schema, &selected, ClaimBudget::REQUEST);
+        let claims: Vec<_> = if segmentation == SegmentationMode::Input {
+            verification
+                .executable()
+                .into_iter()
+                .flat_map(lingrep_core::fsm::ExampleVerifier::claims)
                 .take(ClaimBudget::REQUEST.claims)
                 .map(|(_, _, text)| text)
                 .collect()
@@ -558,6 +579,7 @@ impl LiveSampleAnalyzer {
         let claim_tokens = |text: &str| worker.claims[text].clone();
         let claims = (segmentation == SegmentationMode::Input)
             .then_some(&claim_tokens as &dyn Fn(&str) -> BoundTokenSentence);
+        verification.budget.claims = retained;
         Ok(analyze_live_sample(
             &output,
             pattern,
@@ -565,10 +587,7 @@ impl LiveSampleAnalyzer {
             self.name.clone(),
             lines,
             claims,
-            ClaimBudget {
-                claims: retained,
-                ..ClaimBudget::REQUEST
-            },
+            verification,
         ))
     }
 }

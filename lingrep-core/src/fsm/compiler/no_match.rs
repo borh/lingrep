@@ -22,7 +22,8 @@ const STEP_LIMIT: usize = 200_000;
 /// [`NoMatchExplainer::explain`].
 #[derive(Clone, Debug)]
 pub struct NoMatchExplainer {
-    program: BoundProgram,
+    pub(super) program: BoundProgram,
+    pub(super) limits: super::CompileLimits,
 }
 
 /// A position in pattern source.
@@ -104,8 +105,8 @@ pub struct NoMatchReport {
 }
 
 impl NoMatchExplainer {
-    pub(super) fn new(program: BoundProgram) -> Self {
-        Self { program }
+    pub(super) fn new(program: BoundProgram, limits: super::CompileLimits) -> Self {
+        Self { program, limits }
     }
 
     /// Evaluates `definition`'s body at every start position of `tokens`.
@@ -802,6 +803,11 @@ impl super::CompileOutput {
         definition: &str,
         tokens: &S,
     ) -> Result<DefinitionExplanation, crate::fsm::MatchPublicationError> {
+        if !self.matcher.patterns().contains_key(definition)
+            && self.has_example_definition(definition)
+        {
+            return Ok(self.no_match.explain_definition(definition, tokens, &[]));
+        }
         let explained = self.matcher.try_explain_sentence(tokens)?;
         Ok(self
             .no_match
@@ -1139,8 +1145,22 @@ impl super::CompileOutput {
         &self,
         analyze: &dyn Fn(&str) -> S,
     ) -> Vec<(String, String, RelaxationOutcome)> {
+        self.relax_counterexamples_for(analyze, &|_| true)
+    }
+
+    /// Checks single-constraint relaxations for counterexamples on selected definitions.
+    pub fn relax_counterexamples_for<S: TokenSequence>(
+        &self,
+        analyze: &dyn Fn(&str) -> S,
+        selected: &dyn Fn(&str) -> bool,
+    ) -> Vec<(String, String, RelaxationOutcome)> {
         let mut outcomes = Vec::new();
-        for (name, pattern) in self.matcher.patterns() {
+        for (name, pattern) in self
+            .matcher
+            .patterns()
+            .iter()
+            .filter(|(name, _)| selected(name))
+        {
             let Some(entries) = pattern
                 .metadata
                 .get("counterexamples")

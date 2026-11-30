@@ -16,8 +16,12 @@ use crate::patterns::compile_web_pattern;
 use crate::patterns::format_pattern_compile_error;
 use crate::templates::{TokenInspectionFragment, TrustedFragmentHtml};
 use lingrep_core::analysis::{AnalyzerPlan, VibratoPlan};
-use lingrep_core::fsm::{CompileOutput, ExampleFailure, ExampleFailureKind, ExampleReport};
-use lingrep_core::token_match::{BoundTokenSentence, TokenInfo, TokenSchema, TokenSequence};
+use lingrep_core::fsm::{
+    CompileOutput, ExampleFailure, ExampleFailureKind, ExampleReport, ExampleVerifier,
+};
+use lingrep_core::token_match::{
+    AttributeKey, BoundTokenSentence, TokenInfo, TokenSchema, TokenSequence,
+};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
@@ -647,6 +651,7 @@ pub enum WhyNotStopKind {
 /// The failing element as written in the pattern source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhyNotElement {
+    pub byte_range: std::ops::Range<usize>,
     pub line: usize,
     /// One-based, in characters.
     pub column: usize,
@@ -703,6 +708,7 @@ fn why_not_over<S: lingrep_core::token_match::TokenSequence + ?Sized>(
                         .get(..element.byte_range.start)
                         .unwrap_or_default();
                     WhyNotElement {
+                        byte_range: element.byte_range.clone(),
                         line: element.line,
                         column: before.chars().rev().take_while(|&c| c != '\n').count() + 1,
                         text: pattern_source
@@ -792,6 +798,17 @@ impl ClaimBudget {
     };
 }
 
+pub(crate) struct ClaimCheck<'a> {
+    pub(crate) budget: ClaimBudget,
+    pub(crate) definition: Option<&'a str>,
+}
+
+impl ClaimCheck<'_> {
+    pub(crate) fn includes(&self, name: &str) -> bool {
+        self.definition.is_none_or(|definition| name == definition)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VacuousClaim {
     pub definition: String,
@@ -864,32 +881,62 @@ pub fn sample_run(
     tokenize: &dyn Fn(&str) -> Vec<TokenInfo>,
     budget: ClaimBudget,
 ) -> SampleRun {
-    let binding = sample_binding(output, schema);
+    sample_run_for(
+        output,
+        pattern_source,
+        schema,
+        analyzer,
+        tokenize,
+        ClaimCheck {
+            budget,
+            definition: None,
+        },
+    )
+}
+
+fn sample_run_for(
+    output: &CompileOutput,
+    pattern_source: &str,
+    schema: &TokenSchema,
+    analyzer: String,
+    tokenize: &dyn Fn(&str) -> Vec<TokenInfo>,
+    check: ClaimCheck<'_>,
+) -> SampleRun {
+    let selected = |name: &str| check.includes(name);
+    let verification = SampleVerification::new(output, schema, &selected, check.budget);
     sample_run_bound(
         output,
         pattern_source,
         analyzer,
-        binding,
+        verification,
         tokenize,
         Clone::clone,
-        budget,
     )
 }
 
 fn sample_binding(output: &CompileOutput, schema: &TokenSchema) -> SampleBinding {
-    match output
-        .matcher
-        .bind_with_projection(schema, output.matcher.execution_attributes())
-    {
-        Ok(bound) => SampleBinding::Bound {
-            unavailable: bound
-                .unavailable_attributes()
-                .iter()
+    binding_result(
+        output,
+        output
+            .matcher
+            .bind_with_projection(schema, output.matcher.execution_attributes())
+            .map(|bound| bound.unavailable_attributes().to_vec()),
+    )
+}
+
+fn binding_result(
+    output: &CompileOutput,
+    result: Result<Vec<AttributeKey>, lingrep_core::fsm::SchemaBindError>,
+) -> SampleBinding {
+    match result {
+        Ok(attributes) => SampleBinding::Bound {
+            unavailable: attributes
+                .into_iter()
                 .map(|attribute| UnavailableAttribute {
                     attribute: attribute.as_str().to_owned(),
                     definitions: output
                         .analysis
-                        .references_to(attribute)
+                        .references_to(&attribute)
                         .map(|site| site.definition.to_string())
                         .collect::<std::collections::BTreeSet<_>>()
                         .into_iter()
@@ -901,31 +948,63 @@ fn sample_binding(output: &CompileOutput, schema: &TokenSchema) -> SampleBinding
     }
 }
 
+pub(crate) struct SampleVerification<'a> {
+    verifier: Result<ExampleVerifier<'a>, lingrep_core::fsm::CompileError>,
+    binding: SampleBinding,
+    pub(crate) budget: ClaimBudget,
+}
+
+impl<'a> SampleVerification<'a> {
+    pub(crate) fn new(
+        output: &'a CompileOutput,
+        schema: &TokenSchema,
+        selected: &'a dyn Fn(&str) -> bool,
+        budget: ClaimBudget,
+    ) -> Self {
+        let verifier = output.example_verifier(selected);
+        let binding = match &verifier {
+            Ok(verifier) => binding_result(
+                output,
+                verifier.unavailable_attributes(schema, output.matcher.execution_attributes()),
+            ),
+            Err(_) => sample_binding(output, schema),
+        };
+        Self {
+            verifier,
+            binding,
+            budget,
+        }
+    }
+
+    pub(crate) fn executable(&self) -> Option<&ExampleVerifier<'_>> {
+        if matches!(&self.binding, SampleBinding::Bound { unavailable } if unavailable.is_empty()) {
+            self.verifier.as_ref().ok()
+        } else {
+            None
+        }
+    }
+}
+
 fn sample_run_bound<S: TokenSequence>(
     output: &CompileOutput,
     pattern_source: &str,
     analyzer: String,
-    binding: SampleBinding,
+    verification: SampleVerification<'_>,
     analyze: &dyn Fn(&str) -> S,
     display: impl Fn(&S) -> Vec<TokenInfo>,
-    budget: ClaimBudget,
 ) -> SampleRun {
-    let declared = output.matcher.patterns().iter().any(|(_, pattern)| {
-        pattern.metadata.contains_key("examples")
-            || pattern.metadata.contains_key("counterexamples")
-    });
+    let SampleVerification {
+        verifier,
+        binding,
+        budget,
+    } = verification;
     let complete =
         matches!(&binding, SampleBinding::Bound { unavailable } if unavailable.is_empty());
-    let claims = if !declared {
-        SampleClaims::Undeclared
-    } else if !complete {
-        SampleClaims::Unverifiable
-    } else {
-        match lingrep_core::fsm::try_verify_analyzed_examples_within(
-            &output.matcher,
-            analyze,
-            budget.claims,
-        ) {
+    let claims = match verifier {
+        Err(error) => SampleClaims::Failed(error.to_string()),
+        Ok(verifier) if !verifier.has_claims() => SampleClaims::Undeclared,
+        Ok(_) if !complete => SampleClaims::Unverifiable,
+        Ok(verifier) => match verifier.verify(analyze, budget.claims) {
             Ok(report) => {
                 let mut report = claims_report(report);
                 for failure in &mut report.failures {
@@ -934,23 +1013,34 @@ fn sample_run_bound<S: TokenSequence>(
                         ClaimFailureKind::ExpectedMatch | ClaimFailureKind::ExpectedPublication
                     ) {
                         let tokens = analyze(&failure.example);
-                        failure.why_not =
-                            output.matcher.try_explain_sentence(&tokens).ok().and_then(
-                                |explained| {
-                                    why_not_over(
-                                        output,
-                                        pattern_source,
-                                        &failure.definition,
-                                        &display(&tokens),
-                                        &tokens,
-                                        &explained.candidates,
-                                    )
-                                },
-                            );
+                        let candidates = if output
+                            .matcher
+                            .patterns()
+                            .contains_key(failure.definition.as_str())
+                        {
+                            output
+                                .matcher
+                                .try_explain_sentence(&tokens)
+                                .ok()
+                                .map(|explained| explained.candidates)
+                        } else {
+                            Some(Box::default())
+                        };
+                        failure.why_not = candidates.and_then(|candidates| {
+                            why_not_over(
+                                output,
+                                pattern_source,
+                                &failure.definition,
+                                &display(&tokens),
+                                &tokens,
+                                &candidates,
+                            )
+                        });
                     }
                 }
                 let relaxing = std::time::Instant::now();
-                let counterexamples = lingrep_core::fsm::declared_claims(&output.matcher)
+                let counterexamples = verifier
+                    .claims()
                     .take(budget.claims)
                     .filter(|(_, must_match, _)| !must_match);
                 for (definition, _, example) in counterexamples {
@@ -976,7 +1066,7 @@ fn sample_run_bound<S: TokenSequence>(
                 SampleClaims::Checked(report)
             }
             Err(error) => SampleClaims::Failed(error.to_string()),
-        }
+        },
     };
     SampleRun {
         analyzer,
@@ -1052,9 +1142,8 @@ pub(crate) fn analyze_live_sample(
     analyzer: String,
     lines: &[BoundTokenSentence],
     claims: Option<&dyn Fn(&str) -> BoundTokenSentence>,
-    budget: ClaimBudget,
+    verification: SampleVerification<'_>,
 ) -> SampleReport {
-    let binding = sample_binding(output, schema);
     let display = |sentence: &BoundTokenSentence| {
         (0..sentence.len())
             .filter_map(|index| stored_token(schema, sentence, index))
@@ -1062,23 +1151,21 @@ pub(crate) fn analyze_live_sample(
     };
     let analysis = analyze_sequences(output, pattern, lines, |line| Cow::Owned(display(line)));
     let run = if let Some(claims) = claims {
-        sample_run_bound(output, pattern, analyzer, binding, claims, display, budget)
+        sample_run_bound(output, pattern, analyzer, verification, claims, display)
     } else {
-        let declared = lingrep_core::fsm::declared_claims(&output.matcher)
-            .next()
-            .is_some();
+        let claims = match verification.verifier {
+            Err(error) => SampleClaims::Failed(error.to_string()),
+            Ok(verifier) if verifier.has_claims() => SampleClaims::RequiresInputSegmentation,
+            Ok(_) => SampleClaims::Undeclared,
+        };
         SampleRun {
             analyzer,
             stored: false,
             corpus_analyzer: None,
             corpus_analyzer_match: false,
             scoped_context_unavailable: !output.matcher.lookaround_reach().is_empty(),
-            binding,
-            claims: if declared {
-                SampleClaims::RequiresInputSegmentation
-            } else {
-                SampleClaims::Undeclared
-            },
+            binding: verification.binding,
+            claims,
         }
     };
     SampleReport {
@@ -1092,6 +1179,16 @@ pub fn analyze_sample(
     sample_text: &str,
     plan: &VibratoPlan,
     analyzer: String,
+) -> SampleReport {
+    analyze_sample_for(pattern_source, sample_text, plan, analyzer, None)
+}
+
+pub(crate) fn analyze_sample_for(
+    pattern_source: &str,
+    sample_text: &str,
+    plan: &VibratoPlan,
+    analyzer: String,
+    definition: Option<&str>,
 ) -> SampleReport {
     let output = match compile_sample(pattern_source) {
         Ok(output) => output,
@@ -1109,13 +1206,16 @@ pub fn analyze_sample(
         .map(|line| plan.tokenize(line))
         .collect();
     let analysis = analyze_compiled(&output, pattern_source, &lines);
-    let run = sample_run(
+    let run = sample_run_for(
         &output,
         pattern_source,
         plan.schema(),
         analyzer,
         &|text| plan.tokenize(text),
-        ClaimBudget::REQUEST,
+        ClaimCheck {
+            budget: ClaimBudget::REQUEST,
+            definition,
+        },
     );
     SampleReport {
         analysis,

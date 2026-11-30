@@ -395,6 +395,7 @@ fn claims_are_checked_against_the_definition_and_against_what_policy_publishes()
         token: Some("丙".into()),
         kind: WhyNotStopKind::Token,
         element: Some(WhyNotElement {
+            byte_range: 73..76,
             line: 1,
             column: 64,
             text: "甲".into(),

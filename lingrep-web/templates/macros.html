@@ -57,7 +57,7 @@
   {% when WhyNotStopKind::NotSentenceStart %}<span data-i18n="sample.why_not_start" data-i18n-args='{"position": {{ stop.position + 1 }}}'>Token {{ stop.position + 1 }} is not at the sentence start, which the pattern requires here.</span>
   {% when WhyNotStopKind::NotSentenceEnd %}<span data-i18n="sample.why_not_end" data-i18n-args='{"position": {{ stop.position + 1 }}}'>The sentence continues at token {{ stop.position + 1 }}, where the pattern requires its end.</span>
   {% endmatch %}
-  {% match stop.element %}{% when Some with (element) %}<code data-why-not-element>{{ element.text }}</code> <span class="why-not-location" data-i18n="sample.why_location" data-i18n-args='{"line": {{ element.line }}, "column": {{ element.column }}}'>(line {{ element.line }}, column {{ element.column }})</span>{% when None %}{% endmatch %}</p>
+  {% match stop.element %}{% when Some with (element) %}<button type="button" class="sample-claim-text" data-why-not-source-start="{{ element.byte_range.start }}" data-why-not-source-end="{{ element.byte_range.end }}" title="Select this expression in the editor" data-i18n-title="sample.jump_to_source"><code data-why-not-element>{{ element.text }}</code></button> <span class="why-not-location" data-i18n="sample.why_location" data-i18n-args='{"line": {{ element.line }}, "column": {{ element.column }}}'>(line {{ element.line }}, column {{ element.column }})</span>{% when None %}{% endmatch %}</p>
   {% if stop.tests.len() > 0 %}
   <ul class="why-not-tests">
   {% for test in stop.tests %}

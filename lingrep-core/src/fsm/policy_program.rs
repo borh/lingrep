@@ -121,6 +121,7 @@ pub enum Operand {
 pub enum Effect {
     Exclude,
     Require,
+    RequireStable,
     Detach,
 }
 
@@ -153,14 +154,22 @@ pub enum Evidence {
 ///
 /// A rank must be total. `[…, Start, End, Pattern]` is total only
 /// because the emitter dedups on `(pattern, start, end)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Criterion {
     Longest,
     Shortest,
     PriorityOrder,
+    MetadataOrder(MetadataOrder),
     Start,
     End,
     Pattern,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetadataOrder {
+    pub(crate) key: CompactString,
+    pub(crate) values: BTreeMap<CompactString, usize>,
+    pub(crate) ranks: Vec<usize>,
 }
 
 /// One authored operation.
@@ -275,6 +284,21 @@ pub struct BoundProgram {
 }
 
 impl BoundProgram {
+    pub(crate) fn rank_table_bytes(&self) -> usize {
+        self.ops
+            .iter()
+            .filter_map(|op| match op {
+                BoundOp::Resolve { rank, .. } => Some(rank),
+                _ => None,
+            })
+            .flatten()
+            .map(|criterion| match criterion {
+                Criterion::MetadataOrder(order) => order.ranks.len() * size_of::<usize>(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     /// A program and its statement labels, which must correspond by index.
     ///
     /// # Panics

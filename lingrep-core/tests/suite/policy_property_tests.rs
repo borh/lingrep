@@ -92,6 +92,25 @@ fn in_canonical_order(mut records: Vec<PublishedRecord>) -> Vec<PublishedRecord>
 
 proptest! {
     #[test]
+    fn stable_predecessors_agree_with_exhaustive_snapshot_pruning(
+        words in words(),
+    ) {
+        let definitions = concat!(
+            "groups: [\"support\"]\nroot := c.\n",
+            "groups: [\"dependent\", \"support\"]\nsingle := a.\n",
+            "groups: [\"dependent\", \"support\"]\npair := a b.\n",
+            "groups: [\"dependent\"]\nlast := b.\n",
+        );
+        let require = "require %dependent with: %support, relation: before, evidence: current";
+        let stable = matcher_for(&format!("{definitions}policy\n{require}, until: stable.\nend"));
+        let repeated = matcher_for(&format!(
+            "{definitions}policy\n{}end",
+            format!("{require}.\n").repeat(words.len().max(1)),
+        ));
+        prop_assert_eq!(publish_canonical(&stable, &words), publish_canonical(&repeated, &words));
+    }
+
+    #[test]
     fn resolve_publishes_the_same_records_for_any_arrival_order_of_raw_matches(
         (words, shuffled) in words().prop_flat_map(|words| {
             let raw = matcher_for(DEFINITIONS).find_matches(&tokens_with_orth(&words));

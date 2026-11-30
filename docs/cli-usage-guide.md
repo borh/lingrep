@@ -25,10 +25,13 @@ corpus. Generate counterexample candidates from one sentence per line.
 
 ```bash
 ling check --patterns catalog.lx --verify-examples
+ling check --patterns catalog.lx --verify-examples --name definition
 ling check --patterns catalog.lx --verify-examples \
   --propose-counterexamples sentences.txt
 ```
 
+Add examples and counterexamples to patterns or fragments. Patterns are
+also checked after result policy. Fragments are checked for a matching span.
 An unavailable attribute or an analysis error stops verification. A
 `vacuous_counterexamples` finding means the sentence still fails to match
 after each supported single-constraint relaxation. It leaves the exit status

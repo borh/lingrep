@@ -42,6 +42,15 @@ pub(super) fn compile_assertions(
     limits: &CompileLimits,
     anchors: &BTreeMap<CompactString, DefinitionId>,
 ) -> Result<AssertionCompilation, CompileError> {
+    compile_assertions_for(bound, limits, anchors, bound.definitions.iter())
+}
+
+pub(super) fn compile_assertions_for<'a>(
+    bound: &'a BoundProgram,
+    limits: &CompileLimits,
+    anchors: &BTreeMap<CompactString, DefinitionId>,
+    definitions: impl Iterator<Item = &'a super::model::BoundDefinition>,
+) -> Result<AssertionCompilation, CompileError> {
     let mut compiler = Compiler {
         bound,
         limits,
@@ -51,7 +60,7 @@ pub(super) fn compile_assertions(
         occurrence_by_span: BTreeMap::new(),
         cost: AssertionCost::default(),
     };
-    for definition in &bound.definitions {
+    for definition in definitions {
         if let Some(expr) = definition.expr() {
             compiler.collect(expr, false)?;
         }

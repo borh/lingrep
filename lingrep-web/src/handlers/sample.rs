@@ -31,7 +31,7 @@ use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 use crate::corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus};
-use crate::sample::analyze_sample;
+use crate::sample::analyze_sample_for;
 use crate::state::{RequestStore, TokenizerUnavailable};
 use crate::templates::{SampleResults, render_error};
 
@@ -50,6 +50,8 @@ static SAMPLE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
 pub struct SampleForm {
     pub pattern: String,
     pub sample: String,
+    #[serde(default)]
+    example_definition: Option<String>,
     /// Corpus key for comparing the corpus and sample token schemas.
     #[serde(default)]
     pub corpus: Option<String>,
@@ -307,10 +309,15 @@ pub async fn run_sample(
         );
     };
     let pattern = form.pattern;
-    let sample = form.sample;
+    let definition = form.example_definition;
+    let sample = if definition.is_some() {
+        String::new()
+    } else {
+        form.sample
+    };
     if let Some(sentence) = form
         .corpus_sentence
-        .filter(|_| form.analyzer == SampleAnalyzerChoice::Auto)
+        .filter(|_| form.analyzer == SampleAnalyzerChoice::Auto && definition.is_none())
     {
         let Some(slot) = store.corpora.resolve(form.corpus.as_deref()) else {
             return stored_unavailable();
@@ -364,7 +371,7 @@ pub async fn run_sample(
         })
         .await;
         return match report {
-            Ok(Some(report)) => render_report(report),
+            Ok(Some(report)) => render_report(report, None),
             Ok(None) => stored_unavailable(),
             Err(_) => fragment(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -392,6 +399,7 @@ pub async fn run_sample(
             let analyzers = Arc::clone(&store.sample_analyzers);
             let record = record.clone();
             let context = Arc::clone(&store.context);
+            let claims_only = definition.is_some();
             match tokio::task::spawn_blocking(move || {
                 let live = if record.family == "vibrato" {
                     (|| {
@@ -400,10 +408,11 @@ pub async fn run_sample(
                             context.dictionary_fingerprint().ok()?,
                             context.dict_path()?,
                             &record,
+                            claims_only,
                         )
                     })()
                 } else {
-                    analyzers.matching(&record)
+                    analyzers.matching(&record, claims_only)
                 };
                 (permit, live)
             })
@@ -429,13 +438,15 @@ pub async fn run_sample(
     };
     if let Some(analyzer) = live {
         let semantic_identity = analyzer.record.semantic_identity.clone();
-        let result = analyzer.analyze(pattern, sample, permit).await;
+        let result = analyzer
+            .analyze(pattern, sample, definition.clone(), permit)
+            .await;
         return match result {
             Ok(mut report) => {
                 if let Some(run) = &mut report.run {
                     run.compare_with_corpus(&semantic_identity, corpus_record.as_ref());
                 }
-                render_report(report)
+                render_report(report, definition.as_deref())
             }
             Err(crate::sample_analyzer::LiveSampleError::TimedOut) => fragment(
                 StatusCode::GATEWAY_TIMEOUT,
@@ -480,6 +491,7 @@ pub async fn run_sample(
     // inside the blocking pool so the async executor never blocks. A load
     // failure returns `Err(TokenizerUnavailable)` (503); a genuine join failure
     // is the outer `Err` (500).
+    let selected = definition.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let plan = store.context.plan()?;
@@ -495,11 +507,12 @@ pub async fn run_sample(
             .dict_path()
             .and_then(|path| path.file_name())
             .map_or_default(|name| format!(" · {}", name.to_string_lossy()));
-        let mut report = analyze_sample(
+        let mut report = analyze_sample_for(
             &pattern,
             &sample,
             &plan,
             format!("{} {}{dictionary}", analyzer.family, analyzer.profile),
+            selected.as_deref(),
         );
         if let Some(run) = &mut report.run {
             run.compare_with_corpus(&analyzer.semantic_identity, corpus_record.as_ref());
@@ -508,7 +521,7 @@ pub async fn run_sample(
     })
     .await;
     match outcome {
-        Ok(Ok(Ok(report))) => render_report(report),
+        Ok(Ok(Ok(report))) => render_report(report, definition.as_deref()),
         Ok(Ok(Err(settings))) => missing_corpus_analyzer(Some(&settings)),
         Ok(Err(TokenizerUnavailable::NoDictionary)) => fragment(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -559,12 +572,12 @@ fn missing_corpus_analyzer(settings: Option<&[&str]>) -> Response {
     )
 }
 
-fn render_report(report: crate::sample::SampleReport) -> Response {
+fn render_report(report: crate::sample::SampleReport, definition: Option<&str>) -> Response {
     SampleResults {
         analysis: report.analysis,
         run: report.run,
     }
-    .render()
+    .render_for(definition)
     .map(Html)
     .map_or_else(
         |_| {
@@ -607,6 +620,7 @@ mod tests {
                     Form(SampleForm {
                         pattern: "p := [].".into(),
                         sample: "猫".into(),
+                        example_definition: None,
                         corpus: None,
                         corpus_sentence: None,
                         workbench: None,

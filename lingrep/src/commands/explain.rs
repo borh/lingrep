@@ -32,6 +32,7 @@ pub fn requested(cli: &Cli) -> bool {
         | Command::Diff(_)
         | Command::Analyzer(_)
         | Command::Check(_)
+        | Command::Fmt(_)
         | Command::Table(_)
         | Command::Contrast(_)
         | Command::Mine(_)

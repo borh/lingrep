@@ -17,6 +17,7 @@ pub mod doctor;
 mod ending_report;
 pub mod explain;
 pub mod explore;
+mod fmt;
 #[cfg(feature = "web")]
 mod link;
 pub mod manpages;
@@ -82,6 +83,7 @@ pub fn dispatch(
             })
         }
         Command::Check(args) => check::run(args, config, terminal, output),
+        Command::Fmt(args) => fmt::run(args, output),
         Command::Matches(args) => matches::run(args, config, terminal, output, cli.color),
         Command::Summarize(args) => summarize::run(args, config, terminal, output),
         Command::Table(args) => table::run(args, terminal, output),

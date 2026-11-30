@@ -276,6 +276,7 @@ fn a_run_names_its_tokenizer_its_missing_attributes_and_each_failed_claim() {
                     token: Some("<い>".into()),
                     kind: WhyNotStopKind::Token,
                     element: Some(WhyNotElement {
+                        byte_range: 12..52,
                         line: 4,
                         column: 9,
                         text: "[lemma=居る & unidic.cform~終止形]".into(),
@@ -305,6 +306,7 @@ fn a_run_names_its_tokenizer_its_missing_attributes_and_each_failed_claim() {
         r#"data-why-not="stopped""#,
         r#"data-i18n-args='{"start": 2, "consumed": 2}'"#,
         "<span lang=\"ja\" data-why-not-token>「&#60;い&#62;」</span>",
+        r#"data-why-not-source-start="12" data-why-not-source-end="52""#,
         "<code data-why-not-element>[lemma=居る &#38; unidic.cform~終止形]</code>",
         r#"data-i18n-args='{"line": 4, "column": 9}'"#,
         "<li data-held=\"false\">",

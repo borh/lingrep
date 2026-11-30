@@ -34,6 +34,8 @@
                       spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off"
                       placeholder="pattern verb := [upos=VERB]." required>{{ seed_pattern }}</textarea>
         </div>
+        <button type="button" class="btn btn-secondary" data-editor-outline-open hidden
+                aria-haspopup="dialog" data-i18n="editor.outline">Find a definition</button>
         <details class="pattern-diagram" data-pattern-diagram="corpus-pattern">
           <summary><span data-i18n="editor.diagram_title">Diagram</span> <code data-diagram-name></code></summary>
           <label class="pattern-diagram-expand"><input type="checkbox" data-diagram-expand> <span data-i18n="editor.diagram_expand">Expand references</span></label>
@@ -160,7 +162,7 @@
             </div>
         </div>
     </div>
-    <div id="inline-sample-results" class="inline-sample-results" data-inline-sample-results></div>
+    <div id="inline-sample-results" class="inline-sample-results" tabindex="-1" data-inline-sample-results></div>
     {% include "partials/sample_detail.html" %}
 </section>
 </div>
@@ -170,6 +172,25 @@
 <script type="module" src="assets/search-scope.js"></script>
 <script type="module" src="assets/editor-sizing.js"></script>
 </div>
+<dialog class="editor-help-dialog" data-editor-outline aria-labelledby="editor-outline-title">
+    <h2 id="editor-outline-title" data-i18n="editor.outline">Find a definition</h2>
+    <form>
+        <label for="pattern-outline-search" data-i18n="editor.outline_filter">Filter by name</label>
+        <input id="pattern-outline-search" type="search" data-outline-search>
+        <label for="pattern-outline-choices" data-i18n="editor.outline_results">Definitions</label>
+        <select id="pattern-outline-choices" data-outline-choices size="8"></select>
+        <button type="submit" class="btn btn-primary" data-outline-jump data-i18n="editor.outline_jump">Jump</button>
+        <button type="submit" class="btn btn-secondary" data-outline-check-examples data-i18n="editor.outline_check_examples">Check examples</button>
+        <button type="button" class="btn btn-secondary" data-outline-rename data-i18n="editor.rename">Rename</button>
+        <div data-outline-rename-field hidden>
+            <label for="pattern-outline-new-name" data-i18n="editor.rename_name">New name</label>
+            <input id="pattern-outline-new-name" type="text" data-outline-new-name spellcheck="false" autocomplete="off">
+            <button type="submit" class="btn btn-primary" data-outline-apply-rename data-i18n="editor.rename_apply">Apply rename</button>
+            <p role="status" data-outline-rename-error></p>
+        </div>
+        <button type="button" class="btn btn-secondary" data-outline-close data-i18n="editor.help_close">Close</button>
+    </form>
+</dialog>
 <dialog class="editor-help-dialog" data-editor-help aria-labelledby="editor-help-title">
     <h2 id="editor-help-title" data-i18n="editor.help_summary">Syntax and shortcuts</h2>
     <p class="help">

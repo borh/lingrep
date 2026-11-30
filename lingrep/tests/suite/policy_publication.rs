@@ -163,6 +163,43 @@ fn publication_surfaces_share_one_policy_projection() {
 }
 
 #[test]
+fn metadata_rank_precedes_position_ties_and_follows_length() {
+    let fixture = PreparedPolicyFixture::new();
+    let source = r#"
+layer: "S2"
+a := 研究.
+layer: "S3"
+z := 研究.
+fragment EVIDENCE := [upos=PUNCT].
+policy
+  resolve patterns rank: [longest, {layer: ["S3", "S2"]}, start, end, pattern].
+  exclude @z with: @EVIDENCE, relation: before, evidence: raw.
+end
+"#;
+    std::fs::write(&fixture.patterns, source).unwrap();
+    let matches = fixture.run(&["matches", "--evidence"]);
+    assert_success(&matches, "metadata rank");
+    assert_eq!(match_records(&matches), vec![("z".into(), 0, 1)]);
+
+    std::fs::write(
+        &fixture.patterns,
+        source.replace("a := 研究.", "a := 研究 だ."),
+    )
+    .unwrap();
+    let matches = fixture.run(&["matches"]);
+    assert_success(&matches, "longest before metadata rank");
+    assert_eq!(match_records(&matches), vec![("a".into(), 0, 2)]);
+
+    std::fs::write(&fixture.patterns, source.replace("layer: \"S2\"\n", "")).unwrap();
+    let invalid = fixture.run(&["matches"]);
+    assert!(!invalid.status.success());
+    assert_eq!(
+        parse_jsonl(&invalid.stderr)[0]["data"]["code"],
+        "InvalidPolicyValue"
+    );
+}
+
+#[test]
 fn a_misspelled_policy_key_warns_through_check_without_failing() {
     // `output_namme` is inert because it is not a recognized key,
     // and inert-but-plausible is invisible by reading, which is the whole

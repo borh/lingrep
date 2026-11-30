@@ -60,7 +60,7 @@
 //! one because a projection to spans and names has nowhere to put it.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use compact_str::CompactString;
 use indexmap::IndexMap;
@@ -374,13 +374,40 @@ fn selected(
     snapshot
         .iter()
         .enumerate()
-        .filter(|(_, candidate)| {
-            context.groups.selects(subject, candidate.definition)
-                && (!matches!(subject, BoundSubject::Patterns)
-                    || (context.is_pattern)(candidate.definition))
-        })
+        .filter(|(_, candidate)| selects(subject, candidate.definition, context))
         .map(|(position, _)| position)
         .collect()
+}
+
+fn selects(subject: BoundSubject, definition: DefId, context: &ExecContext<'_>) -> bool {
+    context.groups.selects(subject, definition)
+        && (!matches!(subject, BoundSubject::Patterns) || (context.is_pattern)(definition))
+}
+
+fn stable_predecessors(
+    subject: BoundSubject,
+    operand: BoundOperand,
+    raw: &[Match],
+    snapshot: &[Candidate],
+    context: &ExecContext<'_>,
+) -> Vec<Decision> {
+    let evidence = context.groups.expand_operand(operand);
+    let mut positions: Vec<_> = (0..snapshot.len()).collect();
+    positions.sort_unstable_by_key(|&position| raw[snapshot[position].raw.index()].start);
+    let mut ends = BTreeSet::new();
+    let mut decisions = vec![Decision::Keep; snapshot.len()];
+    // An adjacent predecessor has a nonempty raw span and a strictly earlier
+    // start, so its final survival is settled before it can support a record.
+    for position in positions {
+        let candidate = &snapshot[position];
+        let span = &raw[candidate.raw.index()];
+        if selects(subject, candidate.definition, context) && !ends.contains(&span.start) {
+            decisions[position] = Decision::Drop;
+        } else if evidence.binary_search(&candidate.definition).is_ok() {
+            ends.insert(span.end);
+        }
+    }
+    decisions
 }
 
 /// Decides an association, one subject record at a time.
@@ -399,6 +426,9 @@ fn decide_associate(
     snapshot: &[Candidate],
     context: &ExecContext<'_>,
 ) -> Vec<Decision> {
+    if effect == Effect::RequireStable {
+        return stable_predecessors(subject, operand, raw, snapshot, context);
+    }
     let mut decisions = vec![Decision::Keep; snapshot.len()];
     for position in selected(subject, snapshot, context) {
         let candidate = &snapshot[position];
@@ -408,7 +438,7 @@ fn decide_associate(
             // `require` is `exclude`'s complement over the same operand set,
             // which is why they share every filter above rather than each
             // restating one.
-            Effect::Exclude | Effect::Require => {
+            Effect::Exclude | Effect::Require | Effect::RequireStable => {
                 let held = holds(relation, subject_raw, &operands, raw);
                 if held == (effect == Effect::Exclude) {
                     Decision::Drop
@@ -640,6 +670,10 @@ fn compare_by_rank(
             Criterion::PriorityOrder => {
                 (context.priority_of)(left.definition).cmp(&(context.priority_of)(right.definition))
             }
+            Criterion::MetadataOrder(order) => order
+                .ranks
+                .get(left.definition.index())
+                .cmp(&order.ranks.get(right.definition.index())),
             Criterion::Start => left_raw.start.cmp(&right_raw.start),
             Criterion::End => left_raw.end.cmp(&right_raw.end),
             Criterion::Pattern => left_raw.pattern.cmp(&right_raw.pattern),

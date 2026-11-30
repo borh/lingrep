@@ -745,3 +745,31 @@ test("literal upos operands outside the Universal POS tags are reported", () => 
   };
   assert.deepEqual(unknownUposValues(root).map((node) => node.text), ["VERBB", "Noun"]);
 });
+
+test("a punctuation fix uses the exact diagnosed character after multibyte text", async () => {
+  const { diagnosticReplacement } = await import("../assets/editor/pattern-editor.js");
+  const diagnostic = {
+    location: { byte_range: { start: 7, end: 10 } },
+    args: { found: "［" },
+    replacement: "[",
+  };
+  assert.deepEqual(diagnosticReplacement("猫 := ［x.", diagnostic), {
+    from: 5, to: 6, expected: "［", insert: "[",
+  });
+  assert.equal(diagnosticReplacement("猫 := ］x.", diagnostic), null);
+});
+
+test("a sample source jump requires the exact checked document", async () => {
+  const { jumpToPatternSource } = await import("../assets/editor/pattern-editor.js");
+  const source = "猫 := [text=猫].";
+  let selected;
+  const textarea = {
+    value: source,
+    focus() {},
+    setSelectionRange(from, to) { selected = this.value.slice(from, to); },
+  };
+  assert.equal(jumpToPatternSource(textarea, source, { start: 7, end: 17 }), true);
+  assert.equal(selected, "[text=猫]");
+  textarea.value = source.replace("猫 :=", "犬 :=");
+  assert.equal(jumpToPatternSource(textarea, source, { start: 7, end: 17 }), false);
+});

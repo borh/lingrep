@@ -322,6 +322,27 @@ export function jumpToDefinitionByName(textarea, name) {
   return true;
 }
 
+export function jumpToPatternSource(textarea, checkedSource, byteRange) {
+  const state = states.get(textarea);
+  const source = state?.view ? state.source() : textarea.value;
+  if (!shouldPublish(checkedSource, source)) return false;
+  const range = state?.positions
+    ? rangeOnIndex(state.positions, byteRange)
+    : utf8RangeToUtf16(source, byteRange);
+  if (!range || range.start >= range.end) return false;
+  if (state?.view) {
+    state.view.dispatch({
+      selection: { anchor: range.start, head: range.end },
+      scrollIntoView: true,
+    });
+    state.view.focus();
+  } else {
+    textarea.focus();
+    textarea.setSelectionRange(range.start, range.end);
+  }
+  return true;
+}
+
 export function highlightingEnabled(source) {
   return encoder.encode(source).byteLength <= MAX_HIGHLIGHT_BYTES;
 }
@@ -394,6 +415,12 @@ export const PATTERN_NAVIGATION_QUERY = `
 (lexicon_definition "lexicon" @kind (identifier) @definition)
 (set_definition "set" @kind (identifier) @definition)
 (test_definition "test" @kind (identifier) @definition)
+(bundle_block "bundle" @kind name: (identifier) @definition)
+(group_definition "group" @kind name: (identifier) @definition)
+(bundle_use "@" @bundle.site name: (identifier) @bundle.reference)
+(group_ref "%" @group.site name: (identifier) @group.reference)
+((metadata_entry key: (_) @_group_key value: (metadata_list (metadata_string) @literal_group))
+ (#eq? @_group_key "groups"))
 (pattern_reference (identifier) @reference) @reference.site
 (set_reference (identifier) @reference) @reference.site
 (test_reference (identifier) @reference) @reference.site
@@ -402,6 +429,10 @@ export const PATTERN_NAVIGATION_QUERY = `
 // Build the index from query captures. Takes captures rather than a tree so it
 // stays pure and testable without the grammar WASM; the WASM-backed
 // characterization lives in js-tests/pattern-navigation.test.mjs.
+function symbolKey(name, kind) {
+  return kind === "bundle" || kind === "group" ? `${kind}:${name}` : name;
+}
+
 export function patternNavigationIndex(captures) {
   const definitions = new Map();
   const definitionSites = [];
@@ -422,16 +453,24 @@ export function patternNavigationIndex(captures) {
       // name is a compile error, but the editor sees it while a declaration is
       // being copied or renamed, and both must stay addressable — which is
       // what definitionSites is for.
-      if (!definitions.has(node.text)) definitions.set(node.text, { ...span, kind });
-    } else if (name === "reference.site") {
+      const key = symbolKey(node.text, kind);
+      if (!definitions.has(key)) definitions.set(key, { ...span, kind });
+    } else if (name === "literal_group") {
+      let group;
+      try { group = JSON.parse(node.text); } catch { continue; }
+      const key = symbolKey(group, "group");
+      if (!definitions.has(key)) definitions.set(key, { ...span, kind: "group" });
+      definitionSites.push({ ...span, name: group, kind: "group", quoted: true });
+    } else if (name.endsWith(".site")) {
       pendingSite = span;
-    } else if (name === "reference") {
+    } else if (name === "reference" || name.endsWith(".reference")) {
       // Jump to the identifier, hit-test from the `@`.
       const site = { ...span, hitFrom: pendingSite?.from ?? span.from };
       pendingSite = null;
-      const sites = references.get(node.text);
+      const key = symbolKey(node.text, name.split(".")[0]);
+      const sites = references.get(key);
       if (sites) sites.push(site);
-      else references.set(node.text, [site]);
+      else references.set(key, [site]);
     }
   }
   return { definitions, definitionSites, references };
@@ -441,14 +480,52 @@ export function patternNavigationIndex(captures) {
 // count, so the cursor just after a name still resolves it.
 export function symbolAtPosition(index, pos) {
   for (const site of index.definitionSites) {
-    if (pos >= site.from && pos <= site.to) return { name: site.name, role: "definition" };
+    if (pos >= site.from && pos <= site.to) {
+      const key = symbolKey(site.name, site.kind);
+      return { name: site.name, role: "definition", ...(key === site.name ? {} : { key }) };
+    }
   }
-  for (const [name, sites] of index.references) {
+  for (const [key, sites] of index.references) {
     for (const site of sites) {
-      if (pos >= site.hitFrom && pos <= site.to) return { name, role: "reference" };
+      if (pos >= site.hitFrom && pos <= site.to) {
+        const name = key.startsWith("bundle:") || key.startsWith("group:") ? key.split(":")[1] : key;
+        return { name, role: "reference", ...(key === name ? {} : { key }) };
+      }
     }
   }
   return null;
+}
+
+export function planSymbolRename(index, position, name) {
+  const symbol = symbolAtPosition(index, position);
+  const definition = index.definitions.get(symbol?.key);
+  if (!definition || !["bundle", "group"].includes(definition.kind)) {
+    return { error: "editor.rename_symbol" };
+  }
+  if (!/^[A-Za-z_ぁ-ゟ゠-ヿ一-鿿][\wぁ-ゟ゠-ヿ一-鿿]*$/u.test(name) || name !== name.trim()) {
+    return { error: "editor.rename_invalid" };
+  }
+  const nextKey = symbolKey(name, definition.kind);
+  if (nextKey === symbol.key) return { changes: [] };
+  if (index.definitions.has(nextKey) || index.references.has(nextKey)) {
+    return { error: "editor.rename_conflict" };
+  }
+  const declarations = index.definitionSites.filter((site) =>
+    site.kind === definition.kind && site.name === symbol.name);
+  const quoted = declarations.some((site) => site.quoted);
+  if (quoted && !/^[\p{Alphabetic}_][\p{Alphabetic}\p{Number}_]*$/u.test(name)) {
+    return { error: "editor.rename_invalid" };
+  }
+  const explicitDeclarations = declarations.filter((site) => !site.quoted).length;
+  if (explicitDeclarations > 1 || (quoted && explicitDeclarations > 0)) {
+    return { error: "editor.rename_ambiguous" };
+  }
+  const sites = [...declarations, ...(index.references.get(symbol.key) ?? [])];
+  return {
+    changes: sites
+      .map(({ from, to, quoted }) => ({ from, to, insert: quoted ? JSON.stringify(name) : name }))
+      .sort((left, right) => left.from - right.from),
+  };
 }
 
 // Resolve one navigation request into a destination, or into the reason there
@@ -457,17 +534,18 @@ export function symbolAtPosition(index, pos) {
 export function navigationTarget(index, pos, action) {
   const symbol = symbolAtPosition(index, pos);
   if (!symbol) return { message: t("editor.nav_none") };
-  const { name } = symbol;
-  const sites = index.references.get(name) ?? [];
+  const { name, key = name } = symbol;
+  const sites = index.references.get(key) ?? [];
 
   if (action === "definition") {
-    const definition = index.definitions.get(name);
+    const definition = index.definitions.get(key);
     if (!definition) return { message: t("editor.nav_undefined", { name }) };
     const references = countLabel("reference", sites.length);
     // Say so rather than silently picking one: two declarations is a compile
     // error the author needs to see, and go-to-definition is where they meet
     // it.
-    const declarations = index.definitionSites.filter((site) => site.name === name).length;
+    const declarations = definition.kind === "group" ? 1 :
+      index.definitionSites.filter((site) => symbolKey(site.name, site.kind) === key).length;
     return {
       from: definition.from,
       to: definition.to,
@@ -605,6 +683,15 @@ export function utf8RangeToUtf16(source, range) {
   if (!range || range.start < 0 || range.end < range.start) return null;
   const index = createPositionIndex(source);
   return rangeOnIndex(index, range);
+}
+
+export function diagnosticReplacement(source, diagnostic, positions = createPositionIndex(source)) {
+  if (typeof diagnostic?.replacement !== "string" || diagnostic.replacement.length !== 1) return null;
+  const range = rangeOnIndex(positions, diagnostic.location?.byte_range);
+  if (!range) return null;
+  const expected = source.slice(range.start, range.end);
+  if (expected !== diagnostic.args?.found) return null;
+  return { from: range.start, to: range.end, expected, insert: diagnostic.replacement };
 }
 
 export function diagnosticExcerpt(source, location) {
@@ -872,6 +959,7 @@ export const PATTERN_TOP_LEVEL = [
   { label: "set", template: "set ${NAME} := {${}}.", type: "keyword", info: "Named value list for `in` / `not in`" },
   { label: "defaults", template: "defaults\n  ${}\nend", type: "keyword", info: "File-level metadata values; precedes every declaration" },
   { label: "schema", template: "schema\n  ${}\nend", type: "keyword", info: "Closes the catalog's descriptive key set" },
+  { label: "bundle", template: "bundle ${name}\n  ${}\nend", type: "keyword", info: "Reusable metadata for a definition" },
   { label: "policy", template: "policy\n  ${}\nend", type: "keyword", info: "Ordered publication program; one per catalog" },
   { label: "preceded_by", template: "preceded_by(${})", type: "function", info: "Zero-width: expression ends here" },
   { label: "followed_by", template: "followed_by(${})", type: "function", info: "Zero-width: expression starts here" },
@@ -1125,7 +1213,12 @@ export function patternCompletionContext(source, pos) {
   const word = source.slice(from, pos);
   const before = source[from - 1];
 
-  if (before === "@") return { kind: "reference", from, word };
+  if (before === "@") {
+    const lineStart = source.lastIndexOf("\n", from - 2) + 1;
+    const kind = /^\s*use\s+$/.test(source.slice(lineStart, from - 1)) ? "bundle" : "reference";
+    return { kind, from, word };
+  }
+  if (before === "%") return { kind: "group", from, word };
   if (before === "$") return { kind: "capture", from, word };
 
   const lineStart = source.lastIndexOf("\n", Math.max(0, from - 1)) + 1;
@@ -1279,6 +1372,12 @@ export function patternCompletionOptions(context, env = { definitions: [], captu
         type: "enum",
         info: say("same_as comparison attribute"),
       }));
+    case "bundle":
+    case "group":
+      return [...new Set((env.symbols ?? [])
+        .filter((symbol) => symbol.kind === context.kind)
+        .map((symbol) => symbol.name))]
+        .map((label) => ({ label, type: "variable" }));
     case "reference":
       return env.definitions.map((definition) => ({
         label: definition.name,
@@ -1533,10 +1632,116 @@ function navigationIndexFor(state) {
 // "the pattern does not parse" is never why navigation is unavailable. The two
 // real causes are the highlight cap (which nulls the tree and marks the
 // wrapper) and a request that arrives before the first parse.
+export function outlineEntries(index, filter = "") {
+  const query = filter.trim().toLocaleLowerCase();
+  return (index?.definitionSites ?? []).filter(({ name }) => name.toLocaleLowerCase().includes(query));
+}
+
 function navigationUnavailable(state) {
   return state.wrapper.classList.contains("pattern-editor-plain")
     ? t("editor.nav_unavailable_cap")
     : t("editor.nav_unavailable_parse");
+}
+
+function bindOutline(state) {
+  const button = document.querySelector("[data-editor-outline-open]");
+  const dialog = document.querySelector("[data-editor-outline]");
+  if (!button || !dialog) return;
+  const form = dialog.querySelector("form");
+  const search = dialog.querySelector("[data-outline-search]");
+  const choices = dialog.querySelector("[data-outline-choices]");
+  const jump = dialog.querySelector("[data-outline-jump]");
+  const check = dialog.querySelector("[data-outline-check-examples]");
+  const rename = dialog.querySelector("[data-outline-rename]");
+  const renameField = dialog.querySelector("[data-outline-rename-field]");
+  const newName = dialog.querySelector("[data-outline-new-name]");
+  const applyRename = dialog.querySelector("[data-outline-apply-rename]");
+  const renameError = dialog.querySelector("[data-outline-rename-error]");
+  let source;
+  let index;
+  let entries = [];
+  const updateActions = () => {
+    const entry = entries[choices.selectedIndex];
+    jump.disabled = !entry;
+    check.disabled = !entry || !["pattern", "fragment"].includes(entry.kind);
+    rename.disabled = !entry || !["bundle", "group"].includes(entry.kind);
+    renameField.hidden = true;
+    renameError.textContent = "";
+  };
+  const render = () => {
+    entries = outlineEntries(index, search.value);
+    const options = document.createDocumentFragment();
+    for (const { name, kind } of entries) {
+      options.append(new Option(`${name} · ${kind}`));
+    }
+    choices.replaceChildren(options);
+    choices.selectedIndex = entries.length ? 0 : -1;
+    updateActions();
+  };
+  button.hidden = false;
+  button.addEventListener("click", () => {
+    index = navigationIndexFor(state);
+    if (!index) {
+      status(state, navigationUnavailable(state), true);
+      return;
+    }
+    source = state.source();
+    search.value = "";
+    render();
+    dialog.showModal();
+    search.focus();
+  });
+  search.addEventListener("input", render);
+  choices.addEventListener("change", updateActions);
+  dialog.querySelector("[data-outline-close]").addEventListener("click", () => dialog.close());
+  const beginRename = () => {
+    renameField.hidden = false;
+    const valid = state.tree && !state.tree.rootNode.hasError;
+    newName.disabled = applyRename.disabled = !valid;
+    if (!valid) {
+      renameError.textContent = t("editor.rename_syntax");
+      return;
+    }
+    newName.value = entries[choices.selectedIndex].name;
+    newName.focus();
+    newName.select();
+  };
+  rename.addEventListener("click", beginRename);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (choices.selectedIndex < 0) return;
+    if (source !== state.source()) {
+      source = state.source();
+      index = navigationIndexFor(state);
+      render();
+      return;
+    }
+    const { name, kind, from: anchor, to: head } = entries[choices.selectedIndex];
+    if (event.submitter === applyRename ||
+        (document.activeElement === newName && !newName.disabled)) {
+      if (applyRename.disabled) return;
+      const result = planSymbolRename(index, anchor, newName.value.trim());
+      if (result.error) {
+        renameError.textContent = t(result.error);
+        newName.focus();
+        return;
+      }
+      dialog.close();
+      state.view.dispatch({ changes: result.changes, userEvent: "input.rename" });
+      state.view.focus();
+      return;
+    }
+    dialog.close();
+    if (event.submitter === check && ["pattern", "fragment"].includes(kind)) {
+      state.textarea.dispatchEvent(new CustomEvent("pattern:check-examples", {
+        bubbles: true,
+        detail: { name },
+      }));
+      return;
+    }
+    state.view.dispatch({ selection: { anchor, head }, scrollIntoView: true });
+    state.view.focus();
+  });
 }
 
 function runNavigation(state, action) {
@@ -1832,6 +2037,22 @@ async function checkSource(state, source, reason = "input") {
           state.view.focus();
         }
       }
+      const fix = diagnosticReplacement(source, diagnostic, state.positions ?? createPositionIndex(source));
+      if (fix) {
+        const apply = document.createElement("button");
+        apply.type = "button";
+        apply.className = "btn btn-secondary btn-compact";
+        apply.dataset.applyDiagnosticFix = "";
+        apply.textContent = t("editor.apply_fix");
+        apply.addEventListener("click", () => {
+          if (!shouldPublish(source, state.source()) ||
+              state.view.state.doc.sliceString(fix.from, fix.to) !== fix.expected) return;
+          const { from, to, insert } = fix;
+          state.view.dispatch({ changes: { from, to, insert }, userEvent: "input.fix" });
+          state.view.focus();
+        });
+        state.diagnosticNode.append(apply);
+      }
       const diagnostics = serverDiagnosticMapping(state, source, result.diagnostics ?? []);
       state.lastCheck = { source, diagnostics };
       announceInvalid(state, state.diagnosticRange?.start ?? diagnostics[0]?.from ?? 0);
@@ -1847,13 +2068,17 @@ async function checkSource(state, source, reason = "input") {
   }
 }
 
-// Combined lint source: instant local tree-sitter errors win; only locally
-// valid sources make the server round trip.
+// Locally invalid input reaches the server only when it may have a punctuation fix.
 function patternLintSource(state) {
   return async (view) => {
     const source = view.state.doc.toString();
     const local = localSyntaxDiagnostics(state);
     if (local.length > 0) {
+      if (local.some(({ from, to }) => /[\u3000\uFF01-\uFF5E]/u.test(source.slice(from, to)))) {
+        if (state.lastCheck?.source === source) return state.lastCheck.diagnostics;
+        const diagnostics = await checkSource(state, source, "input");
+        if (diagnostics.length || !shouldPublish(source, state.source())) return diagnostics;
+      }
       state.textarea.setAttribute("aria-invalid", "true");
       const first = local[0];
       const line = view.state.doc.lineAt(first.from);
@@ -1872,12 +2097,16 @@ function patternCompletionSource(state) {
     const source = context.state.doc.toString();
     const completionContext = patternCompletionContext(source, context.pos);
     if (completionContext.kind === "none") return null;
-    if (!context.explicit && completionContext.word.length === 0 && completionContext.kind !== "reference" && completionContext.kind !== "capture") {
+    if (!context.explicit && completionContext.word.length === 0 &&
+        !["reference", "capture", "bundle", "group"].includes(completionContext.kind)) {
       return null;
     }
     const options = patternCompletionOptions(completionContext, {
       definitions: patternDefinitions(source),
       captures: patternCaptures(source),
+      symbols: ["bundle", "group"].includes(completionContext.kind)
+        ? outlineEntries(navigationIndexFor(state))
+        : [],
       tokenKeys: state.tokenKeys ?? document.querySelector("[data-token-keys]")?.dataset.tokenKeys.split(" "),
     }).map((option) =>
       option.template ? state.cm.snippetCompletion(option.template, option) : option,
@@ -1972,7 +2201,7 @@ function patternTheme(cm) {
       borderRadius: "3px",
     },
     ".cm-scroller": {
-      font: "14px/1.45 var(--pattern-font-mono)",
+      font: "0.9333rem/1.45 var(--pattern-font-mono)",
       overflow: "auto",
       maxHeight: "32rem",
     },
@@ -2204,12 +2433,14 @@ async function enhance(textarea, grammar, cm, options = {}) {
         captureKeyPicker(state);
         renderLiveSummary(state);
         markDraftResults(state);
+        state.lastCheck = null;
         state.diagnosticRange = null;
         diagnosticNode.replaceChildren();
       }),
     ],
   });
   state.view = view;
+  if (textarea.id === "corpus-pattern") bindOutline(state);
   textarea.setAttribute("aria-describedby", `${statusNode.id} ${diagnosticNode.id}`);
   const label = textarea.labels?.[0];
   if (label) {

@@ -427,3 +427,16 @@ test("capture queue flushes submissions released before storage is ready", async
   await queue.enqueue({ source: "c" });
   assert.deepEqual(seen, ["a", "b", "c"]);
 });
+
+test("Tab wraps at either end of the Queries panel and enters it from outside", async () => {
+  const { dialogTabTarget } = await import("../assets/query-library.js");
+  const [first, middle, last, outside] = ["first", "middle", "last", "outside"];
+  const stops = [first, middle, last];
+  assert.equal(dialogTabTarget(stops, last, false), first);
+  assert.equal(dialogTabTarget(stops, first, true), last);
+  assert.equal(dialogTabTarget(stops, middle, false), null);
+  assert.equal(dialogTabTarget(stops, middle, true), null);
+  assert.equal(dialogTabTarget(stops, outside, false), first);
+  assert.equal(dialogTabTarget(stops, outside, true), last);
+  assert.equal(dialogTabTarget([], outside, false), null);
+});

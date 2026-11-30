@@ -31,7 +31,7 @@ pub(super) fn run(
     )
     .map_err(|error| CliError::PatternParse(error.to_string()))?;
     let available = diagrams.names().collect::<Vec<_>>();
-    for name in &args.diagram_names {
+    for name in &args.names {
         if !available.contains(&name.as_str()) {
             let error = diagrams.diagram(name, false).err().map_or_else(
                 || format!("no diagram for {name}"),
@@ -43,8 +43,7 @@ pub(super) fn run(
     let selected = available
         .into_iter()
         .filter(|name| {
-            args.diagram_names.is_empty()
-                || args.diagram_names.iter().any(|requested| requested == name)
+            args.names.is_empty() || args.names.iter().any(|requested| requested == name)
         })
         .collect::<Vec<_>>();
     if selected.is_empty() {

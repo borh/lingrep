@@ -739,7 +739,17 @@ fn verify_examples(
     output: &lingrep_core::fsm::CompileOutput,
     terminal: &TerminalArbiter,
 ) -> Result<crate::protocol::check::ExampleVerification, CliError> {
-    let matcher = &output.matcher;
+    for name in &args.names {
+        if !output.has_example_definition(name) {
+            return Err(CliError::InvalidArgs(format!(
+                "no pattern or fragment named `{name}`"
+            )));
+        }
+    }
+    let selected = |name: &str| args.names.is_empty() || args.names.iter().any(|held| held == name);
+    let verifier = output
+        .example_verifier(&selected)
+        .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
     use lingrep_core::analysis::{
         AnalyzedSentence, AnalyzerSession, InputUnitId, SegmentationMode, TextUnit,
     };
@@ -760,13 +770,12 @@ fn verify_examples(
         terminal.cancellation(),
     )?;
     let plan = resolved.plan;
-    let bound = matcher
-        .bind(plan.schema())
+    let unavailable = verifier
+        .unavailable_attributes(plan.schema(), std::iter::empty())
         .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
-    if !bound.unavailable_attributes().is_empty() {
+    if !unavailable.is_empty() {
         return Err(CliError::InvalidArgs(format!(
-            "cannot verify examples: analyzer attributes unavailable: {:?}",
-            bound.unavailable_attributes()
+            "cannot verify examples: analyzer attributes unavailable: {unavailable:?}"
         )));
     }
     let projection = plan
@@ -825,9 +834,9 @@ fn verify_examples(
             CliError::Execution(lingrep_core::execution::ExecutionError::PolicyAnchor(error))
         }
     };
-    let report =
-        lingrep_core::fsm::try_verify_analyzed_examples_within(matcher, &analyze, usize::MAX)
-            .map_err(publication_error)?;
+    let report = verifier
+        .verify(&analyze, usize::MAX)
+        .map_err(publication_error)?;
     let convert = |f: lingrep_core::fsm::ExampleFailure| {
         let explanation = if f.kind == lingrep_core::fsm::ExampleFailureKind::ExpectedMatch {
             let tokens = analyze(&f.example);
@@ -865,13 +874,17 @@ fn verify_examples(
         .collect::<Result<Vec<_>, _>>()?;
     let mut vacuous_counterexamples = Vec::new();
     let mut unchecked_counterexamples = Vec::new();
-    for (definition, example, outcome) in output.relax_counterexamples(&analyze) {
-        if failures
-            .iter()
-            .any(|failure| failure.definition == definition && failure.example == example)
+    for (definition, must_match, example) in verifier.claims() {
+        if must_match
+            || failures.iter().any(|failure| {
+                failure.definition == definition.as_str() && failure.example == example
+            })
         {
             continue;
         }
+        let definition = definition.to_string();
+        let outcome = output.relax_definition(&definition, &analyze(example));
+        let example = example.to_owned();
         match outcome {
             lingrep_core::fsm::RelaxationOutcome::Distinguished { .. }
             | lingrep_core::fsm::RelaxationOutcome::BodyMatches => {}
@@ -894,7 +907,7 @@ fn verify_examples(
     let counterexample_candidates = args
         .propose_counterexamples
         .as_deref()
-        .map(|path| propose_counterexamples(path, output, &analyze))
+        .map(|path| propose_counterexamples(path, output, &analyze, &selected))
         .transpose()?;
     if let Some(error) = failure.into_inner() {
         return Err(CliError::Corpus(format!(
@@ -926,11 +939,17 @@ fn propose_counterexamples(
     path: &std::path::Path,
     output: &lingrep_core::fsm::CompileOutput,
     analyze: &dyn Fn(&str) -> lingrep_core::token_match::BoundTokenSentence,
+    selected: &dyn Fn(&str) -> bool,
 ) -> Result<crate::protocol::check::CandidateScan, CliError> {
     use lingrep_core::fsm::RelaxationOutcome;
     let text = std::fs::read_to_string(path)
         .map_err(|error| CliError::Corpus(format!("{}: {error}", path.display())))?;
-    let definitions = output.matcher.patterns().keys().collect::<Vec<_>>();
+    let definitions = output
+        .matcher
+        .patterns()
+        .keys()
+        .filter(|name| selected(name))
+        .collect::<Vec<_>>();
     let mut skipped = std::collections::BTreeSet::new();
     let mut kept = std::collections::BTreeMap::<_, usize>::new();
     let mut candidates = Vec::new();

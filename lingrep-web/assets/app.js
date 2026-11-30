@@ -484,13 +484,14 @@ if (typeof document !== "undefined") {
         const statusEl = () => document.querySelector("[data-inline-sample-status]");
         const patternInput = () => document.getElementById("corpus-pattern");
 
-        const setOpen = (open) => {
+        let exampleDefinition = null;
+        const setOpen = (open, runInitial = true) => {
             const d = drawer();
             const btn = toggle();
             if (!d || !btn) return;
             d.hidden = !open;
             btn.setAttribute("aria-expanded", String(open));
-            if (open) {
+            if (open && runInitial) {
                 sampleInput()?.focus();
                 if (!resultsEl()?.hasChildNodes() && sampleInput()?.value.trim()) {
                     void runInlineSample();
@@ -503,7 +504,8 @@ if (typeof document !== "undefined") {
 
         const runInlineSample = async () => {
             const pattern = patternInput()?.value ?? "";
-            const sample = sampleInput()?.value ?? "";
+            const definition = exampleDefinition;
+            const sample = definition === null ? sampleInput()?.value ?? "" : "";
             const status = statusEl();
             const target = resultsEl();
             if (!target) return;
@@ -515,11 +517,12 @@ if (typeof document !== "undefined") {
             try {
                 const corpus = document.querySelector("[data-corpus-search] input[name=corpus]")?.value ?? "";
                 const analyzer = document.getElementById("inline-sample-analyzer")?.value ?? "auto";
-                const body = new URLSearchParams({ pattern, sample, corpus, analyzer }).toString();
+                const params = new URLSearchParams({ pattern, sample, corpus, analyzer });
+                if (definition !== null) params.set("example_definition", definition);
                 const response = await fetch("api/sample", {
                     method: "POST",
                     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                    body,
+                    body: params.toString(),
                     signal: controller.signal,
                 });
                 if (sampleAbort !== controller) return;
@@ -528,8 +531,9 @@ if (typeof document !== "undefined") {
                 const parsed = new DOMParser().parseFromString(html, "text/html");
                 target.replaceChildren(...parsed.body.childNodes);
                 localize(target);
-                if (status) status.textContent = target.querySelector("[data-sample-summary]")?.textContent.trim() ?? "";
-                target.dispatchEvent(new CustomEvent("sample:rendered", { bubbles: true }));
+                const summary = definition === null ? "[data-sample-summary]" : ".sample-claims-summary";
+                if (status) status.textContent = target.querySelector(summary)?.textContent.trim() ?? "";
+                target.dispatchEvent(new CustomEvent("sample:rendered", { bubbles: true, detail: { pattern } }));
             } catch (error) {
                 if (error?.name === "AbortError") return;
                 if (status) status.textContent = t("sample.run_failed");
@@ -539,6 +543,15 @@ if (typeof document !== "undefined") {
                 }
             }
         };
+
+        document.addEventListener("pattern:check-examples", (event) => {
+            if (event.target?.id !== "corpus-pattern") return;
+            exampleDefinition = event.detail.name;
+            clearTimeout(sampleInputTimer);
+            setOpen(true, false);
+            resultsEl()?.focus();
+            void runInlineSample();
+        });
 
         document.addEventListener("pattern:valid", (event) => {
             if (event.target?.id !== "corpus-pattern") return;
@@ -553,6 +566,7 @@ if (typeof document !== "undefined") {
 
         document.addEventListener("input", (event) => {
             if (!event.target.matches?.("[data-inline-sample-text]")) return;
+            exampleDefinition = null;
             sampleAbort?.abort();
             clearTimeout(sampleInputTimer);
             sampleInputTimer = setTimeout(() => {
@@ -576,6 +590,7 @@ if (typeof document !== "undefined") {
                 return;
             }
             if (event.target.closest("[data-run-inline-sample]")) {
+                exampleDefinition = null;
                 void runInlineSample();
             }
         });

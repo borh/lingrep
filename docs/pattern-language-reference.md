@@ -1050,6 +1050,14 @@ predicate selects nothing still resolves and draws the empty-subject warning.
 Enums are bare, never quoted. `rank` must end `start, end, pattern`, which makes
 the order total.
 
+```pattern
+resolve patterns rank: [longest, {layer: ["S3", "S2", "S1", "S0"]}, start, end, pattern].
+```
+
+A map in the rank list orders one string metadata key by the listed values,
+first value winning. Every contestant must carry a listed value, and the list
+must contain distinct strings.
+
 `resolve` alone takes `partition: <key>`: the selected set is subdivided by the
 string value of that metadata key on each record's definition, and the rank
 contest runs independently per class. A selected definition lacking the key is
@@ -1068,6 +1076,10 @@ whole span is not a trailing region.
 
 Relations are evaluated on raw spans; `admit` alone reads the published end, so
 its position among the statements matters.
+
+With `relation: before, evidence: current`, a `require` can add `until: stable`.
+The rule drops selected records whose adjacent predecessors are absent or
+also dropped by this rule, before the next policy statement runs.
 
 Declaring a block changes what a catalog publishes and never what it matches. A
 statement whose subject selects no publishable definition draws a warning, not an

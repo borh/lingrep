@@ -971,7 +971,10 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   text-align: end;
 }
 .kwic-concordance { --kwic-expand-size: 1.75rem; }
-@media (pointer: coarse) { .kwic-concordance { --kwic-expand-size: 2.75rem; } }
+@media (pointer: coarse) { .kwic-concordance { --kwic-expand-size: 2.9375rem; } }
+.site, .site .routes a:not(.brand), .site .locale-toggle { font-size: var(--text-md); }
+.site .routes .brand { font-size: 1.2667rem; }
+@media (max-width: 480px) { .site .routes .brand { font-size: 1.2rem; } }
 .kwic-concordance .kwic-section { width: 8rem; }
 .kwic-concordance td.kwic-section { color: var(--text-muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kwic-section-label:not(:last-child)::after { content: ", "; }
@@ -1927,6 +1930,13 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .editor-help-dialog h2 { margin: 0 0 var(--space-2); font-size: var(--font-size-h3); }
 .editor-help-dialog .help { margin: 0; font-size: inherit; }
 .editor-help-dialog .editor-help-close { margin-block-start: var(--space-3); }
+[data-editor-outline] form {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+[data-editor-outline] :is(label, input, select) { grid-column: 1 / -1; }
+[data-editor-outline] [data-outline-choices] { max-inline-size: min(30rem, 75vw); }
 
 /* One wrapping line of corpus context, not four stacked blocks. The partial is
    swapped wholesale by its own poll, so this is done in the stylesheet: the
@@ -2437,3 +2447,17 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .empty-run-cause { margin-block-end: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--border-light); border-radius: 4px; }
 .empty-run-cause p { margin-block-end: var(--space-2); font-weight: 600; }
 .pattern-detail-summary h2 { font-size: var(--font-size-title); }
+
+/* Last in the file so it outranks the compact sizes above: 44px at the 15px root. */
+@media (pointer: coarse) {
+  .btn, .link-button, .pattern-selector, .export-download, .editor-collapsed-bar,
+  .site .routes a, .site .site-tools button, .site button.locale-toggle, .site button,
+  :where(main) :is(select, input:not([type="checkbox"], [type="radio"], [type="range"])),
+  :is(.detail-tabs, .sample-detail-tabs, .query-tabs) [role="tab"] {
+    min-block-size: 2.9375rem;
+  }
+  main summary, main .run-options summary, main .query-library > summary { padding-block: 0.8rem; }
+  .site .routes a, .export-download { display: inline-flex; align-items: center; }
+  .site button { min-inline-size: 2.9375rem; }
+  .section-scope-option, .retained-control { min-block-size: 2.9375rem; align-items: center; }
+}

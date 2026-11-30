@@ -33,7 +33,7 @@ use super::width::Width;
 use crate::fsm::policy::{Terminal, levenshtein_at_most_one};
 use crate::fsm::policy_program::{
     BoundOp, BoundProgram, BoundSubject, Criterion, DefId, DefinitionDomain, Effect, Evidence,
-    GroupIndex, Op, Operand, PolicySpan, Program, Relation, StatementLabel, Subject,
+    GroupIndex, MetadataOrder, Op, Operand, PolicySpan, Program, Relation, StatementLabel, Subject,
 };
 
 /// The arguments `resolve` takes.
@@ -45,6 +45,7 @@ const RESOLVE_KEYS: &[&str] = &["rank", "partition"];
 
 /// The arguments `exclude`, `require` and `detach` take.
 const ASSOCIATE_KEYS: &[&str] = &["with", "relation", "evidence"];
+const REQUIRE_KEYS: &[&str] = &["with", "relation", "evidence", "until"];
 
 /// The arguments `admit` takes.
 const ADMIT_KEYS: &[&str] = &["terminal"];
@@ -396,7 +397,8 @@ impl<'src> PolicyLowerer<'_, 'src> {
         // `wth:` has to find the typo unaided.
         let table = match verb {
             "resolve" => RESOLVE_KEYS,
-            "exclude" | "require" | "detach" => ASSOCIATE_KEYS,
+            "require" => REQUIRE_KEYS,
+            "exclude" | "detach" => ASSOCIATE_KEYS,
             "admit" => ADMIT_KEYS,
             other => {
                 return Err(vec![self.error(
@@ -464,15 +466,36 @@ impl<'src> PolicyLowerer<'_, 'src> {
                     .and_then(|held| self.lower_enum(held.value, "evidence", EVIDENCES))
                     .map_err(|errors| reported.extend(errors))
                     .ok();
+                let mut effect = effect;
+                if let Some(argument) = take_optional(&mut arguments, "until") {
+                    match self.lower_enum(argument.value, "until", &[("stable", ())]) {
+                        Ok(())
+                            if relation == Some(Relation::Before)
+                                && evidence == Some(Evidence::Current) =>
+                        {
+                            effect = Effect::RequireStable;
+                        }
+                        Ok(()) if relation.is_some() && evidence.is_some() => reported
+                            .push(self.error(
+                            argument.value,
+                            DiagnosticCode::InvalidPolicyValue,
+                            "`until: stable` requires `relation: before` and `evidence: current`",
+                        )),
+                        Ok(()) => {}
+                        Err(errors) => reported.extend(errors),
+                    }
+                }
                 match (operand, relation, evidence) {
-                    (Some(operand), Some(relation), Some(evidence)) => Some(Op::Associate {
-                        effect,
-                        subject,
-                        operand,
-                        relation,
-                        evidence,
-                        span,
-                    }),
+                    (Some(operand), Some(relation), Some(evidence)) if reported.is_empty() => {
+                        Some(Op::Associate {
+                            effect,
+                            subject,
+                            operand,
+                            relation,
+                            evidence,
+                            span,
+                        })
+                    }
                     _ => None,
                 }
             }
@@ -622,7 +645,13 @@ impl<'src> PolicyLowerer<'_, 'src> {
             if child.kind() == "comment" {
                 continue;
             }
-            match self.lower_enum(child, "rank", CRITERIA) {
+            let criterion = if child.kind() == "policy_map" {
+                self.lower_metadata_order(child)
+                    .map(Criterion::MetadataOrder)
+            } else {
+                self.lower_enum(child, "rank", CRITERIA)
+            };
+            match criterion {
                 Ok(criterion) => criteria.push(criterion),
                 Err(reported) => diagnostics.extend(reported),
             }
@@ -632,6 +661,58 @@ impl<'src> PolicyLowerer<'_, 'src> {
         }
         self.check_rank(&criteria, node)?;
         Ok(criteria)
+    }
+
+    fn lower_metadata_order(&self, node: Node<'_>) -> Result<MetadataOrder, Vec<Diagnostic>> {
+        let mut cursor = node.walk();
+        let mut entries = node
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() != "comment");
+        let Some(entry) = entries.next().filter(|_| entries.next().is_none()) else {
+            return Err(vec![self.error(
+                node,
+                DiagnosticCode::InvalidPolicyValue,
+                "a metadata rank takes one key and an ordered list of values",
+            )]);
+        };
+        let key = self.text(self.field(entry, "key")?)?.into();
+        let list = self.field(entry, "value")?;
+        let mut cursor = list.walk();
+        let mut values = std::collections::BTreeMap::new();
+        if list.kind() == "policy_list" {
+            for value in list
+                .named_children(&mut cursor)
+                .filter(|child| child.kind() != "comment")
+            {
+                let label = serde_json::from_str::<String>(self.text(value)?).map_err(|_| {
+                    vec![self.error(
+                        value,
+                        DiagnosticCode::InvalidPolicyValue,
+                        "metadata rank values must be quoted strings",
+                    )]
+                })?;
+                let position = values.len();
+                if values.insert(label.into(), position).is_some() {
+                    return Err(vec![self.error(
+                        value,
+                        DiagnosticCode::InvalidPolicyValue,
+                        "duplicate metadata rank value",
+                    )]);
+                }
+            }
+        }
+        if values.is_empty() {
+            return Err(vec![self.error(
+                list,
+                DiagnosticCode::InvalidPolicyValue,
+                "a metadata rank requires a nonempty list of quoted strings",
+            )]);
+        }
+        Ok(MetadataOrder {
+            key,
+            values,
+            ranks: Vec::new(),
+        })
     }
 
     /// The three rules a `rank:` must satisfy, reported at the list.
@@ -645,14 +726,25 @@ impl<'src> PolicyLowerer<'_, 'src> {
         // occurrence already decided every pair it can decide, so the repeat
         // orders nothing. It is an authoring mistake, not a no-op to absorb.
         for (index, criterion) in rank.iter().enumerate() {
-            if rank[..index].contains(criterion) {
+            let duplicate = rank[..index]
+                .iter()
+                .any(|previous| match (previous, criterion) {
+                    (Criterion::MetadataOrder(left), Criterion::MetadataOrder(right)) => {
+                        left.key == right.key
+                    }
+                    _ => previous == criterion,
+                });
+            if duplicate {
+                let name = match criterion {
+                    Criterion::MetadataOrder(order) => order.key.as_str(),
+                    _ => spelling_of(criterion, CRITERIA),
+                };
                 diagnostics.push(self.error(
                     node,
                     DiagnosticCode::Syntax,
                     format!(
-                        "`rank:` names `{}` twice; the second decides nothing the first has not \
-                         already decided",
-                        spelling_of(criterion, CRITERIA)
+                        "`rank:` names `{name}` twice; the second decides nothing the first has not \
+                         already decided"
                     ),
                 ));
             }
@@ -825,7 +917,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
     /// A quoted string reaching here is the author spelling an enum as free
     /// text. It gets its own sentence rather than "unknown value", because
     /// what is wrong is the quoting and the word is right.
-    fn lower_enum<T: Copy>(
+    fn lower_enum<T: Clone>(
         &self,
         node: Node<'_>,
         key: &str,
@@ -838,7 +930,7 @@ impl<'src> PolicyLowerer<'_, 'src> {
         domain
             .iter()
             .find(|(spelling, _)| *spelling == text)
-            .map(|(_, value)| *value)
+            .map(|(_, value)| value.clone())
             .ok_or_else(|| {
                 // Use the same one-edit measure on the value domain. `aftr` is
                 // one edit from `after`, and being told only

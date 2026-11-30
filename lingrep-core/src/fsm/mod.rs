@@ -52,8 +52,9 @@ pub use compiler::{
 };
 pub use examples::{
     ClaimFailure, ClaimFailureKind, ClaimReport, ExampleFailure, ExampleFailureKind, ExampleReport,
-    declared_claims, try_verify_analyzed_examples_within, try_verify_examples,
-    try_verify_examples_within, verify_anchor_claims, verify_examples,
+    ExampleVerifier, declared_claims, try_verify_analyzed_examples_for,
+    try_verify_analyzed_examples_within, try_verify_examples, try_verify_examples_within,
+    verify_anchor_claims, verify_examples,
 };
 pub use explanation::{ExplainedMatch, SentenceExplanation};
 pub use identity::{

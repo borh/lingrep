@@ -32,7 +32,7 @@
 
 use lingrep_core::fsm::{
     ClaimReport, CompileLimits, CompiledCatalog, ExampleFailureKind, ExampleReport, PatternSource,
-    compile_catalog, verify_anchor_claims, verify_examples,
+    compile_catalog, verify_anchor_claims,
 };
 use lingrep_core::testing::catalogs::tracked_catalog_sources;
 use lingrep_core::testing::tokenize_japanese;
@@ -44,13 +44,15 @@ fn matcher_for(name: &str, text: &str) -> CompiledCatalog {
 }
 
 fn report_for(name: &str, text: &str) -> ExampleReport {
-    verify_examples(&matcher_for(name, text), &tokenize_japanese)
+    compile_catalog(PatternSource::named(name, text), CompileLimits::default())
+        .unwrap_or_else(|error| panic!("{name} must compile: {error}"))
+        .example_verifier(&|_| true)
+        .expect("example matcher compiles")
+        .verify(&tokenize_japanese, usize::MAX)
+        .expect("example verification succeeds")
 }
 
 /// Every declared anchor's `max_nesting` claim, executed.
-///
-/// The sibling of [`report_for`], not an extension of it: `verify_examples`
-/// reaches claims through `patterns()` and a fragment never appears there.
 fn claims_for(name: &str, text: &str) -> ClaimReport {
     verify_anchor_claims(&matcher_for(name, text), &tokenize_japanese)
 }
@@ -372,4 +374,42 @@ fn a_counterexample_no_single_relaxation_matches_is_vacuous() {
         panic!("no single relaxation reaches this sentence");
     };
     assert!(!tried.is_empty());
+}
+
+#[test]
+fn a_fragment_verifier_binds_only_its_reachable_attributes_and_emits_no_records() {
+    use lingrep_core::token_match::{AttributeKey, AttributeKind, SchemaAttribute, TokenSchema};
+
+    let source = r#"
+fragment helper := [demo.target=猫].
+examples: ["猫"]
+fragment focus := @helper.
+fragment unrelated := followed_by([demo.unrelated=犬]) 犬.
+public := 猫.
+"#;
+    let output = compile_catalog(
+        PatternSource::named("claims.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap();
+    let selected = |name: &str| name == "focus";
+    let verifier = output.example_verifier(&selected).unwrap();
+    let schema =
+        TokenSchema::new([SchemaAttribute::new("text", AttributeKind::Scalar).unwrap()]).unwrap();
+    let unavailable = verifier
+        .unavailable_attributes(&schema, std::iter::empty())
+        .unwrap();
+    assert_eq!(
+        unavailable
+            .iter()
+            .map(AttributeKey::as_str)
+            .collect::<Vec<_>>(),
+        ["demo.target"]
+    );
+    let tokens = tokenize_japanese("猫");
+    let reference = matcher_for("reference.lx", "public := 猫.");
+    assert_eq!(
+        output.matcher.find_matches(&tokens),
+        reference.find_matches(&tokens)
+    );
 }

@@ -1390,3 +1390,121 @@ async fn pattern_metadata_categories_preserve_controls_and_exact_section_counts(
         Err(panic) => std::panic::resume_unwind(panic),
     }
 }
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn workbench_checks_fragment_examples_and_jumps_to_the_checked_source() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(format!("{}workbench", served.base.trim_end_matches("sample"))).await?;
+        wait_for(
+            &driver,
+            "return document.querySelector('[data-editor-outline-open]')?.hidden === false",
+            "the Workbench editor",
+        )
+        .await?;
+        driver
+            .execute(
+                "const field = document.querySelector('#corpus-pattern'); field.value = arguments[0];                  field.dispatchEvent(new Event('input', {bubbles:true}));                  document.querySelector('#inline-sample-analyzer').value = 'vibrato';                  document.querySelector('[data-editor-outline-open]').click();                  const choices = document.querySelector('[data-outline-choices]');                  choices.value = 'helper · fragment'; choices.dispatchEvent(new Event('change'));                  document.querySelector('[data-outline-check-examples]').click();",
+                vec![json!("examples: [\"犬\"]\nfragment helper := [text=猫].\npattern p := @helper.\n")],
+            )
+            .await?;
+        let jump = "document.querySelector('[data-why-not-source-start]')";
+        wait_for(&driver, &format!("return !!{jump}"), "the failed fragment claim").await?;
+        observed(
+            &driver,
+            "return document.querySelector('.sample-claims-summary').dataset.i18nArgs",
+            json!("{\"failed\": 1, \"checked\": 1}"),
+            "the fragment example was checked",
+        )
+        .await?;
+        driver.execute(format!("{jump}.click();"), vec![]).await?;
+        wait_for(
+            &driver,
+            "return window.getSelection().toString() === '[text=猫]'",
+            "the failing expression selected",
+        )
+        .await?;
+        driver
+            .execute(
+                format!(
+                    "const input = document.querySelector('#corpus-pattern');                      input.value = input.value.replace('pattern p', 'pattern q');                      input.dispatchEvent(new Event('input', {{bubbles:true}})); {jump}.click();"
+                ),
+                vec![],
+            )
+            .await?;
+        wait_for(&driver, &format!("return {jump}?.disabled"), "stale jump refused").await?;
+        Ok(())
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn editor_applies_punctuation_fixes_and_renames_bundles_in_one_undo() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(format!("{}workbench", served.base.trim_end_matches("sample"))).await?;
+        wait_for(
+            &driver,
+            "return document.querySelector('[data-editor-outline-open]')?.hidden === false",
+            "the Workbench editor",
+        )
+        .await?;
+        let set = "const field = document.querySelector('#corpus-pattern'); field.value = arguments[0];                    field.dispatchEvent(new Event('input', {bubbles:true}));";
+        driver.execute(set, vec![json!("猫 := [text=猫]　[text=犬].\n")]).await?;
+        wait_for(&driver, "return !!document.querySelector('[data-apply-diagnostic-fix]')", "the punctuation fix action").await?;
+        driver.find(By::Css("[data-apply-diagnostic-fix]")).await?.click().await?;
+        observed(
+            &driver,
+            "return document.querySelector('#corpus-pattern').value",
+            json!("猫 := [text=猫] [text=犬].\n"),
+            "only the full-width space was replaced",
+        )
+        .await?;
+        let before = "bundle shared\n  layer: \"S1\"\nend\nuse @shared\na := 猫.\nuse @shared\nb := 犬.\nshared := 鳥.\n";
+        driver.execute(set, vec![json!(before)]).await?;
+        driver.find(By::Css("[data-editor-outline-open]")).await?.click().await?;
+        driver.find(By::Css("[data-outline-rename]")).await?.click().await?;
+        let name = driver.find(By::Css("[data-outline-new-name]")).await?;
+        name.send_keys(crate::MOD + "a").await?;
+        name.send_keys("reused").await?;
+        driver.find(By::Css("[data-outline-apply-rename]")).await?.click().await?;
+        observed(
+            &driver,
+            "return document.querySelector('#corpus-pattern').value",
+            json!(before.replace("bundle shared", "bundle reused").replace("@shared", "@reused")),
+            "the bundle and its two uses changed",
+        )
+        .await?;
+        driver.find(By::Css(".cm-content")).await?.send_keys(crate::MOD + "z").await?;
+        observed(
+            &driver,
+            "return document.querySelector('#corpus-pattern').value",
+            json!(before),
+            "one undo restores the declaration and both uses",
+        )
+        .await?;
+        let incomplete = before.replace("b := 犬.", "b := [text=犬");
+        driver.execute(set, vec![json!(incomplete)]).await?;
+        driver.find(By::Css("[data-editor-outline-open]")).await?.click().await?;
+        driver.find(By::Css("[data-outline-rename]")).await?.click().await?;
+        observed(
+            &driver,
+            "return document.querySelector('[data-outline-apply-rename]').disabled",
+            json!(true),
+            "an incomplete syntax tree cannot drive a rename",
+        )
+        .await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}

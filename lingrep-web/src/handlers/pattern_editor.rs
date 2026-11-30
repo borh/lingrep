@@ -122,6 +122,8 @@ struct EditorDiagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     args: Option<serde_json::Value>,
     location: Option<EditorLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement: Option<char>,
 }
 
 /// The compile facts the editor shows. A deliberate subset of `CompilerStats`:
@@ -279,6 +281,7 @@ fn binding_diagnostics(
             message_key: "editor.diag_schema_bind",
             args: Some(serde_json::json!({ "schema": schema_name, "error": error.to_string() })),
             location: None,
+            replacement: None,
         })
         })?;
     Ok(bound
@@ -327,6 +330,7 @@ fn unavailable_diagnostics(
                 "schema": schema_name,
             })),
             location,
+            replacement: None,
         }
     };
     if sites.is_empty() {
@@ -387,6 +391,7 @@ async fn format(request: Result<Json<EditorRequest>, JsonRejection>) -> Response
                     message: Cow::Borrowed("Pattern syntax is invalid."),
                     message_key: "editor.diag_syntax",
                     args: None,
+                    replacement: None,
                     location: Some(EditorLocation {
                         source_name: WEB_PATTERN_SOURCE_NAME.into(),
                         line,
@@ -408,6 +413,7 @@ async fn format(request: Result<Json<EditorRequest>, JsonRejection>) -> Response
                     message_key: "editor.diag_too_large",
                     args: None,
                     location: None,
+                    replacement: None,
                 }],
             }),
         )
@@ -427,6 +433,7 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
             let (category, message, mut message_key) = diagnostic_message(diagnostic.code());
             let mut location = diagnostic.location();
             let mut args = None;
+            let mut replacement = None;
             let mut message = Cow::Borrowed(message);
             if category == "reference" {
                 message_key = "editor.diag_reference_detail";
@@ -435,6 +442,9 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
             }
             if let Some((note, character)) = full_width_note(source, diagnostic) {
                 location = note;
+                if character.ascii.is_ascii_punctuation() || character.ascii == ' ' {
+                    replacement = Some(character.ascii);
+                }
                 if character.ascii == ' ' {
                     message_key = "editor.diag_full_width_space";
                     args = Some(serde_json::json!({ "found": character.found }));
@@ -456,6 +466,7 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
                 message,
                 message_key,
                 args,
+                replacement,
                 location: Some(EditorLocation {
                     source_name: location.source_name().into(),
                     line: location.line(),
@@ -698,6 +709,7 @@ mod tests {
                         "message": "Pattern syntax is invalid.",
                         "message_key": key,
                         "args": args,
+                        "replacement": if key == "editor.diag_full_width_space" { " " } else { "[" },
                         "location": {
                             "source_name": WEB_PATTERN_SOURCE_NAME,
                             "line": 1,

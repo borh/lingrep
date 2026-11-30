@@ -265,7 +265,7 @@ impl DefinitionAccumulator {
     ) -> Result<(), CompileError> {
         let lowered = lower_definition_document(
             &source,
-            &limits.after_bundle_copies(self.bundle_copy_bytes),
+            &limits.after_generated_payload(self.bundle_copy_bytes),
             self.next_source(),
         )?;
         self.register(lowered, limits)
@@ -278,7 +278,7 @@ impl DefinitionAccumulator {
     ) -> Result<(), CompileError> {
         let lowered = lower_document_at(
             &source,
-            &limits.after_bundle_copies(self.bundle_copy_bytes),
+            &limits.after_generated_payload(self.bundle_copy_bytes),
             self.next_source(),
         )?;
         self.register(lowered, limits)
@@ -467,10 +467,12 @@ fn compile_program(
     // After the index, because `%name` resolves through it. Both `DefId` and
     // `GroupId` are therefore assigned over the post-synthesis catalog.
     let (bound_policy_program, program_warnings) =
-        policy::bind_policy_program(&program, &group_index, &definition_domain)
+        policy::bind_policy_program(&program, &group_index, &definition_domain, limits)
             .map_err(CompileError::from_diagnostics)?;
     policy_warnings.extend(program_warnings);
 
+    let remaining_limits = limits.after_generated_payload(bound_policy_program.rank_table_bytes());
+    let limits = &remaining_limits;
     let bound = bind(program, limits)?;
     let compiled_lexicon_definitions = bound
         .definitions
@@ -545,14 +547,7 @@ fn compile_program(
     }
 
     let assertions = compile_assertions(&bound, limits, &anchors)?;
-    let nfa_limits = limits
-        .tightened(|remaining| {
-            remaining.max_expansion_work -= assertions.cost.expansion_work;
-            remaining.max_generated_owned_bytes -= assertions.cost.generated_owned_bytes;
-            remaining.max_nfa_states -= assertions.cost.states;
-            remaining.max_transitions -= assertions.cost.transitions;
-        })
-        .expect("assertion costs were checked against the active compile limits");
+    let nfa_limits = limits_after_assertions(*limits, &assertions.cost);
     let mut execution = materialize_program(&bound, limits, &assertions.occurrences)?;
     // After materialization: the checks need expanded capture occurrences and
     // their paths, which binding alone does not provide.
@@ -586,23 +581,7 @@ fn compile_program(
         near_tests,
         label_declarations,
     });
-    if matcher.requires_assertion_session()
-        && let Some(decline) = matcher.spawn_decline()
-    {
-        return Err(CompileError::from_diagnostics(vec![
-            Diagnostic::error_with_source_label(
-                DiagnosticCode::LimitExceeded,
-                bound.sources.source_label(SourceId::new(0)),
-                0..0,
-                format!(
-                    "{} exceeded: requested {}, maximum {}",
-                    decline.budget, decline.requested, decline.maximum
-                ),
-                1,
-                1,
-            ),
-        ]));
-    }
+    check_assertion_spawn_budget(&matcher, &bound)?;
     let stats = CompilerStats {
         expansion_work: lowered.expansion_work + assertions.cost.expansion_work,
         generated_owned_bytes: lowered.generated_owned_bytes
@@ -639,7 +618,7 @@ fn compile_program(
         diagnostics,
         stats,
         analysis,
-        no_match: NoMatchExplainer::new(bound),
+        no_match: NoMatchExplainer::new(bound, *limits),
     })
 }
 
@@ -816,77 +795,137 @@ fn unused_fragment_warnings(
     (diagnostics, evaluated)
 }
 
-/// The metadata keys carrying an executable claim about a **definition that
-/// emits**.
-///
-/// Kept in step with `fsm::examples::VERIFIED_KEYS`, which decides what is
-/// actually run. This list decides what is *checked for being runnable*, and
-/// the two must not drift: a key verified there but absent here would have its
-/// malformed cases pass silently without a dictionary.
-///
-/// `max_nesting:` is not included in `CLAIM_KEYS`: it is a compound value
-/// on a `fragment` and is checked separately by `policy::read_nesting_claims`.
-const CLAIM_KEYS: &[&str] = &["examples", "counterexamples"];
+fn limits_after_assertions(
+    limits: CompileLimits,
+    cost: &assertion::AssertionCost,
+) -> CompileLimits {
+    limits
+        .tightened(|remaining| {
+            remaining.max_expansion_work -= cost.expansion_work;
+            remaining.max_generated_owned_bytes -= cost.generated_owned_bytes;
+            remaining.max_nfa_states -= cost.states;
+            remaining.max_transitions -= cost.transitions;
+        })
+        .expect("assertion costs were checked against the active compile limits")
+}
 
-/// Warn about a documented claim that can never be executed.
-///
-/// A claim is the one executable statement a catalog makes about itself, and
-/// `fsm::verify_examples` runs every one it can reach. Two shapes it cannot
-/// reach, and this is the only thing that reports either without a dictionary:
-///
-/// * A claim on a `fragment`. Fragments never emit and never appear in
-///   `patterns()`, so nothing can match against one.
-/// * A claim whose value is not a list of strings. There is nothing to run.
-///
-/// In both cases the catalog compiles and matches correctly — what is broken is
-/// the annotation. A skipped claim and a claim that held look identical, which
-/// is the failure mode this whole tier exists to close.
-///
-/// The span is the `examples:`/`counterexamples:` key that carries the claim,
-/// which is the line the author edits. It was the definition's span until
-/// metadata became parsed syntax with per-key spans.
+fn check_assertion_spawn_budget(
+    matcher: &CompiledCatalog,
+    bound: &BoundProgram,
+) -> Result<(), CompileError> {
+    if matcher.requires_assertion_session()
+        && let Some(decline) = matcher.spawn_decline()
+    {
+        return Err(CompileError::from_diagnostics(vec![
+            Diagnostic::error_with_source_label(
+                DiagnosticCode::LimitExceeded,
+                bound.sources.source_label(SourceId::new(0)),
+                0..0,
+                format!(
+                    "{} exceeded: requested {}, maximum {}",
+                    decline.budget, decline.requested, decline.maximum
+                ),
+                1,
+                1,
+            ),
+        ]));
+    }
+    Ok(())
+}
+
+impl CompileOutput {
+    /// Whether the name can be selected for example verification.
+    #[must_use]
+    pub fn has_example_definition(&self, name: &str) -> bool {
+        self.matcher.patterns().contains_key(name)
+            || self.no_match.program.definitions.iter().any(|definition| {
+                definition.name == name
+                    && definition.visibility() == Some(DefinitionVisibility::Fragment)
+            })
+    }
+
+    pub(crate) fn fragment_example_matcher(
+        &self,
+        selected: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<CompiledCatalog>, CompileError> {
+        let is_target = |definition: &BoundDefinition| {
+            definition.visibility() == Some(DefinitionVisibility::Fragment)
+                && selected(&definition.name)
+                && super::examples::has_examples(|key| definition.metadata.contains_key(key))
+        };
+        if !self.no_match.program.definitions.iter().any(is_target) {
+            return Ok(None);
+        }
+        // Keep bound reference IDs and source locations. Give only the selected
+        // fragments a final state in this verifier-local recognizer.
+        let mut bound = self.no_match.program.clone();
+        for definition in &mut bound.definitions {
+            let target = is_target(definition);
+            if let BoundDefinitionBody::Pattern { visibility, .. } = &mut definition.body {
+                *visibility = if target {
+                    DefinitionVisibility::Pattern
+                } else {
+                    DefinitionVisibility::Fragment
+                };
+            }
+            if !target {
+                definition.metadata = Default::default();
+            }
+        }
+        let limits = self.no_match.limits;
+        let assertions = assertion::compile_assertions_for(
+            &bound,
+            &limits,
+            &Default::default(),
+            bound
+                .definitions
+                .iter()
+                .filter(|definition| definition.is_ordinary_pattern()),
+        )?;
+        let nfa_limits = limits_after_assertions(limits, &assertions.cost);
+        let mut execution = materialize_program(&bound, &limits, &assertions.occurrences)?;
+        analyze_program(&mut execution, &bound.sources)?;
+        let lowered = lower_to_nfa(&bound, &nfa_limits, &execution, &assertions.occurrences)?;
+        let matcher = CompiledCatalog::from_parts(CompiledCatalogParts {
+            patterns: lowered.patterns,
+            state_machine: lowered.state_machine,
+            assertions: assertions.catalog,
+            anchor_programs: assertions.anchor_programs,
+            execution: execution.into_vec(),
+            lexicons: None,
+            catalog_policy: Default::default(),
+            analyzer_constraints: Vec::new(),
+            vectors: Vec::new(),
+            near_tests: Vec::new(),
+            label_declarations: Vec::new(),
+        });
+        check_assertion_spawn_budget(&matcher, &bound)?;
+        Ok(Some(matcher))
+    }
+}
+
 fn unverifiable_examples_warnings(bound: &BoundProgram) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for definition in &bound.definitions {
-        for key in CLAIM_KEYS {
-            let Some(value) = definition.metadata.get(*key).map(|entry| &entry.value) else {
+        for (key, _) in super::examples::VERIFIED_KEYS {
+            let Some(entry) = definition.metadata.get(*key) else {
                 continue;
             };
-            // A fragment with a malformed claim reports only the fragment
-            // message. That is the right order: moving it to a pattern is the
-            // necessary first step either way.
-            let complaint = if definition.visibility() == Some(DefinitionVisibility::Fragment) {
-                format!(
-                    "fragment `{}` carries `{key}:`, but a fragment never emits, so no claim \
-                     on it can be verified — move it to a pattern that references the fragment",
-                    definition.name
-                )
-            } else if !value
+            let value = &entry.value;
+            if !value
                 .as_array()
                 .is_some_and(|entries| entries.iter().all(serde_json::Value::is_string))
             {
-                format!(
-                    "`{key}:` on `{}` must be a list of strings to be verifiable; found {value}",
-                    definition.name
-                )
-            } else {
-                continue;
-            };
-
-            // The claim is written in a metadata value, so it is reported at
-            // the key that carries it. A fragment carrying `examples:` at all
-            // is a defect of the definition, but the key is still where the
-            // author deletes or moves it.
-            let span = definition
-                .metadata
-                .get(*key)
-                .map_or(definition.span, |entry| entry.span);
-            diagnostics.push(bound.sources.diagnostic(
-                span,
-                DiagnosticCode::UnverifiableExamples,
-                complaint,
-                DiagnosticSeverity::Warning,
-            ));
+                diagnostics.push(bound.sources.diagnostic(
+                    entry.span,
+                    DiagnosticCode::UnverifiableExamples,
+                    format!(
+                        "`{key}:` on `{}` must be a list of strings to be verifiable; found {value}",
+                        definition.name
+                    ),
+                    DiagnosticSeverity::Warning,
+                ));
+            }
         }
     }
     diagnostics

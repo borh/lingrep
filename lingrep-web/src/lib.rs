@@ -109,7 +109,8 @@ fn routes(store: RequestStore) -> Router {
                 .merge(handlers::stream::routes())
                 .merge(handlers::section_analysis::routes())
                 .merge(handlers::inspect::routes())
-                .merge(handlers::pattern_detail::routes())
+                // A concordance repeats one row of markup per retained hit.
+                .merge(handlers::pattern_detail::routes().layer(CompressionLayer::new()))
                 // A sample result repeats one inspection fragment per token.
                 .merge(handlers::sample::routes().layer(CompressionLayer::new()))
                 .merge(handlers::export::routes())

@@ -1,24 +1,8 @@
 //! Verification of a catalog's documented claims against the catalog itself.
 //!
-//! Two entry points, one per claim shape, and they are siblings rather than one
-//! generalization:
-//!
-//! * [`verify_examples`] runs the `examples:` and `counterexamples:` keys —
-//!   string lists on emitting patterns, reached through `patterns()`.
-//! * [`verify_anchor_claims`] runs the `max_nesting:` key — one compound value
-//!   on a `fragment`, reached through the anchor set. Fragments never emit and
-//!   so never appear in `patterns()`, and a mapping cannot join a
-//!   `&[(&str, bool)]` table, so neither half of the first entry point fits it.
-//!
-//! A claim is the only executable statement a catalog makes about itself. Left
-//! unchecked it is prose that decays: the definition moves, the example stays,
-//! and the file documents behaviour that does not exist. The check is
-//! catalog-independent so every catalog is verified, not only one with its own
-//! test file.
-//!
-//! Both accept a tokenizer because claim verification requires a dictionary
-//! and the compiler runs without one. `ling check`, which runs without a
-//! dictionary, therefore calls neither function and does not verify claims.
+//! Example claims check whether a definition matches a sentence. Pattern
+//! claims also check publication when policy is declared. Anchor nesting
+//! claims check the position of a derived anchor.
 
 use crate::fsm::CompiledCatalog;
 use crate::fsm::policy::NestingEntry;
@@ -93,11 +77,126 @@ pub struct ExampleReport {
 /// this, and is what that bucket now carries: one token apart from a string
 /// that does match, so it necessarily reaches the same language and can only
 /// fail on the constraint under test.
-const VERIFIED_KEYS: &[(&str, bool)] = &[
+pub(super) const VERIFIED_KEYS: &[(&str, bool)] = &[
     // (key, must_match)
     ("examples", true),
     ("counterexamples", false),
 ];
+
+pub(super) fn has_examples(mut contains_key: impl FnMut(&str) -> bool) -> bool {
+    VERIFIED_KEYS.iter().any(|(key, _)| contains_key(key))
+}
+
+/// Checks examples on the selected definitions, with a private matcher for
+/// fragments and the original catalog for pattern publication.
+pub struct ExampleVerifier<'a> {
+    matcher: &'a CompiledCatalog,
+    fragments: Option<CompiledCatalog>,
+    selected: &'a dyn Fn(&str) -> bool,
+}
+
+impl crate::fsm::CompileOutput {
+    /// Prepares the selected definitions for verification. A fragment with
+    /// example metadata is compiled only when selected.
+    ///
+    /// # Errors
+    ///
+    /// Selected fragments can exceed the compile limits when they are compiled
+    /// as standalone matchers.
+    pub fn example_verifier<'a>(
+        &'a self,
+        selected: &'a dyn Fn(&str) -> bool,
+    ) -> Result<ExampleVerifier<'a>, crate::fsm::CompileError> {
+        Ok(ExampleVerifier {
+            matcher: &self.matcher,
+            fragments: self.fragment_example_matcher(selected)?,
+            selected,
+        })
+    }
+}
+
+impl ExampleVerifier<'_> {
+    /// Whether any selected definition carries an example or counterexample key.
+    #[must_use]
+    pub fn has_claims(&self) -> bool {
+        std::iter::once(self.matcher)
+            .chain(self.fragments.iter())
+            .any(|matcher| {
+                matcher.patterns().iter().any(|(name, pattern)| {
+                    (self.selected)(name) && has_examples(|key| pattern.metadata.contains_key(key))
+                })
+            })
+    }
+
+    /// String claims in verification order, with a Boolean for the expected match.
+    pub fn claims(&self) -> impl Iterator<Item = (&CompactString, bool, &str)> {
+        std::iter::once(self.matcher)
+            .chain(self.fragments.iter())
+            .flat_map(declared_claims)
+            .filter(|(name, _, _)| (self.selected)(name))
+    }
+
+    /// Validates the selected matchers against the schema. `additional` names
+    /// attributes needed for publication when verifying emitting patterns.
+    ///
+    /// # Errors
+    ///
+    /// The schema cannot bind to one of the matchers.
+    pub fn unavailable_attributes(
+        &self,
+        schema: &crate::token_match::TokenSchema,
+        additional: impl IntoIterator<Item = crate::token_match::AttributeKey>,
+    ) -> Result<Vec<crate::token_match::AttributeKey>, crate::fsm::SchemaBindError> {
+        let main = (self.fragments.is_none()
+            || self
+                .matcher
+                .patterns()
+                .keys()
+                .any(|name| (self.selected)(name)))
+        .then_some(self.matcher);
+        let mut unavailable = Vec::new();
+        if let Some(matcher) = main {
+            unavailable.extend(
+                matcher
+                    .bind_with_projection(schema, additional)?
+                    .unavailable_attributes()
+                    .iter()
+                    .cloned(),
+            );
+        }
+        if let Some(matcher) = &self.fragments {
+            unavailable.extend(
+                matcher
+                    .bind(schema)?
+                    .unavailable_attributes()
+                    .iter()
+                    .cloned(),
+            );
+        }
+        unavailable.sort_unstable();
+        unavailable.dedup();
+        Ok(unavailable)
+    }
+
+    /// Executes at most `limit` valid claims and reports malformed metadata.
+    ///
+    /// # Errors
+    ///
+    /// Matching or result-policy execution failed.
+    pub fn verify<S: crate::token_match::TokenSequence>(
+        &self,
+        analyze: &dyn Fn(&str) -> S,
+        limit: usize,
+    ) -> Result<ExampleReport, crate::fsm::MatchPublicationError> {
+        verify(
+            self.matcher,
+            self.fragments.as_ref(),
+            analyze,
+            limit,
+            self.selected,
+        )
+    }
+}
 
 /// Why one `max_nesting` entry failed.
 ///
@@ -302,9 +401,7 @@ fn token_index_at_char<T: TokenInfoTrait>(tokens: &[T], offset: usize) -> Option
 /// Tokenization is injected because claim checking requires a dictionary
 /// while pattern compilation does not.
 ///
-/// Fragments are not reachable here — they never emit and so never appear in
-/// `patterns()`. A claim attached to one is either reported by the compiler or,
-/// for `max_nesting:`, executed by [`verify_anchor_claims`].
+/// Use [`crate::fsm::CompileOutput::example_verifier`] to include fragments.
 /// # Panics
 /// Panics on graph-enumeration or publication failure; use [`try_verify_examples`] to handle these errors.
 pub fn verify_examples<T: TokenInfoTrait>(
@@ -358,8 +455,53 @@ pub fn try_verify_analyzed_examples_within<S: crate::token_match::TokenSequence>
     analyze: &dyn Fn(&str) -> S,
     limit: usize,
 ) -> Result<ExampleReport, crate::fsm::MatchPublicationError> {
+    try_verify_analyzed_examples_for(matcher, analyze, limit, &|_| true)
+}
+
+/// Checks claims from the selected definitions against the full compiled catalog.
+pub fn try_verify_analyzed_examples_for<S: crate::token_match::TokenSequence>(
+    matcher: &CompiledCatalog,
+    analyze: &dyn Fn(&str) -> S,
+    limit: usize,
+    selected: &dyn Fn(&str) -> bool,
+) -> Result<ExampleReport, crate::fsm::MatchPublicationError> {
+    verify(matcher, None, analyze, limit, selected)
+}
+
+fn verify<S: crate::token_match::TokenSequence>(
+    matcher: &CompiledCatalog,
+    fragments: Option<&CompiledCatalog>,
+    analyze: &dyn Fn(&str) -> S,
+    limit: usize,
+    selected: &dyn Fn(&str) -> bool,
+) -> Result<ExampleReport, crate::fsm::MatchPublicationError> {
     let mut report = ExampleReport::default();
-    for (name, pattern) in matcher.patterns() {
+    for target in std::iter::once(matcher).chain(fragments) {
+        verify_raw(target, analyze, limit, selected, &mut report)?;
+    }
+    verify_post_policy(matcher, analyze, limit, selected, &mut report)?;
+    // `patterns()` is an IndexMap in source order, which is stable, but the
+    // sort makes the report independent of it so a reordering in the catalog
+    // cannot reorder a CLI diff.
+    let order = |left: &ExampleFailure, right: &ExampleFailure| {
+        left.definition
+            .cmp(&right.definition)
+            .then_with(|| left.example.cmp(&right.example))
+            .then_with(|| (left.kind as u8).cmp(&(right.kind as u8)))
+    };
+    report.failures.sort_by(order);
+    report.post_policy_failures.sort_by(order);
+    Ok(report)
+}
+
+fn verify_raw<S: crate::token_match::TokenSequence>(
+    matcher: &CompiledCatalog,
+    analyze: &dyn Fn(&str) -> S,
+    limit: usize,
+    selected: &dyn Fn(&str) -> bool,
+    report: &mut ExampleReport,
+) -> Result<(), crate::fsm::MatchPublicationError> {
+    for (name, pattern) in matcher.patterns().iter().filter(|(name, _)| selected(name)) {
         for (key, must_match) in VERIFIED_KEYS {
             let Some(value) = pattern.metadata.get(*key) else {
                 continue;
@@ -408,19 +550,7 @@ pub fn try_verify_analyzed_examples_within<S: crate::token_match::TokenSequence>
             }
         }
     }
-    verify_post_policy(matcher, analyze, limit, &mut report)?;
-    // `patterns()` is an IndexMap in source order, which is stable, but the
-    // sort makes the report independent of it so a reordering in the catalog
-    // cannot reorder a CLI diff.
-    let order = |left: &ExampleFailure, right: &ExampleFailure| {
-        left.definition
-            .cmp(&right.definition)
-            .then_with(|| left.example.cmp(&right.example))
-            .then_with(|| (left.kind as u8).cmp(&(right.kind as u8)))
-    };
-    report.failures.sort_by(order);
-    report.post_policy_failures.sort_by(order);
-    Ok(report)
+    Ok(())
 }
 
 /// Re-check every claim against the published records.
@@ -438,6 +568,7 @@ fn verify_post_policy<S: crate::token_match::TokenSequence>(
     matcher: &CompiledCatalog,
     analyze: &dyn Fn(&str) -> S,
     limit: usize,
+    selected: &dyn Fn(&str) -> bool,
     report: &mut ExampleReport,
 ) -> Result<(), crate::fsm::MatchPublicationError> {
     let policy = matcher.catalog_policy();
@@ -446,7 +577,10 @@ fn verify_post_policy<S: crate::token_match::TokenSequence>(
     }
     // Malformed values are already reported by the raw pass; `declared_claims`
     // omits them, so one broken claim is not counted twice.
-    for (name, must_match, entry) in declared_claims(matcher).take(limit) {
+    for (name, must_match, entry) in declared_claims(matcher)
+        .filter(|(name, _, _)| selected(name))
+        .take(limit)
+    {
         let published_name = policy.published_name(name);
         let tokens = analyze(entry);
         let published = matcher.try_find_published_matches(&tokens)?;

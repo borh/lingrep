@@ -465,9 +465,17 @@ pub struct SampleResults {
 
 impl SampleResults {
     pub fn render(&self) -> Result<String, askama::Error> {
+        self.render_for(None)
+    }
+
+    pub(crate) fn render_for(
+        &self,
+        example_definition: Option<&str>,
+    ) -> Result<String, askama::Error> {
         SampleResultsFragment {
             run: self.run.as_ref(),
             view: SampleView::new(&self.analysis),
+            example_definition,
         }
         .render()
     }
@@ -478,6 +486,7 @@ impl SampleResults {
 struct SampleResultsFragment<'a> {
     run: Option<&'a crate::sample::SampleRun>,
     view: SampleView<'a>,
+    example_definition: Option<&'a str>,
 }
 
 #[derive(Template)]

@@ -199,7 +199,7 @@ impl CompileLimits {
     }
 
     /// Returns the maximum checked sum of lingrep patterns text and diagnostic-label bytes.
-    pub(crate) fn max_source_bytes(&self) -> usize {
+    pub fn max_source_bytes(&self) -> usize {
         self.values.source_bytes
     }
 
@@ -230,7 +230,7 @@ impl CompileLimits {
         self.values.generated_owned_bytes
     }
 
-    pub(super) fn after_bundle_copies(mut self, bytes: usize) -> Self {
+    pub(super) fn after_generated_payload(mut self, bytes: usize) -> Self {
         self.values.generated_owned_bytes = self.values.generated_owned_bytes.saturating_sub(bytes);
         self
     }

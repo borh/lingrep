@@ -1295,7 +1295,7 @@ pub(crate) fn build_definition_domain(program: &ParsedProgram) -> DefinitionDoma
         (
             definition.name.as_str(),
             eligible,
-            definition.is_ordinary_pattern(),
+            eligible && definition.is_ordinary_pattern(),
         )
     }))
 }
@@ -1326,6 +1326,7 @@ pub(crate) fn bind_policy_program(
     program: &ParsedProgram,
     group_index: &GroupIndex,
     definitions: &DefinitionDomain,
+    limits: &super::CompileLimits,
 ) -> Result<(BoundPolicyProgram, Vec<Diagnostic>), Vec<Diagnostic>> {
     let Some(authored) = program.policy.as_ref() else {
         return Ok((BoundPolicyProgram::default(), Vec::new()));
@@ -1357,6 +1358,7 @@ pub(crate) fn bind_policy_program(
     if !partition_errors.is_empty() {
         return Err(partition_errors);
     }
+    resolve_metadata_ranks(&mut bound, program, group_index, definitions, limits)?;
 
     let mut lexical_policy_errors = Vec::new();
     for op in &bound.ops {
@@ -1419,6 +1421,83 @@ pub(crate) fn bind_policy_program(
     let mut warnings = partition_warnings;
     warnings.extend(check_warnings);
     Ok((bound, warnings))
+}
+
+fn resolve_metadata_ranks(
+    bound: &mut BoundPolicyProgram,
+    program: &ParsedProgram,
+    groups: &GroupIndex,
+    definitions: &DefinitionDomain,
+    limits: &super::CompileLimits,
+) -> Result<(), Vec<Diagnostic>> {
+    use crate::fsm::policy_program::{BoundOp, Criterion};
+
+    let mut remaining_bytes = limits.max_generated_owned_bytes();
+    let table_bytes = program.definitions.len().saturating_mul(size_of::<usize>());
+    let mut diagnostics = Vec::new();
+    for op in &mut bound.ops {
+        let BoundOp::Resolve {
+            subject,
+            rank,
+            partition,
+            span,
+        } = op
+        else {
+            continue;
+        };
+        if !rank
+            .iter()
+            .any(|criterion| matches!(criterion, Criterion::MetadataOrder(_)))
+        {
+            continue;
+        }
+        let selected = groups.expand_subject(*subject, definitions.eligible_for(*subject));
+        for criterion in rank {
+            let Criterion::MetadataOrder(order) = criterion else {
+                continue;
+            };
+            remaining_bytes = remaining_bytes.checked_sub(table_bytes).ok_or_else(|| {
+                vec![diagnostic_at(
+                    &program.sources,
+                    span.0,
+                    DiagnosticCode::LimitExceeded,
+                    "metadata rank tables exceed the generated owned bytes budget".to_owned(),
+                    DiagnosticSeverity::Error,
+                )]
+            })?;
+            order.ranks.resize(program.definitions.len(), usize::MAX);
+            for id in &selected {
+                let definition = &program.definitions[id.index()];
+                if partition
+                    .as_ref()
+                    .is_some_and(|classes| !classes.contains_key(&definition.name))
+                {
+                    continue;
+                }
+                let entry = definition.metadata.get(order.key.as_str());
+                let position = entry
+                    .and_then(|entry| entry.value.as_str())
+                    .and_then(|value| order.values.get(value));
+                if let Some(&position) = position {
+                    order.ranks[id.index()] = position;
+                } else {
+                    diagnostics.push(diagnostic_at(
+                        &program.sources,
+                        entry.map_or(span.0, |entry| entry.span),
+                        DiagnosticCode::InvalidPolicyValue,
+                        format!("metadata rank `{}` requires `{}` to have a string value listed in the rank", order.key, definition.name),
+                        DiagnosticSeverity::Error,
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics)
+    }
 }
 
 fn resolve_partitions(
