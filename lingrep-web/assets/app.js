@@ -145,25 +145,12 @@ export function stickyOffset(bandHeight, pinned) {
     return Math.round(bandHeight);
 }
 
-/**
- * `status` is the dataset of the in-progress status element, or null when the
- * search has ended. `value` and `max` are null unless the scan covers the
- * whole corpus: a scoped scan admits fewer sentences than the corpus holds.
- */
-export function scanProgressView(status, submitting, totalSentences, scopeJson) {
+export function scanProgressView(status, submitting, totalSentences) {
     if (!status) return { busy: submitting, revision: null, value: null, max: null };
     const revision = status.activeRevision ?? null;
     const scanned = Number(status.sentencesScanned);
-    let wholeCorpus = false;
-    try {
-        const scope = JSON.parse(scopeJson || "null");
-        wholeCorpus = !scope || (scope.included_sections === null && scope.include_unlabelled !== false && !scope.clause);
-    } catch (_error) {
-        wholeCorpus = false;
-    }
     const total = Number(totalSentences);
-    const determinate = wholeCorpus && status.sentencesScanned !== undefined
-        && Number.isFinite(scanned) && Number.isFinite(total) && total > 0;
+    const determinate = Number.isFinite(scanned) && Number.isFinite(total) && total > 0;
     return {
         busy: true,
         revision,
@@ -759,7 +746,6 @@ if (typeof document !== "undefined") {
                 progress ? progress.dataset : null,
                 submitting,
                 document.querySelector(".corpus-context")?.dataset.sentenceCount,
-                form.querySelector("[data-search-scope-value]")?.value,
             );
             bar.hidden = !view.busy;
             if (view.max === null) {
@@ -783,13 +769,13 @@ if (typeof document !== "undefined") {
             wasBusy = view.busy;
         };
         new MutationObserver(render).observe(status, { childList: true, subtree: true, attributes: true });
-        stop.addEventListener("click", () => {
+        stop.addEventListener("click", async () => {
             const revision = stop.dataset.revision;
             if (!revision || revision === "null") return;
             stop.disabled = true;
-            fetch(`${form.getAttribute("hx-post")}/stop/${revision}`, { method: "POST" }).catch(() => {
-                stop.disabled = false;
-            });
+            const accepted = await fetch(`${form.getAttribute("hx-post")}/stop/${revision}`, { method: "POST" })
+                .then(response => response.ok, () => false);
+            if (!accepted && stop.dataset.revision === revision) stop.disabled = false;
         });
         render();
     })();

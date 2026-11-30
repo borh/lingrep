@@ -310,12 +310,20 @@ mod tests {
     }
 
     fn running_view(sentences: u64, tokens: u64) -> CoordinatorView {
+        running_view_in_scope(sentences, tokens, Default::default())
+    }
+
+    fn running_view_in_scope(
+        sentences: u64,
+        tokens: u64,
+        scope: crate::search_scope::SearchScope,
+    ) -> CoordinatorView {
         let mut state = RevisionCoordinatorState::default();
         assert!(state.accept(
             RevisionId(1),
             "p := [upos=NOUN].".into(),
             CacheReadinessView::Ready,
-            Default::default()
+            scope
         ));
         assert!(state.mark_running(RevisionId(1)));
         CoordinatorView {
@@ -328,6 +336,24 @@ mod tests {
                 records_emitted: 0,
             },
             live_summary: None,
+        }
+    }
+
+    #[test]
+    fn progress_frame_supplies_a_bar_count_only_for_whole_corpus_searches() {
+        use crate::search_scope::SearchScope;
+
+        for (scope, unrestricted) in [
+            (SearchScope::WholeCorpus, true),
+            (SearchScope::filter(None, false, None), false),
+            (SearchScope::Document(0), false),
+        ] {
+            let view = running_view_in_scope(3, 7, scope);
+            let frame = super::render_stream_event(&view, "wb");
+            assert_eq!(
+                frame.body.contains(r#"data-sentences-scanned="3""#),
+                unrestricted
+            );
         }
     }
 
