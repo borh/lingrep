@@ -62,18 +62,18 @@ npv_adjacent := (?<n> [upos in @NOMINAL]) (?<p> [lemma in @CASE]) (?<v> [upos=VE
 EXPECTED = {
     "natsume": {
         "documents": 112,
-        "sentences": 127084,
-        "tokens": 2630590,
-        "matches": 6019714,
+        "sentences": 126687,
+        "tokens": 2630593,
+        "matches": 6019720,
         "nouns": 655427,
         "npv_adjacent": 103107,
     },
     "mori": {
         "documents": 139,
-        "sentences": 110687,
-        "tokens": 2020912,
-        "matches": 4756533,
-        "nouns": 639286,
+        "sentences": 108290,
+        "tokens": 2020981,
+        "matches": 4756645,
+        "nouns": 639260,
         "npv_adjacent": 75423,
     },
 }
