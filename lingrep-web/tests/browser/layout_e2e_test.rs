@@ -521,6 +521,36 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
                 .await?
         );
     }
+    let (progress_max, stop_disabled): (u64, bool) = driver
+        .execute_async(
+            r##"
+const done = arguments[0];
+const clause = document.querySelector("[data-scope-clause]");
+clause.value = "@section = abstract";
+clause.dispatchEvent(new Event("input", { bubbles: true }));
+document.querySelector("#search-status").innerHTML =
+    '<div class="revision-status progress" data-active-revision="42" data-sentences-scanned="1"></div>';
+requestAnimationFrame(() => {
+    const stop = document.querySelector("[data-scan-stop]");
+    const fetch = window.fetch;
+    window.fetch = async () => new Response(null, { status: 503 });
+    stop.click();
+    window.fetch = fetch;
+    setTimeout(() => done([document.querySelector("[data-scan-progress]").max, stop.disabled]), 0);
+});
+"##,
+            vec![],
+        )
+        .await?
+        .convert()?;
+    assert_eq!(
+        progress_max, 3,
+        "a draft scope changed the running scan's denominator"
+    );
+    assert!(
+        !stop_disabled,
+        "an HTTP error disabled Stop for the rest of the scan"
+    );
     driver.quit().await?;
     fixture.task.abort();
     Ok(())

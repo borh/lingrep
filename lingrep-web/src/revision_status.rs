@@ -41,7 +41,7 @@ pub struct RevisionStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveAttempt {
     pub revision: u64,
-    /// Sentences admitted so far. Present while the scan is running.
+    /// Sentences admitted so far during an unrestricted scan.
     pub sentences_scanned: Option<u64>,
 }
 
@@ -337,8 +337,9 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
         kind,
         active: attempt.filter(|_| !terminal).map(|attempt| ActiveAttempt {
             revision: attempt.revision.0,
-            sentences_scanned: (attempt.phase == AttemptPhase::Running)
-                .then_some(view.progress.sentences_admitted),
+            sentences_scanned: (attempt.phase == AttemptPhase::Running
+                && attempt.search_scope.is_unrestricted())
+            .then_some(view.progress.sentences_admitted),
         }),
     }
 }
