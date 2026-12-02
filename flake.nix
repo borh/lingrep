@@ -362,7 +362,10 @@
             pname = "mecab-dic-converter";
             version = "0.1.0";
             src = inputs.mecab-dic-converter-src;
-            patches = [ ./nix/patches/mecab-dic-converter-vibrato-rkyv-0.7.18.patch ];
+            patches = [
+              ./nix/patches/mecab-dic-converter-vibrato-rkyv-0.7.18.patch
+              ./nix/patches/mecab-dic-converter-stream-matrix.patch
+            ];
             postPatch = ''
               cp ${./nix/mecab-dic-converter/Cargo.lock} Cargo.lock
             '';

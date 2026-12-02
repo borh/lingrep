@@ -111,8 +111,9 @@ Each package includes upstream notices in `share/licenses/unidic-<name>-202512/`
 ## Building from source
 
 `nix build .#vibrato-dictionaries-from-source` converts each UniDic archive
-from NINJAL with `mecab-dic-converter`. Converting CWJ requires about
-10 GB of memory; larger dictionaries require more.
+from NINJAL with `mecab-dic-converter`. Each conversion can use several GiB of
+memory. On hosts with limited RAM, pass `--max-jobs 1` to build one dictionary
+at a time. The same flag applies to the digest check below.
 
 `nix build .#vibrato-dictionaries.tests.digests` verifies the released files
 and the conversion from source against the BLAKE3 digests pinned in `flake.nix`,

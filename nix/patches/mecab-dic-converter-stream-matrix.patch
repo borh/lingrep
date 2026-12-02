@@ -1,0 +1,219 @@
+--- a/src/resolver/matrix_def.rs
++++ b/src/resolver/matrix_def.rs
+@@ -1,5 +1,5 @@
+ use std::{
+-    io::{self, Write},
++    io::{self, Cursor, Read, Write},
+     path::{Path, PathBuf},
+ };
+ 
+@@ -103,10 +103,18 @@
+         writer: &mut W,
+         mode: MatrixDefOutputMode,
+     ) -> Result<(), MatrixDefExportError> {
+-        let matrix = self.matrix_file.parse()?;
+-        let dictionary = self.system_dictionary_file.parse()?;
+-        validate_matrix_against_dictionary(matrix.clone(), dictionary)?;
+-        write_matrix_def_from_views(writer, matrix, mode)
++        io::copy(&mut self.read_matrix_def(mode)?, writer)
++            .map_err(|source| MatrixDefExportError::Io { source })?;
++        Ok(())
++    }
++
++    pub fn read_matrix_def(
++        &self,
++        mode: MatrixDefOutputMode,
++    ) -> Result<impl Read + '_, MatrixDefExportError> {
++        let matrix = self.matrix()?;
++        validate_matrix_against_dictionary(matrix.clone(), self.system_dictionary()?)?;
++        Ok(MatrixDefReader::new(matrix, mode))
+     }
+ }
+ 
+@@ -135,26 +143,68 @@
+     matrix: MatrixView<'_>,
+     mode: MatrixDefOutputMode,
+ ) -> Result<(), MatrixDefExportError> {
+-    writeln!(
+-        writer,
+-        "{} {}",
+-        matrix.right_context_size(),
+-        matrix.left_context_size()
+-    )
+-    .map_err(|source| MatrixDefExportError::Io { source })?;
+-
+-    for left_context_id in 0..matrix.left_context_size() {
+-        for right_context_id in 0..matrix.right_context_size() {
+-            let cost = matrix.transition_cost(right_context_id, left_context_id)?;
+-            if !mode.includes(cost) {
+-                continue;
++    io::copy(&mut MatrixDefReader::new(matrix, mode), writer)
++        .map_err(|source| MatrixDefExportError::Io { source })?;
++    Ok(())
++}
++
++struct MatrixDefReader<'a> {
++    matrix: MatrixView<'a>,
++    mode: MatrixDefOutputMode,
++    next_cell: usize,
++    row: Cursor<Vec<u8>>,
++}
++
++impl<'a> MatrixDefReader<'a> {
++    fn new(matrix: MatrixView<'a>, mode: MatrixDefOutputMode) -> Self {
++        let header = format!(
++            "{} {}\n",
++            matrix.right_context_size(),
++            matrix.left_context_size()
++        );
++        Self {
++            matrix,
++            mode,
++            next_cell: 0,
++            row: Cursor::new(header.into_bytes()),
++        }
++    }
++
++    fn next_row(&mut self) -> io::Result<bool> {
++        for cost in &self.matrix.costs()[self.next_cell..] {
++            let index = self.next_cell;
++            self.next_cell += 1;
++            let cost = cost.get();
++            if self.mode.includes(cost) {
++                let width = self.matrix.right_context_size();
++                self.row.get_mut().clear();
++                self.row.set_position(0);
++                writeln!(
++                    self.row.get_mut(),
++                    "{} {} {}",
++                    index % width,
++                    index / width,
++                    cost
++                )?;
++                return Ok(true);
+             }
+-            writeln!(writer, "{} {} {}", right_context_id, left_context_id, cost,)
+-                .map_err(|source| MatrixDefExportError::Io { source })?;
+         }
++        Ok(false)
+     }
++}
+ 
+-    Ok(())
++impl Read for MatrixDefReader<'_> {
++    fn read(&mut self, mut buffer: &mut [u8]) -> io::Result<usize> {
++        let capacity = buffer.len();
++        while !buffer.is_empty() {
++            let count = self.row.read(buffer)?;
++            buffer = &mut buffer[count..];
++            if count == 0 && !self.next_row()? {
++                break;
++            }
++        }
++        Ok(capacity - buffer.len())
++    }
+ }
+ 
+ fn dictionary_context_sizes(dictionary: DictionaryView<'_>) -> (usize, usize) {
+@@ -228,7 +278,7 @@
+     }
+ 
+     #[test]
+-    fn writes_sparse_matrix_def_from_synthetic_views() {
++    fn reads_matrix_def_across_partial_rows() {
+         let matrix_bytes = build_matrix_bytes(3, 2, &[0, 2, 0, -1, 0, 4]);
+         let matrix = MatrixView::parse(&matrix_bytes).expect("matrix should parse");
+         let dictionary_bytes = build_dictionary_bytes(3, 2, &[(0, 0), (1, 2)]);
+@@ -237,12 +287,25 @@
+         validate_matrix_against_dictionary(matrix.clone(), dictionary)
+             .expect("matrix and dictionary dimensions should agree");
+ 
+-        let mut output = Vec::new();
+-        write_matrix_def_from_views(&mut output, matrix, MatrixDefOutputMode::NonZero)
+-            .expect("matrix.def should render");
+-        let rendered = String::from_utf8(output).expect("matrix.def output should be utf-8");
+-
+-        assert_eq!(rendered, "3 2\n1 0 2\n0 1 -1\n2 1 4\n");
++        for (mode, expected) in [
++            (MatrixDefOutputMode::NonZero, "3 2\n1 0 2\n0 1 -1\n2 1 4\n"),
++            (
++                MatrixDefOutputMode::All,
++                "3 2\n0 0 0\n1 0 2\n2 0 0\n0 1 -1\n1 1 0\n2 1 4\n",
++            ),
++        ] {
++            let mut output = Vec::new();
++            let mut reader = MatrixDefReader::new(matrix.clone(), mode);
++            let mut chunk = [0; 2];
++            loop {
++                let size = reader.read(&mut chunk).expect("matrix.def should render");
++                if size == 0 {
++                    break;
++                }
++                output.extend_from_slice(&chunk[..size]);
++            }
++            assert_eq!(output, expected.as_bytes());
++        }
+     }
+ 
+     #[test]
+--- a/src/encoder/vibrato_rkyv.rs
++++ b/src/encoder/vibrato_rkyv.rs
+@@ -223,9 +223,9 @@
+             0,
+             Some(1),
+         );
+-        let mut matrix_def = Vec::new();
+-        self.matrix_def
+-            .write_matrix_def(&mut matrix_def, MatrixDefOutputMode::NonZero)?;
++        let matrix_def = self
++            .matrix_def
++            .read_matrix_def(MatrixDefOutputMode::NonZero)?;
+         emit_progress(
+             progress,
+             VibratoRkyvEncodeStage::BuildMatrixConnector,
+@@ -235,7 +235,7 @@
+         );
+         build_dictionary_inner_from_sources_with_progress(
+             lex_csv.as_slice(),
+-            matrix_def.as_slice(),
++            matrix_def,
+             char_def.as_slice(),
+             unk_def.as_slice(),
+             progress,
+@@ -446,7 +446,7 @@
+ 
+ fn build_dictionary_inner_from_sources_with_progress(
+     lex_csv: &[u8],
+-    matrix_def: &[u8],
++    matrix_def: impl std::io::Read,
+     char_def: &[u8],
+     unk_def: &[u8],
+     progress: &mut impl FnMut(VibratoRkyvEncodeProgress),
+--- a/examples/profile_build_stages.rs
++++ b/examples/profile_build_stages.rs
+@@ -42,15 +42,11 @@
+     compile_inputs.write_unk_def(&mut unk_def)?;
+     let unk_elapsed = unk_start.elapsed();
+ 
+-    let matrix_start = Instant::now();
+-    let mut matrix_def = Vec::new();
+-    matrix_def_resolver.write_matrix_def(&mut matrix_def, MatrixDefOutputMode::NonZero)?;
+-    let matrix_elapsed = matrix_start.elapsed();
+-
+     let build_start = Instant::now();
++    let matrix_def = matrix_def_resolver.read_matrix_def(MatrixDefOutputMode::NonZero)?;
+     let dictionary = SystemDictionaryBuilder::from_readers(
+         lex_csv.as_slice(),
+-        matrix_def.as_slice(),
++        matrix_def,
+         char_def.as_slice(),
+         unk_def.as_slice(),
+     )?;
+@@ -76,7 +72,6 @@
+     println!("lex_csv: {}", format_duration(lex_elapsed));
+     println!("char_def: {}", format_duration(char_elapsed));
+     println!("unk_def: {}", format_duration(unk_elapsed));
+-    println!("matrix_def_from_bin: {}", format_duration(matrix_elapsed));
+     println!(
+         "builder_from_matrix_def: {}",
+         format_duration(build_elapsed)
