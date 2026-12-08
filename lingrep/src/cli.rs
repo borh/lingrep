@@ -526,6 +526,8 @@ pub enum DictionaryCommand {
     Inspect(DictionarySelection),
     /// Search stored UniDic entries by surface, lemma, reading or pronunciation.
     Search(DictionarySearchArgs),
+    /// List dictionary candidates for a token in a prepared match.
+    Candidates(DictionaryCandidatesArgs),
     /// Download a UniDic dictionary, check its digest, and install it.
     ///
     /// Dictionaries are installed in `$XDG_DATA_HOME/lingrep/dictionaries`
@@ -551,6 +553,9 @@ pub struct DictionarySearchArgs {
     /// Literal text to find in the selected field.
     #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub query: String,
+    /// Generate a pattern for each entry against this prepared corpus.
+    #[arg(long, value_name = "CORPUS")]
+    pub corpus: Option<PathBuf>,
     /// Stored field to search. Reading is the UniDic lemma reading (lForm).
     #[arg(long, value_enum, default_value_t = crate::protocol::dictionary::SearchField::Surface)]
     pub field: crate::protocol::dictionary::SearchField,
@@ -558,6 +563,24 @@ pub struct DictionarySearchArgs {
     #[arg(long = "match", value_enum, default_value_t = crate::protocol::dictionary::SearchMatch::Exact)]
     pub comparison: crate::protocol::dictionary::SearchMatch,
     /// Maximum entries to return, or all.
+    #[arg(long, default_value = "25", value_name = "COUNT|all")]
+    pub limit: ExplicitLimit<u64>,
+}
+
+#[derive(Debug, Args)]
+pub struct DictionaryCandidatesArgs {
+    #[command(flatten)]
+    pub selection: DictionarySelection,
+    /// Prepared artifact path or corpus name.
+    #[arg(value_name = "CORPUS")]
+    pub corpus: PathBuf,
+    /// Zero-based corpus sentence ordinal from a match record.
+    #[arg(value_name = "SENTENCE")]
+    pub sentence: u64,
+    /// Zero-based token index within the sentence.
+    #[arg(value_name = "TOKEN")]
+    pub token: usize,
+    /// Maximum candidates to return, or all.
     #[arg(long, default_value = "25", value_name = "COUNT|all")]
     pub limit: ExplicitLimit<u64>,
 }
@@ -1497,6 +1520,8 @@ pub struct CorpusArgs {
 pub enum CorpusCommand {
     /// List saved corpus names and their last recorded artifacts.
     List,
+    /// List recorded analyses of a named corpus or compare two of them.
+    History(CorpusHistoryArgs),
     /// Analyze a corpus once and save it for repeated searches.
     Build(Box<CorpusBuildArgs>),
     /// Show the contents of a saved, analyzed corpus.
@@ -1514,6 +1539,25 @@ pub enum CorpusCommand {
     Render(CorpusRenderArgs),
     /// Give an existing artifact a name, for a machine without its source.
     Name(CorpusNameArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CorpusHistoryArgs {
+    /// Registered corpus name.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    /// Compare two recorded analyses by identity or unique hexadecimal prefix.
+    #[arg(long, num_args = 2, value_names = ["BEFORE", "AFTER"], value_parser = parse_analysis_prefix)]
+    pub compare: Option<Vec<String>>,
+}
+
+fn parse_analysis_prefix(text: &str) -> Result<String, String> {
+    if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err("expected a hexadecimal analysis identity or prefix".into())
+    }
 }
 
 #[derive(Debug, Args)]
@@ -1616,6 +1660,10 @@ pub struct CorpusBuildArgs {
 
 #[derive(Debug, Args)]
 pub struct CorpusInspectArgs {
+    /// Count values for one @document.KEY or @sentence.KEY field.
+    #[arg(long, value_name = "FIELD", conflicts_with_all = ["metadata", "annotations", "verify", "documents", "plan"])]
+    pub field: Option<String>,
+
     /// Discover document and sentence metadata with exact counts and bounded examples.
     #[arg(long)]
     pub metadata: bool,
@@ -2909,6 +2957,7 @@ impl Cli {
             | Command::Corpus(CorpusArgs {
                 command:
                     CorpusCommand::List
+                    | CorpusCommand::History(_)
                     | CorpusCommand::Inspect(_)
                     | CorpusCommand::Variants(_)
                     | CorpusCommand::Render(_)

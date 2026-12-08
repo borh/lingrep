@@ -286,6 +286,13 @@ static SEMANTICS: &[CommandSemantics] = &[
         }]),
     },
     CommandSemantics {
+        command: "corpus history",
+        input_modes: &["prepared"],
+        examples: ExamplePublication::Omitted {
+            reason: "requires a registered corpus name",
+        },
+    },
+    CommandSemantics {
         command: "corpus build",
         input_modes: &["direct"],
         examples: ExamplePublication::Published(CORPUS_BUILD_EXAMPLES),
@@ -465,6 +472,13 @@ static SEMANTICS: &[CommandSemantics] = &[
         command: "dictionary search",
         input_modes: &[],
         examples: ExamplePublication::Published(DICTIONARY_SEARCH_EXAMPLES),
+    },
+    CommandSemantics {
+        command: "dictionary candidates",
+        input_modes: &["prepared"],
+        examples: ExamplePublication::Omitted {
+            reason: "requires a match's corpus coordinates and dictionary",
+        },
     },
     CommandSemantics {
         command: "dictionary install",

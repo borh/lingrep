@@ -62,6 +62,29 @@ stored form’s pronunciation (`pron`). Prefix and substring searches
 are literal. Use `--limit all` to stream every matching entry and
 `--json` to include the dictionary digest and named UniDic features.
 
+### Move between dictionary entries and corpus matches
+
+```bash
+ling dictionary search はし --corpus essays
+ling --json matches --corpus essays --pattern 'p := はし.' --evidence
+ling dictionary candidates essays SENTENCE TOKEN
+```
+
+With `--corpus`, dictionary search shows a command for each entry. The
+pattern uses `unidic.lemmaid` when the entry and corpus schema provide it,
+or exact `surface` otherwise. Several homographs can share an exact
+surface. Use the match record’s `corpus_sentence_ordinal` and a token index
+such as a one-token match’s `span.start` for `dictionary candidates`. The
+command lists candidates for the stored written form, including fold
+variants, and marks which candidate lemma IDs match the token when
+available. Use `NAME@ANALYSIS` if the name has changed since the match ran.
+
+Both commands compare the dictionary file’s digest with the corpus’s
+recorded digest. An installed packaged dictionary with that digest is used
+when available. Pass the matching file with `--dict-path` for a custom
+dictionary. Use JSONL to read `corpus_query` from search entries or
+`corpus_token` and `matches_token_lemmaid` from candidate results.
+
 ## Licenses
 
 UniDic is developed by the National Institute for Japanese Language and

@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to find a complete UniDic analysis for a supplied reading in JSONL input.
   [Dictionary search](DICTIONARIES.md#inspect-and-search) ·
   [Tokenize with a reading](docs/cli-usage-guide.md#tokenize-text-with-a-supplied-reading)
+- Browse and compare a named corpus’s saved analyses with `ling corpus history`.
+  Use `ling corpus inspect --field` to see frequent document or sentence
+  metadata values and copy their scope clauses.
+  [Prepared corpus workflows](docs/cli-usage-guide.md#browse-corpus-revisions)
+- Generate corpus queries from UniDic entries with `ling dictionary search
+  --corpus`. Use `ling dictionary candidates` to find dictionary entries
+  for a matched token.
+  [Dictionary navigation](DICTIONARIES.md#move-between-dictionary-entries-and-corpus-matches)
 - Use `ling corpus inspect --annotations` to inventory observed span kinds
   and document relations.
   [Corpus inspection](docs/cli-usage-guide.md#name-a-corpus)

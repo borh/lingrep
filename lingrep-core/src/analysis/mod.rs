@@ -47,7 +47,5 @@ pub use vibrato::{
     LexiconEnumerationError, ReadingSearchError, UserLexiconError, VibratoPlan, VibratoSession,
     for_each_feature_field as visit_unidic_fields,
 };
-pub use view::{AnalysisView, OffsetMap, SourceSpan, ViewFold, ViewSpan};
-pub(crate) use view::{
-    CodePointCursor, SourceBoundaries, TEXT_KEY_REVISION, UNPROTECTED, text_key,
-};
+pub use view::{AnalysisView, OffsetMap, SourceSpan, ViewFold, ViewSpan, text_key};
+pub(crate) use view::{CodePointCursor, SourceBoundaries, TEXT_KEY_REVISION, UNPROTECTED};

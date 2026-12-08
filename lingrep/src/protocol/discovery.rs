@@ -48,6 +48,8 @@ contract_ids! {
     Completions => "lingrep.completions/v1",
     Conllu => "lingrep.conllu/v1",
     Contrast => "lingrep.contrast/v1",
+    MetadataValues => "lingrep.metadata-values/v1",
+    CorpusHistory => "lingrep.corpus-history/v1",
     CorpusNames => "lingrep.corpus-names/v1",
     Diagnostic => super::diagnostic::SCHEMA,
     Diff => super::diff::SCHEMA,

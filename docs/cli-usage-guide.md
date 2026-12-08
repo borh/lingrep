@@ -1285,6 +1285,43 @@ such as `青空文庫` is served as `--corpus aozora=青空文庫`.
 recorded build options. Pruning keeps the latest artifact recorded for
 each name and reports those artifacts as `named`.
 
+### Browse corpus revisions
+
+```bash
+ling corpus history essays
+ling --json corpus history essays --compare OLD_ANALYSIS NEW_ANALYSIS
+```
+
+History lists registrations in append order with Unix timestamps in seconds,
+artifact paths, availability, and a full `NAME@ANALYSIS` selector. When the
+same analysis was registered more than once, its selector uses the last
+registration. Open an available artifact to read its source identity, analyzer
+settings, dictionary digest, token schema, and annotation coverage. Comparisons
+keep the recorded path and identity for a missing artifact and mark its
+comparison fields unavailable. Span kinds use the same 256-kind page as
+`corpus inspect --annotations`. An equal page with unlisted spans is marked
+partial. JSONL uses `lingrep.corpus-history/v1`.
+
+### Browse values of one metadata field
+
+```bash
+ling corpus inspect essays --field @document.genre
+ling --json corpus inspect essays --field @sentence.speaker
+```
+
+The report gives the exact missing count and up to 50 typed values, ordered by
+descending frequency, then by JSON type and value. An example ordinal
+identifies the first document or sentence with each value. A scalar list
+contributes each distinct member once per unit. Nulls and opaque values are
+reported as stored. An empty list is present and contributes no members.
+
+Copy a displayed `--where` argument to use the value in a query. Scalar
+filters use `=` and member filters use `contains`. The scope language
+compares scalar text, so a JSON string `"3"` and number `3` under the same
+field and shape cannot have separate filters. Values without an exact
+scope spelling have no clause. JSONL uses `lingrep.metadata-values/v1` and
+reports omitted rows with `truncated`.
+
 ### Add standoff token labels
 
 Pass `--token-labels ATTRIBUTE=FILE` to `ling corpus build` to store

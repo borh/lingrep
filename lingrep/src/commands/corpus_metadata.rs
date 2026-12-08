@@ -234,6 +234,147 @@ pub(super) fn write_metadata(
     Ok(())
 }
 
+pub(super) async fn inspect_field(
+    path: &std::path::Path,
+    field: &str,
+    terminal: &crate::terminal::TerminalArbiter,
+    output: crate::presentation::OutputMode,
+) -> Result<super::CommandOutcome, CliError> {
+    use crate::presentation::OutputMode;
+    use crate::protocol::inventory::{MetadataValueCount, MetadataValues, MetadataValuesEnvelope};
+    use lingrep_core::scope::ScopeClause;
+
+    const MAX_VALUES: u32 = 50;
+    if output == OutputMode::Tsv {
+        return Err(CliError::InvalidArgs(
+            "corpus inspect --field requires human or JSONL output".into(),
+        ));
+    }
+    let (sentence, key) = if let Some(key) = field.strip_prefix("@sentence.") {
+        (true, key)
+    } else if let Some(key) = field.strip_prefix("@document.") {
+        (false, key)
+    } else {
+        return Err(CliError::InvalidArgs(
+            "--field requires @document.KEY or @sentence.KEY".into(),
+        ));
+    };
+    if key.is_empty() {
+        return Err(CliError::InvalidArgs(
+            "--field requires a metadata key".into(),
+        ));
+    }
+    let selector_valid = ScopeClause::parse(&format!("{field} = probe"))
+        .is_ok_and(|clause| clause.metadata_keys().into_iter().eq([field]));
+    let artifact = lingrep_corpus::CorpusArtifact::open(path)?;
+    let units = if sentence {
+        artifact.sentence_count()
+    } else {
+        artifact.document_count()
+    };
+    let view = artifact.provenance_view().await?;
+    let (present, rows) = view
+        .metadata_value_counts(key, sentence, MAX_VALUES + 1)
+        .await?;
+    if terminal.cancellation().is_cancelled() {
+        return Ok(super::CommandOutcome::Cancelled);
+    }
+    let missing = units
+        .checked_sub(present)
+        .ok_or_else(|| CliError::Parse("metadata count exceeds corpus units".into()))?;
+    let truncated = rows.len() > MAX_VALUES as usize;
+    let values = rows
+        .into_iter()
+        .take(MAX_VALUES as usize)
+        .map(|row| {
+            let value_truncated = row.encoded.is_none();
+            let value: Value = row
+                .encoded
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|error| CliError::Parse(error.to_string()))?
+                .unwrap_or(Value::Null);
+            let where_clause = if selector_valid && row.unique_scope_spelling && !value_truncated {
+                let operator = if row.list_member { "contains" } else { "=" };
+                let literal = match &value {
+                    Value::String(text)
+                        if !text.contains('"') && !text.chars().any(char::is_control) =>
+                    {
+                        Some(format!("\"{text}\""))
+                    }
+                    Value::Bool(_) | Value::Number(_) => Some(value.to_string()),
+                    _ => None,
+                };
+                literal.map(|literal| format!("{field} {operator} {literal}"))
+            } else {
+                None
+            };
+            Ok::<_, CliError>(MetadataValueCount {
+                value,
+                value_truncated,
+                list_member: row.list_member,
+                count: row.count,
+                example_ordinal: row.example_ordinal,
+                where_clause,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let report = MetadataValues {
+        field: field.into(),
+        units,
+        missing,
+        truncated,
+        values,
+    };
+    let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
+    if output == OutputMode::Jsonl {
+        crate::protocol::write_jsonl(&mut writer, &MetadataValuesEnvelope::new(report))?;
+    } else {
+        writeln!(
+            writer,
+            "{}  {units} units  {missing} missing",
+            SafeText::from_untrusted(field)
+        )
+        .map_err(CliError::stdout)?;
+        for row in report.values {
+            let value = if row.value_truncated {
+                "(value too large)".into()
+            } else {
+                row.value.to_string()
+            };
+            write!(
+                writer,
+                "  {}  {}{}  example {}",
+                SafeText::from_untrusted(&value),
+                row.count,
+                if row.list_member {
+                    " as list member"
+                } else {
+                    ""
+                },
+                row.example_ordinal,
+            )
+            .map_err(CliError::stdout)?;
+            if let Some(clause) = row.where_clause {
+                write!(
+                    writer,
+                    "  --where {}",
+                    SafeText::from_untrusted(&lingrep_cli_common::quote_posix(&clause))
+                )
+                .map_err(CliError::stdout)?;
+            }
+            writeln!(writer).map_err(CliError::stdout)?;
+        }
+        if truncated {
+            writeln!(writer, "Showing the {MAX_VALUES} most frequent values.")
+                .map_err(CliError::stdout)?;
+        }
+    }
+    writer.flush().map_err(CliError::stdout)?;
+    Ok(super::CommandOutcome::Success)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

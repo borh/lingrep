@@ -884,6 +884,7 @@ async fn report_artifact(
 ) -> Result<CommandOutcome, CliError> {
     inspect_artifact(
         &CorpusInspectArgs {
+            field: None,
             verify: false,
             documents: false,
             metadata: false,
@@ -1049,6 +1050,12 @@ pub fn run_inspect(
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
     let runtime = tokio::runtime::Runtime::new().map_err(CliError::Io)?;
+    if let Some(field) = &args.field {
+        let path = inspect_path(&args.artifact)?;
+        return runtime.block_on(super::corpus_metadata::inspect_field(
+            &path, field, terminal, output,
+        ));
+    }
     runtime.block_on(inspect_artifact(args, terminal, output))
 }
 
@@ -1060,6 +1067,40 @@ pub(super) fn inspect_path(path: &Path) -> Result<PathBuf, CliError> {
         Some(reference) if !path.exists() => crate::corpus_store::recorded(&reference),
         _ => Ok(path.to_path_buf()),
     }
+}
+
+pub(super) async fn annotation_report(
+    artifact: &CorpusArtifact,
+    view: &lingrep_corpus::ProvenanceView,
+    after: Option<&str>,
+    terminal: &TerminalArbiter,
+) -> Result<Option<crate::protocol::sources::AnnotationReport>, CliError> {
+    use crate::protocol::sources::{AnnotationReport, RelationCoverage};
+    let cancel = terminal.cancellation();
+    let Some(spans) = artifact.token_reader()?.span_kind_counts(after, cancel)? else {
+        return Ok(None);
+    };
+    let Some(document) = view.document_annotation_coverage(cancel).await? else {
+        return Ok(None);
+    };
+    Ok(Some(AnnotationReport {
+        span_kinds: spans.kinds,
+        unlisted_spans: spans.unlisted_spans,
+        relation_layers: document
+            .relation_layers
+            .into_iter()
+            .map(|(layer, count)| {
+                (
+                    layer,
+                    RelationCoverage {
+                        observed_sentences: count.observed_sentences,
+                        edges: count.edges,
+                    },
+                )
+            })
+            .collect(),
+        entity_memberships: document.entity_memberships,
+    }))
 }
 
 async fn inspect_artifact(
@@ -1104,35 +1145,12 @@ async fn inspect_artifact(
         None
     };
     let annotations = if args.annotations {
-        use crate::protocol::sources::{AnnotationReport, RelationCoverage};
-        let cancel = terminal.cancellation();
-        let Some(spans) = artifact
-            .token_reader()?
-            .span_kind_counts(args.after_span_kind.as_deref(), cancel)?
+        let Some(report) =
+            annotation_report(&artifact, &view, args.after_span_kind.as_deref(), terminal).await?
         else {
             return Ok(CommandOutcome::Cancelled);
         };
-        let Some(document) = view.document_annotation_coverage(cancel).await? else {
-            return Ok(CommandOutcome::Cancelled);
-        };
-        Some(AnnotationReport {
-            span_kinds: spans.kinds,
-            unlisted_spans: spans.unlisted_spans,
-            relation_layers: document
-                .relation_layers
-                .into_iter()
-                .map(|(layer, count)| {
-                    (
-                        layer,
-                        RelationCoverage {
-                            observed_sentences: count.observed_sentences,
-                            edges: count.edges,
-                        },
-                    )
-                })
-                .collect(),
-            entity_memberships: document.entity_memberships,
-        })
+        Some(report)
     } else {
         None
     };

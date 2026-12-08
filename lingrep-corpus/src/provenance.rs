@@ -1316,6 +1316,15 @@ macro_rules! input_columns_query {
 
 type TextBlock = Arc<[candidate::CandidateSentence]>;
 
+#[derive(Debug)]
+pub struct MetadataValueFrequency {
+    pub encoded: Option<String>,
+    pub list_member: bool,
+    pub count: u64,
+    pub example_ordinal: u64,
+    pub unique_scope_spelling: bool,
+}
+
 impl ProvenanceView {
     pub async fn document_annotation_coverage(
         &self,
@@ -1959,6 +1968,94 @@ impl ProvenanceView {
                 })
             })
             .collect()
+    }
+
+    /// Exact frequencies and the first ordinal per value, bounded by `limit`.
+    pub async fn metadata_value_counts(
+        &self,
+        field: &str,
+        sentence: bool,
+        limit: u32,
+    ) -> Result<(u64, Vec<MetadataValueFrequency>), CorpusError> {
+        use futures::TryStreamExt;
+        let (table, id) = if sentence {
+            ("sentence_metadata", "sentence_id")
+        } else {
+            ("document_metadata", "document_id")
+        };
+        let fields = format!(
+            "SELECT d.{id} AS ordinal, f.type, f.value,
+                d.metadata_json -> f.fullkey AS encoded
+             FROM {table} d, json_each(
+               CASE WHEN length(CAST(d.metadata_json AS BLOB))>1048576
+                 THEN 'oversized metadata record' ELSE d.metadata_json END
+             ) f WHERE f.key=?"
+        );
+        let present = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM ({fields})"
+        )))
+        .bind(field)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(database)?;
+        let query = format!(
+            r#"
+            WITH fields AS ({fields}),
+            classified AS (
+                SELECT f.*, CASE WHEN f.type='array' AND NOT EXISTS (
+                    SELECT 1 FROM json_each(CASE WHEN f.type='array' THEN f.value ELSE '[]' END)
+                    WHERE type NOT IN ('text','integer','real','true','false')
+                ) THEN 1 ELSE 0 END AS scalar_list FROM fields f
+            ),
+            values_by_unit AS (
+                SELECT ordinal,type,encoded,0 AS member,
+                       CASE WHEN type='text' THEN value ELSE encoded END AS comparable
+                FROM classified WHERE scalar_list=0
+                UNION ALL
+                SELECT f.ordinal,m.type,f.value -> m.fullkey,1,
+                       CASE WHEN m.type='text' THEN m.value ELSE f.value -> m.fullkey END
+                FROM classified f,json_each(CASE WHEN f.scalar_list=1 THEN f.value ELSE '[]' END) m
+            ),
+            counts AS (
+                SELECT type,encoded,member,COUNT(DISTINCT ordinal) AS frequency,
+                       MIN(ordinal) AS example,comparable
+                FROM values_by_unit GROUP BY type,encoded,member,comparable
+            ),
+            ranked AS (
+                SELECT *,COUNT(*) OVER (PARTITION BY member,comparable) AS spellings FROM counts
+            )
+            SELECT type,member,frequency,example,spellings,
+                   CASE WHEN length(CAST(encoded AS BLOB))<=24578 THEN encoded END AS encoded
+            FROM ranked ORDER BY frequency DESC,type,ranked.encoded,member LIMIT ?
+        "#
+        );
+        let mut rows = sqlx::query(sqlx::AssertSqlSafe(query))
+            .bind(field)
+            .bind(limit)
+            .fetch(&self.pool);
+        let mut values = Vec::new();
+        while let Some(row) = rows.try_next().await.map_err(database)? {
+            let kind: String = row.try_get("type").map_err(database)?;
+            let spellings: i64 = row.try_get("spellings").map_err(database)?;
+            values.push(MetadataValueFrequency {
+                encoded: row.try_get("encoded").map_err(database)?,
+                list_member: row.try_get("member").map_err(database)?,
+                count: sqlite_u64(
+                    row.try_get("frequency").map_err(database)?,
+                    "metadata frequency",
+                )?,
+                example_ordinal: sqlite_u64(
+                    row.try_get("example").map_err(database)?,
+                    "metadata example ordinal",
+                )?,
+                unique_scope_spelling: spellings == 1
+                    && matches!(
+                        kind.as_str(),
+                        "text" | "integer" | "real" | "true" | "false"
+                    ),
+            });
+        }
+        Ok((sqlite_u64(present, "metadata present count")?, values))
     }
 
     /// Streams typed JSON values in descending document-frequency order, with

@@ -1143,8 +1143,15 @@ fn describe_lists_json_exactly_for_commands_that_accept_json() {
         for argument in command.get_arguments().filter(|argument| {
             argument.is_required_set() || group_members.contains(argument.get_id())
         }) {
+            let placeholder = if path == "dictionary candidates"
+                && matches!(argument.get_id().as_str(), "sentence" | "token")
+            {
+                "0"
+            } else {
+                "placeholder"
+            };
             let value = argument.get_possible_values().first().map_or_else(
-                || "placeholder".to_owned(),
+                || placeholder.to_owned(),
                 |value| value.get_name().to_owned(),
             );
             if let Some(long) = argument.get_long() {

@@ -225,7 +225,7 @@ pub(crate) fn history_path(name: &str) -> Result<PathBuf, CliError> {
     corpus_names::record_path(&directory, &name).map_err(CliError::InvalidArgs)
 }
 
-fn history(name: &str) -> Result<Vec<Line<Entry>>, CliError> {
+pub(crate) fn history(name: &str) -> Result<Vec<Line<Entry>>, CliError> {
     let path = history_path(name)?;
     corpus_names::read(&path)
         .map_err(CliError::Corpus)?

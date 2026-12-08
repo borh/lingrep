@@ -25,6 +25,7 @@ pub fn requested(cli: &Cli) -> bool {
             CorpusCommand::Sources(args) => args.plan,
             CorpusCommand::Variants(args) => args.plan,
             CorpusCommand::List
+            | CorpusCommand::History(_)
             | CorpusCommand::Render(_)
             | CorpusCommand::Disk(_)
             | CorpusCommand::Name(_)
@@ -216,6 +217,7 @@ fn resolve(cli: &Cli, config: &ExecutionCliConfig) -> Result<Plan, CliError> {
                 })
             }
             CorpusCommand::List
+            | CorpusCommand::History(_)
             | CorpusCommand::Render(_)
             | CorpusCommand::Disk(_)
             | CorpusCommand::Name(_)
@@ -380,6 +382,7 @@ fn progress(cli: &Cli) -> String {
             CorpusCommand::Build(args) => args.resources.progress,
             CorpusCommand::Sources(args) => args.progress,
             CorpusCommand::List
+            | CorpusCommand::History(_)
             | CorpusCommand::Inspect(_)
             | CorpusCommand::Variants(_)
             | CorpusCommand::Render(_)

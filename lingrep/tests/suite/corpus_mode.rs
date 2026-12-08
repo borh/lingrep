@@ -1068,3 +1068,219 @@ fn serving_a_named_corpus_serves_its_artifact() {
     );
     assert_eq!(code, Some(0));
 }
+
+#[test]
+fn corpus_history_compares_recorded_revisions_and_reports_missing_artifacts() {
+    use crate::support::parse_jsonl;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let store = fixture.path().join("names");
+    let source = fixture.path().join("book.txt");
+    let dictionary = MiniDictionary::new();
+    fs::write(&source, "猫。").unwrap();
+    let command = || {
+        let mut command = lingrep();
+        command.env("LINGREP_CORPUS_HOME", &store);
+        command
+    };
+    let mut paths = Vec::new();
+    for (index, normalization) in ["none", "nfc", "nfc"].into_iter().enumerate() {
+        let artifact = fixture.path().join(format!("revision-{index}.lingcorpus"));
+        assert_success(
+            &command()
+                .args(["corpus", "build", "--dict-path"])
+                .arg(dictionary.path())
+                .args(["--normalization", normalization, "--output"])
+                .arg(&artifact)
+                .arg(&source)
+                .output()
+                .unwrap(),
+        );
+        assert_success(
+            &command()
+                .args(["corpus", "name", "books"])
+                .arg(&artifact)
+                .output()
+                .unwrap(),
+        );
+        paths.push(artifact);
+    }
+    let history = |options: &[&str]| {
+        let result = command()
+            .args(["--json", "corpus", "history", "books"])
+            .args(options)
+            .output()
+            .unwrap();
+        assert_success(&result);
+        parse_jsonl(&result.stdout)
+    };
+    let rows = history(&[]);
+    assert_eq!(rows.len(), 3);
+    let data = |index: usize| &rows[index]["data"];
+    let before = data(0)["analysis"].as_str().unwrap();
+    let after = data(1)["analysis"].as_str().unwrap();
+    assert_ne!(before, after);
+    assert_eq!(data(2)["analysis"], after);
+    assert_eq!(data(2)["selector"], format!("books@{after}"));
+    assert!(data(2)["at_unix_seconds"].as_u64().is_some());
+    assert_eq!(data(2)["available"], true);
+    let compare = || history(&["--compare", before.get(..12).unwrap(), after]);
+    let compared = compare();
+    assert_eq!(
+        compared[0]["data"]["after"]["artifact"],
+        paths[2].to_str().unwrap()
+    );
+    let fields =
+        |records: &[serde_json::Value]| records[0]["data"]["fields"].as_array().unwrap().clone();
+    let field_status = |records: &[serde_json::Value], field: &str| {
+        fields(records)
+            .into_iter()
+            .find(|value| value["field"] == field)
+            .unwrap()["comparison"]
+            .clone()
+    };
+    assert_eq!(field_status(&compared, "analyzer"), "changed");
+    for field in [
+        "source_identity",
+        "dictionary_blake3",
+        "token_schema",
+        "annotations",
+    ] {
+        assert_eq!(field_status(&compared, field), "same", "{field}");
+    }
+
+    fs::remove_dir_all(&paths[0]).unwrap();
+    let unavailable = compare();
+    assert_eq!(unavailable[0]["data"]["before"]["available"], false);
+    assert_eq!(unavailable[0]["data"]["before"]["analysis"], before);
+    assert_eq!(
+        unavailable[0]["data"]["before"]["artifact"],
+        paths[0].to_str().unwrap()
+    );
+    assert!(fields(&unavailable).iter().all(|field| {
+        field["comparison"] == "unavailable"
+            && field["before"].is_null()
+            && !field["after"].is_null()
+    }));
+}
+
+#[test]
+fn metadata_values_emit_filters_with_matching_counts_and_bound_high_cardinality() {
+    use crate::support::parse_jsonl;
+    use serde_json::json;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("source.jsonl");
+    let artifact = fixture.path().join("source.lingcorpus");
+    let store = fixture.path().join("names");
+    let dictionary = MiniDictionary::new();
+    let unusual = "a'b\\ & c";
+    let mut records = vec![
+        json!({"metadata":{"label":unusual},"sentences":[{"text":"猫","metadata":{"label":[unusual,unusual]}}]}),
+        json!({"metadata":{"label":unusual},"sentences":["猫"]}),
+        json!({"metadata":{"label":3},"sentences":[{"text":"猫","metadata":{"label":[false]}}]}),
+        json!({"metadata":{"label":true},"sentences":["猫"]}),
+        json!({"metadata":{"label":"3"},"sentences":["猫"]}),
+        json!({"metadata":{"label":"a\"b"},"sentences":["猫"]}),
+        json!({"metadata":{"label":null},"sentences":["猫"]}),
+    ];
+    records.extend(
+        (0..64).map(|index| json!({"metadata":{"wide":format!("v{index:02}")},"sentences":["猫"]})),
+    );
+    fs::write(
+        &root,
+        records
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let command = || {
+        let mut command = lingrep();
+        command.env("LINGREP_CORPUS_HOME", &store);
+        command
+    };
+    assert_success(
+        &command()
+            .args(["corpus", "build", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--output")
+            .arg(&artifact)
+            .arg(&root)
+            .output()
+            .unwrap(),
+    );
+    assert_success(
+        &command()
+            .args(["corpus", "name", "books"])
+            .arg(&artifact)
+            .output()
+            .unwrap(),
+    );
+    let inspect = |field: &str| {
+        let output = command()
+            .args(["--json", "corpus", "inspect", "books", "--field", field])
+            .output()
+            .unwrap();
+        assert_success(&output);
+        parse_jsonl(&output.stdout).remove(0)["data"].clone()
+    };
+    for (field, missing, kind) in [
+        ("@document.label", 64, false),
+        ("@sentence.label", 69, true),
+    ] {
+        let report = inspect(field);
+        assert_eq!(report["missing"], missing);
+        let rows = report["values"].as_array().unwrap();
+        assert_eq!(
+            rows[0]["value"],
+            if kind { json!(false) } else { json!(unusual) }
+        );
+        let first = rows.iter().find(|row| row["value"] == unusual).unwrap();
+        assert_eq!(first["list_member"], kind);
+        assert_eq!(first["example_ordinal"], 0);
+        assert_eq!(first["count"], if kind { 1 } else { 2 });
+        if !kind {
+            let ambiguous: Vec<_> = rows
+                .iter()
+                .filter(|row| row["value"] == "3" || row["value"] == 3)
+                .collect();
+            assert_eq!(ambiguous.len(), 2);
+            assert!(ambiguous.iter().all(|row| row["where_clause"].is_null()));
+            assert!(
+                rows.iter().find(|row| row["value"] == "a\"b").unwrap()["where_clause"].is_null()
+            );
+        }
+        for row in rows {
+            if let Some(clause) = row["where_clause"].as_str() {
+                let result = command()
+                    .args([
+                        "--json",
+                        "matches",
+                        "--corpus",
+                        "books",
+                        "--pattern",
+                        "[].",
+                        "--where",
+                        clause,
+                    ])
+                    .output()
+                    .unwrap();
+                assert_success(&result);
+                let matches = parse_jsonl(&result.stdout)
+                    .iter()
+                    .filter(|event| event["type"] == "match")
+                    .count();
+                assert_eq!(row["count"], matches, "{clause}");
+            }
+        }
+    }
+    let wide = inspect("@document.wide");
+    assert_eq!(wide["missing"], 7);
+    assert_eq!(wide["truncated"], true);
+    let rows = wide["values"].as_array().unwrap();
+    assert_eq!(rows.len(), 50);
+    assert_eq!(rows.first().unwrap()["value"], "v00");
+    assert_eq!(rows.last().unwrap()["value"], "v49");
+}

@@ -9,6 +9,7 @@ pub mod completions;
 mod conllu_export;
 pub mod contrast;
 pub mod corpus;
+mod corpus_history;
 mod corpus_metadata;
 pub mod describe;
 pub mod dictionary;
@@ -135,6 +136,9 @@ pub fn dispatch(
             DictionaryCommand::List => dictionary::run_list(output),
             DictionaryCommand::Inspect(args) => dictionary::run_inspect(args, output),
             DictionaryCommand::Search(args) => dictionary::run_search(args, terminal, output),
+            DictionaryCommand::Candidates(args) => {
+                dictionary::run_candidates(args, terminal, output)
+            }
             DictionaryCommand::Install(args) => dictionary::run_install(args, output),
         },
         Command::Neighbors(args) => neighbors::run(args, output),
@@ -161,6 +165,7 @@ pub fn dispatch(
         Command::MineSignificance(args) => mine::significance(args, terminal, output),
         Command::Corpus(args) => match &args.command {
             CorpusCommand::List => corpus::run_list(output),
+            CorpusCommand::History(args) => corpus_history::run(args, terminal, output),
             CorpusCommand::Sources(args) => corpus::run_sources(args, config, terminal, output),
             CorpusCommand::Build(args) => corpus::run_build(args, config, terminal, output),
             CorpusCommand::Inspect(args) => corpus::run_inspect(args, config, terminal, output),

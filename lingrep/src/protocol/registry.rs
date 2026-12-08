@@ -29,6 +29,8 @@ pub fn get(id: ContractId) -> ContractSpec {
         ContractId::DictionaryCatalog => dictionary::catalog_contract(),
         ContractId::DictionarySearch => dictionary::search_contract(),
         ContractId::Question => super::inventory::question_contract(),
+        ContractId::MetadataValues => super::inventory::metadata_values_contract(),
+        ContractId::CorpusHistory => super::inventory::corpus_history_contract(),
         ContractId::CorpusNames => super::inventory::corpus_names_contract(),
         ContractId::AnalyzerPackages => super::inventory::analyzer_packages_contract(),
         ContractId::Completions => completions::contract(),

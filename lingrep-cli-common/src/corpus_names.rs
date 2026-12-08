@@ -94,7 +94,7 @@ impl Reference {
 #[serde(deny_unknown_fields, bound(deserialize = "D: Deserialize<'de>"))]
 pub struct Line<D> {
     schema: String,
-    at_unix_seconds: u64,
+    pub at_unix_seconds: u64,
     /// Absent when an existing artifact was registered without its source.
     #[serde(default)]
     pub definition: Option<D>,

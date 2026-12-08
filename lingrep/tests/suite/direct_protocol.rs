@@ -5193,3 +5193,111 @@ fn conllu_match_evidence_reports_original_and_analyzed_offsets() {
     std::fs::write(&input, exported).unwrap();
     assert_eq!(matches, query(false));
 }
+
+#[test]
+fn dictionary_queries_and_token_candidates_bind_to_the_recorded_dictionary() {
+    let directory = tempfile::tempdir().unwrap();
+    let dictionary = directory.path().join("homographs.dic");
+    let other = directory.path().join("different.dic");
+    let lexicon = |second_cost| {
+        format!(
+            "はし,0,0,1,名詞,普通名詞,一般,*,*,*,ハシ,橋,はし,ハシ,はし,ハシ,和,*,*,*,*,*,*,体,ハシ,ハシ,ハシ,ハシ,1,C4,*,101,11\nはし,0,0,{second_cost},名詞,普通名詞,一般,*,*,*,ハシ,箸,はし,ハシ,はし,ハシ,和,*,*,*,*,*,*,体,ハシ,ハシ,ハシ,ハシ,1,C4,*,102,12\n弧,0,0,1,名詞,普通名詞,一般,*,*,*,コ,弧\n"
+        )
+    };
+    for (path, cost) in [(&dictionary, 5), (&other, 10)] {
+        let lexicon = lexicon(cost);
+        let built = vibrato_rkyv::SystemDictionaryBuilder::from_readers(
+            lexicon.as_bytes(),
+            b"1 1\n0 0 0".as_slice(),
+            b"DEFAULT 0 1 0\nSPACE 0 1 0\n0x0020 SPACE".as_slice(),
+            b"DEFAULT,0,0,100,*".as_slice(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        built.write(&mut bytes).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let root = directory.path().join("source.jsonl");
+    let artifact = directory.path().join("source.lingcorpus");
+    std::fs::write(&root, "{\"sentences\":[\"はし\",\"弧\"]}\n").unwrap();
+    lingrep_without_dictionary()
+        .args(["corpus", "build", "--dict-path"])
+        .arg(&dictionary)
+        .arg("--output")
+        .arg(&artifact)
+        .arg(&root)
+        .assert()
+        .success();
+    let query = |surface: &str| {
+        let result = lingrep_without_dictionary()
+            .args(["--json", "dictionary", "search", "--dict-path"])
+            .arg(&dictionary)
+            .arg(surface)
+            .arg("--corpus")
+            .arg(&artifact)
+            .assert()
+            .success();
+        parse_jsonl(&result.get_output().stdout)
+    };
+    let entries = query("はし");
+    let match_count = |row: &serde_json::Value, attribute: &str, expected: usize| {
+        let link = &row["data"]["corpus_query"];
+        assert_eq!(link["attribute"], attribute);
+        let result = lingrep_without_dictionary()
+            .args(["--json", "matches", "--corpus"])
+            .arg(link["artifact"].as_str().unwrap())
+            .arg("--pattern")
+            .arg(link["pattern"].as_str().unwrap())
+            .assert()
+            .success();
+        let records = parse_jsonl(&result.get_output().stdout);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|event| event["type"] == "match")
+                .count(),
+            expected
+        );
+    };
+    match_count(&entries[1], "unidic.lemmaid", 1);
+    match_count(&entries[2], "unidic.lemmaid", 0);
+    match_count(&query("弧")[1], "surface", 1);
+
+    let reverse = |path: &std::path::Path| {
+        lingrep_without_dictionary()
+            .args(["--json", "dictionary", "candidates", "--dict-path"])
+            .arg(path)
+            .arg(&artifact)
+            .args(["0", "0"])
+            .output()
+            .unwrap()
+    };
+    let response = reverse(&dictionary);
+    crate::support::assert_success(&response);
+    let candidates = parse_jsonl(&response.stdout);
+    assert_eq!(candidates[0]["data"]["corpus_token"]["lemmaid"], "11");
+    assert_eq!(candidates[1]["data"]["features"]["lemma"], "橋");
+    assert_eq!(candidates[2]["data"]["features"]["lemma"], "箸");
+    assert_eq!(candidates[1]["data"]["matches_token_lemmaid"], true);
+    assert_eq!(candidates[2]["data"]["matches_token_lemmaid"], false);
+    assert_ne!(
+        candidates[1]["data"]["word_id"],
+        candidates[2]["data"]["word_id"]
+    );
+
+    let wrong = reverse(&other);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(wrong.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("corpus dictionary digest"));
+    let wrong = lingrep_without_dictionary()
+        .args(["--json", "dictionary", "search", "--dict-path"])
+        .arg(&other)
+        .arg("はし")
+        .arg("--corpus")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(wrong.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("corpus dictionary digest"));
+}

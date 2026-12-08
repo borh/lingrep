@@ -377,10 +377,8 @@ fn a_bare_relative_root_builds_and_then_reuses() {
     );
 }
 
-/// `variants` absorbed what an earlier draft split into a second command.
-/// There is no `corpus compare` subcommand, alias, or help string.
 #[test]
-fn no_corpus_compare_surface_exists() {
+fn corpus_compare_is_not_a_subcommand() {
     let help = lingrep_without_dictionary()
         .args(["corpus", "--help"])
         .output()
@@ -389,8 +387,10 @@ fn no_corpus_compare_surface_exists() {
         String::from_utf8_lossy(&help.stdout).into_owned() + &String::from_utf8_lossy(&help.stderr);
     assert!(text.contains("variants"), "variants is advertised: {text}");
     assert!(
-        !text.contains("compare"),
-        "no compare surface may be advertised: {text}"
+        !text
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("compare")),
+        "corpus compare must not be advertised as a subcommand: {text}"
     );
 
     let attempted = lingrep_without_dictionary()

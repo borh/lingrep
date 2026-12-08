@@ -147,6 +147,8 @@ pub struct SearchRun {
     pub field: SearchField,
     pub comparison: SearchMatch,
     pub limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus_token: Option<DictionaryCorpusToken>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -155,6 +157,27 @@ pub struct SearchEntry {
     pub lexicon: Lexicon,
     pub word_id: u32,
     pub features: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus_query: Option<DictionaryCorpusQuery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches_token_lemmaid: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DictionaryCorpusToken {
+    pub artifact: std::path::PathBuf,
+    pub analysis: String,
+    pub corpus_sentence_ordinal: u64,
+    pub token_index: usize,
+    pub surface: String,
+    pub lemmaid: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DictionaryCorpusQuery {
+    pub artifact: std::path::PathBuf,
+    pub pattern: String,
+    pub attribute: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -175,8 +198,8 @@ pub(crate) fn search_contract() -> super::discovery::ContractSpec {
 
     json_contract::<DictionarySearchEnvelope>(
         ContractId::DictionarySearch,
-        &["dictionary search"],
-        "Stored UniDic entries selected by a literal field search.",
+        &["dictionary search", "dictionary candidates"],
+        "Stored UniDic entries selected by a literal field search or a prepared token.",
         StreamShape::Phased {
             phases: &[
                 StreamPhase {
