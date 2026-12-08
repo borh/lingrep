@@ -4,6 +4,7 @@
 #   ./ci.sh               comprehensive correctness
 #   ./ci.sh --full        comprehensive correctness
 #   ./ci.sh --fast        routine local/pre-push correctness
+#   ./ci.sh --release TAG dependency audit and fast checks for a release
 #   ./ci.sh --fuzz        bounded fuzz smoke only
 #   ./ci.sh --performance retained benchmarks and real-corpus measurement only
 
@@ -13,10 +14,10 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$repo_root"
 
 usage() {
-    echo "usage: $0 [--fast|--full|--fuzz|--performance]" >&2
+    echo "usage: $0 [--fast|--full|--fuzz|--performance] | $0 --release TAG" >&2
 }
 
-if [[ $# -gt 1 ]]; then
+if [[ $# -gt 1 && $1 != --release ]]; then
     usage
     exit 2
 fi
@@ -24,6 +25,14 @@ fi
 case "${1:-}" in
     "" | --full) mode=full ;;
     --fast) mode=fast ;;
+    --release)
+        if [[ $# -ne 2 || ! $2 =~ ^v[[:alnum:].+-]+$ ]]; then
+            usage
+            exit 2
+        fi
+        mode=release
+        release_tag=$2
+        ;;
     --fuzz) mode=fuzz ;;
     --performance) mode=performance ;;
     *)
@@ -71,7 +80,7 @@ run_common_checks() {
     echo "Checking the locked spaCy adapter contract"
     scripts/check-spacy-adapter.sh static
 
-    if [[ $mode == fast ]]; then
+    if [[ $mode == fast || $mode == release ]]; then
         echo "Checking the locked Stanza adapter contract"
         scripts/check-stanza-adapter.sh static
     fi
@@ -106,8 +115,8 @@ run_common_checks() {
     scripts/test/test_install.sh
 
     echo "Building and checking release adapter wheels"
-    UV_OFFLINE=1 UV_EXCLUDE_NEWER=P3D python scripts/check-adapter-wheels.py >/dev/null 2>&1 ||
-        UV_EXCLUDE_NEWER=P3D python scripts/check-adapter-wheels.py
+    UV_OFFLINE=1 UV_EXCLUDE_NEWER=P3D python scripts/check-adapter-wheels.py "$@" >/dev/null 2>&1 ||
+        UV_EXCLUDE_NEWER=P3D python scripts/check-adapter-wheels.py "$@"
 
     echo "Checking formatting"
     cargo fmt --check --all 2>&1 | tee "${TMPDIR:-/tmp}/cargo-fmt.log"
@@ -292,10 +301,26 @@ run_performance() {
     LINGREP_RUN_REAL_SENTENCE_FINAL_CLI_BENCH=1 scripts/measure_sentence_final_profile.sh
 }
 
+run_release_checks() {
+    local notes="docs/release-notes/$release_tag.md"
+    if [[ ! -s $notes ]]; then
+        printf 'error: %s is missing or empty\n' "$notes" >&2
+        return 1
+    fi
+
+    echo "Checking locked dependencies for advisories and Git source policy"
+    nix run .#dependency-audit
+}
+
 echo "Lingrep CI: $mode"
 case "$mode" in
-    fast)
-        run_common_checks
+    fast | release)
+        if [[ $mode == release ]]; then
+            run_release_checks
+            run_common_checks --tag "$release_tag"
+        else
+            run_common_checks
+        fi
         run_fast_tests
         run_shared_tests
         run_screen_lane

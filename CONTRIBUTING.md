@@ -103,7 +103,7 @@ browser assets, and grammar pin.
 
 Set the release version in `Cargo.toml` and the three adapter/protocol `pyproject.toml`
 files. Update both adapters' `lingrep-adapter-protocol==` dependencies to the
-same version. Refresh the lockfiles and run the checks:
+same version. Refresh the lockfiles and the exported requirements.
 
 ```bash
 cargo update --workspace
@@ -112,14 +112,22 @@ uv lock --project python/lingrep
 uv lock --project python/spacy-adapter
 uv lock --project python/stanza-adapter
 python3 scripts/check-adapter-wheels.py --update-exports
-./ci.sh --fast
 ```
 
-Write `docs/release-notes/v<VERSION>.md`. After the fast checks pass, tag and push the release commit.
+Write `docs/release-notes/v<VERSION>.md` and commit the release changes. Run the
+local release checks from that commit. They use the same dependency audit as
+GitHub and verify that the adapter wheels match the proposed tag.
 
 ```bash
-git tag -a v<VERSION> -m "lingrep <VERSION>" <COMMIT>
-git push origin <COMMIT>:main v<VERSION>
+nix develop .#ci --command ./ci.sh --release v<VERSION>
+```
+
+Run the full [Soranoha validation](docs/testing-guide.md#soranoha-corpus-validation)
+before tagging the checked commit.
+
+```bash
+git tag -a v<VERSION> -m "lingrep <VERSION>"
+git push --atomic origin HEAD:main v<VERSION>
 ```
 
 Pushing the tag starts the Release workflow, which runs CI for the tagged

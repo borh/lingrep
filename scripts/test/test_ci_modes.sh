@@ -54,7 +54,7 @@ for script in "$repo_root"/scripts/*.sh "$repo_root"/scripts/*.py "$repo_root"/s
     make_script_stub "${script#"$repo_root/scripts/"}"
 done
 
-for command_name in uv python python3; do
+for command_name in uv python python3 nix; do
     cat >"$temporary/bin/$command_name" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -195,6 +195,7 @@ run_mode --fast
 assert_instrumentation_contract
 assert_has "python:scripts/check-adapter-wheels.py"
 assert_has "script:check-build-env.sh"
+assert_lacks_prefix "nix:run .#dependency-audit"
 assert_has "script:test_ci_modes.sh"
 assert_has "script:test_fuzz_smoke.sh"
 assert_has "cargo:fmt --check --all"
@@ -224,6 +225,29 @@ if grep -Fq "CI lane passed" "$temporary/stdout.log"; then
     echo "fast CI must report success only after the fuzz runner self-test passes" >&2
     exit 1
 fi
+
+mkdir -p "$temporary/docs/release-notes"
+printf '# Release 1.2.3\n' >"$temporary/docs/release-notes/v1.2.3.md"
+run_mode --release v1.2.3
+[[ $(head -n 1 "$LINGREP_CI_TEST_LOG") == 'nix:run .#dependency-audit' ]]
+assert_has "python:scripts/check-adapter-wheels.py --tag v1.2.3"
+assert_has "script-args:check-stanza-adapter.sh static"
+assert_instrumentation_contract
+
+if LINGREP_CI_FAIL_STEP='nix:run .#dependency-audit' run_mode --release v1.2.3; then
+    echo "a failed dependency audit must stop release checks" >&2
+    exit 1
+else
+    [[ $? -eq 42 ]]
+fi
+[[ $(cat "$LINGREP_CI_TEST_LOG") == 'nix:run .#dependency-audit' ]]
+
+if run_mode --release v1.2.4; then
+    echo "release checks must require notes for the proposed tag" >&2
+    exit 1
+fi
+grep -F "docs/release-notes/v1.2.4.md is missing or empty" "$temporary/stderr.log" >/dev/null
+[[ ! -s "$LINGREP_CI_TEST_LOG" ]]
 
 run_mode --fuzz
 assert_has "script:check-build-env.sh"

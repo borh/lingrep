@@ -842,6 +842,22 @@
             lingrep = lingrepApp;
             ling = lingrepApp;
             lingrep-web = lingrepWebApp;
+            dependency-audit = {
+              type = "app";
+              program = lib.getExe (
+                pkgs.writeShellApplication {
+                  name = "lingrep-dependency-audit";
+                  runtimeInputs = [
+                    pinnedToolchain
+                    pkgs.cargo-deny
+                  ];
+                  text = ''
+                    export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
+                    exec cargo deny --locked check advisories sources
+                  '';
+                }
+              );
+            };
             check-spacy-adapter = {
               type = "app";
               program = lib.getExe spacyAdapterCheck;

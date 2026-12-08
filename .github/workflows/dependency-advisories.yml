@@ -20,14 +20,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.workflow_sha }}
+          path: workflow
           persist-credentials: false
 
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          path: source
+          persist-credentials: false
 
-      - name: Install cargo-deny
-        run: cargo install --locked --version 0.20.2 cargo-deny
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - name: Check locked dependencies and Git sources
-        run: cargo deny --locked check advisories sources
+        working-directory: source
+        run: nix run ../workflow#dependency-audit
