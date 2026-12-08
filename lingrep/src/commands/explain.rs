@@ -24,7 +24,10 @@ pub fn requested(cli: &Cli) -> bool {
             CorpusCommand::Inspect(args) => args.plan,
             CorpusCommand::Sources(args) => args.plan,
             CorpusCommand::Variants(args) => args.plan,
-            CorpusCommand::Render(_) | CorpusCommand::Disk(_) | CorpusCommand::Prune(_) => false,
+            CorpusCommand::Render(_)
+            | CorpusCommand::Disk(_)
+            | CorpusCommand::Name(_)
+            | CorpusCommand::Prune(_) => false,
         },
         Command::Doctor(_)
         | Command::Dictionary(_)
@@ -37,6 +40,7 @@ pub fn requested(cli: &Cli) -> bool {
         | Command::Contrast(_)
         | Command::Mine(_)
         | Command::MineSignificance(_)
+        | Command::Question(_)
         | Command::Explore(_)
         | Command::Describe(_)
         | Command::Completions(_)
@@ -204,9 +208,12 @@ fn resolve(cli: &Cli, config: &ExecutionCliConfig) -> Result<Plan, CliError> {
                     ..Plan::default()
                 })
             }
-            CorpusCommand::Render(_) | CorpusCommand::Disk(_) | CorpusCommand::Prune(_) => Err(
-                CliError::InvalidArgs("--plan is not supported by this command".into()),
-            ),
+            CorpusCommand::Render(_)
+            | CorpusCommand::Disk(_)
+            | CorpusCommand::Name(_)
+            | CorpusCommand::Prune(_) => Err(CliError::InvalidArgs(
+                "--plan is not supported by this command".into(),
+            )),
         },
         _ => Err(CliError::InvalidArgs(
             "--plan is not supported by this command".into(),
@@ -247,6 +254,12 @@ fn query(
         Preflight::Search(root) => {
             let (_, format) =
                 super::corpus::validate_build_root(&root, input.input_format, config)?;
+            ("cached", Some(format))
+        }
+        Preflight::Named(reference) => {
+            let request = crate::corpus_store::lookup(&reference.name)?.build_request()?;
+            let (_, format) =
+                super::corpus::validate_build_root(&request.root, request.input_format, config)?;
             ("cached", Some(format))
         }
     };
@@ -352,6 +365,7 @@ fn progress(cli: &Cli) -> String {
             | CorpusCommand::Variants(_)
             | CorpusCommand::Render(_)
             | CorpusCommand::Disk(_)
+            | CorpusCommand::Name(_)
             | CorpusCommand::Prune(_) => crate::presentation::ProgressMode::Never,
         },
         _ => crate::presentation::ProgressMode::Never,

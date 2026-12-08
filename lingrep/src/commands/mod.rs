@@ -30,6 +30,7 @@ pub(crate) mod query_resolution;
 pub(crate) mod query_scope;
 pub(crate) mod query_source;
 pub(crate) mod query_support;
+mod question;
 pub mod schema;
 pub mod summarize;
 pub mod table;
@@ -49,6 +50,38 @@ pub enum CommandOutcome {
     Failure,
     Cancelled,
     DisplayClosed,
+}
+
+/// Replaces each `--corpus NAME` of the commands that read an artifact
+/// directly with the artifact the name resolves to. Returns `false` when
+/// preparing one was cancelled.
+pub fn resolve_named_corpora(
+    cli: &mut Cli,
+    config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
+) -> Result<bool, CliError> {
+    let output = cli.output;
+    let paths: Vec<&mut std::path::PathBuf> = match &mut cli.command {
+        Command::Table(args) => vec![&mut args.corpus],
+        Command::Contrast(args) => vec![&mut args.corpus],
+        Command::Mine(args) => args.corpus.iter_mut().collect(),
+        Command::Doctor(args) => args.corpus.iter_mut().collect(),
+        Command::Explore(args) => args.query.input.corpus.iter_mut().collect(),
+        _ => Vec::new(),
+    };
+    for path in paths {
+        let Some(reference) = path
+            .to_str()
+            .and_then(crate::corpus_store::Reference::parse)
+        else {
+            continue;
+        };
+        match crate::corpus_store::resolve(&reference, config, terminal, output)? {
+            Some(artifact) => *path = artifact.into_path(),
+            None => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 pub fn dispatch(
@@ -89,6 +122,9 @@ pub fn dispatch(
         Command::Table(args) => table::run(args, terminal, output),
         Command::Contrast(args) => contrast::run(args, terminal, output),
         Command::Mine(args) => mine::run(args, terminal, output),
+        Command::Question(args) => match &args.command {
+            crate::cli::QuestionCommand::Run(args) => question::run(args, cli, config, terminal),
+        },
         Command::MineSignificance(args) => mine::significance(args, terminal, output),
         Command::Corpus(args) => match &args.command {
             CorpusCommand::Sources(args) => corpus::run_sources(args, config, terminal, output),
@@ -97,6 +133,7 @@ pub fn dispatch(
             CorpusCommand::Variants(args) => variants::run(args, output),
             CorpusCommand::Disk(args) => disk::run(args, config, terminal, output),
             CorpusCommand::Prune(args) => prune::run(args, config, terminal, output),
+            CorpusCommand::Name(args) => corpus::run_name(args),
             CorpusCommand::Render(_) if output == crate::presentation::OutputMode::Jsonl => {
                 Err(CliError::UnsupportedOutput {
                     command: "corpus render",

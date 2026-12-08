@@ -30,7 +30,7 @@ fn run_process() -> i32 {
     lingrep::open_files::raise_soft_limit();
     let raw_args = std::env::args_os().collect::<Vec<_>>();
     let json_diagnostics = json_requested_from(&raw_args);
-    let cli = match Cli::try_parse_from(&raw_args) {
+    let mut cli = match Cli::try_parse_from(&raw_args) {
         Ok(cli) => cli,
         Err(error) => {
             let code = error.exit_code();
@@ -82,7 +82,14 @@ fn run_process() -> i32 {
         }
     };
 
-    let command_result = match commands::dispatch(&cli, &config, &terminal) {
+    let command_result = match commands::resolve_named_corpora(&mut cli, &config, &terminal)
+        .and_then(|resolved| {
+            if resolved {
+                commands::dispatch(&cli, &config, &terminal)
+            } else {
+                Ok(CommandOutcome::Cancelled)
+            }
+        }) {
         Err(error)
             if output_mode == lingrep::presentation::OutputMode::Human
                 && error.is_stdout_broken_pipe() =>

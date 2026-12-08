@@ -130,6 +130,30 @@ impl MarkdownReaderArgs {
             .collect()
     }
 
+    /// The flags that [`Self::resolve`] turns back into `config`, each as one
+    /// `--flag=value` argument.
+    #[must_use]
+    pub fn flags_for(config: &MarkdownReaderConfig) -> Vec<String> {
+        let list = |labels: &std::collections::BTreeSet<String>| {
+            labels
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let (include, exclude) = config.policy.canonical_fields();
+        let mut flags = Vec::new();
+        if let Some(include) = include {
+            flags.push(format!("--md-include-sections={}", list(include)));
+        }
+        flags.push(format!("--md-exclude-sections={}", list(exclude)));
+        flags.push(format!("--md-self-labels={}", list(&config.self_labels)));
+        if config.recovers_conversion_artifacts() {
+            flags.push("--md-recover-conversion-artifacts".to_owned());
+        }
+        flags
+    }
+
     fn self_labels(&self) -> std::collections::BTreeSet<String> {
         self.md_self_labels.as_deref().map_or_else(
             || SectionPolicy::parse_labels(DEFAULT_SELF_LABELS),
@@ -162,6 +186,30 @@ mod tests {
 
     fn labels(spec: &str) -> BTreeSet<String> {
         SectionPolicy::parse_labels(spec)
+    }
+
+    #[test]
+    fn flags_for_a_configuration_resolve_to_that_configuration() {
+        for arguments in [
+            &[][..],
+            &["--md-exclude-sections", "", "--md-self-labels", ""],
+            &[
+                "--md-include-sections",
+                "body,abstract",
+                "--md-exclude-sections",
+                "notes",
+            ],
+            &[
+                "--md-self-labels",
+                "title",
+                "--md-recover-conversion-artifacts",
+            ],
+        ] {
+            let config = parse(arguments).resolve().expect("arguments resolve");
+            let flags = MarkdownReaderArgs::flags_for(&config);
+            let flags = flags.iter().map(String::as_str).collect::<Vec<_>>();
+            assert_eq!(parse(&flags).resolve().as_ref(), Ok(&config), "{flags:?}");
+        }
     }
 
     /// The failure the dialect contract calls out by name: an unset

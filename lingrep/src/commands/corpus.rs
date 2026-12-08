@@ -85,8 +85,18 @@ pub fn run_build(
     else {
         return Ok(CommandOutcome::Cancelled);
     };
+    let artifact = artifact.into_path();
+    if let Some(name) = &args.name {
+        let definition = crate::corpus_store::Entry::of_build(args)?;
+        crate::corpus_store::record(name, Some(&definition), &artifact)?;
+    }
     let runtime = tokio::runtime::Runtime::new().map_err(CliError::Io)?;
-    runtime.block_on(report_artifact(artifact.into_path(), output))
+    runtime.block_on(report_artifact(artifact, output))
+}
+
+pub fn run_name(args: &crate::cli::CorpusNameArgs) -> Result<CommandOutcome, CliError> {
+    crate::corpus_store::record(&args.name, None, &args.artifact)?;
+    Ok(CommandOutcome::Success)
 }
 
 pub fn run_render(

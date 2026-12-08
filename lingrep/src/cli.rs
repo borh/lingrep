@@ -256,6 +256,8 @@ pub enum Command {
     Mine(MineArgs),
     /// Test a mining bundle's support against stratified label permutations.
     MineSignificance(MineSignificanceArgs),
+    /// Run a saved question against its named corpus.
+    Question(QuestionArgs),
     /// Split text into tokens; --json includes linguistic attributes.
     Tokenize(TokenizeArgs),
     /// Count the tokens that carry each attribute.
@@ -309,6 +311,36 @@ pub enum Command {
     Completions(CompletionsArgs),
     /// Write a manual page for every command to a directory.
     Manpages(ManpagesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct QuestionArgs {
+    #[command(subcommand)]
+    pub command: QuestionCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QuestionCommand {
+    /// Answer a `lingrep.question/v2` or v1 document with `matches` or `summarize`.
+    ///
+    /// The corpus is resolved by name, as for `--corpus NAME`. The run fails
+    /// when the question records an analysis identity and the corpus has another.
+    Run(QuestionRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct QuestionRunArgs {
+    /// The saved question.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+
+    /// Answer with `summarize` instead of `matches`.
+    #[arg(long)]
+    pub summarize: bool,
+
+    /// Output options passed to `matches` or `summarize`, after `--`.
+    #[arg(last = true, value_name = "OPTIONS")]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -751,7 +783,7 @@ pub struct MatchesArgs {
     #[arg(long, help_heading = "Output", hide_short_help = true)]
     pub publish_all_attributes: bool,
 
-    /// Color the nearest N context morphemes on each side of the hit.
+    /// Color the nearest N context tokens on each side of the match.
     #[arg(
         long,
         value_name = "N",
@@ -772,11 +804,11 @@ pub struct MatchesArgs {
     )]
     pub context_color_theme: ContextColorTheme,
 
-    /// Align every hit at a fixed display column in human output.
+    /// Align every match at a fixed display column in human output.
     #[arg(long, help_heading = "Output", hide_short_help = true)]
     pub align_hits: bool,
 
-    /// Insert this printable text between displayed morphemes.
+    /// Insert this printable text between displayed tokens.
     #[arg(
         long,
         value_name = "TEXT",
@@ -1364,6 +1396,19 @@ pub enum CorpusCommand {
     Prune(Box<CorpusPruneArgs>),
     /// Render a Markdown artifact's documents into a reading sidecar.
     Render(CorpusRenderArgs),
+    /// Give an existing artifact a name, for a machine without its source.
+    Name(CorpusNameArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CorpusNameArgs {
+    /// The name `--corpus NAME` will read.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    /// The prepared artifact the name stands for.
+    #[arg(value_name = "ARTIFACT")]
+    pub artifact: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -1402,6 +1447,19 @@ pub struct CorpusBuildArgs {
     /// Input filesystem file or directory.
     #[arg(value_name = "ROOT", help_heading = "Input")]
     pub root: PathBuf,
+
+    /// Name this corpus so `--corpus NAME` finds it.
+    ///
+    /// Records ROOT and these build options under NAME. A query that names
+    /// the corpus reuses the artifact that matches the source, or prepares
+    /// one when the source has changed.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["output", "plan"],
+        help_heading = "Output"
+    )]
+    pub name: Option<String>,
 
     /// Override the inferred corpus format. Directories default to `markdown`.
     /// The selected format becomes part of the artifact identity.
@@ -1584,7 +1642,7 @@ pub struct CorpusPruneArgs {
     /// Scan the immediate entries in this directory.
     #[arg(
         value_name = "DIR",
-        required_unless_present = "source",
+        required_unless_present_any = ["source", "name"],
         conflicts_with = "source"
     )]
     pub directory: Option<PathBuf>,
@@ -1592,6 +1650,11 @@ pub struct CorpusPruneArgs {
     /// Prune one source's artifacts, which sit beside it.
     #[arg(long, value_name = "SOURCE")]
     pub source: Option<PathBuf>,
+
+    /// Prune a named corpus's artifacts, selecting the current one with the
+    /// options recorded by `corpus build --name`.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["directory", "source"])]
+    pub name: Option<String>,
 
     /// Keep this artifact in addition to the current one. May be repeated.
     ///
@@ -1831,7 +1894,8 @@ pub struct QueryInputArgs {
     )]
     pub dict_path: Option<PathBuf>,
 
-    /// Search a saved, analyzed corpus created by `ling corpus build`.
+    /// Search a saved, analyzed corpus: an artifact path, or a name given
+    /// with `ling corpus build --name`.
     #[arg(
         long,
         value_name = "ARTIFACT",
@@ -1868,7 +1932,7 @@ pub struct QueryInputArgs {
 /// Document selection for commands that apply scope predicates.
 #[derive(Debug, Default, Args)]
 pub struct ScopeArgs {
-    /// Filter by document, sentence, or section metadata.
+    /// Restrict the scope by document, sentence, or section metadata.
     ///
     /// Select @document.KEY, @sentence.KEY, @section or within(KIND, KEY=value).
     ///
@@ -2679,9 +2743,13 @@ impl Cli {
             | Command::Contrast(_)
             | Command::Mine(_)
             | Command::MineSignificance(_)
+            | Command::Question(_)
             | Command::Corpus(CorpusArgs {
                 command:
-                    CorpusCommand::Inspect(_) | CorpusCommand::Variants(_) | CorpusCommand::Render(_),
+                    CorpusCommand::Inspect(_)
+                    | CorpusCommand::Variants(_)
+                    | CorpusCommand::Render(_)
+                    | CorpusCommand::Name(_),
             })
             | Command::Describe(_)
             | Command::Completions(_)

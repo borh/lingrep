@@ -328,3 +328,298 @@ fn artifacts_beside(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     found.sort();
     found
 }
+
+/// A name given to `corpus build` answers `--corpus` like the artifact's path,
+/// and follows the source when the source changes.
+#[test]
+fn a_named_corpus_resolves_to_the_current_artifact_of_its_source() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let patterns = directory.path().join("patterns.lx");
+    fs::write(&patterns, "pattern animal := [text in {猫, 犬}].\n").unwrap();
+
+    let build = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["corpus", "build", "--name", "animals", "--dict-path"])
+        .arg(dictionary.path())
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_success(&build);
+    let published = artifacts_beside(&root);
+    assert_eq!(published.len(), 1);
+
+    let matches = |corpus: &std::ffi::OsStr| {
+        let output = lingrep()
+            .env("LINGREP_CORPUS_HOME", &store)
+            .args(["matches", "--json", "--limit", "all", "--patterns"])
+            .arg(&patterns)
+            .arg("--corpus")
+            .arg(corpus)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("\"type\":\"match\""))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    let by_path = matches(published[0].as_os_str());
+    assert_eq!(by_path.len(), 2, "the fixture matches both sentences");
+    assert_eq!(matches("animals".as_ref()), by_path);
+    assert_eq!(
+        artifacts_beside(&root),
+        published,
+        "a current artifact is reused"
+    );
+
+    // The spelling decides: a directory called `animals` does not capture the name.
+    let shadow = tempfile::tempdir().unwrap();
+    fs::create_dir(shadow.path().join("animals")).unwrap();
+    let shadowed = lingrep()
+        .current_dir(shadow.path())
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["matches", "--json", "--limit", "all", "--patterns"])
+        .arg(&patterns)
+        .args(["--corpus", "animals"])
+        .output()
+        .unwrap();
+    assert_success(&shadowed);
+
+    fs::write(&root, "猫。\n犬。\n猫と犬。\n").unwrap();
+    assert_eq!(
+        matches("animals".as_ref()).len(),
+        4,
+        "the name reads the changed source"
+    );
+    let first = published[0].to_str().unwrap().split(".a1.").nth(1).unwrap();
+    let earlier = format!("animals@{}", first.chars().take(12).collect::<String>());
+    assert_eq!(
+        matches(earlier.as_ref()),
+        by_path,
+        "the analysis the name stood for earlier stays addressable"
+    );
+    let record = fs::read_to_string(store.join("animals.jsonl")).unwrap();
+    assert_eq!(
+        record.lines().count(),
+        2,
+        "one line per distinct resolution: {record}"
+    );
+    assert_eq!(
+        artifacts_beside(&root).len(),
+        2,
+        "the changed source is prepared once"
+    );
+
+    let unknown = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["matches", "--patterns"])
+        .arg(&patterns)
+        .args(["--corpus", "birds"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        stderr.contains("birds") && stderr.contains(&store.display().to_string()),
+        "{stderr}"
+    );
+}
+
+/// Pruning by name selects the current artifact with the recorded reader
+/// options, which a prune by source would need supplied again.
+#[test]
+fn pruning_a_named_corpus_keeps_the_artifact_its_recorded_options_select() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    let build = || {
+        let output = lingrep()
+            .env("LINGREP_CORPUS_HOME", &store)
+            .args(["corpus", "build", "--name", "animals"])
+            .arg("--md-recover-conversion-artifacts")
+            .arg("--dict-path")
+            .arg(dictionary.path())
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert_success(&output);
+    };
+    build();
+    let superseded = artifacts_beside(&root);
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    build();
+    let current = artifacts_beside(&root)
+        .into_iter()
+        .filter(|path| !superseded.contains(path))
+        .collect::<Vec<_>>();
+    assert_eq!(current.len(), 1);
+
+    let prune = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["corpus", "prune", "--name", "animals"])
+        .args(["--include-all-superseded", "--execute"])
+        .output()
+        .unwrap();
+    assert_success(&prune);
+    assert_eq!(artifacts_beside(&root), current);
+}
+
+#[test]
+fn a_corpus_name_may_be_written_in_japanese() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    let build = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["corpus", "build", "--name", "動物コーパス", "--dict-path"])
+        .arg(dictionary.path())
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_success(&build);
+    // ハ followed by U+309A is the decomposed spelling of パ.
+    for name in ["動物コーパス", "動物コーハ\u{309a}ス"] {
+        let query = lingrep()
+            .env("LINGREP_CORPUS_HOME", &store)
+            .args([
+                "matches",
+                "--json",
+                "--pattern",
+                "[text=猫].",
+                "--corpus",
+                name,
+            ])
+            .output()
+            .unwrap();
+        assert_success(&query);
+        assert!(String::from_utf8_lossy(&query.stdout).contains("\"type\":\"match\""));
+    }
+}
+
+/// An analyzer option given at build time is part of what the name stands
+/// for, and the commands that read an artifact directly accept the name.
+#[test]
+fn a_named_corpus_keeps_its_analyzer_options_and_is_read_by_table() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let patterns = directory.path().join("patterns.lx");
+    fs::write(&patterns, "pattern animal := [text in {猫, 犬}].\n").unwrap();
+    let ling = || {
+        let mut command = lingrep();
+        command.env("LINGREP_CORPUS_HOME", &store);
+        command
+    };
+    let build = ling()
+        .args([
+            "corpus",
+            "build",
+            "--name",
+            "animals",
+            "--normalization",
+            "nfc",
+        ])
+        .arg("--dict-path")
+        .arg(dictionary.path())
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_success(&build);
+    let published = artifacts_beside(&root);
+    assert_eq!(published.len(), 1);
+
+    let table = directory.path().join("counts.lingtable");
+    let summarize = ling()
+        .args(["summarize", "--corpus", "animals", "--patterns"])
+        .arg(&patterns)
+        .arg("--write-table")
+        .arg(&table)
+        .output()
+        .unwrap();
+    assert_success(&summarize);
+    assert_eq!(
+        artifacts_beside(&root),
+        published,
+        "the name selects the artifact built with the recorded normalization"
+    );
+
+    let read = ling()
+        .args(["table", "--corpus", "animals", "--patterns"])
+        .arg(&patterns)
+        .arg(&table)
+        .output()
+        .unwrap();
+    assert_success(&read);
+}
+
+/// A machine that holds an artifact without its source still answers by name,
+/// and says how to rebuild once that artifact cannot be read.
+#[test]
+fn a_name_without_its_source_reads_the_recorded_artifact() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    let ling = || {
+        let mut command = lingrep();
+        command.env("LINGREP_CORPUS_HOME", &store);
+        command
+    };
+    let build = ling()
+        .args(["corpus", "build", "--name", "animals", "--dict-path"])
+        .arg(dictionary.path())
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_success(&build);
+    let artifact = artifacts_beside(&root).remove(0);
+    let named = ling()
+        .args(["corpus", "name", "pets"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_success(&named);
+    fs::remove_file(&root).unwrap();
+
+    for name in ["animals", "pets"] {
+        let query = ling()
+            .args([
+                "matches",
+                "--json",
+                "--pattern",
+                "[text=猫].",
+                "--corpus",
+                name,
+            ])
+            .output()
+            .unwrap();
+        assert_success(&query);
+        assert!(String::from_utf8_lossy(&query.stdout).contains("\"type\":\"match\""));
+    }
+
+    fs::remove_dir_all(&artifact).unwrap();
+    let unreadable = ling()
+        .args(["matches", "--pattern", "[text=猫].", "--corpus", "animals"])
+        .output()
+        .unwrap();
+    assert!(!unreadable.status.success());
+    let stderr = String::from_utf8_lossy(&unreadable.stderr);
+    assert!(
+        stderr.contains("ling corpus build --name=animals") && stderr.contains("corpus.md"),
+        "{stderr}"
+    );
+}

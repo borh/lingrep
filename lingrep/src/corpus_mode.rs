@@ -118,10 +118,20 @@ pub(crate) enum Preflight {
     Decided(ResolvedCorpus),
     /// Not settled: look beside this root for a matching artifact.
     Search(PathBuf),
+    /// Not settled: `--corpus` is spelled as a corpus name.
+    Named(crate::corpus_store::Reference),
 }
 
 /// Settles explicit/direct inputs and identifies named roots that may be cached.
 pub(crate) fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Result<Preflight, CliError> {
+    if let Some(reference) = input
+        .corpus
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(crate::corpus_store::Reference::parse)
+    {
+        return Ok(Preflight::Named(reference));
+    }
     if let Some(path) = &input.corpus {
         return Ok(Preflight::Decided(ResolvedCorpus {
             corpus: Some(path.clone()),
@@ -149,18 +159,31 @@ fn decide(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<ResolvedCorpus, CliError> {
-    let root = match preflight(input, cache)? {
+    let request = match preflight(input, cache)? {
         Preflight::Decided(resolved) => return Ok(resolved),
-        Preflight::Search(root) => root,
-    };
-
-    let request = BuildRequest {
-        root,
-        output: None,
-        dict_path: input.dict_path.clone(),
-        markdown: markdown.resolve().map_err(CliError::InvalidArgs)?,
-        input_format: input.input_format,
-        token_labels: None,
+        Preflight::Search(root) => BuildRequest {
+            root,
+            output: None,
+            dict_path: input.dict_path.clone(),
+            markdown: markdown.resolve().map_err(CliError::InvalidArgs)?,
+            input_format: input.input_format,
+            token_labels: None,
+        },
+        Preflight::Named(reference) => {
+            return Ok(
+                match crate::corpus_store::resolve(&reference, config, terminal, output)? {
+                    Some(EnsuredArtifact::Reused(path)) => ResolvedCorpus {
+                        origin: CorpusOrigin::Reused,
+                        corpus: Some(path),
+                    },
+                    Some(EnsuredArtifact::Prepared(path)) => ResolvedCorpus {
+                        origin: CorpusOrigin::Prepared,
+                        corpus: Some(path),
+                    },
+                    None => direct_run(),
+                },
+            );
+        }
     };
     let found = ensure_artifact(
         &request,
@@ -209,12 +232,7 @@ mod tests {
     fn decided(args: &QueryInputArgs, cache: &CacheArgs) -> ResolvedCorpus {
         match preflight(args, cache).unwrap() {
             Preflight::Decided(resolved) => resolved,
-            Preflight::Search(root) => {
-                panic!(
-                    "expected a decision without reading, got a search of {}",
-                    root.display()
-                )
-            }
+            other => panic!("expected a decision without reading, got {other:?}"),
         }
     }
 

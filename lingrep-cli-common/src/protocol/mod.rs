@@ -8,6 +8,7 @@ use thiserror::Error;
 pub mod diagnostic;
 pub mod diff;
 pub mod query;
+pub mod question;
 
 #[doc(hidden)]
 pub fn deserialize_expected_schema<'de, D: serde::Deserializer<'de>>(

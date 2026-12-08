@@ -7,6 +7,7 @@ pub mod cli;
 pub mod cli_surface;
 pub mod commands;
 pub mod corpus_mode;
+mod corpus_store;
 pub mod dictionary_binding;
 pub mod direct_source;
 pub mod error;

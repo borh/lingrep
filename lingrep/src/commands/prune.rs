@@ -44,8 +44,25 @@ pub(crate) fn run_to<W: Write>(
     output: OutputMode,
     writer: &mut W,
 ) -> Result<CommandOutcome, CliError> {
-    let scope = Scope::new(args.directory.as_deref(), args.source.as_deref())?;
-    let Some(scan) = disk::scan(&scope, Some(&args.inputs), config, terminal, output)? else {
+    let named = match &args.name {
+        Some(_) if args.inputs.any_given() => {
+            return Err(CliError::InvalidArgs(
+                "--name takes the analysis inputs recorded for the corpus; omit them".into(),
+            ));
+        }
+        Some(name) => {
+            let definition = crate::corpus_store::lookup(name)?;
+            let (source, inputs) = definition.current_inputs()?;
+            Some((source, inputs, definition.config(config)?))
+        }
+        None => None,
+    };
+    let (source, inputs, config) = match &named {
+        Some((source, inputs, config)) => (Some(source.as_path()), inputs, config),
+        None => (args.source.as_deref(), &args.inputs, config),
+    };
+    let scope = Scope::new(args.directory.as_deref(), source)?;
+    let Some(scan) = disk::scan(&scope, Some(inputs), config, terminal, output)? else {
         return Ok(CommandOutcome::Cancelled);
     };
 

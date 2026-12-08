@@ -595,6 +595,11 @@ impl MarkdownReaderConfig {
     /// Recovers converter HTML, `<si ...>` notation, significance marks, boundary
     /// div imbalance, and unmatched bare `$$` lines.
     #[must_use]
+    pub fn recovers_conversion_artifacts(&self) -> bool {
+        self.recover_conversion_artifacts
+    }
+
+    #[must_use]
     pub fn recover_conversion_artifacts(mut self) -> Self {
         self.recover_conversion_artifacts = true;
         self

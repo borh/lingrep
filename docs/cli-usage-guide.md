@@ -208,7 +208,7 @@ for the definitions and their interpretation.
 
 Use the `document` record's `tokens_admitted` as the denominator for that
 document. Documents with admitted sentences have a record even when every
-pattern has zero hits. Documents with zero admitted sentences contribute no
+pattern has zero matches. Documents with zero admitted sentences contribute no
 record.
 
 ### Counting per sentence-aligned token window
@@ -269,7 +269,7 @@ ling mine --corpus corpus.lingcorpus --attribute upos --max-width 5 \
 
 A sentence boundary or missing projected value ends a sequence. Occurrence
 counts include overlaps. Support counts distinct units. By default each
-document is one unit, including documents with no hits or no admitted
+document is one unit, including documents with no occurrences or no admitted
 sentences.
 
 To group documents, supply one artifact-bound `--unit-map` JSONL file per
@@ -521,6 +521,36 @@ Prepared scope counts cover the artifact even when matching stops early.
 Prepared sentence ordinals stay fixed under filtering. Direct input
 compacts ordinals as it admits sentences.
 [Output lookup](#machine-output)
+
+## Saved questions: `ling question run`
+
+A question is a JSON value holding a catalog's source text, a corpus
+name, and optionally a scope clause and an overlap choice.
+
+```json
+{
+  "format": "lingrep.question/v2",
+  "catalogue": {"source": "pattern noun := [upos=NOUN]."},
+  "corpus": {"name": "essays", "analysis": "0586af49…"},
+  "where": "@document.year >= 2010"
+}
+```
+
+```bash
+ling question run question.json
+ling --json question run question.json --summarize -- --top 20
+```
+
+The corpus is resolved [by name](#name-a-corpus). When `corpus.analysis`
+is present and the corpus now has a different analysis identity, the run
+fails without output: the question records what it was asked of. Omit the
+field to ask the corpus as it is now. Options after `--` go to `matches`
+or `summarize` and choose only how the answer is written.
+
+A `lingrep.question/v1` file saved by the question interface is accepted.
+A v2 file with a field this release does not define is rejected, so a
+later field that changes the answer cannot be ignored. `presentation` is
+the exception: readers keep it and do not interpret it.
 
 ## Sampling a corpus with `--sample`
 
@@ -776,6 +806,48 @@ A reused artifact must open successfully. Reuse checks structure, while
 `corpus inspect --verify` hashes the stored components. A conflicting
 identity at the canonical path fails the build. To choose among sibling
 artifacts, use [realization discovery](#discovering-realizations).
+
+### Name a corpus
+
+`ling corpus build --name NAME` records the source and its build options
+under a name, and a query then names the corpus instead of a path.
+
+```bash
+ling corpus build --name essays --md-recover-conversion-artifacts essays/
+ling matches --corpus essays --patterns catalog.lx
+```
+
+A query by name reads the source to derive its identity, reuses the
+artifact beside the source when one matches, and otherwise prepares one. A
+changed source or a new lingrep release therefore needs no new path.
+Every command that takes `--corpus` accepts a name. Analyzer options given
+to `corpus build --name`, such as `--analyzer sudachi` or
+`--normalization nfc`, are recorded with it.
+
+The spelling of a `--corpus` value decides what it is. A value made only of
+letters and digits of any script, `_` and `-` is a name, whatever exists on
+disk, so `青空文庫` is a name; write an artifact directory of that spelling
+as `./NAME`. Any value containing `/`
+or `.` is a path.
+
+Each name has one append-only file, `NAME.jsonl`, in
+`$LINGREP_CORPUS_HOME`, or `lingrep/corpora` under `$XDG_DATA_HOME` or
+`~/.local/share`. Every line records the build options in force, the
+analysis identity they produced and the artifact holding it. The name
+stands for its last line. `--corpus NAME@ANALYSIS`, with a prefix of an
+analysis identity, reads the artifact an earlier line recorded without
+reading the source, and fails if that artifact is gone.
+
+A machine that holds an artifact without its source, such as a server that
+receives a built copy, names it with `ling corpus name NAME ARTIFACT`. The
+name then stands for that artifact. The same holds for a built name whose
+source has since gone: the name reads the last artifact it recorded. When
+that artifact cannot be read, for example after a release changes the
+artifact format, the error gives the `corpus build` command to run where
+the source is.
+
+`ling corpus prune --name essays` selects the current artifact with the
+recorded options, so none are passed again.
 
 ### Add standoff token labels
 

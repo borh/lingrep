@@ -103,7 +103,7 @@ ling serve --corpus demo=demo.lingcorpus \
   --sample-analyzer-config "$PWD/analyzers/ginza/analyzer.toml"
 ```
 
-Open a Workbench hit in the Sample debugger. Edit the pattern to test its
+Open a Workbench match in the Sample debugger. Edit the pattern to test its
 stored tokens, then edit the sentence and check for **Matches the corpus
 configuration**. **Automatic** checks analyzer version, model, resources,
 profile, segmentation, and normalization. Use

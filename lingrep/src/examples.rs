@@ -280,6 +280,13 @@ static SEMANTICS: &[CommandSemantics] = &[
         examples: ExamplePublication::Published(CORPUS_PRUNE_EXAMPLES),
     },
     CommandSemantics {
+        command: "corpus name",
+        input_modes: &["prepared"],
+        examples: ExamplePublication::Omitted {
+            reason: "names an artifact that `corpus build` writes first",
+        },
+    },
+    CommandSemantics {
         command: "corpus render",
         input_modes: &["prepared"],
         examples: ExamplePublication::Omitted {
@@ -312,6 +319,20 @@ static SEMANTICS: &[CommandSemantics] = &[
         input_modes: &["mining_bundle"],
         examples: ExamplePublication::Omitted {
             reason: "requires a mining bundle with support bitmaps and labels for its units",
+        },
+    },
+    CommandSemantics {
+        command: "question",
+        input_modes: &[],
+        examples: ExamplePublication::Omitted {
+            reason: "examples belong to question run",
+        },
+    },
+    CommandSemantics {
+        command: "question run",
+        input_modes: &["prepared"],
+        examples: ExamplePublication::Omitted {
+            reason: "reads a saved question whose corpus `corpus build --name` names first",
         },
     },
     CommandSemantics {

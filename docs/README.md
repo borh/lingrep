@@ -10,6 +10,7 @@ authoring reference.
 | Guide | Purpose |
 | --- | --- |
 | [Install](installation.md) | Install script, its options and file locations, manual download, and Nix |
+| [Glossary](glossary.md) | The terms that describe every command and page, and the nearby terms each is confused with |
 | [CLI workflows](cli-usage-guide.md) | Corpus preparation, input formats, and interpreting query results |
 | [Python](python-guide.md) | Tokenization, pattern matching, corpus search, and integration with Polars, spaCy, and Stanza |
 | [TUI](tui-guide.md) | Interactive terminal exploration and pattern editing |

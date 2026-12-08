@@ -104,7 +104,7 @@ syntax highlighting, or command history.
 | `Ctrl+C` | Cancel active pattern matching |
 | `Ctrl+Q` | Exit the explorer |
 
-Enter a complete lingrep patterns document in the editor. For example:
+Enter a complete catalog in the editor. For example:
 
 ```pattern
 fragment verb := [upos=VERB].
@@ -116,7 +116,7 @@ reloads it after an external edit.
 
 ## Test a pattern in the Playground
 
-The Playground matches a complete lingrep patterns document against one sample string
+The Playground matches a complete catalog against one sample string
 without scanning the corpus again.
 
 1. Use `Tab` or `Shift+Tab` to switch focus between Pattern and Sample.

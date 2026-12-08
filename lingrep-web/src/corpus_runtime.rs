@@ -1066,9 +1066,19 @@ fn report_retained_artifacts(inner: &RuntimeInner, current: &Path) {
         let format = inner
             .input_format
             .and_then(|format| format.to_possible_value());
-        let reader_option = format.map_or_else(String::new, |value| {
+        let mut reader_option = format.map_or_else(String::new, |value| {
             format!(" --input-format={}", value.get_name())
         });
+        if let CorpusReadConfig::Markdown(markdown) = read_config(
+            &inner.corpus_path,
+            inner.input_format,
+            inner.markdown.clone(),
+        ) {
+            for flag in lingrep_cli_common::MarkdownReaderArgs::flags_for(&markdown) {
+                reader_option.push(' ');
+                reader_option.push_str(&lingrep_cli_common::quote_posix(&flag));
+            }
+        }
         tracing::info!(
             command = %format_args!(
                 "ling corpus prune --source={source} --keep={current} --dict-path={dictionary}{reader_option} --include-all-superseded"

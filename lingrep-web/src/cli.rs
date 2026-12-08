@@ -166,7 +166,7 @@ pub struct Args {
     #[arg(long, default_value_t = DEFAULT_MAX_INPUT_RECORD_BYTES)]
     pub max_record_bytes: usize,
 
-    /// lingrep patterns grammar file whose contents seed the pattern editor on the index
+    /// lingrep patterns catalog whose contents seed the pattern editor on the index
     /// page. Read once at startup; an unreadable file starts an empty editor.
     /// The Sample debugger opens with this file only when the flag is given,
     /// and with a short starter pattern otherwise.
