@@ -552,26 +552,46 @@ async fn a_superseding_revision_starts_scanning_only_after_the_superseded_scan_e
     let (_directory, runtime, slot, registry) = multi_batch_registry();
     let held = occupy(&runtime.context().pool());
     let workbench = WorkbenchId::new("superseded-scan");
-    registry
-        .accept_next_revision(workbench.clone(), &slot, "first := [text=食べる].".into())
+    let mut scanning = registry
+        .accept_next_revision(workbench.clone(), &slot, "r1 := [text=食べる].".into())
         .await;
     let mut views = registry.subscribe(&workbench).await.unwrap();
-    while views.borrow_and_update().live_summary.is_none() {
-        held.run_one_queued_job().await;
-        run_ready_tasks().await;
-    }
-
-    let second = registry
-        .accept_next_revision(workbench.clone(), &slot, "second := [text=食べる].".into())
-        .await;
-    views.borrow_and_update();
-    views.changed().await.unwrap();
-    run_ready_tasks().await;
-    assert_eq!(phase_of(&registry, &workbench).await, AttemptPhase::Queued);
+    // A scan cancelled between two pool jobs ends without the pool, and the
+    // superseding revision then starts at once. Supersede again until one
+    // cancellation reaches a scan that is waiting for the held pool.
+    let queued = 'held: {
+        for next in 2..=6 {
+            while views
+                .borrow_and_update()
+                .live_summary
+                .as_ref()
+                .map(|live| live.revision)
+                != Some(scanning)
+            {
+                held.run_one_queued_job().await;
+                run_ready_tasks().await;
+            }
+            let superseding = registry
+                .accept_next_revision(
+                    workbench.clone(),
+                    &slot,
+                    format!("r{next} := [text=食べる]."),
+                )
+                .await;
+            views.borrow_and_update();
+            views.changed().await.unwrap();
+            run_ready_tasks().await;
+            if phase_of(&registry, &workbench).await == AttemptPhase::Queued {
+                break 'held superseding;
+            }
+            scanning = superseding;
+        }
+        panic!("every superseding revision started while the pool was held");
+    };
 
     drop(held);
-    let snapshot = wait_for_completed_snapshot(&registry, &workbench, second).await;
-    assert_eq!(snapshot.patterns[0].name, "second");
+    let snapshot = wait_for_completed_snapshot(&registry, &workbench, queued).await;
+    assert_eq!(snapshot.patterns[0].name, format!("r{}", queued.0));
 }
 
 async fn wait_for_phase(
