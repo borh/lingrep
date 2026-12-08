@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::de::{Error, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{MAX_SUBTREE_WIDTH, MAX_WIDTH, Sequence, Symbol, dependency::Tree, io};
+use super::{MAX_SUBTREE_WIDTH, MAX_WIDTH, Origin, Sequence, Symbol, dependency::Tree, io};
 
 pub(super) const LIST_END: u8 = 0;
 const TEXT_END: u8 = 1;
@@ -21,10 +21,10 @@ impl KeyEncoder {
         let bytes = &mut self.0;
         for symbol in sequence {
             match symbol {
-                Symbol::Scalar { value, lexical } => {
+                Symbol::Scalar { value, origin } => {
                     bytes.push(1);
                     write_text(bytes, value);
-                    bytes.push(u8::from(*lexical));
+                    bytes.push(origin.byte());
                 }
                 Symbol::Tuple(values) => {
                     bytes.push(2);
@@ -53,11 +53,7 @@ impl PackedKey {
             symbols.push(match read.byte()? {
                 1 => Symbol::Scalar {
                     value: read.text()?,
-                    lexical: match read.byte()? {
-                        0 => false,
-                        1 => true,
-                        _ => return Err(invalid_key()),
-                    },
+                    origin: Origin::from_byte(read.byte()?).ok_or_else(invalid_key)?,
                 },
                 2 => Symbol::Tuple(read.values()?),
                 _ => return Err(invalid_key()),
@@ -193,14 +189,16 @@ mod tests {
         ] {
             let symbol = Symbol::Scalar {
                 value: Arc::from(value),
-                lexical: false,
+                origin: Origin::Attribute,
             };
             sequences.push(vec![symbol.clone()]);
             sequences.push(vec![symbol.clone(), symbol]);
-            sequences.push(vec![Symbol::Scalar {
-                value: Arc::from(value),
-                lexical: true,
-            }]);
+            for origin in [Origin::Lexical, Origin::Class] {
+                sequences.push(vec![Symbol::Scalar {
+                    value: Arc::from(value),
+                    origin,
+                }]);
+            }
             sequences.push(vec![Symbol::Tuple([Arc::from(value)].into())]);
             sequences.push(vec![Symbol::Tuple(
                 [Arc::from(value), Arc::from("")].into(),

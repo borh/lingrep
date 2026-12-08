@@ -1262,7 +1262,7 @@ pub struct MineArgs {
     pub max_gap: u16,
 
     /// Mine rooted subtrees using the basic HEAD and DEPREL columns.
-    #[arg(long, conflicts_with = "lexical_attribute")]
+    #[arg(long, conflicts_with_all = ["lexical_attribute", "class_labels"])]
     pub dependency_subtrees: bool,
 
     /// Use this scalar attribute in place of the selected fields for values listed in --lexical-values.
@@ -1276,6 +1276,14 @@ pub struct MineArgs {
     /// JSONL of exact strings, or [qualifier, value] pairs with --lexical-by.
     #[arg(long, value_name = "FILE", requires = "lexical_attribute")]
     pub lexical_values: Option<PathBuf>,
+
+    /// Scalar attribute in the class key. Repeat in the order of each key array in --class-labels.
+    #[arg(long, value_name = "KEY", requires = "class_labels")]
+    pub class_key: Vec<String>,
+
+    /// JSONL of [key, label] rows. A token whose class key is listed counts as its label unless --lexical-values lists it.
+    #[arg(long, value_name = "FILE", requires = "class_key")]
+    pub class_labels: Option<PathBuf>,
 
     /// Count these JSONL patterns per unit, using their zero-based line order as IDs.
     ///
@@ -1291,7 +1299,7 @@ pub struct MineArgs {
     #[arg(long, value_name = "DIRECTORY")]
     pub output: PathBuf,
 
-    /// Maximum number of selected tokens. Lexical projection allows up to 53 and dependency subtrees up to 5.
+    /// Maximum number of selected tokens. Lexical values or class labels allow up to 53 and dependency subtrees up to 5.
     #[arg(long, default_value_t = lingrep_corpus::mining::DEFAULT_WIDTH, value_parser = clap::value_parser!(u8).range(1..=i64::from(lingrep_corpus::mining::MAX_WIDTH)))]
     pub max_width: u8,
 

@@ -30,7 +30,7 @@ pub const SCHEMA: &str = "lingrep.mine/v1";
 pub const MAX_WIDTH: u8 = u8::MAX;
 pub const DEFAULT_WIDTH: u8 = 5;
 const MAX_SUBTREE_WIDTH: u8 = 5;
-const MAX_LEXICAL_WIDTH: u8 = f64::MANTISSA_DIGITS as u8;
+const MAX_MASKED_WIDTH: u8 = f64::MANTISSA_DIGITS as u8;
 const UNIT_COUNTS: &str = "unit_counts.jsonl";
 const PATTERNS: &str = "patterns.jsonl";
 const BITMAPS: &str = "support.roaring";
@@ -60,6 +60,11 @@ pub struct LexicalProjection<'a> {
     pub values: &'a Path,
 }
 
+pub struct ClassProjection<'a> {
+    pub keys: &'a [AttributeKey],
+    pub labels: &'a Path,
+}
+
 #[derive(Default)]
 pub struct MiningShape<'a> {
     pub additional_attributes: &'a [AttributeKey],
@@ -78,6 +83,7 @@ pub enum MiningTopology {
 
 pub struct PooledMiningRequest<'a> {
     pub lexical: Option<LexicalProjection<'a>>,
+    pub classes: Option<ClassProjection<'a>>,
     pub sequences: Option<&'a Path>,
     pub max_sequence_list_bytes: Option<u64>,
     pub destination: &'a Path,
@@ -134,6 +140,8 @@ struct MiningManifest {
     components: BTreeMap<&'static str, Component>,
     sentences: u64,
     tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    classified_tokens: Option<u64>,
     patterns: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     unit_count_rows: Option<u64>,
@@ -153,6 +161,8 @@ struct Selection {
     value_encoding: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     lexical_projection: Option<LexicalSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    class_projection: Option<ClassSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sequence_list: Option<InputList>,
     scope: &'static str,
@@ -176,6 +186,12 @@ struct LexicalSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     by: Option<String>,
     values: InputList,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ClassSelection {
+    keys: Vec<String>,
+    labels: InputList,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -247,6 +263,8 @@ enum PatternValues<'a> {
         max_gap: Option<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         lexical_mask: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        class_mask: Option<u64>,
     },
     Subtree {
         tree: &'a dependency::Tree,
@@ -286,16 +304,39 @@ impl MiningEnvelope {
     }
 }
 
+/// Equal strings with different origins are different symbols.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum Origin {
+    Attribute,
+    Lexical,
+    Class,
+}
+
+impl Origin {
+    const fn byte(self) -> u8 {
+        self as u8
+    }
+
+    const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Attribute),
+            1 => Some(Self::Lexical),
+            2 => Some(Self::Class),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Symbol {
-    Scalar { value: Arc<str>, lexical: bool },
+    Scalar { value: Arc<str>, origin: Origin },
     Tuple(Arc<[Arc<str>]>),
 }
 
 impl Serialize for Symbol {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Scalar { value, lexical } => (value, lexical).serialize(serializer),
+            Self::Scalar { value, origin } => (value, origin.byte()).serialize(serializer),
             Self::Tuple(values) => (values,).serialize(serializer),
         }
     }
@@ -321,8 +362,9 @@ impl<'de> Deserialize<'de> for Symbol {
                         value: fields
                             .next_element()?
                             .ok_or_else(|| A::Error::invalid_length(0, &self))?,
-                        lexical: fields
+                        origin: fields
                             .next_element()?
+                            .and_then(Origin::from_byte)
                             .ok_or_else(|| A::Error::invalid_length(1, &self))?,
                     }),
                     Some(1) => Ok(Symbol::Tuple(
@@ -385,6 +427,19 @@ struct RequestedSequence {
     values: Vec<SequencePosition<Arc<str>>>,
     max_gap: Option<u16>,
     lexical_mask: Option<u64>,
+    class_mask: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Masks {
+    lexical: bool,
+    class: bool,
+}
+
+impl Masks {
+    const fn any(self) -> bool {
+        self.lexical || self.class
+    }
 }
 
 impl RequestedSequence {
@@ -393,35 +448,47 @@ impl RequestedSequence {
         max_width: usize,
         max_gap: u16,
         arity: usize,
-        mixed: bool,
+        masks: Masks,
     ) -> io::Result<Sequence> {
-        let mut mask = self.lexical_mask.unwrap_or(0);
+        let (mut lexical, mut class) =
+            (self.lexical_mask.unwrap_or(0), self.class_mask.unwrap_or(0));
         let width = self.values.len();
+        let fits = |mask: u64| mask.checked_shr(width as u32).unwrap_or(0) == 0;
         if !(1..=max_width).contains(&width)
             || self.max_gap.is_some_and(|gap| gap != max_gap)
-            || self.lexical_mask.is_some() != mixed
-            || mask.checked_shr(width as u32).unwrap_or(0) != 0
+            || self.lexical_mask.is_some() != masks.lexical
+            || self.class_mask.is_some() != masks.class
+            || !fits(lexical)
+            || !fits(class)
+            || lexical & class != 0
         {
             return Err(io::Error::other(
-                "expected a nonempty sequence within --max-width with the selected gap and a valid lexical_mask only for mixed projection",
+                "expected a nonempty sequence within --max-width with the selected gap, a lexical_mask only with --lexical-values, a class_mask only with --class-labels, and no position set in both",
             ));
         }
         self.values
             .into_iter()
             .map(|value| {
-                let lexical = mask & 1 != 0;
-                mask >>= 1;
+                let origin = if lexical & 1 != 0 {
+                    Origin::Lexical
+                } else if class & 1 != 0 {
+                    Origin::Class
+                } else {
+                    Origin::Attribute
+                };
+                lexical >>= 1;
+                class >>= 1;
                 match value {
-                    SequencePosition::Scalar(value) if arity == 1 || lexical => {
-                        Ok(Symbol::Scalar { value, lexical })
+                    SequencePosition::Scalar(value) if arity == 1 || origin != Origin::Attribute => {
+                        Ok(Symbol::Scalar { value, origin })
                     }
                     SequencePosition::Tuple(values)
-                        if arity > 1 && !lexical && values.len() == arity =>
+                        if arity > 1 && origin == Origin::Attribute && values.len() == arity =>
                     {
                         Ok(Symbol::Tuple(values.into()))
                     }
                     _ => Err(io::Error::other(
-                        "sequence values must match the selected mining attributes and lexical_mask",
+                        "sequence values must match the selected mining attributes, lexical_mask and class_mask",
                     )),
                 }
             })
@@ -448,6 +515,7 @@ pub fn stage_mining(
         }],
         PooledMiningRequest {
             lexical: None,
+            classes: None,
             sequences: None,
             max_sequence_list_bytes: None,
             destination: request.destination,
@@ -482,8 +550,8 @@ pub fn stage_mining_shapes(
     let graph = matches!(shape.topology, MiningTopology::DependencySubtree);
     let width_limit = if graph {
         MAX_SUBTREE_WIDTH
-    } else if request.lexical.is_some() {
-        MAX_LEXICAL_WIDTH
+    } else if request.lexical.is_some() || request.classes.is_some() {
+        MAX_MASKED_WIDTH
     } else {
         MAX_WIDTH
     };
@@ -522,6 +590,11 @@ pub fn stage_mining_shapes(
     if graph && request.lexical.is_some() {
         return Err(MiningError::Argument(
             "lexical replacement requires a token sequence".into(),
+        ));
+    }
+    if graph && request.classes.is_some() {
+        return Err(MiningError::Argument(
+            "class labels require a token sequence".into(),
         ));
     }
     if base_keys.iter().collect::<HashSet<_>>().len() != base_keys.len() {
@@ -567,7 +640,15 @@ pub fn stage_mining_shapes(
             ))
         })
         .transpose()?;
-    let mixed = lexical.is_some();
+    let classes = request
+        .classes
+        .as_ref()
+        .map(|classes| read_class_labels(classes, cancellation))
+        .transpose()?;
+    let masks = Masks {
+        lexical: lexical.is_some(),
+        class: classes.is_some(),
+    };
     let mut selected_widths = [false; MAX_WIDTH as usize + 1];
     let selected = request
         .sequences
@@ -592,7 +673,7 @@ pub fn stage_mining_shapes(
                         usize::from(request.max_width),
                         max_gap,
                         base_keys.len(),
-                        mixed,
+                        masks,
                     )?;
                     selected_widths[key.len()] = true;
                     sequences.try_reserve(1).map_err(io::Error::other)?;
@@ -608,6 +689,13 @@ pub fn stage_mining_shapes(
     let (lexical_values, lexical_selection) = lexical.map_or((None, None), |(values, report)| {
         (Some(values), Some(report))
     });
+    let (class_labels, class_selection) = classes.map_or((None, None), |(labels, report)| {
+        (Some(labels), Some(report))
+    });
+    let lexical_len = request
+        .lexical
+        .as_ref()
+        .map_or(0, |lexical| 1 + usize::from(lexical.by.is_some()));
     let (selected_sequences, selected_trees, sequence_list) = selected
         .map_or((None, None, None), |(sequences, trees, report)| {
             (Some(sequences), Some(trees), Some(report))
@@ -636,6 +724,7 @@ pub fn stage_mining_shapes(
                 .as_ref()
                 .and_then(|lexical| lexical.by.as_ref()),
         )
+        .chain(request.classes.iter().flat_map(|classes| classes.keys))
         .chain(dependency_keys.iter().flatten())
         .cloned()
         .collect::<Vec<_>>();
@@ -760,18 +849,19 @@ pub fn stage_mining_shapes(
         attributes: tuple.then(|| base_keys.iter().map(ToString::to_string).collect()),
         max_gap: (max_gap != 0).then_some(max_gap),
         topology: graph.then_some("basic_dependency_subtree"),
-        value_encoding: if graph {
-            "exact_utf8_dependency_tree"
-        } else if tuple && mixed {
-            "utf8_tuple_array_with_lexical_mask"
-        } else if tuple {
-            "exact_utf8_tuple_array"
-        } else if mixed {
-            "utf8_string_array_with_lexical_mask"
-        } else {
-            "exact_utf8_string_array"
+        value_encoding: match (graph, tuple, masks.lexical, masks.class) {
+            (true, ..) => "exact_utf8_dependency_tree",
+            (false, false, false, false) => "exact_utf8_string_array",
+            (false, false, true, false) => "utf8_string_array_with_lexical_mask",
+            (false, false, false, true) => "utf8_string_array_with_class_mask",
+            (false, false, true, true) => "utf8_string_array_with_lexical_and_class_masks",
+            (false, true, false, false) => "exact_utf8_tuple_array",
+            (false, true, true, false) => "utf8_tuple_array_with_lexical_mask",
+            (false, true, false, true) => "utf8_tuple_array_with_class_mask",
+            (false, true, true, true) => "utf8_tuple_array_with_lexical_and_class_masks",
         },
         lexical_projection: lexical_selection,
+        class_projection: class_selection,
         sequence_list,
         scope: if pooled {
             "prepared_corpora"
@@ -811,12 +901,21 @@ pub fn stage_mining_shapes(
     )?;
     counts.set_cancellation(cancellation.clone());
     let mut interner = HashSet::<Arc<str>>::new();
+    let mut class_key = Vec::new();
     let mut key_encoder = KeyEncoder::default();
-    let (mut sentences, mut tokens) = (0u64, 0u64);
+    let (mut sentences, mut tokens, mut classified) = (0u64, 0u64, 0u64);
     let limits = ExecutionLimits::default();
     for ((input, corpus), (projection, ordinals)) in
         corpora.iter().zip(&corpus_selections).zip(&projections)
     {
+        let (symbol_ordinals, replacement_ordinals) = ordinals.split_at(base_keys.len());
+        let (lexical_ordinals, class_ordinals) = replacement_ordinals.split_at(lexical_len);
+        let replacements = Replacements {
+            lexical: lexical_values
+                .as_ref()
+                .map(|values| (values, lexical_ordinals)),
+            classes: class_labels.as_ref().map(|labels| (labels, class_ordinals)),
+        };
         if included.as_ref().is_some_and(|included| {
             included.range_cardinality(corpus.first_unit..corpus.first_unit + corpus.unit_count)
                 == 0
@@ -864,14 +963,19 @@ pub fn stage_mining_shapes(
                 };
                 let words = sentence.value.words();
                 if graph {
-                    let (symbol_ordinals, edge_ordinals) = ordinals.split_at(base_keys.len());
-                    let [head, relation] = edge_ordinals else {
+                    let [head, relation] = replacement_ordinals else {
                         return Err(io::Error::other("missing basic dependency projection").into());
                     };
                     let symbols = (0..words.len())
                         .map(|index| {
                             words.token(index).and_then(|token| {
-                                project_token(token, symbol_ordinals, &[], None, &mut interner)
+                                project_token(
+                                    token,
+                                    symbol_ordinals,
+                                    &replacements,
+                                    &mut interner,
+                                    &mut class_key,
+                                )
                             })
                         })
                         .collect::<Vec<_>>();
@@ -911,21 +1015,29 @@ pub fn stage_mining_shapes(
                     };
                     counts.add((key, unit), occurrences)
                 };
-                let (symbol_ordinals, lexical_ordinals) = ordinals.split_at(base_keys.len());
-                if max_gap > 0 {
-                    let symbols = (0..words.len())
-                        .map(|index| {
-                            words.token(index).and_then(|token| {
-                                project_token(
-                                    token,
-                                    symbol_ordinals,
-                                    lexical_ordinals,
-                                    lexical_values.as_ref(),
-                                    &mut interner,
-                                )
-                            })
+                let mut project = |index| {
+                    let symbol = words.token(index).and_then(|token| {
+                        project_token(
+                            token,
+                            symbol_ordinals,
+                            &replacements,
+                            &mut interner,
+                            &mut class_key,
+                        )
+                    });
+                    if matches!(
+                        symbol,
+                        Some(Symbol::Scalar {
+                            origin: Origin::Class,
+                            ..
                         })
-                        .collect::<Vec<_>>();
+                    ) {
+                        classified += 1;
+                    }
+                    symbol
+                };
+                if max_gap > 0 {
+                    let symbols = (0..words.len()).map(&mut project).collect::<Vec<_>>();
                     gaps::visit(
                         &symbols,
                         usize::from(request.max_width),
@@ -942,16 +1054,7 @@ pub fn stage_mining_shapes(
                     if index.is_multiple_of(4096) {
                         check_cancelled(cancellation)?;
                     }
-                    let symbol = words.token(index).and_then(|token| {
-                        project_token(
-                            token,
-                            symbol_ordinals,
-                            lexical_ordinals,
-                            lexical_values.as_ref(),
-                            &mut interner,
-                        )
-                    });
-                    let Some(symbol) = symbol else {
+                    let Some(symbol) = project(index) else {
                         history.clear();
                         continue;
                     };
@@ -1031,7 +1134,7 @@ pub fn stage_mining_shapes(
             if aggregate.key.as_ref() != Some(&key) {
                 if aggregate.write(
                     request.min_support,
-                    mixed,
+                    masks,
                     tuple,
                     selection.max_gap,
                     &mut patterns_output,
@@ -1049,7 +1152,7 @@ pub fn stage_mining_shapes(
         }
         if aggregate.write(
             request.min_support,
-            mixed,
+            masks,
             tuple,
             selection.max_gap,
             &mut patterns_output,
@@ -1086,6 +1189,7 @@ pub fn stage_mining_shapes(
             components,
             sentences,
             tokens,
+            classified_tokens: class_labels.is_some().then_some(classified),
             patterns,
             unit_count_rows,
             peak_temp_bytes: budget.peak_used_bytes(),
@@ -1129,12 +1233,101 @@ impl LexicalValues {
     }
 }
 
+/// Labels keyed by the length-prefixed bytes of a token's class-key values.
+struct ClassLabels(HashMap<Box<[u8]>, Arc<str>>);
+
+impl ClassLabels {
+    fn label(
+        &self,
+        token: BoundToken<'_>,
+        ordinals: &[AttributeOrdinal],
+        key: &mut Vec<u8>,
+    ) -> Option<Arc<str>> {
+        key.clear();
+        for &ordinal in ordinals {
+            let Some(AttributeValueRef::Scalar(value)) = token.value(ordinal) else {
+                return None;
+            };
+            push_class_key_value(key, value);
+        }
+        self.0.get(key.as_slice()).cloned()
+    }
+}
+
+fn push_class_key_value(key: &mut Vec<u8>, value: &str) {
+    key.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    key.extend_from_slice(value.as_bytes());
+}
+
+fn read_class_labels(
+    classes: &ClassProjection<'_>,
+    cancellation: &CancellationFlag,
+) -> Result<(ClassLabels, ClassSelection), MiningError> {
+    let arity = classes.keys.len();
+    if arity == 0 {
+        return Err(MiningError::Argument(
+            "class labels require at least one class key".into(),
+        ));
+    }
+    let mut labels = HashMap::new();
+    let mut key = Vec::new();
+    let input = read_input_list(
+        classes.labels,
+        Some(DEFAULT_MAX_LIST_BYTES),
+        cancellation,
+        |_, row| {
+            let (values, label) =
+                serde_json::from_slice::<(SequencePosition<String>, String)>(row)?;
+            key.clear();
+            match values {
+                SequencePosition::Scalar(value) if arity == 1 => {
+                    push_class_key_value(&mut key, &value);
+                }
+                SequencePosition::Tuple(values) if arity > 1 && values.len() == arity => {
+                    for value in &values {
+                        push_class_key_value(&mut key, value);
+                    }
+                }
+                _ => {
+                    return Err(io::Error::other(if arity == 1 {
+                        "expected a [key, label] row whose class key is a string".to_owned()
+                    } else {
+                        format!(
+                            "expected a [key, label] row whose class key is an array of {arity} strings"
+                        )
+                    }));
+                }
+            }
+            labels.try_reserve(1).map_err(io::Error::other)?;
+            if labels
+                .insert(key.as_slice().into(), Arc::from(label))
+                .is_some()
+            {
+                return Err(io::Error::other("duplicate class key"));
+            }
+            Ok(())
+        },
+    )?;
+    Ok((
+        ClassLabels(labels),
+        ClassSelection {
+            keys: classes.keys.iter().map(ToString::to_string).collect(),
+            labels: input,
+        },
+    ))
+}
+
+struct Replacements<'a> {
+    lexical: Option<(&'a LexicalValues, &'a [AttributeOrdinal])>,
+    classes: Option<(&'a ClassLabels, &'a [AttributeOrdinal])>,
+}
+
 fn project_token(
     token: BoundToken<'_>,
     ordinals: &[AttributeOrdinal],
-    lexical_ordinals: &[AttributeOrdinal],
-    lexical: Option<&LexicalValues>,
+    replacements: &Replacements<'_>,
     interner: &mut HashSet<Arc<str>>,
+    class_key: &mut Vec<u8>,
 ) -> Option<Symbol> {
     let mut intern = |value: &str| {
         if let Some(symbol) = interner.get(value) {
@@ -1145,20 +1338,29 @@ fn project_token(
             symbol
         }
     };
-    if let (Some(values), Some((&ordinal, qualifiers))) = (lexical, lexical_ordinals.split_first())
+    if let Some((values, lexical_ordinals)) = replacements.lexical
+        && let Some((&ordinal, qualifiers)) = lexical_ordinals.split_first()
         && let Some(AttributeValueRef::Scalar(value)) = token.value(ordinal)
         && values.contains(token, qualifiers.first().copied(), value)
     {
         return Some(Symbol::Scalar {
             value: intern(value),
-            lexical: true,
+            origin: Origin::Lexical,
+        });
+    }
+    if let Some((labels, class_ordinals)) = replacements.classes
+        && let Some(label) = labels.label(token, class_ordinals, class_key)
+    {
+        return Some(Symbol::Scalar {
+            value: label,
+            origin: Origin::Class,
         });
     }
     if let [ordinal] = ordinals {
         match token.value(*ordinal) {
             Some(AttributeValueRef::Scalar(value)) => Some(Symbol::Scalar {
                 value: intern(value),
-                lexical: false,
+                origin: Origin::Attribute,
             }),
             _ => None,
         }
@@ -1400,7 +1602,7 @@ impl PatternAggregate {
     fn write(
         &self,
         min_support: u64,
-        mixed: bool,
+        masks: Masks,
         tuple: bool,
         max_gap: Option<u16>,
         rows: &mut ComponentWriter,
@@ -1432,11 +1634,11 @@ impl PatternAggregate {
                 PatternValues::Subtree { tree: &tree }
             }
             DiscoveredPattern::Sequence(sequence) => {
-                sequence_pattern_values(sequence, mixed, tuple, max_gap)?
+                sequence_pattern_values(sequence, masks, tuple, max_gap)?
             }
             DiscoveredPattern::PackedSequence(key) => {
                 decoded = key.decode_sequence()?;
-                sequence_pattern_values(&decoded, mixed, tuple, max_gap)?
+                sequence_pattern_values(&decoded, masks, tuple, max_gap)?
             }
         };
         write_json_line(
@@ -1454,12 +1656,21 @@ impl PatternAggregate {
 
 fn sequence_pattern_values(
     sequence: &[Symbol],
-    mixed: bool,
+    masks: Masks,
     tuple: bool,
     max_gap: Option<u16>,
 ) -> io::Result<PatternValues<'_>> {
+    let mask = |wanted| {
+        sequence
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (position, symbol)| {
+                let set = matches!(symbol, Symbol::Scalar { origin, .. } if *origin == wanted);
+                mask | (u64::from(set) << position)
+            })
+    };
     Ok(PatternValues::Sequence {
-        values: if tuple && mixed {
+        values: if tuple && masks.any() {
             SequenceValues::Mixed(
                 sequence
                     .iter()
@@ -1497,15 +1708,8 @@ fn sequence_pattern_values(
             )
         },
         max_gap,
-        lexical_mask: mixed.then(|| {
-            sequence
-                .iter()
-                .enumerate()
-                .fold(0, |mask, (position, symbol)| {
-                    mask | (u64::from(matches!(symbol, Symbol::Scalar { lexical: true, .. }))
-                        << position)
-                })
-        }),
+        lexical_mask: masks.lexical.then(|| mask(Origin::Lexical)),
+        class_mask: masks.class.then(|| mask(Origin::Class)),
     })
 }
 
@@ -1665,7 +1869,7 @@ mod tests {
     fn mining_symbols_round_trip_through_forced_spill_runs() {
         let scalar = Symbol::Scalar {
             value: Arc::from("word"),
-            lexical: true,
+            origin: Origin::Class,
         };
         let tuple = Symbol::Tuple(Arc::from([Arc::from("NOUN"), Arc::from("word")]));
         let mut counts = Counts::with_policy(

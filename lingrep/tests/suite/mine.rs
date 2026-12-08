@@ -1114,6 +1114,433 @@ fn lexical_tuple_mining_matches_position_subsets_and_counts_discovered_rows() {
     }
 }
 
+const CLASSED_CONLLU: &str = concat!(
+    "# newdoc id = d0\n",
+    "1\tx\tthe\tDET\tDT\t_\t0\troot\t_\t_\n",
+    "2\tx\tcat\tNOUN\tNN\t_\t1\tdep\t_\t_\n",
+    "3\tx\trun\tVERB\tVB\t_\t1\tdep\t_\t_\n",
+    "4\tx\trun\tNOUN\tNN\t_\t1\tdep\t_\t_\n",
+    "5\tx\ta\tDET\tDT\t_\t1\tdep\t_\t_\n",
+    "6\tx\tdog\tNOUN\tNN\t_\t1\tdep\t_\t_\n\n",
+    "1\tx\twalk\tVERB\tVB\t_\t0\troot\t_\t_\n",
+    "2\tx\tfish\tNOUN\t_\t_\t1\tdep\t_\t_\n",
+    "3\tx\tcat\t_\tNN\t_\t1\tdep\t_\t_\n",
+    "4\tx\tthe\tDET\tDT\t_\t1\tdep\t_\t_\n\n",
+    "# newdoc id = d1\n",
+    "1\tx\tbird\tNOUN\tNN\t_\t0\troot\t_\t_\n",
+    "2\tx\tdog\tNOUN\tNN\t_\t1\tdep\t_\t_\n",
+    "3\tx\t_\t_\t_\t_\t1\tdep\t_\t_\n",
+    "4\tx\trun\tVERB\tVB\t_\t1\tdep\t_\t_\n\n",
+    "1\tx\tdog\tNOUN\tNN\t_\t0\troot\t_\t_\n",
+    "2\tx\tdog\tNOUN\tNN\t_\t1\tdep\t_\t_\n\n",
+    "# newdoc id = d2\n",
+    "1\tx\tdog\tNOUN\tNN\t_\t0\troot\t_\t_\n",
+    "2\tx\tcat\tNOUN\tNN\t_\t1\tdep\t_\t_\n\n",
+    "# newdoc id = d3\n",
+    "1\tx\tcat\tNOUN\tNN\t_\t0\troot\t_\t_\n",
+    "2\tx\tcat\tNOUN\tNN\t_\t1\tdep\t_\t_\n",
+);
+
+fn build_classed_corpus(root: &Path) -> (std::path::PathBuf, Value) {
+    let input = root.join("classed.conllu");
+    let artifact = root.join("classed.lingcorpus");
+    fs::write(&input, CLASSED_CONLLU).expect("write CoNLL-U fixture");
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--input-format", "conllu", "--output"])
+            .arg(&artifact)
+            .arg(&input)
+            .output()
+            .expect("run corpus build"),
+    );
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(artifact.join("manifest.json")).expect("read artifact manifest"),
+    )
+    .expect("parse artifact manifest");
+    (artifact, manifest["analysis_identity"].clone())
+}
+
+#[test]
+fn class_labels_replace_keyed_tokens_after_lexical_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (artifact, identity) = build_classed_corpus(root);
+    let mapping = root.join("units.jsonl");
+    fs::write(
+        &mapping,
+        format!(
+            "{}\n0\n1\n0\n2\n",
+            json!({"analysis_identity": identity, "unit_count": 3})
+        ),
+    )
+    .unwrap();
+    let include = root.join("include.jsonl");
+    fs::write(&include, "0\n1\n").unwrap();
+    let exclusions = root.join("exclusions.json");
+    fs::write(
+        &exclusions,
+        json!({"analysis_identity": identity, "sentence_ordinals": [3]}).to_string(),
+    )
+    .unwrap();
+    let lexical = root.join("lexical.jsonl");
+    fs::write(&lexical, "\"the\"\n").unwrap();
+    // "walk" is labelled with a value that XPOS also carries, and "a" with the
+    // listed lexical value; "the" has a label that lexical precedence hides.
+    let classes = [
+        (("cat", "NOUN"), "ANIMAL"),
+        (("dog", "NOUN"), "ANIMAL"),
+        (("fish", "NOUN"), "ANIMAL"),
+        (("run", "VERB"), "MOTION"),
+        (("walk", "VERB"), "NN"),
+        (("a", "DET"), "the"),
+        (("the", "DET"), "IGNORED"),
+    ];
+    let labels = root.join("classes.jsonl");
+    fs::write(
+        &labels,
+        classes
+            .iter()
+            .map(|((lemma, upos), label)| format!("{}\n", json!([[lemma, upos], label])))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let classes = BTreeMap::from(classes);
+    // Admitted sentences only: ordinal 3 is excluded and document 3 maps to
+    // unit 2, which --include-units leaves out.
+    type Token = (
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<&'static str>,
+    );
+    let sentences: [(u32, &[Token]); 4] = [
+        (
+            0,
+            &[
+                (Some("the"), Some("DET"), Some("DT")),
+                (Some("cat"), Some("NOUN"), Some("NN")),
+                (Some("run"), Some("VERB"), Some("VB")),
+                (Some("run"), Some("NOUN"), Some("NN")),
+                (Some("a"), Some("DET"), Some("DT")),
+                (Some("dog"), Some("NOUN"), Some("NN")),
+            ],
+        ),
+        (
+            0,
+            &[
+                (Some("walk"), Some("VERB"), Some("VB")),
+                (Some("fish"), Some("NOUN"), None),
+                (Some("cat"), None, Some("NN")),
+                (Some("the"), Some("DET"), Some("DT")),
+            ],
+        ),
+        (
+            1,
+            &[
+                (Some("bird"), Some("NOUN"), Some("NN")),
+                (Some("dog"), Some("NOUN"), Some("NN")),
+                (None, None, None),
+                (Some("run"), Some("VERB"), Some("VB")),
+            ],
+        ),
+        (
+            0,
+            &[
+                (Some("dog"), Some("NOUN"), Some("NN")),
+                (Some("cat"), Some("NOUN"), Some("NN")),
+            ],
+        ),
+    ];
+    // Origins: 0 attribute, 1 lexical, 2 class.
+    let project = |&(lemma, upos, xpos): &Token| {
+        if lemma == Some("the") {
+            return Some(("the", 1));
+        }
+        if let (Some(lemma), Some(upos)) = (lemma, upos)
+            && let Some(label) = classes.get(&(lemma, upos))
+        {
+            return Some((*label, 2));
+        }
+        xpos.map(|value| (value, 0))
+    };
+    let classified = sentences
+        .iter()
+        .flat_map(|(_, tokens)| tokens.iter())
+        .filter(|token| project(token).is_some_and(|(_, origin)| origin == 2))
+        .count();
+
+    for gap in [0usize, 1] {
+        let run = |bundle: &Path, list: Option<&Path>| {
+            let mut command = lingrep_without_dictionary();
+            command
+                .args(["--json", "mine", "--corpus"])
+                .arg(&artifact)
+                .args(["--attribute", "xpos", "--max-width", "3", "--max-gap"])
+                .arg(gap.to_string())
+                .args(["--lexical-attribute", "lemma", "--lexical-values"])
+                .arg(&lexical)
+                .args([
+                    "--class-key",
+                    "lemma",
+                    "--class-key",
+                    "upos",
+                    "--class-labels",
+                ])
+                .arg(&labels)
+                .arg("--unit-map")
+                .arg(&mapping)
+                .arg("--include-units")
+                .arg(&include)
+                .arg("--exclude-sentences")
+                .arg(&exclusions)
+                .arg("--output")
+                .arg(bundle);
+            if let Some(list) = list {
+                command.arg("--sequences").arg(list);
+            } else {
+                command.arg("--bitmaps");
+            }
+            command.output().unwrap()
+        };
+        let mut expected = BTreeMap::<(String, u64, u64), BTreeMap<u32, u64>>::new();
+        for (unit, tokens) in &sentences {
+            let symbols = tokens.iter().map(project).collect::<Vec<_>>();
+            for subset in 1usize..1 << symbols.len() {
+                let positions = (0..symbols.len())
+                    .filter(|index| subset & (1 << index) != 0)
+                    .collect::<Vec<_>>();
+                if positions.len() > 3
+                    || positions.windows(2).any(|pair| pair[1] - pair[0] > gap + 1)
+                {
+                    continue;
+                }
+                let Some(window) = positions
+                    .iter()
+                    .map(|&index| symbols[index])
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                let mask = |wanted| {
+                    window
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, origin))| *origin == wanted)
+                        .fold(0, |mask, (position, _)| mask | 1 << position)
+                };
+                let values =
+                    json!(window.iter().map(|(value, _)| value).collect::<Vec<_>>()).to_string();
+                *expected
+                    .entry((values, mask(1), mask(2)))
+                    .or_default()
+                    .entry(*unit)
+                    .or_default() += 1;
+            }
+        }
+        let bundle = root.join(format!("classed-{gap}"));
+        let result = run(&bundle, None);
+        assert_success(&result);
+        let manifest = &parse_jsonl(&result.stdout)[0]["data"];
+        assert_eq!(
+            manifest["value_encoding"],
+            "utf8_string_array_with_lexical_and_class_masks"
+        );
+        assert_eq!(
+            manifest["class_projection"]["keys"],
+            json!(["lemma", "upos"])
+        );
+        assert_eq!(manifest["class_projection"]["labels"]["count"], 7);
+        assert_eq!(
+            manifest["class_projection"]["labels"]["digest"],
+            blake3::hash(&fs::read(&labels).unwrap()).to_hex().as_str()
+        );
+        assert_eq!(manifest["classified_tokens"], classified);
+        let list = bundle.join("patterns.jsonl");
+        let rows = parse_jsonl(&fs::read(&list).unwrap());
+        let bitmaps = fs::read(bundle.join("support.roaring")).unwrap();
+        for (values, lexical_mask, class_mask) in [
+            (json!(["NN"]), 0, 0),
+            (json!(["NN"]), 0, 1),
+            (json!(["the"]), 1, 0),
+            (json!(["the"]), 0, 1),
+        ] {
+            assert!(
+                rows.iter().any(|row| row["values"] == values
+                    && row["lexical_mask"] == lexical_mask
+                    && row["class_mask"] == class_mask),
+                "{values} {lexical_mask} {class_mask}"
+            );
+        }
+        let mut per_unit = Vec::new();
+        for (id, row) in rows.iter().enumerate() {
+            let key = (
+                row["values"].to_string(),
+                row["lexical_mask"].as_u64().unwrap(),
+                row["class_mask"].as_u64().unwrap(),
+            );
+            let units = expected.remove(&key).unwrap_or_else(|| panic!("{row}"));
+            assert_eq!(row["occurrences"], json!(units.values().sum::<u64>()));
+            assert_eq!(row["support"], json!(units.len()));
+            let start = row["bitmap"]["offset"].as_u64().unwrap() as usize;
+            let end = start + row["bitmap"]["bytes"].as_u64().unwrap() as usize;
+            let bitmap = roaring::RoaringBitmap::deserialize_from(&bitmaps[start..end]).unwrap();
+            assert_eq!(
+                bitmap.iter().collect::<Vec<_>>(),
+                units.keys().copied().collect::<Vec<_>>()
+            );
+            per_unit.extend(
+                units
+                    .into_iter()
+                    .map(|(unit, count)| json!({"sequence_id": id, "unit": unit, "count": count})),
+            );
+        }
+        assert!(expected.is_empty(), "{expected:?}");
+        let counted = root.join(format!("counted-classed-{gap}"));
+        let result = run(&counted, Some(&list));
+        assert_success(&result);
+        assert_eq!(
+            parse_jsonl(&fs::read(counted.join("unit_counts.jsonl")).unwrap()),
+            per_unit
+        );
+    }
+}
+
+#[test]
+fn class_sequences_sum_the_attribute_sequences_they_label() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (artifact, _) = build_classed_corpus(root);
+    let labels = root.join("classes.jsonl");
+    let classes = BTreeMap::from([("cat", "ANIMAL"), ("dog", "ANIMAL"), ("run", "MOTION")]);
+    fs::write(
+        &labels,
+        classes
+            .iter()
+            .map(|(lemma, label)| format!("{}\n", json!([lemma, label])))
+            .collect::<String>(),
+    )
+    .unwrap();
+    for gap in ["0", "1"] {
+        let run = |name: &str, classed: bool| {
+            let bundle = root.join(format!("{name}-{gap}"));
+            let mut command = lingrep_without_dictionary();
+            command
+                .args(["--json", "mine", "--corpus"])
+                .arg(&artifact)
+                .args(["--attribute", "lemma", "--max-width", "3", "--max-gap", gap]);
+            if classed {
+                command
+                    .args(["--class-key", "lemma", "--class-labels"])
+                    .arg(&labels);
+            }
+            assert_success(&command.arg("--output").arg(&bundle).output().unwrap());
+            parse_jsonl(&fs::read(bundle.join("patterns.jsonl")).unwrap())
+        };
+        let mut expected = BTreeMap::<(String, u64), u64>::new();
+        for row in run("plain", false) {
+            let mut mask = 0;
+            let values = row["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(position, value)| {
+                    let value = value.as_str().unwrap();
+                    classes.get(value).map_or(value, |label| {
+                        mask |= 1 << position;
+                        label
+                    })
+                })
+                .collect::<Vec<_>>();
+            *expected
+                .entry((json!(values).to_string(), mask))
+                .or_default() += row["occurrences"].as_u64().unwrap();
+        }
+        let actual = run("classed", true)
+            .into_iter()
+            .map(|row| {
+                assert!(row.get("lexical_mask").is_none());
+                (
+                    (
+                        row["values"].to_string(),
+                        row["class_mask"].as_u64().unwrap(),
+                    ),
+                    row["occurrences"].as_u64().unwrap(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn invalid_class_labels_and_masks_are_rejected_before_publishing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (artifact, _) = build_classed_corpus(root);
+    let pair = "[[\"cat\",\"NOUN\"],\"A\"]\n";
+    let cases: [(&str, &str, Option<&str>, &str); 5] = [
+        (
+            "duplicate",
+            "[[\"cat\",\"NOUN\"],\"A\"]\n[[\"cat\",\"NOUN\"],\"B\"]\n",
+            None,
+            "duplicate class key",
+        ),
+        ("arity", "[\"cat\",\"A\"]\n", None, "class key"),
+        (
+            "overlap",
+            pair,
+            Some("{\"values\":[\"A\"],\"lexical_mask\":1,\"class_mask\":1}\n"),
+            "class_mask",
+        ),
+        (
+            "missing-mask",
+            pair,
+            Some("{\"values\":[\"NN\"],\"lexical_mask\":0}\n"),
+            "class_mask",
+        ),
+        ("subtrees", pair, None, "--class-labels"),
+    ];
+    let lexical = root.join("lexical.jsonl");
+    fs::write(&lexical, "\"the\"\n").unwrap();
+    for (name, rows, sequences, message) in cases {
+        let labels = root.join(format!("{name}.jsonl"));
+        fs::write(&labels, rows).unwrap();
+        let bundle = root.join(name);
+        let mut command = lingrep_without_dictionary();
+        command
+            .args(["--json", "mine", "--corpus"])
+            .arg(&artifact)
+            .args(["--attribute", "xpos"])
+            .args([
+                "--class-key",
+                "lemma",
+                "--class-key",
+                "upos",
+                "--class-labels",
+            ])
+            .arg(&labels)
+            .arg("--output")
+            .arg(&bundle);
+        if name == "subtrees" {
+            command.arg("--dependency-subtrees");
+        } else {
+            command
+                .args(["--lexical-attribute", "lemma", "--lexical-values"])
+                .arg(&lexical);
+        }
+        if let Some(sequences) = sequences {
+            let list = root.join(format!("{name}-sequences.jsonl"));
+            fs::write(&list, sequences).unwrap();
+            command.arg("--sequences").arg(list);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{name}: {stderr}");
+        assert!(stderr.contains(message), "{name}: {stderr}");
+        assert!(!bundle.exists(), "{name}");
+    }
+}
+
 #[test]
 fn wide_sequences_count_exactly_and_list_caps_are_optional() {
     let temp = tempfile::tempdir().unwrap();

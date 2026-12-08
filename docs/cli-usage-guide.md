@@ -272,9 +272,9 @@ A sentence boundary or missing projected value ends a sequence. Occurrence
 counts include overlaps. Support counts distinct units. By default each
 document is one unit, including documents with no occurrences or no admitted
 sentences. Contiguous and gapped sequences support widths 1 through 255, with
-a default of 5. Lexical projection allows up to 53 positions so every
-`lexical_mask` is exact in JSON readers that use binary64 numbers. Dependency
-subtrees support widths 1 through 5.
+a default of 5. Lexical values and class labels allow up to 53 positions so
+every `lexical_mask` and `class_mask` is exact in JSON readers that use
+binary64 numbers. Dependency subtrees support widths 1 through 5.
 
 To group documents, supply one artifact-bound `--unit-map` JSONL file per
 corpus in argument order. In this example, documents 0 and 2 share a unit.
@@ -346,11 +346,49 @@ bit requires a tuple with the selected arity. Keys compare positions from left
 to right. At a position, lexical strings sort before tuples, and tuple fields
 compare in attribute order.
 
+#### Replace tokens with class labels
+
+Use `--class-labels` to count tokens by labels from your own file, such as
+thesaurus numbers or word-vector cluster IDs. Repeat `--class-key` to name the
+scalar attributes that form each token's key, in key order. Each file row is
+`[key, label]`. With one `--class-key` the key is a string. With several it is
+an array in `--class-key` order. A label can be any string. A key listed twice
+is an error.
+
+```bash
+ling mine --corpus corpus.lingcorpus --attribute lemma \
+  --class-key lemma --class-key unidic.lform --class-key unidic.pos1 \
+  --class-key unidic.pos2 --class-key unidic.pos3 --class-key unidic.pos4 \
+  --class-labels classes.jsonl --max-width 3 --output classes.lingmine
+```
+
+```jsonl
+[["猫","ネコ","名詞","普通名詞","一般","*"],"animal"]
+```
+
+UniDic stores an empty part-of-speech level as `*`, so keys contain `*` where
+the dictionary does. With `--class-key unidic.lemmaid` the same row is
+`["28806","animal"]`.
+
+At each token, a value listed in `--lexical-values` takes precedence, then a
+class label, then the `--attribute` value. A token gets a label only when it
+carries every key attribute, and then it gets the label even if it lacks the
+`--attribute` value. A label replaces the whole tuple at its position.
+`class_mask` marks labelled positions in the same way as `lexical_mask`, and no
+position is set in both. A label therefore forms a different sequence from an
+attribute value or lexical value with the same string.
+
+The manifest's `class_projection` records the key attributes and the row
+count and digest of the file. `classified_tokens` counts the scanned tokens
+that received a label. A zero count means that no key in the file equals the
+values of the scanned tokens.
+
 #### Count selected sequences by unit
 
 Pass `--sequences selected.jsonl` with one row per sequence, such as
-`{"values":["の","ため"]}`. For mixed projections, use the same options as
-discovery and retain each `lexical_mask`, including zero. In
+`{"values":["の","ため"]}`. With lexical values or class labels, use the same
+options as discovery and retain each `lexical_mask` and `class_mask`, including
+zero. In
 `unit_counts.jsonl`, each nonzero row identifies a sequence by its input
 line number starting at zero, the unit ordinal, and its count. Keep the
 selection file to resolve the IDs. Parsed patterns stay in memory while the

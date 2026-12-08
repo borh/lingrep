@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Count tokens by labels from a user file in `ling mine` with `--class-key`
+  and `--class-labels`, keyed by one attribute or a tuple of attributes.
+  [Class labels](docs/cli-usage-guide.md#replace-tokens-with-class-labels)
+
 ## [0.11.0] - 2026-11-30
 
 See the [0.11.0 release notes](docs/release-notes/v0.11.0.md) for an overview and the upgrade steps.

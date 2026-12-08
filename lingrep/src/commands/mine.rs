@@ -3,8 +3,8 @@ use std::io::{self, Write};
 use lingrep_core::token_match::AttributeKey;
 use lingrep_corpus::CorpusArtifact;
 use lingrep_corpus::mining::{
-    LexicalProjection, MiningCorpus, MiningError, MiningShape, MiningTopology, PooledMiningRequest,
-    stage_mining_shapes,
+    ClassProjection, LexicalProjection, MiningCorpus, MiningError, MiningShape, MiningTopology,
+    PooledMiningRequest, stage_mining_shapes,
 };
 
 use crate::cli::{MineArgs, MineSignificanceArgs};
@@ -75,8 +75,17 @@ pub(super) fn run(
             })
         })
         .transpose()?;
+    let class_keys = args
+        .class_key
+        .iter()
+        .map(|key| AttributeKey::new(key).map_err(|error| CliError::InvalidArgs(error.to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
     let request = PooledMiningRequest {
         lexical,
+        classes: args.class_labels.as_deref().map(|labels| ClassProjection {
+            keys: &class_keys,
+            labels,
+        }),
         sequences: args.sequences.as_deref(),
         max_sequence_list_bytes: args.max_sequence_list_bytes,
         destination: &args.output,
