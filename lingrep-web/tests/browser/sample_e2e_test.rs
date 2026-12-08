@@ -846,7 +846,7 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
             .await?;
         let workbench = driver.window().await?;
         // A modified click opens the link's own address in a new tab; no
-        // script on the Workbench completes it.
+        // script on the Analysis tools page completes it.
         driver
             .action_chain()
             .key_down(crate::MOD)
@@ -873,7 +873,7 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
                localStorage.getItem('pattern-draft:sample-pattern'), \
                Object.keys(sessionStorage).filter((key) => key.includes('handoff'))]",
             json!([true, SAVED_DRAFT, []]),
-            "the Workbench tab and the saved Sample draft after the link opens elsewhere",
+            "the Analysis tools tab and the saved Sample draft after the link opens elsewhere",
         )
         .await?;
         driver.switch_to_window(opened).await?;
@@ -890,7 +890,7 @@ async fn a_hit_opens_in_the_sample_debugger_with_stored_tokens_until_the_text_is
             "return document.querySelector('#sample-pattern').value === 'handed := [text=x].' \
                && document.querySelectorAll('button[data-sample-bar]').length === 1 \
                && document.querySelector('#sample-text').value === 'x'",
-            "the Workbench pattern matching the stored sentence",
+            "the Analysis tools pattern matching the stored sentence",
         )
         .await?;
         driver
@@ -1224,7 +1224,7 @@ async fn missing_and_abandoned_search_streams_close_without_retries_or_lost_noti
         driver.goto(format!("{}workbench",served.base.trim_end_matches("sample"))).await?;
         wait_for(&driver, "return !!window.htmx && !!document.querySelector('#search-status')", "the corpus search page").await?;
         driver.execute("window.__streams = []; const create = htmx.createEventSource; htmx.createEventSource = (url) => { const source = create(url); __streams.push(source); return source; };", vec![]).await?;
-        for (id, view, message) in [("missing-stream", None, "Request not found"), ("abandoned-stream", Some(&cancelled), "This search was stopped")] {
+        for (id, view, message) in [("missing-stream", None, "Request not found"), ("abandoned-stream", Some(&cancelled), "This run was stopped")] {
             let status = lingrep_web::revision_status::project_revision_status(view);
             let html = lingrep_web::templates::StreamContainer { request_id: id, status: &status }.render().unwrap();
             driver.execute("const target = document.querySelector('#search-status'); htmx.trigger(target, 'htmx:beforeCleanupElement', {elt: target}); target.innerHTML = arguments[0]; htmx.process(target);", vec![json!(html)]).await?;
@@ -1402,7 +1402,7 @@ async fn workbench_checks_fragment_examples_and_jumps_to_the_checked_source() ->
         wait_for(
             &driver,
             "return document.querySelector('[data-editor-outline-open]')?.hidden === false",
-            "the Workbench editor",
+            "the Analysis tools editor",
         )
         .await?;
         driver
@@ -1454,7 +1454,7 @@ async fn editor_applies_punctuation_fixes_and_renames_bundles_in_one_undo() -> W
         wait_for(
             &driver,
             "return document.querySelector('[data-editor-outline-open]')?.hidden === false",
-            "the Workbench editor",
+            "the Analysis tools editor",
         )
         .await?;
         let set = "const field = document.querySelector('#corpus-pattern'); field.value = arguments[0];                    field.dispatchEvent(new Event('input', {bubbles:true}));";

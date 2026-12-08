@@ -13,7 +13,7 @@ test('the snapshot the server serializes holds exactly the fields the page parse
 test('a snapshot missing a field or carrying an unknown one fails to parse', () => {
   for (const field of SNAPSHOT_FIELDS) {
     const { [field]: _, ...missing } = fixture;
-    assert.throws(() => parseSnapshot(missing), /saved search/, field);
+    assert.throws(() => parseSnapshot(missing), /saved result/, field);
   }
   assert.throws(() => parseSnapshot({ ...fixture, elapsed: 0 }), /elapsed/);
 });

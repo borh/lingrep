@@ -1,5 +1,6 @@
 ---
 source: lingrep-core/tests/suite/pattern_compiler_contract.rs
+description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: repository_catalog_fingerprints()
 ---
 [

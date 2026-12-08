@@ -33,25 +33,25 @@ set MONO := {物, もの}.
 set TE_DE := {て, で}.
 
 role: "helper"
-fragment NAI := [text in {ない, 無い, ず, ぬ, なかっ, 無かっ, ねえ}] [text=た]?.
+fragment NAI := [text in {ない, 無い, ず, ぬ, なかっ, 無かっ, ねえ}] た?.
 role: "helper"
-fragment MASEN := ([text=ませ] [text=ん] | [text=ませ] [text=ん] [text=でし] [text=た]).
+fragment MASEN := (ませ ん | ませ ん でし た).
 role: "helper"
 fragment NAIMASEN := (@NAI | @MASEN).
 role: "helper"
-fragment ARU := ([lemma in {ある, 有る} & text not in {あろう, 有ろう, あれ, 有れ}] [text=た]? | [lemma=有る] [text=ます] | [lemma=有る] [text=まし] [text=た]).
+fragment ARU := ([lemma in {ある, 有る} & text not in {あろう, 有ろう, あれ, 有れ}] た? | [lemma=有る] ます | [lemma=有る] まし た).
 role: "helper"
-fragment DEARU := [text=で] @ARU.
+fragment DEARU := で @ARU.
 role: "helper"
-fragment DA := ([text in {だ, です, でし, だっ} & lemma=だ] [text=た]? | @DEARU).
+fragment DA := ([text in {だ, です, でし, だっ} & lemma=だ] た? | @DEARU).
 role: "helper"
-fragment DEWA := ([text=で] [text=は] | [text=じゃ]).
+fragment DEWA := (で は | じゃ).
 role: "helper"
 fragment VERB_TE := [text in @TE_DE].
 role: "helper"
 fragment VERB_TEIRU := @VERB_TE [lemma=居る].
 role: "helper"
-fragment DEAROU := [text=で] [text=あろう].
+fragment DEAROU := で あろう.
 role: "helper"
 fragment DAROU := ([text in {だろう, でしょう, だろ, たろう}] | @DEAROU).
 role: "helper"
@@ -83,27 +83,27 @@ end
 use @reader_guidance
 examples: ["本稿の結論としておく", "仮説としておく"]
 research_classes: ["S1B"]
-としておく := [text=と] [text=し] @VERB_TE [lemma=置く].
+としておく := と し @VERB_TE [lemma=置く].
 
 use @reader_guidance
 examples: ["結論としておきたい"]
 research_classes: ["S1B", "S2I"]
-としておきたい := [text=と] [text=し] @VERB_TE [lemma=置く] [text=たい].
+としておきたい := と し @VERB_TE [lemma=置く] たい.
 
 use @reader_guidance
 examples: ["仮定としておこう"]
 research_classes: ["S1B", "S2I"]
-としておこう := [text=と] [text=し] @VERB_TE [lemma=置く & unidic.cform=意志推量形].
+としておこう := と し @VERB_TE [lemma=置く & unidic.cform=意志推量形].
 
 use @reader_guidance
 examples: ["概説にとどめる", "触れにとどめる"]
 research_classes: ["S1B"]
-にとどめる := [text=に] [lemma=留める].
+にとどめる := に [lemma=留める].
 
 use @reader_guidance
 examples: ["言及としておくにとどめる"]
 research_classes: ["S1B"]
-としておくにとどめる := [text=と] [text=し] @VERB_TE [lemma=置く] [text=に] [lemma=留める].
+としておくにとどめる := と し @VERB_TE [lemma=置く] に [lemma=留める].
 
 
 role: "research"
@@ -118,14 +118,14 @@ layer: "S2"
 category: "S2e 立場"
 examples: ["成功すると信じる", "そうだと信じる"]
 research_classes: ["S2B"]
-と信じる := [text=と] [lemma=信ずる].
+と信じる := と [lemma=信ずる].
 
 role: "research"
 layer: "S2"
 category: "S2e 立場"
 examples: ["妥当だと考える"]
 research_classes: ["S2B"]
-と考える := [text=と] [lemma=考える].
+と考える := と [lemma=考える].
 
 role: "research"
 layer: "S2"
@@ -139,14 +139,14 @@ layer: "S2"
 category: "S2e 立場"
 examples: ["妥当であると判断できる"]
 research_classes: ["S2B"]
-と判断できる := [text=と] [lemma=判断] [lemma=出来る].
+と判断できる := と [lemma=判断] [lemma=出来る].
 
 role: "research"
 layer: "S2"
 category: "S2e 立場"
 examples: ["その効果があることがわかる"]
 research_classes: ["S2B"]
-ことがわかる := @KOTO [text=が] [lemma=分かる].
+ことがわかる := @KOTO が [lemma=分かる].
 
 role: "research"
 layer: "S2"
@@ -160,7 +160,7 @@ layer: "S2"
 category: "S2d 外部根拠"
 examples: ["このように変更がなされたと見られる", "宝珠を失ったと見られる"]
 research_classes: ["S2C"]
-と見られる := [text=と] [lemma=見る] @RARE.
+と見られる := と [lemma=見る] @RARE.
 
 role: "research"
 layer: "S2"
@@ -169,7 +169,7 @@ examples: ["適切のようだ"]
 groups: ["trailing_copula"]
 research_classes: ["S2C"]
 output_name: "よう"
-ようだ := [text=よう] @DA.
+ようだ := よう @DA.
 
 role: "research"
 layer: "S2"
@@ -178,7 +178,7 @@ examples: ["検討するそうだ"]
 groups: ["trailing_copula"]
 research_classes: ["S2G"]
 output_name: "そう"
-そうだ := not_preceded_by([unidic.cform=連用形-一般]) [text=そう] @DA.
+そうだ := not_preceded_by([unidic.cform=連用形-一般]) そう @DA.
 
 role: "research"
 layer: "S2"
@@ -187,35 +187,35 @@ examples: ["確かなようである"]
 groups: ["trailing_copula"]
 research_classes: ["S2C"]
 output_name: "よう"
-ようである := [text=よう] [text=で & lemma=だ] [lemma=有る].
+ようである := よう [text=で & lemma=だ] [lemma=有る].
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["A社で働いていたという"]
 research_classes: ["S2G"]
-という := [text=と] [unidic.orthbase in @IU].
+という := と [unidic.orthbase in @IU].
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["この傾向にあることが知られている"]
 research_classes: ["S2G"]
-ことが知られている := @KOTO ([text=が] | [text=も]) [lemma=知る] (@RERU | @RARE) @VERB_TEIRU.
+ことが知られている := @KOTO (が | も) [lemma=知る] (@RERU | @RARE) @VERB_TEIRU.
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["そのことも明らかにされている"]
 research_classes: ["S2G"]
-明らかにされる := [lemma=明らか] [text=に] @SURU (@RERU | @RARE).
+明らかにされる := [lemma=明らか] に @SURU (@RERU | @RARE).
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["重要であるという指摘もある"]
 research_classes: ["S2G"]
-という指摘もある := [text=と] [text=いう & lemma=言う] [lemma=指摘] ([text=が] | [text=も]) @ARU.
+という指摘もある := と [text=いう & lemma=言う] [lemma=指摘] (が | も) @ARU.
 
 role: "research"
 layer: "S1"
@@ -229,14 +229,14 @@ layer: "S2"
 category: "S2c 確信"
 examples: ["有効な方法に違いない"]
 research_classes: ["S2A"]
-に違いない := [text=に] [lemma=違い] (@NAI | [lemma=有る] @MASEN).
+に違いない := に [lemma=違い] (@NAI | [lemma=有る] @MASEN).
 
 role: "research"
 layer: "S2"
 category: "S2b 可能性"
 examples: ["誤差によるものかもしれない"]
 research_classes: ["S2D"]
-かもしれない := [text=か] [text=も] [lemma=知れる] @NAIMASEN.
+かもしれない := か も [lemma=知れる] @NAIMASEN.
 
 role: "research"
 layer: "S2"
@@ -266,21 +266,21 @@ layer: "S2"
 category: "S2a 推量"
 examples: ["素質が高い人においては神経科学的構造が発生しやすくなるのであろう", "影響があるのであろう"]
 research_classes: ["S2C"]
-のであろう := [text=の] [text=で] [text=あろう & lemma=有る].
+のであろう := の で [text=あろう & lemma=有る].
 
 role: "research"
 layer: "S2"
 category: "S2a 推量"
 examples: ["影響があるのではないだろうか"]
 research_classes: ["S2C"]
-のではないだろうか := [lemma=の] @DEWA @NAI @DAROU [text=か].
+のではないだろうか := [lemma=の] @DEWA @NAI @DAROU か.
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["影響があるとみられる"]
 research_classes: ["S2C"]
-とみられる := [text=と] [lemma=見る] (@RERU | @RARE).
+とみられる := と [lemma=見る] (@RERU | @RARE).
 
 
 role: "research"
@@ -290,7 +290,7 @@ examples: ["低い結果だということだ", "励起感覚の生起が自動�
 groups: ["trailing_copula"]
 research_classes: ["S3F"]
 output_name: "ということ"
-ということだ := [text=と] [unidic.orthbase in @IU] @KOTO @DA.
+ということだ := と [unidic.orthbase in @IU] @KOTO @DA.
 
 role: "research"
 layer: "S1"
@@ -299,49 +299,49 @@ examples: ["励起感覚の生起が自動性・非随意性を持つという�
 groups: ["trailing_copula"]
 research_classes: ["S3F"]
 output_name: "ということ"
-ということである := [text=と] [text=いう & lemma=言う] @KOTO [text=で & lemma=だ] [lemma=有る].
+ということである := と [text=いう & lemma=言う] @KOTO [text=で & lemma=だ] [lemma=有る].
 
 role: "research"
 layer: "S1"
 category: "S1d 名詞形式"
 examples: ["引き受けてくれるということで帰農した"]
 research_classes: ["S3D"]
-ということで := [text=と] [text=いう & lemma=言う] @KOTO [text=で].
+ということで := と [text=いう & lemma=言う] @KOTO で.
 
 role: "research"
 layer: "S1"
 category: "S1f 判断再提示"
 examples: ["努力の結果と言える"]
 research_classes: ["S2B", "S3F"]
-と言える := [text=と] [unidic.orthbase in @IERU].
+と言える := と [unidic.orthbase in @IERU].
 
 role: "research"
 layer: "S1"
 category: "S1f 判断再提示"
 examples: ["特徴であるともいえる"]
 research_classes: ["S2B", "S3F"]
-ともいえる := [text=と] [text=も] [unidic.orthbase in @IERU].
+ともいえる := と も [unidic.orthbase in @IERU].
 
 role: "research"
 layer: "S1"
 category: "S1f 判断再提示"
 examples: ["適切であると考えられる"]
 research_classes: ["S2B", "S3F"]
-と考えられる := [text=と] [lemma=考える] @RARE.
+と考えられる := と [lemma=考える] @RARE.
 
 role: "research"
 layer: "S1"
 category: "S1f 判断再提示"
 examples: ["適切であると判断される"]
 research_classes: ["S2B", "S3F"]
-と判断される := [text=と] [lemma=判断] @SURU @RERU.
+と判断される := と [lemma=判断] @SURU @RERU.
 
 role: "research"
 layer: "S2"
 category: "S2a 推量"
 examples: ["その真相は逆に出来ると思われる", "方向性を捉えることも可能だと思われる"]
 research_classes: ["S2C"]
-と思われる := [text=と] [lemma=思う] @RERU.
+と思われる := と [lemma=思う] @RERU.
 
 role: "research"
 layer: "S1"
@@ -369,42 +369,42 @@ layer: "S1"
 category: "S1d 名詞形式"
 examples: ["創建時の植物系葺材に価値を求めることも可能である"]
 research_classes: ["S3D"]
-ことも := @KOTO [text=も].
+ことも := @KOTO も.
 
 role: "research"
 layer: "S1"
 category: "S1d 名詞形式"
 examples: ["同様の建築形式があることもある"]
 research_classes: ["S3D"]
-こともある := @KOTO [text=も] @ARU.
+こともある := @KOTO も @ARU.
 
 role: "research"
 layer: "S1"
 category: "S1c 評価"
 examples: ["現象であると言われることが多い", "reinterpretationされることが多い"]
 research_classes: ["S1C"]
-ことが多い := @KOTO [text=が] [lemma=多い].
+ことが多い := @KOTO が [lemma=多い].
 
 role: "research"
 layer: "S1"
 category: "S1c 評価"
 examples: ["経験されることも多い", "見られることも多い"]
 research_classes: ["S1C"]
-ことも多い := @KOTO [text=も] [lemma=多い].
+ことも多い := @KOTO も [lemma=多い].
 
 role: "research"
 layer: "S1"
 category: "S1d 名詞形式"
 examples: ["そうすることになる"]
 research_classes: ["S3D"]
-ことになる := @KOTO [text=に] @NARU.
+ことになる := @KOTO に @NARU.
 
 role: "research"
 layer: "S1"
 category: "S1d 名詞形式"
 examples: ["位置づけをすることとなった"]
 research_classes: ["S3D"]
-こととなる := @KOTO [text=と] @NARU [text=た]?.
+こととなる := @KOTO と @NARU た?.
 
 role: "research"
 layer: "S1"
@@ -431,7 +431,7 @@ examples: ["天明以来の暗黒に一筋の光明を投げかけたような�
 groups: ["trailing_copula"]
 research_classes: ["S3D"]
 output_name: "ようなもの"
-ようなものであった := [text=よう & lemma=様] [text=な] [lemma in @MONO] [text=で & lemma=だ] [text=あっ & lemma=有る] [text=た].
+ようなものであった := [text=よう & lemma=様] な [lemma in @MONO] [text=で & lemma=だ] [text=あっ & lemma=有る] た.
 
 role: "research"
 layer: "S1"
@@ -447,7 +447,7 @@ layer: "S1"
 category: "S1d 名詞形式"
 examples: ["ついていないことがある", "経験されることがある", "求めることもできる"]
 research_classes: ["S3D"]
-こと := (@KOTO [text=は] | @KOTO [text=が] | @KOTO [text=も] | @KOTO [text=から] | @KOTO [text=に] | @KOTO [text=を]).
+こと := (@KOTO は | @KOTO が | @KOTO も | @KOTO から | @KOTO に | @KOTO を).
 
 role: "research"
 layer: "S1"
@@ -481,7 +481,7 @@ layer: "S1"
 category: "S1c 評価"
 examples: ["更に多角的な検証が必要になる"]
 research_classes: ["S2E", "S3C"]
-必要になる := [lemma=必要] [text=に] [lemma=成る].
+必要になる := [lemma=必要] に [lemma=成る].
 
 role: "research"
 layer: "S1"
@@ -502,7 +502,7 @@ layer: "S1"
 category: "S1c 評価"
 examples: ["礼拝する機能を有した建物であったことは想像にかたくない"]
 research_classes: ["S2C", "S3C"]
-想像にかたくない := [lemma=想像] [text=に] [lemma=固い] @NAI.
+想像にかたくない := [lemma=想像] に [lemma=固い] @NAI.
 
 role: "research"
 layer: "S1"
@@ -530,7 +530,7 @@ layer: "S1"
 category: "S1c 評価"
 examples: ["注意が必要がある"]
 research_classes: ["S2E", "S3C"]
-必要がある := [lemma=必要] [text=が] [lemma=有る].
+必要がある := [lemma=必要] が [lemma=有る].
 
 role: "research"
 layer: "S1"
@@ -544,21 +544,21 @@ layer: "S1"
 category: "S1c 評価"
 examples: ["すべてが正しいとは限らない"]
 research_classes: ["S2D", "S3C"]
-とは限らない := [text=と] [text=は] [lemma=限る] @NAI.
+とは限らない := と は [lemma=限る] @NAI.
 
 role: "research"
 layer: "S1"
 category: "S1c 評価"
 examples: ["十分であるとは言い難い", "十分であるとは言いがたい"]
 research_classes: ["S3C"]
-とは言い難い := [text=と] [text=は] [unidic.orthbase in @IU] [lemma=難い].
+とは言い難い := と は [unidic.orthbase in @IU] [lemma=難い].
 
 role: "research"
 layer: "S1"
 category: "S1c 評価"
 examples: ["大まかに過ぎる感もある"]
 research_classes: ["S3C"]
-感がある := [lemma=感] ([text=が] | [text=も]) @ARU.
+感がある := [lemma=感] (が | も) @ARU.
 
 role: "research"
 layer: "S1"
@@ -566,28 +566,28 @@ category: "S1c 評価"
 examples: ["問題がある可能性がある"]
 mapping_note: "UniDic CWJ splits 可能性 into 可能 + 性"
 research_classes: ["S2D", "S3C"]
-可能性がある := [lemma=可能] [lemma=性] [text=が] [lemma=有る].
+可能性がある := [lemma=可能] [lemma=性] が [lemma=有る].
 
 role: "research"
 layer: "S1"
 category: "S1c 評価"
 examples: ["実行することができる"]
 research_classes: ["S2D", "S3C"]
-ことができる := @KOTO [text=が] [lemma=出来る].
+ことができる := @KOTO が [lemma=出来る].
 
 role: "research"
 layer: "S1"
 category: "S1c 評価"
 examples: ["修正しなければならない"]
 research_classes: ["S2E", "S3C"]
-なければならない := [text=なけれ] [text=ば] [text in {なら, なり}] @NAIMASEN.
+なければならない := なけれ ば [text in {なら, なり}] @NAIMASEN.
 
 role: "research"
 layer: "S1"
 category: "S1b 態・可能"
 examples: ["意向があったとされる"]
 research_classes: ["S3B"]
-とされる := [text=と] [text=さ & lemma=為る] [lemma=れる].
+とされる := と [text=さ & lemma=為る] [lemma=れる].
 
 role: "research"
 layer: "S1"
@@ -608,21 +608,21 @@ layer: "S2"
 category: "S2c 確信"
 examples: ["期待を高めさせずにはおかなかった"]
 research_classes: ["S2A"]
-ずにはおかない := [text=ず] [text=に] [text=は] [lemma=置く] @NAI.
+ずにはおかない := ず に は [lemma=置く] @NAI.
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["圧倒されてしまうというのである"]
 research_classes: ["S2G"]
-というのである := [text=と] [unidic.orthbase in @IU] [text=の] @DEARU.
+というのである := と [unidic.orthbase in @IU] の @DEARU.
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
 examples: ["攻撃目標となったと言われる"]
 research_classes: ["S2G"]
-と言われる := [text=と] [unidic.orthbase in @IU] (@RERU | @RARE).
+と言われる := と [unidic.orthbase in @IU] (@RERU | @RARE).
 
 role: "research"
 layer: "S1"

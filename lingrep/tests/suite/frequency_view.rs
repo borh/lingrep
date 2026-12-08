@@ -1161,7 +1161,7 @@ fn the_view_appears_only_with_tables_and_answers_under_a_subpath() {
     let link = meta["pairs"][0]["workbench"].as_str().unwrap();
     let target = link
         .strip_prefix("./workbench?")
-        .unwrap_or_else(|| panic!("not a Workbench link: {link}"));
+        .unwrap_or_else(|| panic!("not an Analysis tools link: {link}"));
     assert!(target.contains("&k=default"), "{link}");
     let (status, workbench) = get(&sub, &format!("/lingrep/workbench?{target}"));
     assert_eq!(status, 200);

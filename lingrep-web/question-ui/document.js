@@ -55,8 +55,8 @@ function announceClamp(input, typed, typing) {
         return;
     }
     note.textContent = Number(typed) > Number(value)
-        ? (examples ? (ja ? `表示できる用例は最大 ${value} 件です。` : `At most ${value} examples can be shown.`) : (ja ? `前後の文脈は最大 ${value} トークンです。` : `Context is at most ${value} tokens.`))
-        : (examples ? (ja ? `表示する用例は ${value} 件以上です。` : `At least ${value} example is shown.`) : (ja ? `前後の文脈は ${value} トークン以上です。` : `Context is at least ${value} tokens.`));
+        ? (examples ? (ja ? `表示できる用例は最大 ${value} 件です。` : `At most ${value} matches can be shown.`) : (ja ? `前後の文脈は最大 ${value} トークンです。` : `Context is at most ${value} tokens.`))
+        : (examples ? (ja ? `表示する用例は ${value} 件以上です。` : `At least ${value} match is shown.`) : (ja ? `前後の文脈は ${value} トークン以上です。` : `Context is at least ${value} tokens.`));
 }
 function scrubNumber(input, changed, committed = () => { }) {
     let drag;

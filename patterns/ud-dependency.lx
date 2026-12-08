@@ -23,7 +23,7 @@ pattern case_marked_nominal :=
 
 layer: "dependency"
 pattern genitive_modifier :=
-  (?<m> [dep.rel=nmod]) (?<c> [text=の]) (?<h> [upos=NOUN])
+  (?<m> [dep.rel=nmod]) (?<c> の) (?<h> [upos=NOUN])
   where $h -[nmod]-> $m, $m -[case]-> $c.
 
 layer: "dependency"

@@ -314,8 +314,8 @@ exit: Some(2)
 -- stderr
 error: --by-document requires --json
 
-Usage: ling table [OPTIONS] --pattern <PATTERN> --corpus <ARTIFACT> [TABLE]
-       ling table [OPTIONS] --patterns <FILE> --corpus <ARTIFACT> [TABLE]
+Usage: ling table [OPTIONS] --pattern <PATTERN> --corpus <CORPUS> [TABLE]
+       ling table [OPTIONS] --patterns <FILE> --corpus <CORPUS> [TABLE]
 
 For more information, try '--help'.
 == table by-metadata
@@ -324,8 +324,8 @@ exit: Some(2)
 -- stderr
 error: --by-metadata requires --json
 
-Usage: ling table [OPTIONS] --pattern <PATTERN> --corpus <ARTIFACT> [TABLE]
-       ling table [OPTIONS] --patterns <FILE> --corpus <ARTIFACT> [TABLE]
+Usage: ling table [OPTIONS] --pattern <PATTERN> --corpus <CORPUS> [TABLE]
+       ling table [OPTIONS] --patterns <FILE> --corpus <CORPUS> [TABLE]
 
 For more information, try '--help'.
 == tokenize json output-format

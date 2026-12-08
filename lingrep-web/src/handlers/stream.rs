@@ -47,7 +47,7 @@ pub(crate) fn render_stream_event(view: &CoordinatorView, request_id: &str) -> S
             status: &status,
         }
         .render()
-        .unwrap_or_else(|_| "<p role=\"status\">Search complete.</p>".into());
+        .unwrap_or_else(|_| "<p role=\"status\">Run complete.</p>".into());
         StreamFrame {
             name: "result",
             body: result_event_body(&explorer, &scope_control, &announcement),
@@ -58,7 +58,7 @@ pub(crate) fn render_stream_event(view: &CoordinatorView, request_id: &str) -> S
             status: &status,
         }
         .render()
-        .unwrap_or_else(|_| "<p>Unable to render search status.</p>".into());
+        .unwrap_or_else(|_| "<p>Unable to render run status.</p>".into());
         let name = if status.kind == RevisionStatusKind::Error {
             "error"
         } else if status.terminal {
@@ -112,7 +112,7 @@ pub async fn stream(
 
     Sse::new(Box::pin(futures::stream::iter([
         Ok(Event::default().event("error").data(
-            r#"<div class="alert alert-error" data-i18n="status.request_not_found">Request not found. Run the search again.</div>"#,
+            r#"<div class="alert alert-error" data-i18n="status.request_not_found">Request not found. Search again.</div>"#,
         )),
         Ok(close_event()),
     ])))
@@ -469,7 +469,7 @@ mod tests {
 
         assert_eq!(frame.name, "cancelled");
         assert!(
-            frame.body.contains("Matches before the search was stopped"),
+            frame.body.contains("Matches before the run was stopped"),
             "{}",
             frame.body
         );

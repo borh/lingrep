@@ -143,152 +143,162 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
         .zip(attempt)
         .is_some_and(|(shown, current)| shown.revision != current.revision);
     let mut diagnostic = None;
-    let ((message, message_key, message_args), busy, terminal, kind) =
-        match attempt.map(|attempt| &attempt.phase) {
-            Some(AttemptPhase::WaitingForCorpus) => (
-                (
-                    "Preparing the corpus cache…".into(),
-                    Some("status.preparing"),
-                    None,
+    let ((message, message_key, message_args), busy, terminal, kind) = match attempt
+        .map(|attempt| &attempt.phase)
+    {
+        Some(AttemptPhase::WaitingForCorpus) => (
+            (
+                "Preparing the corpus cache…".into(),
+                Some("status.preparing"),
+                None,
+            ),
+            true,
+            false,
+            RevisionStatusKind::Neutral,
+        ),
+        Some(AttemptPhase::Queued) => (
+            (
+                "Queued behind the current corpus scan…".into(),
+                Some("status.queued"),
+                None,
+            ),
+            true,
+            false,
+            RevisionStatusKind::Neutral,
+        ),
+        Some(AttemptPhase::Running) => (
+            (
+                format!(
+                    "Scanning the corpus: {} sentences, {} tokens…",
+                    format_count(view.progress.sentences_admitted),
+                    format_count(view.progress.tokens_scanned)
                 ),
-                true,
-                false,
-                RevisionStatusKind::Neutral,
+                Some("status.scanning"),
+                Some(format!(
+                    "{{\"sentences\": \"{}\", \"tokens\": \"{}\"}}",
+                    format_count(view.progress.sentences_admitted),
+                    format_count(view.progress.tokens_scanned)
+                )),
             ),
-            Some(AttemptPhase::Queued) => (
-                (
-                    "Queued behind the current corpus scan…".into(),
-                    Some("status.queued"),
-                    None,
+            true,
+            false,
+            RevisionStatusKind::Neutral,
+        ),
+        Some(AttemptPhase::Completed) => (
+            ("Run complete.".into(), Some("status.current"), None),
+            false,
+            true,
+            RevisionStatusKind::Success,
+        ),
+        Some(AttemptPhase::Cancelled(CancelReason::Superseded)) => (
+            (
+                "Superseded by a newer edit.".into(),
+                Some("status.superseded"),
+                None,
+            ),
+            false,
+            true,
+            RevisionStatusKind::Superseded,
+        ),
+        Some(AttemptPhase::Cancelled(CancelReason::User)) => (
+            (
+                format!(
+                    "Run stopped after {} sentences.",
+                    format_count(view.progress.sentences_admitted)
                 ),
-                true,
-                false,
-                RevisionStatusKind::Neutral,
+                Some("status.stopped"),
+                Some(format!(
+                    "{{\"sentences\": \"{}\"}}",
+                    format_count(view.progress.sentences_admitted)
+                )),
             ),
-            Some(AttemptPhase::Running) => (
-                (
-                    format!(
-                        "Scanning the corpus: {} sentences, {} tokens…",
-                        format_count(view.progress.sentences_admitted),
-                        format_count(view.progress.tokens_scanned)
-                    ),
-                    Some("status.scanning"),
-                    Some(format!(
-                        "{{\"sentences\": \"{}\", \"tokens\": \"{}\"}}",
-                        format_count(view.progress.sentences_admitted),
-                        format_count(view.progress.tokens_scanned)
-                    )),
-                ),
-                true,
-                false,
-                RevisionStatusKind::Neutral,
+            false,
+            true,
+            RevisionStatusKind::Neutral,
+        ),
+        Some(AttemptPhase::Cancelled(CancelReason::Shutdown)) => (
+            (
+                "This run was stopped because the server is shutting down.".into(),
+                Some("status.shutdown"),
+                None,
             ),
-            Some(AttemptPhase::Completed) => (
-                ("Search complete.".into(), Some("status.current"), None),
-                false,
-                true,
-                RevisionStatusKind::Success,
+            false,
+            true,
+            RevisionStatusKind::Neutral,
+        ),
+        Some(AttemptPhase::Cancelled(CancelReason::Abandoned)) => (
+            (
+                "This run was stopped because the page was closed or disconnected. Search again."
+                    .into(),
+                Some("status.abandoned"),
+                None,
             ),
-            Some(AttemptPhase::Cancelled(CancelReason::Superseded)) => (
-                (
-                    "Superseded by a newer edit.".into(),
-                    Some("status.superseded"),
-                    None,
-                ),
-                false,
-                true,
-                RevisionStatusKind::Superseded,
-            ),
-            Some(AttemptPhase::Cancelled(CancelReason::User)) => (
-                (
-                    format!(
-                        "Search stopped after {} sentences.",
-                        format_count(view.progress.sentences_admitted)
-                    ),
-                    Some("status.stopped"),
-                    Some(format!(
-                        "{{\"sentences\": \"{}\"}}",
-                        format_count(view.progress.sentences_admitted)
-                    )),
-                ),
-                false,
-                true,
-                RevisionStatusKind::Neutral,
-            ),
-            Some(AttemptPhase::Cancelled(CancelReason::Shutdown)) => (
-                ("This search was stopped because the server is shutting down.".into(), Some("status.shutdown"), None),
-                false,
-                true,
-                RevisionStatusKind::Neutral,
-            ),
-            Some(AttemptPhase::Cancelled(CancelReason::Abandoned)) => (
-                (
-                    "This search was stopped because the page was closed or disconnected. Run the search again.".into(),
-                    Some("status.abandoned"),
-                    None,
-                ),
-                false,
-                true,
-                RevisionStatusKind::Abandoned,
-            ),
-            Some(AttemptPhase::Failed(failure)) => (
-                match failure.category {
-                    ErrorCategory::Compile => {
-                        // The page has one pattern box, so its internal
-                        // source name tells the reader nothing.
-                        diagnostic = Some(failure.message.replace(
-                            &format!("{}:", crate::patterns::WEB_PATTERN_SOURCE_NAME),
-                            "",
-                        ));
-                        (
-                            "The pattern did not compile:".into(),
-                            Some("status.failed_compile"),
-                            None,
-                        )
-                    }
-                    ErrorCategory::Binding => {
-                        diagnostic = Some(failure.message.clone());
-                        (
-                            "This catalog cannot run on this corpus:".into(),
-                            Some("status.failed_binding"),
-                            None,
-                        )
-                    }
-                    ErrorCategory::Scope => {
-                        diagnostic = Some(failure.message.clone());
-                        (
-                            "This search scope cannot be applied to this corpus:".into(),
-                            Some("status.failed_scope"),
-                            None,
-                        )
-                    }
-                    ErrorCategory::Cache => {
-                        (failure.message.clone(), Some("status.failed_cache"), None)
-                    }
-                    ErrorCategory::AnalysisChanged => (
-                        failure.message.clone(),
-                        Some("status.failed_analysis_changed"),
+            false,
+            true,
+            RevisionStatusKind::Abandoned,
+        ),
+        Some(AttemptPhase::Failed(failure)) => (
+            match failure.category {
+                ErrorCategory::Compile => {
+                    // The page has one pattern box, so its internal
+                    // source name tells the reader nothing.
+                    diagnostic = Some(failure.message.replace(
+                        &format!("{}:", crate::patterns::WEB_PATTERN_SOURCE_NAME),
+                        "",
+                    ));
+                    (
+                        "The pattern did not compile:".into(),
+                        Some("status.failed_compile"),
                         None,
-                    ),
-                    ErrorCategory::VectorsChanged => (failure.message.clone(), None, None),
-                    ErrorCategory::Execution
-                    | ErrorCategory::ResultLimit
-                    | ErrorCategory::Integrity => {
-                        diagnostic = Some(failure.message.clone());
-                        ("The corpus scan could not be completed.".into(), Some("status.failed_scan"), None)
-                    }
-                },
-                false,
-                true,
-                RevisionStatusKind::Error,
-            ),
-            None => (
-                ("Ready for a pattern.".into(), Some("status.idle"), None),
-                false,
-                false,
-                RevisionStatusKind::Neutral,
-            ),
-        };
+                    )
+                }
+                ErrorCategory::Binding => {
+                    diagnostic = Some(failure.message.clone());
+                    (
+                        "This catalog cannot run on this corpus:".into(),
+                        Some("status.failed_binding"),
+                        None,
+                    )
+                }
+                ErrorCategory::Scope => {
+                    diagnostic = Some(failure.message.clone());
+                    (
+                        "This scope cannot be applied to this corpus:".into(),
+                        Some("status.failed_scope"),
+                        None,
+                    )
+                }
+                ErrorCategory::Cache => {
+                    (failure.message.clone(), Some("status.failed_cache"), None)
+                }
+                ErrorCategory::AnalysisChanged => (
+                    failure.message.clone(),
+                    Some("status.failed_analysis_changed"),
+                    None,
+                ),
+                ErrorCategory::VectorsChanged => (failure.message.clone(), None, None),
+                ErrorCategory::Execution
+                | ErrorCategory::ResultLimit
+                | ErrorCategory::Integrity => {
+                    diagnostic = Some(failure.message.clone());
+                    (
+                        "The corpus scan could not be completed.".into(),
+                        Some("status.failed_scan"),
+                        None,
+                    )
+                }
+            },
+            false,
+            true,
+            RevisionStatusKind::Error,
+        ),
+        None => (
+            ("Ready for a pattern.".into(), Some("status.idle"), None),
+            false,
+            false,
+            RevisionStatusKind::Neutral,
+        ),
+    };
     let completed = matches!(
         attempt.map(|attempt| &attempt.phase),
         Some(AttemptPhase::Completed)

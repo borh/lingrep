@@ -88,7 +88,12 @@ pub(crate) fn run_to<W: Write>(
                 reason,
                 differences: entry.differences.clone(),
                 apparent_bytes: entry.bytes,
-                message: kept_message(reason, entry.message.as_deref(), &entry.foreign),
+                message: kept_message(
+                    reason,
+                    entry.message.as_deref(),
+                    &entry.foreign,
+                    &entry.corpus_names,
+                ),
             })
         })
         .chain(scan.leftovers.iter().filter_map(|leftover| {
@@ -98,7 +103,7 @@ pub(crate) fn run_to<W: Write>(
                 reason,
                 differences: Vec::new(),
                 apparent_bytes: leftover.bytes,
-                message: kept_message(reason, None, &leftover.foreign),
+                message: kept_message(reason, None, &leftover.foreign, &[]),
             })
         }))
         .collect::<Vec<_>>();
@@ -133,7 +138,7 @@ pub(crate) fn run_to<W: Write>(
                     reason,
                     differences: Vec::new(),
                     apparent_bytes: table.bytes,
-                    message: kept_message(reason, None, &table.foreign),
+                    message: kept_message(reason, None, &table.foreign, &[]),
                 })
             }),
     );
@@ -325,14 +330,31 @@ fn keepable(entry: &RealizationEntry) -> bool {
 }
 
 /// The `message` of a kept record: the validation failure of a damaged
-/// realization, or the entries that are not artifact components.
-fn kept_message(reason: PruneKeep, failure: Option<&str>, foreign: &[String]) -> Option<String> {
+/// realization, the entries that are not artifact components, or the corpus
+/// names that stand for it.
+fn kept_message(
+    reason: PruneKeep,
+    failure: Option<&str>,
+    foreign: &[String],
+    names: &[String],
+) -> Option<String> {
     match reason {
         PruneKeep::Damaged => failure.map(str::to_owned),
         PruneKeep::ForeignEntries => Some(format!(
             "holds entries that are not components: {}",
             foreign.join(", ")
         )),
+        PruneKeep::Named => Some(match names {
+            [name] => format!("corpus name '{name}' stands for it"),
+            names => format!(
+                "corpus names {} stand for it",
+                names
+                    .iter()
+                    .map(|name| format!("'{name}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }),
         _ => None,
     }
 }

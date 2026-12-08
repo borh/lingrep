@@ -22,7 +22,7 @@ export function receiveUpdate(state, update) {
         return state;
     for (const key of ['source', 'dataset', 'where'])
         if (update.patch[key] != null && update.patch[key] !== current[key])
-            throw new Error('Search identity changed during an update.');
+            throw new Error('Run identity changed during an update.');
     if (current.contract_run && update.patch.contract_run && current.contract_run.analysis_identity !== update.patch.contract_run.analysis_identity)
         throw new Error('Corpus identity changed during an update.');
     const rows = update.reset ? update.append : Object.keys(update.append).length ? { ...current.rows, ...Object.fromEntries(Object.entries(update.append).map(([name, added]) => [name, [...(Object.hasOwn(current.rows, name) ? current.rows[name] : []), ...added]])) } : current.rows;

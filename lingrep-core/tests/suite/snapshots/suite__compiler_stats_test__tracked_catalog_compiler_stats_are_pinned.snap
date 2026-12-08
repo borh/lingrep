@@ -1,5 +1,6 @@
 ---
 source: lingrep-core/tests/suite/compiler_stats_test.rs
+description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: report
 ---
 examples/occurrence-measures.lx
@@ -36,8 +37,8 @@ patterns/comment-register.lx
   catalog  definitions=13 lexicon-members=0 expressions=78 references=0 depth=5 regex-bytes=36 metadata-bytes=744 expansion-work=38 nfa-states=43 transitions=49 source-bytes=2743
   document definitions=13 lexicon-members=0 expressions=78 references=0 depth=5 regex-bytes=36 metadata-bytes=744 expansion-work=38 nfa-states=43 transitions=49 source-bytes=2743
 patterns/concord.lx
-  catalog  definitions=16 lexicon-members=0 expressions=86 references=12 depth=5 regex-bytes=0 metadata-bytes=1788 expansion-work=102 nfa-states=102 transitions=110 source-bytes=3415
-  document definitions=16 lexicon-members=0 expressions=86 references=12 depth=5 regex-bytes=0 metadata-bytes=1788 expansion-work=102 nfa-states=102 transitions=110 source-bytes=3415
+  catalog  definitions=16 lexicon-members=0 expressions=86 references=12 depth=5 regex-bytes=0 metadata-bytes=1788 expansion-work=102 nfa-states=102 transitions=110 source-bytes=3324
+  document definitions=16 lexicon-members=0 expressions=86 references=12 depth=5 regex-bytes=0 metadata-bytes=1788 expansion-work=102 nfa-states=102 transitions=110 source-bytes=3324
 patterns/counting.lx
   catalog  definitions=12 lexicon-members=0 expressions=102 references=45 depth=7 regex-bytes=0 metadata-bytes=847 expansion-work=126 nfa-states=399 transitions=567 source-bytes=2565
   document definitions=12 lexicon-members=0 expressions=102 references=45 depth=7 regex-bytes=0 metadata-bytes=847 expansion-work=126 nfa-states=399 transitions=567 source-bytes=2565
@@ -72,11 +73,11 @@ patterns/reduplication.lx
   catalog  definitions=2 lexicon-members=0 expressions=9 references=0 depth=3 regex-bytes=0 metadata-bytes=366 expansion-work=0 nfa-states=0 transitions=0 source-bytes=951
   document definitions=2 lexicon-members=0 expressions=9 references=0 depth=3 regex-bytes=0 metadata-bytes=366 expansion-work=0 nfa-states=0 transitions=0 source-bytes=951
 patterns/sentence-final.lx
-  catalog  definitions=61 lexicon-members=0 expressions=234 references=44 depth=7 regex-bytes=0 metadata-bytes=2075 expansion-work=348 nfa-states=264 transitions=287 source-bytes=5479
-  document definitions=61 lexicon-members=0 expressions=234 references=44 depth=7 regex-bytes=0 metadata-bytes=2075 expansion-work=348 nfa-states=264 transitions=287 source-bytes=5479
+  catalog  definitions=61 lexicon-members=0 expressions=234 references=44 depth=7 regex-bytes=0 metadata-bytes=2075 expansion-work=348 nfa-states=264 transitions=287 source-bytes=5458
+  document definitions=61 lexicon-members=0 expressions=234 references=44 depth=7 regex-bytes=0 metadata-bytes=2075 expansion-work=348 nfa-states=264 transitions=287 source-bytes=5458
 patterns/sf-experimental.lx
-  catalog  definitions=104 lexicon-members=0 expressions=430 references=87 depth=5 regex-bytes=0 metadata-bytes=13546 expansion-work=797 nfa-states=596 transitions=634 source-bytes=22364
-  document definitions=104 lexicon-members=0 expressions=430 references=87 depth=5 regex-bytes=0 metadata-bytes=13546 expansion-work=797 nfa-states=596 transitions=634 source-bytes=22364
+  catalog  definitions=104 lexicon-members=0 expressions=430 references=87 depth=5 regex-bytes=0 metadata-bytes=13546 expansion-work=797 nfa-states=596 transitions=634 source-bytes=21692
+  document definitions=104 lexicon-members=0 expressions=430 references=87 depth=5 regex-bytes=0 metadata-bytes=13546 expansion-work=797 nfa-states=596 transitions=634 source-bytes=21692
 patterns/sfe.lx
   catalog  definitions=27 lexicon-members=0 expressions=102 references=17 depth=5 regex-bytes=15 metadata-bytes=1044 expansion-work=203 nfa-states=223 transitions=260 source-bytes=2974
   document definitions=27 lexicon-members=0 expressions=102 references=17 depth=5 regex-bytes=15 metadata-bytes=1044 expansion-work=203 nfa-states=223 transitions=260 source-bytes=2974
@@ -87,8 +88,8 @@ patterns/test-simple.lx
   catalog  definitions=1 lexicon-members=0 expressions=4 references=0 depth=3 regex-bytes=0 metadata-bytes=0 expansion-work=4 nfa-states=4 transitions=5 source-bytes=48
   document definitions=1 lexicon-members=0 expressions=4 references=0 depth=3 regex-bytes=0 metadata-bytes=0 expansion-work=4 nfa-states=4 transitions=5 source-bytes=48
 patterns/ud-dependency.lx
-  catalog  definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1189
-  document definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1189
+  catalog  definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1182
+  document definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1182
 patterns/ud-enhanced-argument.lx
   catalog  definitions=2 lexicon-members=0 expressions=4 references=0 depth=2 regex-bytes=0 metadata-bytes=325 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1042
   document definitions=2 lexicon-members=0 expressions=4 references=0 depth=2 regex-bytes=0 metadata-bytes=325 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1042

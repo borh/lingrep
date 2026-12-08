@@ -156,7 +156,7 @@ pub struct Args {
     #[arg(long, default_value_t = 1_000)]
     pub max_kwic_lines_per_pattern: usize,
 
-    /// Maximum number of concurrently retained workbench sessions
+    /// Maximum number of Analysis tools page sessions retained at once
     #[arg(long, default_value_t = 256)]
     pub max_active_sessions: usize,
 
@@ -183,16 +183,17 @@ pub struct Args {
 
     /// Additional corpus, as `KEY=PATH`, `KEY=NAME` or `NAME`. Repeatable. `KEY`
     /// is the URL key used by shareable links and must match
-    /// `[A-Za-z0-9_-]{1,64}`; `default` is reserved for `--input`. A value
-    /// without `/` or `.` is a corpus name from `ling corpus build --name` or
-    /// `ling corpus name`: the service reads the artifact the name last
-    /// resolved to and does not rebuild it. `NAME@ANALYSIS` selects the
-    /// artifact of one recorded analysis identity. All declared corpora share one dictionary and one
-    /// reader configuration. `PATH` is a corpus source, or a prepared
-    /// `.lingcorpus` artifact — read directly, and so unaffected by that shared
-    /// reader configuration. Preparing an artifact with `ling corpus build` allows
+    /// `[A-Za-z0-9_-]{1,64}`; `default` is reserved for `--input`. A bare
+    /// `NAME` is also its key, so a name outside that rule, such as `青空`,
+    /// needs `KEY=青空`. A value without `/` or `.` is a corpus name from
+    /// `ling corpus build --name` or `ling corpus name`: the service reads the
+    /// artifact the name last resolved to and does not rebuild it.
+    /// `NAME@ANALYSIS` selects the artifact of one recorded analysis identity.
+    /// All declared corpora share one dictionary and one reader configuration.
+    /// `PATH` is a corpus source, or a prepared `.lingcorpus` artifact — read
+    /// directly, and so unaffected by that shared reader configuration. Preparing an artifact with `ling corpus build` allows
     /// lingrep-web to serve formats without direct reader support, such as `bccwj`.
-    #[arg(long = "corpus", value_name = "NAME=PATH")]
+    #[arg(long = "corpus", value_name = "KEY=PATH|KEY=NAME|NAME")]
     pub corpus: Vec<String>,
 
     /// Count table written by `ling summarize --write-table`, served in the
@@ -272,8 +273,17 @@ pub fn declared_corpora_in(
         // is wrong with the *name*, and with several `--corpus` flags an
         // operator otherwise cannot tell which one was rejected. The malformed
         // -shape branch above already names its entry.
-        let key = crate::corpus_set::CorpusName::parse_declared(name)
-            .map_err(|error| format!("--corpus {entry:?}: {error}"))?;
+        let key = crate::corpus_set::CorpusName::parse_declared(name).map_err(|error| {
+            if entry.contains('=') {
+                format!("--corpus {entry:?}: {error}")
+            } else {
+                format!(
+                    "--corpus {entry:?}: a bare NAME is also its URL key, which must match \
+                     [A-Za-z0-9_-]{{1,64}} and not be '{}'; write --corpus KEY={entry}",
+                    crate::corpus_set::CorpusName::DEFAULT
+                )
+            }
+        })?;
         if declared.iter().any(|(existing, _, _)| existing == &key) {
             return Err(format!(
                 "--corpus {:?} is declared more than once",

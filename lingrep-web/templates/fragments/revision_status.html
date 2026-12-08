@@ -15,7 +15,7 @@
 </div>
 {% if status.stale && status.terminal %}
 <div id="results-stale" hx-swap-oob="innerHTML">
-  <p class="stale-notice" data-i18n="status.stale">Latest query did not complete; showing previous results.</p>
+  <p class="stale-notice" data-i18n="status.stale">Latest run did not complete; showing previous results.</p>
 </div>
 {% endif %}
 {% if status.terminal %}{% if let Some(revision) = status.stale_export_revision %}

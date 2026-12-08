@@ -156,7 +156,7 @@ fn a_surface_with_no_retained_row_states_why_the_table_is_empty() {
         "the note qualifies a selection and must not show unfiltered: {html}"
     );
     assert!(
-        html.contains("No retained hits have this surface"),
+        html.contains("No retained matches have this surface"),
         "the note states why the table is empty: {html}"
     );
     assert!(
@@ -252,7 +252,7 @@ fn a_corpus_recording_no_section_labels_says_so_rather_than_rendering_nothing() 
     );
     assert!(html.contains("data-section-empty"), "{html}");
     assert!(
-        html.contains("The search scope contains no labelled sections"),
+        html.contains("The scope contains no labelled sections"),
         "{html}"
     );
     assert!(
@@ -270,7 +270,7 @@ fn a_pattern_under_no_labelled_section_names_the_corpus_labels_it_missed() {
     assert!(html.contains("data-section-empty"), "{html}");
     assert!(html.contains("matched in none of the 2 sections"), "{html}");
     assert!(
-        !html.contains("The search scope contains no labelled sections"),
+        !html.contains("The scope contains no labelled sections"),
         "the corpus does record labels: {html}"
     );
 }
@@ -283,7 +283,7 @@ fn renders_the_section_block_with_labels_counts_and_membership() {
         hit(2, "γ", &[]),
     ]);
     assert!(html.contains("class=\"detail-view section-distribution\""));
-    assert!(html.contains("Section distribution — search scope"));
+    assert!(html.contains("Section distribution — scope"));
     // section labels sit in the dedicated hook
     assert!(html.contains("class=\"section-label\">methods<"));
     assert!(html.contains("class=\"section-label\">results<"));
@@ -303,7 +303,7 @@ fn states_why_the_section_block_is_empty_when_no_hit_has_a_section() {
     // are indistinguishable on screen, which is the defect this states away.
     assert!(html.contains("data-section-empty"), "{html}");
     assert!(
-        html.contains("The search scope contains no labelled sections"),
+        html.contains("The scope contains no labelled sections"),
         "{html}"
     );
     // ...but it carries no ranked list, and no "(no section)" noise.

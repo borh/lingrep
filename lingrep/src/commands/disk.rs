@@ -160,6 +160,9 @@ pub(crate) struct RealizationEntry {
     /// For a deletion candidate, its [`foreign_entries`].
     pub foreign: Vec<String>,
     pub message: Option<String>,
+    /// For a realization kept as [`PruneKeep::Named`], the corpus names that
+    /// stand for it.
+    pub corpus_names: Vec<String>,
 }
 
 pub(crate) struct TableEntry {
@@ -321,6 +324,7 @@ pub(crate) fn scan(
             kept_by_prune: foreign_keep(&foreign).or(kept_by_prune),
             foreign,
             message: validation.err().map(|error| error.to_string()),
+            corpus_names: Vec::new(),
         });
     }
     for (path, error) in &report.diagnostics {
@@ -365,6 +369,7 @@ pub(crate) fn scan(
                 .or((!older && !is_newer_format(error)).then_some(PruneKeep::Damaged)),
             foreign,
             message: Some(error.to_string()),
+            corpus_names: Vec::new(),
         });
     }
     for (path, kind) in &entries {
@@ -397,7 +402,23 @@ pub(crate) fn scan(
             kept_by_prune: None,
             foreign: Vec::new(),
             message: None,
+            corpus_names: Vec::new(),
         });
+    }
+    if inputs.is_some() {
+        let named = crate::corpus_store::named_artifacts()?;
+        for entry in &mut realizations {
+            if matches!(
+                entry.status,
+                RealizationStatus::Superseded | RealizationStatus::OlderFormat
+            ) && let Some(names) = fs::canonicalize(&entry.path)
+                .ok()
+                .and_then(|path| named.get(&path))
+            {
+                entry.kept_by_prune = Some(PruneKeep::Named);
+                entry.corpus_names.clone_from(names);
+            }
+        }
     }
     realizations.sort_by(|left, right| left.path.cmp(&right.path));
 
@@ -457,7 +478,7 @@ fn select_current(
         dict_path: inputs.dict_path.clone(),
         markdown: inputs.markdown.resolve().map_err(CliError::InvalidArgs)?,
         input_format: inputs.input_format,
-        token_labels: None,
+        token_labels: inputs.token_labels.clone(),
     };
     let resolved = resolve_build_inputs(&request, config, terminal)?;
     let progress = PresentationProgress::stderr(

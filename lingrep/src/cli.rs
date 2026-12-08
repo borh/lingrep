@@ -172,12 +172,12 @@ fn configure_help(command: clap::Command) -> clap::Command {
             "       ling check [OPTIONS] --patterns <FILE>"
         )),
         "table" => command.override_usage(concat!(
-            "ling table [OPTIONS] --pattern <PATTERN> --corpus <ARTIFACT> [TABLE]\n",
-            "       ling table [OPTIONS] --patterns <FILE> --corpus <ARTIFACT> [TABLE]"
+            "ling table [OPTIONS] --pattern <PATTERN> --corpus <CORPUS> [TABLE]\n",
+            "       ling table [OPTIONS] --patterns <FILE> --corpus <CORPUS> [TABLE]"
         )),
         "contrast" => command.override_usage(concat!(
-            "ling contrast [OPTIONS] --pattern <PATTERN> --table <TABLE> --corpus <ARTIFACT>\n",
-            "       ling contrast [OPTIONS] --patterns <FILE> --table <TABLE> --corpus <ARTIFACT>"
+            "ling contrast [OPTIONS] --pattern <PATTERN> --table <TABLE> --corpus <CORPUS>\n",
+            "       ling contrast [OPTIONS] --patterns <FILE> --table <TABLE> --corpus <CORPUS>"
         )),
         _ => command,
     };
@@ -321,10 +321,13 @@ pub struct QuestionArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum QuestionCommand {
-    /// Answer a `lingrep.question/v2` or v1 document with `matches` or `summarize`.
+    /// Answer a `lingrep.question/v2` or v1 document with `matches`, `summarize`
+    /// or `contrast`.
     ///
-    /// The corpus is resolved by name, as for `--corpus NAME`. The run fails
-    /// when the question records an analysis identity and the corpus has another.
+    /// When the question records an analysis identity, the answer is read
+    /// from the artifact its corpus name was recorded at under that analysis;
+    /// otherwise the corpus is resolved by name, as for `--corpus NAME`. The
+    /// run fails when the corpus has another analysis.
     Run(QuestionRunArgs),
 }
 
@@ -345,7 +348,11 @@ pub struct QuestionRunArgs {
     #[arg(long)]
     pub summarize: bool,
 
-    /// Output options passed to `matches` or `summarize`, after `--`.
+    /// Output options passed to `matches`, `summarize` or `contrast`, after `--`.
+    ///
+    /// They choose how the answer is written, such as --limit, --top or
+    /// --context. An option that would change the answer, such as --where or
+    /// --sample, is rejected: edit the question's field instead.
     #[arg(last = true, value_name = "OPTIONS")]
     pub options: Vec<String>,
 }
@@ -386,7 +393,8 @@ pub struct DoctorArgs {
     #[arg(short = 'f', long, value_name = "FILE", help_heading = "Catalog")]
     pub patterns: Option<PathBuf>,
     /// Verify that this prepared artifact opens; do not hash stored content.
-    #[arg(long, value_name = "ARTIFACT")]
+    /// A corpus name selects the artifact its record names and builds nothing.
+    #[arg(long, value_name = "CORPUS")]
     pub corpus: Option<PathBuf>,
 }
 
@@ -865,7 +873,7 @@ pub struct MatchesArgs {
     #[arg(long, help_heading = "Matching", hide_short_help = true)]
     pub raw_matches: bool,
 
-    /// Print a Workbench link and exit without reading the corpus.
+    /// Print an Analysis tools link and exit without reading the corpus.
     ///
     /// NAME is the server's declared corpus name; URL is its address, e.g.
     /// `--link science=http://127.0.0.1:3000/`. The link includes the catalog,
@@ -874,7 +882,7 @@ pub struct MatchesArgs {
     #[arg(long, value_name = "NAME=URL", help_heading = "Output")]
     pub link: Option<String>,
 
-    /// Start the Workbench for this corpus, print and open the query link,
+    /// Start Analysis tools for this corpus, print and open its link,
     /// and serve until interrupted.
     ///
     /// The link includes the catalog, --where and --overlaps. Uses BROWSER
@@ -1069,7 +1077,7 @@ pub struct SummarizeArgs {
     #[arg(long, value_name = "N|all", help_heading = "Output")]
     pub top: Option<ExplicitLimit<u64>>,
 
-    /// Print a Workbench link and exit without reading the corpus.
+    /// Print an Analysis tools link and exit without reading the corpus.
     ///
     /// NAME is the server's declared corpus name; URL is its address, e.g.
     /// `--link science=http://127.0.0.1:3000/`. The link includes the catalog,
@@ -1078,7 +1086,7 @@ pub struct SummarizeArgs {
     #[arg(long, value_name = "NAME=URL", help_heading = "Output")]
     pub link: Option<String>,
 
-    /// Start the Workbench for this corpus, print and open the query link,
+    /// Start Analysis tools for this corpus, print and open its link,
     /// and serve until interrupted.
     ///
     /// The link includes the catalog, --where and --overlaps. Uses BROWSER
@@ -1147,8 +1155,9 @@ pub struct TableArgs {
     #[command(flatten)]
     pub catalog: CatalogArgs,
 
-    /// The prepared corpus used to write the table; --where filters its metadata.
-    #[arg(long, value_name = "ARTIFACT", help_heading = "Input")]
+    /// The prepared corpus used to write the table, as an artifact path or a
+    /// corpus name; --where restricts the scope by its metadata.
+    #[arg(long, value_name = "CORPUS", help_heading = "Input")]
     pub corpus: PathBuf,
 
     /// Count only documents that match this clause. Only document metadata
@@ -1230,8 +1239,9 @@ pub struct TableArgs {
 
 #[derive(Debug, Args)]
 pub struct MineArgs {
-    /// Prepared corpus directory. Repeat to pool corpora in argument order.
-    #[arg(long, value_name = "ARTIFACT", required = true)]
+    /// Prepared corpus, as an artifact path or a corpus name. Repeat to pool
+    /// corpora in argument order.
+    #[arg(long, value_name = "CORPUS", required = true)]
     pub corpus: Vec<PathBuf>,
 
     /// One scalar token attribute stored in the corpus.
@@ -1347,9 +1357,9 @@ pub struct ContrastArgs {
     #[command(flatten)]
     pub catalog: CatalogArgs,
 
-    /// The prepared corpus used to write the table; the clauses filter its
-    /// metadata.
-    #[arg(long, value_name = "ARTIFACT", help_heading = "Input")]
+    /// The prepared corpus used to write the table, as an artifact path or a
+    /// corpus name; the clauses filter its metadata.
+    #[arg(long, value_name = "CORPUS", help_heading = "Input")]
     pub corpus: PathBuf,
 
     /// The first scope: documents that match this clause; omit for every
@@ -1582,6 +1592,10 @@ pub struct CurrentInputArgs {
 
     #[command(flatten)]
     pub markdown: MarkdownReaderArgs,
+
+    /// The `--token-labels` a corpus name recorded; not a command-line flag.
+    #[arg(skip)]
+    pub token_labels: Option<String>,
 }
 
 impl CurrentInputArgs {
@@ -1913,14 +1927,14 @@ pub struct QueryInputArgs {
     /// with `ling corpus build --name`.
     #[arg(
         long,
-        value_name = "ARTIFACT",
+        value_name = "CORPUS",
         conflicts_with = "root",
         help_heading = "Input"
     )]
     pub corpus: Option<PathBuf>,
 
     /// Section filters for Markdown input. These filters determine which lines
-    /// enter the corpus; `--where '@section …'` filters admitted documents.
+    /// enter the corpus; `--where '@section …'` restricts the scope within the admitted text.
     #[command(flatten)]
     pub markdown: MarkdownReaderArgs,
 

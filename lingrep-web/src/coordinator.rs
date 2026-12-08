@@ -1429,7 +1429,7 @@ mod tests {
             execution_failure(),
             AttemptFailure {
                 category: ErrorCategory::Execution,
-                message: "Try the search again. If it fails again, ask the server operator to check the logs.".into(),
+                message: "Search again. If the run fails again, ask the server operator to check the logs.".into(),
             }
         );
     }

@@ -7,7 +7,7 @@ use the same server options. Run `ling serve --help-all` for the flags.
 
 Bind to loopback. Configure TLS, authentication, and rate limiting at
 the reverse proxy. Anyone who can reach the server directly can read
-every declared corpus, browse every catalog, and submit searches.
+every declared corpus, browse every catalog, and start runs.
 
 ## Minimal NixOS configuration
 
@@ -73,18 +73,18 @@ route {
 
 ## Question documents
 
-Saved questions store queries, conditions, corpus identities, and links
-between investigations. Search results can expire with their session.
+Saved questions store catalogs, conditions, corpus identities, and links
+between investigations. Run results can expire with their session.
 Reopen a saved question to rerun it explicitly. A corpus identity mismatch
-stops the rerun. For a saved `near` query, a word-vector mismatch also stops
-the scan. Use **Search with the current word vectors** to accept a different
-table. Each linked search records its own table digest.
+stops the rerun. For a saved question that uses `near`, a word-vector
+mismatch also stops the scan. Use **Search with the current word vectors**
+to accept a different table. Each linked run records its own table digest.
 
 Each result or sort index is capped at 128 MiB. The server reserves that space
 while building an index and charges the final file size until the last reader
 releases it. The shared limit is 2 GiB. The server expires older idle results
-to free space. If the search fills its index, narrow the query. If the
-server reaches its limit, retry after other searches or exports finish.
+to free space. If a run fills its index, narrow the pattern or scope. If
+the server reaches its limit, retry after other runs or exports finish.
 Use concordance pages beyond the 4 MiB preview.
 An oversized preview row keeps its position and links to JSONL.
 `lingrep.question-results/v1` exports all indexed matches. Export memory
@@ -103,10 +103,10 @@ ling serve --corpus demo=demo.lingcorpus \
   --sample-analyzer-config "$PWD/analyzers/ginza/analyzer.toml"
 ```
 
-Open a Workbench match in the Sample debugger. Edit the pattern to test its
-stored tokens, then edit the sentence and check for **Matches the corpus
-configuration**. **Automatic** checks analyzer version, model, resources,
-profile, segmentation, and normalization. Use
+Open a match from the Analysis tools page in the Sample debugger. Edit the
+pattern to test its stored tokens, then edit the sentence and check for
+**Matches the corpus configuration**. **Automatic** checks analyzer version,
+model, resources, profile, segmentation, and normalization. Use
 `ling doctor --analyzer-config FILE --corpus ARTIFACT` when they differ.
 
 For Sudachi or multiple analyzer bundles, see the sample flags in
@@ -176,8 +176,9 @@ files stop startup. Labels affect display. Conditions and shareable URLs
 retain the original keys and values.
 [Packaged labels](../lingrep-web/labels/soranoha-catalog.json)
 
-The Workbench capture-key picker uses a companion `ling` from the same
-release. For summaries above the web limits, run `ling summarize` directly.
+The capture-key picker of the Analysis tools page uses a companion `ling`
+from the same release. For summaries above the web limits, run
+`ling summarize` directly.
 
 ## Rendered documents
 
@@ -217,9 +218,9 @@ lingrep.example.com {
 ```
 
 Leave `flush_interval` unset for server-sent events and preserve
-client-abort propagation through each proxy. A Workbench search without
-a progress stream is cancelled after 30 seconds. Reconnecting and
-disconnecting restarts the grace period. Check cancellation after
+client-abort propagation through each proxy. A run on the Analysis tools
+page without a progress stream is cancelled after 30 seconds. Reconnecting
+and disconnecting restarts the grace period. Check cancellation after
 proxy changes. The 4 MiB body cap matches the API.
 [Caddy streaming settings](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
 
@@ -327,7 +328,7 @@ resolves relative to `/var/lib/lingrep-web`, so include the leading
 services.lingrep-web.patterns.editorSeed = "patterns/lingrep-patterns-default/sf-experimental.lx";
 ```
 
-Without a custom seed, Workbench uses `patterns/sentence-final.lx` and
+Without a custom seed, Analysis tools uses `patterns/sentence-final.lx` and
 Sample uses its starter pattern. Check the log if the editor opens empty.
 
 ## Dictionary preparation

@@ -281,13 +281,13 @@ async fn tokens(
                 .into_response(),
             _ => ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "This sentence is too large to inspect. Choose another example.".into(),
+                "This sentence is too large to inspect. Choose another match.".into(),
             )
             .into_response(),
         },
         Ok(Ok(None)) => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "This sentence is too large to inspect. Choose another example.".into(),
+            "This sentence is too large to inspect. Choose another match.".into(),
         )
         .into_response(),
         Ok(Err(_)) => corrupt(&runtime, &ready).await,

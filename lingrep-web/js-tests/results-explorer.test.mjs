@@ -106,19 +106,19 @@ test("page transitions reset for filters and page size", () => {
 test("page range reports the visible slice and active scopes", () => {
   assert.equal(
     pageRangeLabel(100, 143, 143, "食べる", "methods"),
-    "101–143 of 143 retained hits · Surface “食べる” · Section “methods”",
+    "101–143 of 143 retained matches · Surface “食べる” · Section “methods”",
   );
   assert.equal(
     pageRangeLabel(0, 12, 12, "食べる", "methods", "重要"),
-    "1–12 of 12 retained hits · Surface “食べる” · Section “methods” · Matching “重要”",
+    "1–12 of 12 retained matches · Surface “食べる” · Section “methods” · Matching “重要”",
   );
   assert.equal(
     pageRangeLabel(0, 0, 0, null, undefined),
-    "0 retained hits · All surfaces",
+    "0 retained matches · All surfaces",
   );
   assert.equal(
     pageRangeLabel(0, 4, 4, null, undefined, "", "standalone"),
-    "1–4 of 4 retained hits · Without adjacent matches · All surfaces",
+    "1–4 of 4 retained matches · Without adjacent matches · All surfaces",
   );
 });
 
@@ -232,15 +232,15 @@ test("ranked tail is a textual aggregate", () => {
   // summarize.
   assert.equal(
     rankedTailSummary(981, 656, 1000),
-    "Other: 656 hits across 981 variations (65.6% of retained hits)",
+    "Other: 656 matches across 981 variations (65.6% of retained matches)",
   );
-  assert.equal(rankedTailSummary(0, 0, 0), "Other: 0 hits across 0 variations (0.0% of retained hits)");
+  assert.equal(rankedTailSummary(0, 0, 0), "Other: 0 matches across 0 variations (0.0% of retained matches)");
 });
 
 test("status labels a retained-sample subset", () => {
   assert.equal(
     filterStatus(3, 10, "食べる"),
-    "3 of 10 retained hits · Surface “食べる”",
+    "3 of 10 retained matches · Surface “食べる”",
   );
 });
 
@@ -255,18 +255,18 @@ test("section filtering matches membership, all, and the empty bucket", () => {
 test("status names both scopes, stating an explicit 'all' rather than dropping it", () => {
   assert.equal(
     filterStatus(40, 40, null, null),
-    "40 retained hits · All surfaces · All sections",
+    "40 retained matches · All surfaces · All sections",
   );
   assert.equal(
     filterStatus(12, 40, "食べる", "methods"),
-    "12 of 40 retained hits · Surface “食べる” · Section “methods”",
+    "12 of 40 retained matches · Surface “食べる” · Section “methods”",
   );
 });
 
 test("status omits the section scope when there is no section dimension", () => {
   assert.equal(
     filterStatus(40, 40, null),
-    "40 retained hits · All surfaces",
+    "40 retained matches · All surfaces",
   );
 });
 

@@ -17,7 +17,7 @@ test('linked search documents reject duplicate identities, missing parents, cycl
     [{id:'self',origin:{parent:'self',label:'',view:defaultView()}}],
     [{id:'root',origin:null},{id:'child',origin:{parent:'root',label:'',view:{kind:'example'}}}],
   ])assert.throws(()=>parseSections(JSON.stringify(links)));
-  assert.throws(()=>parseSections('{'),/The linked searches could not be read/);
+  assert.throws(()=>parseSections('{'),/The linked runs could not be read/);
 });
 
 test('saved linked recipes survive expiry and sequential replay remaps parent identities',async()=>{

@@ -71,7 +71,7 @@ Options:
           [default: 1000]
 
       --max-active-sessions <MAX_ACTIVE_SESSIONS>
-          Maximum number of concurrently retained workbench sessions
+          Maximum number of Analysis tools page sessions retained at once
           
           [default: 256]
 
@@ -86,8 +86,8 @@ Options:
       --pattern-root <PATTERN_ROOT>
           Directory searched recursively for `*.lx` catalogs offered in the UI's catalog list. Defaults to the parent directory of `--patterns`, so the stock defaults discover `patterns/`. An unreadable directory yields an empty list rather than a startup failure
 
-      --corpus <NAME=PATH>
-          Additional corpus, as `KEY=PATH`, `KEY=NAME` or `NAME`. Repeatable. `KEY` is the URL key used by shareable links and must match `[A-Za-z0-9_-]{1,64}`; `default` is reserved for `--input`. A value without `/` or `.` is a corpus name from `ling corpus build --name` or `ling corpus name`: the service reads the artifact the name last resolved to and does not rebuild it. `NAME@ANALYSIS` selects the artifact of one recorded analysis identity. All declared corpora share one dictionary and one reader configuration. `PATH` is a corpus source, or a prepared `.lingcorpus` artifact — read directly, and so unaffected by that shared reader configuration. Preparing an artifact with `ling corpus build` allows lingrep-web to serve formats without direct reader support, such as `bccwj`
+      --corpus <KEY=PATH|KEY=NAME|NAME>
+          Additional corpus, as `KEY=PATH`, `KEY=NAME` or `NAME`. Repeatable. `KEY` is the URL key used by shareable links and must match `[A-Za-z0-9_-]{1,64}`; `default` is reserved for `--input`. A bare `NAME` is also its key, so a name outside that rule, such as `青空`, needs `KEY=青空`. A value without `/` or `.` is a corpus name from `ling corpus build --name` or `ling corpus name`: the service reads the artifact the name last resolved to and does not rebuild it. `NAME@ANALYSIS` selects the artifact of one recorded analysis identity. All declared corpora share one dictionary and one reader configuration. `PATH` is a corpus source, or a prepared `.lingcorpus` artifact — read directly, and so unaffected by that shared reader configuration. Preparing an artifact with `ling corpus build` allows lingrep-web to serve formats without direct reader support, such as `bccwj`
 
       --count-table <PATH>
           Count table written by `ling summarize --write-table`, served in the Frequencies and Compare views. Repeatable. A table is bound to the declared prepared corpus with the analysis identity it records and to the catalog under `--pattern-root` with the catalog fingerprint it records. A table that cannot be read, does not verify, was written by another matcher revision, matches no corpus or no catalog, or counts the same catalog over the same corpus as another table stops startup

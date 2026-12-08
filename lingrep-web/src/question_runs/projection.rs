@@ -314,7 +314,7 @@ pub(super) async fn project_occurrences_with_provenance(
         let range = occurrence.reference.span.clone();
         let pattern = patterns
             .get(occurrence.reference.pattern_key.index())
-            .ok_or_else(|| invalid("This pattern is not part of the search."))?;
+            .ok_or_else(|| invalid("This pattern is not part of this run."))?;
         let source_name = if occurrence.source_name.is_empty() {
             origin.map_or("", |origin| &*origin.location.source_name)
         } else {
@@ -352,12 +352,12 @@ pub(super) async fn project_occurrences_with_provenance(
         };
         if range.end > tokens.len() || range.start >= range.end {
             return Err(invalid(
-                "The saved match span could not be read. Run this query again.",
+                "The saved match span could not be read. Run this question again.",
             ));
         }
         let projected_captures = occurrence.reference.captures.iter().enumerate().map(|(index,capture)|{
-            let descriptor=captures.get(capture.capture_key.index()).ok_or_else(||invalid("The saved capture could not be read. Run this query again."))?;
-            if capture.span.end>tokens.len() || capture.span.start>capture.span.end{return Err(invalid("The saved capture span could not be read. Run this query again."));}
+            let descriptor=captures.get(capture.capture_key.index()).ok_or_else(||invalid("The saved capture could not be read. Run this question again."))?;
+            if capture.span.end>tokens.len() || capture.span.start>capture.span.end{return Err(invalid("The saved capture span could not be read. Run this question again."));}
             let mut value=json!({"name":descriptor.name,"hygienic_path":descriptor.path,"span":{"start":capture.span.start,"end":capture.span.end}});
             if let Some(Some(span))=occurrence.capture_char_spans.get(index){value["char_span"]=json!({"start":span.start,"end":span.end});}
             Ok(value)

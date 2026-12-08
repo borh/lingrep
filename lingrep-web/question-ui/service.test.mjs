@@ -9,7 +9,7 @@ test('services and returned reading URLs stay within the mounted document base',
   }
 });
 
-test('the analysis-tools link opens the Workbench on the minted permalink within the mount',()=>{
+test('the analysis-tools link opens the Analysis tools page on the minted permalink within the mount',()=>{
   const body=new URLSearchParams(workbenchLinkRequest('npv := [upos=NOUN] & 名詞.\n','mori'));
   assert.deepEqual([...body],[['pattern','npv := [upos=NOUN] & 名詞.\n'],['corpus','mori'],['derive_compounds','false']]);
   for(const base of ['https://example.test/','https://example.test/nested/base/'])assert.equal(workbenchHref({path:'?v=1&q=abc&k=mori&c=0123456789ab'},base),base+'workbench?v=1&q=abc&k=mori&c=0123456789ab');

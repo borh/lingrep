@@ -1,5 +1,6 @@
 ---
 source: lingrep-core/src/fsm/compiler/published_baseline.rs
+description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: baseline
 ---
 {

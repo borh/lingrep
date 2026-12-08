@@ -12,7 +12,7 @@ A `fragment` supplies an expression to other definitions.
 
 ```pattern
 fragment ARU := [text in {ある, 有る}].
-pattern result := ^ not_preceded_by([text=そう]) @ARU $.
+pattern result := ^ not_preceded_by(そう) @ARU $.
 ```
 
 A catalog contains declarations. References resolve across the whole
@@ -40,8 +40,8 @@ intersection, `measure`, `same_as`, and interpretations leave step 2
 in effect. A reference expands only the target's token expression.
 
 ```pattern
-paw := [text=の] | [text=猫] [text=の] [text=手].
-run := [text=a]+.
+paw := の | 猫 の 手.
+run := a+.
 object := (?<h> [upos=VERB]) []* (?<d> [upos=NOUN]) where $h -[obj]-> $d.
 ```
 
@@ -737,7 +737,7 @@ role's distinct label values onto each reading.
 interpret $possible as reading {voice: "potential"}
 interpret $affected as reading {voice: "passive"}
 classify by reading
-rareru := (?<possible> [text=られる]) | (?<affected> [text=られる]).
+rareru := (?<possible> られる) | (?<affected> られる).
 ```
 
 One token produces one match with two readings. Each reading retains
@@ -776,7 +776,7 @@ end
 layer: "S2"
 examples: ["確かなようである"]
 source: "corpus-study@2026"
-pattern ようである := [text=よう] [lemma=だ].
+pattern ようである := よう [lemma=だ].
 ```
 
 Values have types `string`, `number`, `boolean`, `list`, and `map`.
@@ -859,16 +859,16 @@ absent from the sentence:
 test dropped := text ~ /\A\W\z/.
 
 skip: @dropped
-pattern for_example := [text=for] [text=example].
+pattern for_example := for example.
 ```
 
 `for “ example` matches, and the match span includes the quote. No element of
 the pattern, `[]` included, matches a skipped token, and neither a match nor a
 capture starts or ends on one; spans and captures report sentence positions.
-Lookarounds, `^` and `$` step over skipped tokens, so `^ [text=well]` matches
+Lookarounds, `^` and `$` step over skipped tokens, so `^ well` matches
 after a leading quote. A `within=` lookaround reads neighboring sentences up
 to the body's maximum width before skip rewriting. Skipped tokens count toward
-that limit: under `skip: @dropped`, `preceded_by([text=yes], within=document)`
+that limit: under `skip: @dropped`, `preceded_by(yes, within=document)`
 holds after a previous sentence that ends in `yes` but not after one that ends
 in `yes ”`. `any_order` already admits any tokens between its operands. A
 pattern without `skip:` matches the skipped tokens like any other token.
@@ -1095,9 +1095,8 @@ dropped it.
 ### Overlaps chosen per run
 
 A run can override the catalog's `resolve` statements for overlaps between
-different definitions. `matches` and `summarize`
-take `--overlaps`, and the Workbench offers the same values as "Overlapping
-matches":
+different definitions. `matches` and `summarize` take `--overlaps`, and
+the Analysis tools page offers the same values as "Overlapping matches":
 
 | Value | The run executes |
 |---|---|

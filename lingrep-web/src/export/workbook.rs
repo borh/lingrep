@@ -24,9 +24,9 @@ impl WorkbookLocale {
                 "corpus" => "Corpus",
                 "corpus_id" => "Corpus identifier",
                 "dictionary" => "Dictionary",
-                "revision" => "Search number",
+                "revision" => "Run number",
                 "exported" => "Exported at",
-                "scan_scope" => "Search scope",
+                "scan_scope" => "Scope",
                 "skipped_sentences" => "Skipped sentences",
                 "filters" => "Filters",
                 "overlaps" => "Overlap policy",
@@ -40,9 +40,9 @@ impl WorkbookLocale {
                 "unfiltered corpus except the skipped sentences" => {
                     "Whole corpus without filters, excluding skipped sentences"
                 }
-                "accepted search scope" => "Selected search scope",
+                "accepted search scope" => "Selected scope",
                 "accepted search scope except the skipped sentences" => {
-                    "Selected search scope, excluding skipped sentences"
+                    "Selected scope, excluding skipped sentences"
                 }
                 _ => key,
             };

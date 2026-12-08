@@ -133,7 +133,7 @@ impl WireSearchScope {
         if let Some(document) = self.document {
             if self.included_sections.is_some() || !self.include_unlabelled || self.clause.is_some()
             {
-                return Err("Invalid search scope.");
+                return Err("Invalid scope.");
             }
             return Ok(SearchScope::Document(document));
         }
@@ -219,7 +219,7 @@ impl SearchScope {
     /// with sections or a clause.
     pub fn parse(encoded: Option<&str>) -> Result<Self, String> {
         let mut wire: WireSearchScope = match encoded {
-            Some(encoded) => serde_json::from_str(encoded).map_err(|_| "Invalid search scope.")?,
+            Some(encoded) => serde_json::from_str(encoded).map_err(|_| "Invalid scope.")?,
             None => WireSearchScope::default(),
         };
         if let Some(labels) = &mut wire.included_sections {
@@ -236,7 +236,7 @@ impl SearchScope {
         let wire = wire.normalize_clause();
         if let Some(clause) = &wire.clause {
             if clause.len() > 65_536 {
-                return Err("Invalid search scope.".into());
+                return Err("Invalid scope.".into());
             }
             ScopeClause::parse(clause).map_err(|error| {
                 format!(

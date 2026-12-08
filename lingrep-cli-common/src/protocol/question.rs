@@ -192,9 +192,11 @@ mod tests {
 
     #[test]
     fn a_v1_document_reads_as_the_same_question_with_its_display_state_set_aside() {
+        // `raw` is the page's own scope text; `where` is what was asked.
         let question = Question::from_json(
             br#"{"format":"lingrep.question/v1","question":"q","source":"a := [upos=NOUN].",
-                "corpus":"bccwj","analysis":"0586","where":" ","view":"{}","lines":20}"#,
+                "corpus":"bccwj","analysis":"0586","where":" ","view":"{}","lines":20,
+                "raw":"@document.year > 1"}"#,
         )
         .unwrap();
         assert_eq!(question.catalog.source, "a := [upos=NOUN].");

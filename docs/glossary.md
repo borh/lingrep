@@ -26,8 +26,8 @@ one sentence.
 **document**: a unit of a source that carries metadata and is the unit of
 per-document counts.
 Not a file: one JSONL file holds one document per line, and a Soranoha
-archive holds one document per work. The Question page calls a document a
-"work".
+archive holds one document per work. The Question page groups matches by
+work.
 
 **section**: a label that is active at a sentence; a Markdown corpus takes
 it from a heading class. A sentence can carry several section labels.
@@ -82,13 +82,14 @@ Not `catalog.csv` in a Soranoha archive, which is document metadata.
 
 **example**: a sentence that a definition declares it matches, under the
 `examples:` annotation. `ling check --verify-examples` tests the claim.
-Not an "example" on the Question page, which is a match.
+Not a match, which a run finds in a corpus.
 
 ## What is asked and what comes back
 
-**scope**: the sentences that a search covers, selected by a `--where`
+**scope**: the sentences that a run covers, selected by a `--where`
 clause. `ling table` and `ling contrast` select documents, because a count
-table stores counts per document.
+table stores counts per document. The Analysis tools page says "scope";
+the Question page labels the clause "Condition".
 Not a filter. In lingrep-web a filter narrows the display of a finished
 result and leaves its counts unchanged; `--pattern-filter` selects
 definitions.
@@ -98,9 +99,16 @@ rate; the surface filter of the Analysis tools page does not.
 **question**: a catalog, a corpus and optionally a scope and an overlap
 choice. `ling question run` answers a question saved as
 `lingrep.question/v2`.
-Not a query. The guides use "query" for one run of a command, the "Query
-library" of the Analysis tools page stores pattern source in the browser,
-and `lingrep.query/v2` is the format of a result.
+The Question library of the Analysis tools page keeps, in the browser, the
+catalog source of each question and the digest of its corpus; it does not
+keep the scope or the overlap choice.
+Not `lingrep.query/v2`, which is the format of a result.
+
+**run**: one execution of a question over a corpus. A run writes one
+result. The Search button of the Question page and the Search corpus
+button of the Analysis tools page start a run.
+Not a search box, such as "Search sections", which finds text on the page
+and starts no run.
 
 **result**: the records that one run writes: a run record with the analysis
 identity, the definitions, the matches or counts, and a completion record.
@@ -110,10 +118,9 @@ Not evidence of a whole scan until the `complete` record is present.
 with its captures and bindings.
 Not a raw match, which is a span before the catalog's policy block is
 applied; `--raw-matches` prints raw matches.
-The Analysis tools page, which the guides and `ling` help call the
-Workbench, labels a displayed match a "hit", and the Question page labels
-it an "example". The Workbench retains a bounded number of hits per
-pattern, and its corpus counts are exact.
+The Analysis tools page retains a bounded number of matches per pattern,
+and its corpus counts are exact. The `--align-hits` flag of
+`ling matches` calls a match a hit.
 
 **occurrence**: a match as a unit of counting. The place that reports a
 count states the unit.

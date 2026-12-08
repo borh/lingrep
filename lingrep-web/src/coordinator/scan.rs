@@ -125,9 +125,8 @@ impl BoundScan {
 pub(super) fn execution_failure() -> AttemptFailure {
     AttemptFailure {
         category: ErrorCategory::Execution,
-        message:
-            "Try the search again. If it fails again, ask the server operator to check the logs."
-                .into(),
+        message: "Search again. If the run fails again, ask the server operator to check the logs."
+            .into(),
     }
 }
 
@@ -201,7 +200,7 @@ pub(super) fn classify_execution_error(error: &ExecutionError) -> AttemptFailure
         | ExecutionError::LookaroundWindowTooLarge { actual, limit } => AttemptFailure {
             category: ErrorCategory::Execution,
             message: format!(
-                "The analyzed input exceeds the server's token-memory limit: estimated {actual} bytes; limit {limit}. Narrow the search scope or ask the server operator to review the limit."
+                "The analyzed input exceeds the server's token-memory limit: estimated {actual} bytes; limit {limit}. Narrow the scope or ask the server operator to review the limit."
             ),
         },
         ExecutionError::SentenceTooLarge { actual, limit, .. } => AttemptFailure {
@@ -370,7 +369,7 @@ pub(super) async fn prepare_scan(
             tracing::warn!(%error, "pattern preparation failed");
             return Prepared::Failed(AttemptFailure {
                 category: ErrorCategory::Execution,
-                message: "The pattern could not be checked. Try the search again.".into(),
+                message: "The pattern could not be checked. Search again.".into(),
             });
         }
     };

@@ -110,7 +110,40 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
         assert!(stderr.contains(field), "{stderr}");
     }
 
+    // After the source changes, the question still reads the artifact
+    // recorded for its analysis, and the name is neither rebuilt nor rebound.
+    let record = store.join("animals.jsonl");
+    let recorded = fs::read_to_string(&record).unwrap();
     fs::write(&root, "猫。\n犬。\n猫と犬。\n").unwrap();
+    let unchanged = ask(question.clone());
+    assert_success(&unchanged);
+    assert_eq!(match_records(&unchanged.stdout), expected);
+    assert_eq!(fs::read_to_string(&record).unwrap(), recorded);
+
+    // `--corpus animals` resolves the name as it is now. A question whose
+    // ordinals count the recorded analysis fails, and the error gives the
+    // `--corpus` value of the recorded artifact.
+    let mut excluding = question.clone();
+    excluding["exclude_sentences"] = serde_json::json!([0]);
+    fs::write(&file, excluding.to_string()).unwrap();
+    let moved = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["--json", "question", "run"])
+        .arg(&file)
+        .args(["--corpus", "animals"])
+        .output()
+        .unwrap();
+    assert!(!moved.status.success());
+    let stderr = String::from_utf8_lossy(&moved.stderr);
+    assert!(
+        stderr.contains(&format!("--corpus animals@{}", analysis.get(..12).unwrap())),
+        "{stderr}"
+    );
+
+    // Without the recorded artifact, the name is resolved, and the run fails
+    // on its new analysis.
+    let first: serde_json::Value = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
+    fs::remove_dir_all(first["artifact"].as_str().unwrap()).unwrap();
     let changed = ask(question);
     assert!(!changed.status.success());
     assert!(match_records(&changed.stdout).is_empty());
@@ -179,24 +212,47 @@ fn sample_exclusions_and_grouping_answer_like_their_options() {
         output.stdout
     };
 
-    let sampled = ask(
+    let all = match_records(&direct("matches", &["--limit", "all"]));
+    assert_eq!(all.len(), 8);
+
+    let sampled = match_records(&ask(
         serde_json::json!({"sample": {"rate_per_million": 500_000, "seed": 7}}),
         &["--limit", "all"],
-    );
+    ));
     assert_eq!(
-        match_records(&sampled),
+        sampled,
         match_records(&direct(
             "matches",
             &["--sample", "0.5", "--sample-seed", "7"]
         ))
     );
+    assert!(
+        !sampled.is_empty() && sampled.len() < all.len(),
+        "a half sample with seed 7 keeps some of the eight matches and drops others: {sampled:?}"
+    );
 
-    let all = match_records(&direct("matches", &["--limit", "all"]));
+    let exclusions = directory.path().join("exclusions.json");
+    fs::write(
+        &exclusions,
+        serde_json::json!({"analysis_identity": analysis, "sentence_ordinals": [0, 2]}).to_string(),
+    )
+    .unwrap();
     let excluded = match_records(&ask(
         serde_json::json!({"exclude_sentences": [0, 2]}),
         &["--limit", "all"],
     ));
-    assert_eq!(all.len(), 8);
+    assert_eq!(
+        excluded,
+        match_records(&direct(
+            "matches",
+            &[
+                "--limit",
+                "all",
+                "--exclude-sentences",
+                exclusions.to_str().unwrap()
+            ]
+        ))
+    );
     assert_eq!(
         excluded.len(),
         5,
@@ -316,12 +372,15 @@ fn a_question_with_several_patterns_answers_for_each() {
             .output()
             .unwrap(),
     );
+    let source = "pattern cat := [text=猫].\npattern dog := [text=犬].\n";
+    let catalog = directory.path().join("animals.lx");
+    fs::write(&catalog, source).unwrap();
     let file = directory.path().join("question.json");
     fs::write(
         &file,
         serde_json::json!({
             "format": "lingrep.question/v2",
-            "catalog": {"source": "pattern cat := [text=猫].\npattern dog := [text=犬].\n"},
+            "catalog": {"source": source},
         })
         .to_string(),
     )
@@ -334,44 +393,52 @@ fn a_question_with_several_patterns_answers_for_each() {
         .output()
         .unwrap();
     assert_success(&output);
-    let mut patterns = crate::support::parse_jsonl(&output.stdout)
+    let direct = lingrep()
+        .args(["--json", "matches", "--patterns"])
+        .arg(&catalog)
+        .arg("--corpus")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_success(&direct);
+    let answered = match_records(&output.stdout);
+    assert_eq!(answered, match_records(&direct.stdout));
+    let mut patterns = crate::support::parse_jsonl(answered.join("\n").as_bytes())
         .into_iter()
-        .filter(|event| event["type"] == "match")
         .map(|event| event["data"]["pattern"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     patterns.sort();
     assert_eq!(patterns, ["cat", "dog"]);
 }
 
-/// A contrast question gives the rows `ling contrast` gives over a count table
-/// of the same corpus and catalog.
+/// A contrast question gives the records `ling contrast` gives over a count
+/// table of the same corpus and catalog. Its own table is deleted when the
+/// run ends, so its run record names no table.
 #[test]
 fn a_contrast_question_answers_like_contrast_over_a_count_table() {
     let fixture = crate::contrast::fixture();
     let source = fs::read_to_string(&fixture.catalog).unwrap();
     let scope = "@document.genre = \"novel\"";
     let versus = "@document.genre = \"essay\"";
-    let rows = |events: Vec<serde_json::Value>| {
+    let records = |events: Vec<serde_json::Value>| {
         events
             .into_iter()
-            .filter(|event| event["type"] != "run")
-            .map(|event| {
-                let mut data = event["data"].clone();
+            .map(|mut event| {
                 for timing in ["elapsed_millis", "query_millis"] {
-                    data.as_object_mut().unwrap().remove(timing);
+                    event["data"].as_object_mut().unwrap().remove(timing);
                 }
-                data
+                event
             })
             .collect::<Vec<_>>()
     };
-    let direct = rows(crate::contrast::contrast(
+    let mut direct = records(crate::contrast::contrast(
         &fixture,
         &["--where", scope, "--versus", versus, "--top", "all"],
     ));
-    assert!(!direct.is_empty());
+    assert!(direct.len() > 3);
 
     let file = fixture.directory.path().join("question.json");
-    let ask = |extra: serde_json::Value| {
+    let ask = |extra: serde_json::Value, options: &[&str]| {
         let mut document = serde_json::json!({
             "format": "lingrep.question/v2",
             "catalog": {"source": source},
@@ -387,15 +454,270 @@ fn a_contrast_question_answers_like_contrast_over_a_count_table() {
             .arg(&file)
             .arg("--corpus")
             .arg(&fixture.artifact)
-            .args(["--", "--top", "all"])
+            .arg("--")
+            .args(options)
             .output()
             .unwrap()
     };
-    let answered = ask(serde_json::json!({}));
+    let answered = ask(serde_json::json!({}), &["--top", "all"]);
     assert_success(&answered);
-    assert_eq!(rows(crate::support::parse_jsonl(&answered.stdout)), direct);
+    let answered = records(crate::support::parse_jsonl(&answered.stdout));
+    assert_eq!(answered[0]["type"], "run");
+    assert_eq!(answered[0]["data"]["table"], "");
+    direct[0]["data"]["table"] = "".into();
+    assert_eq!(answered, direct);
 
-    let grouped = ask(serde_json::json!({"group_by": {"kind": "document"}}));
-    assert!(!grouped.status.success());
-    assert!(String::from_utf8_lossy(&grouped.stderr).contains("group_by"));
+    for (extra, options, message) in [
+        (
+            serde_json::json!({"group_by": {"kind": "document"}}),
+            &[][..],
+            "group_by",
+        ),
+        (serde_json::json!({}), &["--tsv"][..], "no TSV output"),
+    ] {
+        let rejected = ask(extra, options);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+/// A contrast question's catalog errors, binding errors and warnings are
+/// reported with the diagnostics and exit status of a matches question with
+/// the same catalog, which name the catalog `inline.lx`.
+#[test]
+fn a_contrast_question_reports_its_catalog_like_a_matches_question() {
+    let fixture = crate::contrast::fixture();
+    let file = fixture.directory.path().join("question.json");
+    let ask = |source: &str, contrast: bool, json: bool| {
+        let mut document = serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": source},
+        });
+        if contrast {
+            document["contrast"] = serde_json::json!({});
+        }
+        fs::write(&file, document.to_string()).unwrap();
+        let mut command = crate::support::lingrep_without_dictionary();
+        if json {
+            command.arg("--json");
+        }
+        command
+            .args(["question", "run"])
+            .arg(&file)
+            .arg("--corpus")
+            .arg(&fixture.artifact)
+            .output()
+            .unwrap()
+    };
+    for (source, located) in [
+        ("pattern cat := [text=猫.\n", true),
+        (
+            "pattern object := (?<h> [upos=VERB]) []* (?<d> [upos=NOUN]) where $h -[obj]-> $d.\n",
+            false,
+        ),
+        (
+            "pattern cat := [text=猫].\npattern subj := [dep.rel=nsubj].\n",
+            true,
+        ),
+    ] {
+        for json in [true, false] {
+            let listed = ask(source, false, json);
+            let contrasted = ask(source, true, json);
+            assert_eq!(listed.status.code(), contrasted.status.code(), "{source}");
+            let stderr = String::from_utf8_lossy(&contrasted.stderr);
+            assert_eq!(String::from_utf8_lossy(&listed.stderr), stderr, "{source}");
+            assert!(!stderr.is_empty(), "{source}");
+            assert_eq!(stderr.contains("inline.lx"), located, "{source}: {stderr}");
+        }
+    }
+}
+
+/// Options after `--` choose how the answer is written. One that would
+/// change the answer is rejected with the name of the question field that
+/// sets it.
+#[test]
+fn options_that_change_the_answer_are_rejected_after_the_separator() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let artifact = directory.path().join("corpus.lingcorpus");
+    assert_success(
+        &lingrep()
+            .args(["corpus", "build", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--output")
+            .arg(&artifact)
+            .arg(&root)
+            .output()
+            .unwrap(),
+    );
+    let file = directory.path().join("question.json");
+    let ask = |contrast: bool, options: &[&str]| {
+        let mut document = serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": SOURCE},
+        });
+        if contrast {
+            document["contrast"] = serde_json::json!({});
+        }
+        fs::write(&file, document.to_string()).unwrap();
+        lingrep()
+            .args(["question", "run"])
+            .arg(&file)
+            .arg("--corpus")
+            .arg(&artifact)
+            .arg("--")
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for (contrast, options, field) in [
+        (false, &["--where", "@document.year > 1"][..], "`where`"),
+        (false, &["--sample=0.5"][..], "`sample`"),
+        (false, &["--sample-seed", "3"][..], "`sample`"),
+        (
+            false,
+            &["--exclude-sentences", "x.json"][..],
+            "`exclude_sentences`",
+        ),
+        (false, &["--overlaps", "keep"][..], "`overlaps`"),
+        (false, &["--by-document"][..], "`group_by`"),
+        (
+            false,
+            &["--limit", "all", "--by-window=2"][..],
+            "`group_by`",
+        ),
+        (false, &["-f", "x.lx"][..], "`catalog.source`"),
+        (
+            true,
+            &["--versus", "@document.year > 1"][..],
+            "`contrast.versus`",
+        ),
+        (true, &["--where", "@document.year > 1"][..], "`where`"),
+    ] {
+        let rejected = ask(contrast, options);
+        assert_eq!(rejected.status.code(), Some(2), "{options:?}");
+        assert!(rejected.stdout.is_empty(), "{options:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(stderr.contains(field), "{options:?}: {stderr}");
+    }
+
+    let unknown = ask(false, &["--bogus"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(stderr.contains("'--bogus'"), "{stderr}");
+    assert!(stderr.contains("ling question run"), "{stderr}");
+    assert!(!stderr.contains("\\u{"), "{stderr}");
+    assert!(!stderr.contains("--pattern <PATTERN>"), "{stderr}");
+}
+
+/// The global `--color` reaches the command a question is answered by.
+#[test]
+fn a_question_is_colored_like_its_command() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let artifact = directory.path().join("corpus.lingcorpus");
+    assert_success(
+        &lingrep()
+            .args(["corpus", "build", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--output")
+            .arg(&artifact)
+            .arg(&root)
+            .output()
+            .unwrap(),
+    );
+    let file = directory.path().join("question.json");
+    fs::write(
+        &file,
+        serde_json::json!({"format": "lingrep.question/v2", "catalog": {"source": SOURCE}})
+            .to_string(),
+    )
+    .unwrap();
+    let answered = lingrep()
+        .args(["--color", "always", "question", "run"])
+        .arg(&file)
+        .arg("--corpus")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_success(&answered);
+    let direct = lingrep()
+        .args([
+            "--color",
+            "always",
+            "matches",
+            "--pattern",
+            SOURCE,
+            "--corpus",
+        ])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert_success(&direct);
+    assert!(
+        direct.stdout.contains(&0x1b),
+        "matches --color always colors its lines"
+    );
+    assert_eq!(answered.stdout, direct.stdout);
+}
+
+/// Sentence ordinals a question excludes are checked against its corpus and
+/// reported as the question's field.
+#[test]
+fn an_excluded_sentence_outside_the_corpus_is_reported_as_the_question_field() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let build = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args([
+            "--json",
+            "corpus",
+            "build",
+            "--name",
+            "animals",
+            "--dict-path",
+        ])
+        .arg(dictionary.path())
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_success(&build);
+    let built = String::from_utf8(build.stdout).unwrap();
+    let analysis = built
+        .split(".a1.")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap();
+    let file = directory.path().join("question.json");
+    fs::write(
+        &file,
+        serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": SOURCE},
+            "corpus": {"name": "animals", "analysis": analysis},
+            "exclude_sentences": [0, 999],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rejected = lingrep()
+        .env("LINGREP_CORPUS_HOME", &store)
+        .args(["question", "run"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(stderr.contains("`exclude_sentences`"), "{stderr}");
+    assert!(stderr.contains("999"), "{stderr}");
+    assert!(!stderr.contains("--exclude-sentences"), "{stderr}");
 }

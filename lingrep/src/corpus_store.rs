@@ -4,6 +4,7 @@
 //! force and the artifact they selected, so the name's current meaning is its
 //! last line and its earlier meanings stay addressable as `NAME@ANALYSIS`.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +19,6 @@ use crate::commands::corpus::{BuildRequest, EnsuredArtifact, PublicationRole, en
 use crate::error::CliError;
 use crate::presentation::OutputMode;
 use crate::terminal::TerminalArbiter;
-
-const RESOLUTION_SCHEMA: &str = "lingrep.corpus-resolution/v1";
 
 /// One named corpus: its source and the `corpus build` options that decide
 /// which artifact answers to that source.
@@ -175,11 +174,9 @@ impl Entry {
         words.join(" ")
     }
 
-    /// `base` with the analyzer this entry records in place of its own.
+    /// `base` with the analyzer this entry records in place of its own. An
+    /// entry without analyzer arguments records the default analyzer.
     pub(crate) fn config(&self, base: &ExecutionCliConfig) -> Result<ExecutionCliConfig, CliError> {
-        if self.analyzer_arguments.is_empty() {
-            return Ok(base.clone());
-        }
         let recorded = crate::cli::Cli::try_parse_from(
             ["ling", "corpus", "build"]
                 .into_iter()
@@ -207,89 +204,56 @@ impl Entry {
                 input_format: self.input_format()?,
                 resources: ResourceArgs::default(),
                 markdown: self.markdown(),
+                token_labels: self.token_labels.clone(),
             },
         ))
     }
 }
 
-pub(crate) use lingrep_cli_common::corpus_names::{Reference, directory};
+pub(crate) use lingrep_cli_common::corpus_names::Reference;
+use lingrep_cli_common::corpus_names::{self, Line};
 
-/// One line of a name's file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Resolution {
-    schema: String,
-    at_unix_seconds: u64,
-    /// The build that produced the artifact. Absent when the artifact was
-    /// named without its source, as on a server that receives a built copy.
-    #[serde(default)]
-    definition: Option<Entry>,
-    /// The artifact's analysis identity, in hexadecimal.
-    analysis: String,
-    artifact: PathBuf,
-}
-
-fn history_path(name: &str) -> Result<PathBuf, CliError> {
+/// The file recording `name`. Fails when `name` cannot name a corpus or the
+/// corpus store has no location.
+pub(crate) fn history_path(name: &str) -> Result<PathBuf, CliError> {
     let Some(Reference {
         name,
         analysis: None,
     }) = Reference::parse(name)
     else {
         return Err(CliError::InvalidArgs(format!(
-            "'{name}' cannot name a corpus; use 1 to 64 letters or digits, '_' or '-'"
+            "'{name}' cannot name a corpus; a name is letters or digits of any script, '_' or \
+             '-', beginning with a letter or digit"
         )));
     };
-    let directory = directory().ok_or_else(|| {
+    let directory = corpus_names::directory().ok_or_else(|| {
         CliError::InvalidArgs(
-            "named corpora need LINGREP_CORPUS_HOME, XDG_DATA_HOME or HOME to locate the corpus store"
+            "named corpora need an absolute LINGREP_CORPUS_HOME, XDG_DATA_HOME or HOME to \
+             locate the corpus store"
                 .into(),
         )
     })?;
-    Ok(directory.join(format!("{name}.jsonl")))
+    corpus_names::record_path(&directory, &name).map_err(CliError::InvalidArgs)
 }
 
-fn history(name: &str) -> Result<Vec<Resolution>, CliError> {
+fn history(name: &str) -> Result<Vec<Line<Entry>>, CliError> {
     let path = history_path(name)?;
-    let text = std::fs::read_to_string(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
+    corpus_names::read(&path)
+        .map_err(CliError::Corpus)?
+        .ok_or_else(|| {
             CliError::InvalidArgs(format!(
                 "--corpus '{name}' is not a corpus named in {}; name one with \
                  `ling corpus build --name {name} ROOT`, or write a path as './{name}'",
                 path.parent().unwrap_or(Path::new(".")).display()
             ))
-        } else {
-            CliError::Io(error)
-        }
-    })?;
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let resolution: Resolution = serde_json::from_str(line)
-                .map_err(|error| CliError::Corpus(format!("{}: {error}", path.display())))?;
-            if resolution.schema == RESOLUTION_SCHEMA {
-                Ok(resolution)
-            } else {
-                Err(CliError::Corpus(format!(
-                    "{}: unsupported schema '{}'",
-                    path.display(),
-                    resolution.schema
-                )))
-            }
         })
-        .collect()
 }
 
 /// The hexadecimal analysis identity of the artifact at `path`.
 pub(crate) fn analysis_of(path: &Path) -> Result<String, CliError> {
-    use std::fmt::Write as _;
-    Ok(CorpusArtifact::open(path)?
-        .analysis_identity()
-        .as_bytes()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        }))
+    Ok(lingrep_corpus::format_identity(
+        CorpusArtifact::open(path)?.analysis_identity().as_bytes(),
+    ))
 }
 
 /// Appends what `name` resolved to, unless its last line already says so.
@@ -301,8 +265,10 @@ pub(crate) fn record(
     let path = history_path(name)?;
     let artifact = std::path::absolute(artifact).map_err(CliError::Io)?;
     let analysis = analysis_of(&artifact)?;
-    if path.exists()
-        && history(name)?.last().is_some_and(|last| {
+    if corpus_names::read::<Entry>(&path)
+        .map_err(CliError::Corpus)?
+        .and_then(|mut lines| lines.pop())
+        .is_some_and(|last| {
             last.definition.as_ref() == definition
                 && last.analysis == analysis
                 && last.artifact == artifact
@@ -310,26 +276,37 @@ pub(crate) fn record(
     {
         return Ok(());
     }
-    let mut line = serde_json::to_string(&Resolution {
-        schema: RESOLUTION_SCHEMA.to_owned(),
-        at_unix_seconds: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-        definition: definition.cloned(),
-        analysis,
-        artifact,
-    })
-    .map_err(|error| CliError::Io(error.into()))?;
+    let mut line = serde_json::to_string(&Line::new(definition.cloned(), analysis, artifact))
+        .map_err(|error| CliError::Io(error.into()))?;
     line.push('\n');
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(CliError::Io)?;
-    // One `write` of one line in append mode, so concurrent resolutions
-    // interleave whole lines.
-    std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .read(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(line.as_bytes()))
-        .map_err(CliError::Io)
+        .map_err(CliError::Io)?;
+    // An append that did not finish leaves text without a final newline,
+    // which readers skip. Start after it, so this line stays whole.
+    if ends_unterminated(&mut file).map_err(CliError::Io)? {
+        line.insert(0, '\n');
+    }
+    // Appended with one `write_all`. Concurrent appends usually land whole,
+    // but a short write may interleave them, which readers then report by
+    // line number.
+    file.write_all(line.as_bytes()).map_err(CliError::Io)
+}
+
+/// Whether `file` is non-empty and does not end in a newline.
+fn ends_unterminated(file: &mut std::fs::File) -> std::io::Result<bool> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0_u8];
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }
 
 /// The build `name` currently stands for.
@@ -344,64 +321,149 @@ pub(crate) fn lookup(name: &str) -> Result<Entry, CliError> {
         })
 }
 
-/// The artifact `reference` stands for.
+/// What a reference stands for, decided from the record without building.
+pub(crate) enum Decision {
+    /// Build, or reuse, the current artifact of this recorded source.
+    Build(Entry),
+    /// The recorded artifact, opened and confirmed to hold its analysis.
+    Recorded(PathBuf),
+}
+
+/// Decides what `reference` stands for.
 ///
-/// `NAME` reads the source, reuses or prepares its current artifact, and
-/// records the result. When the source is not on this machine, `NAME` is the
-/// artifact its last line records. `NAME@ANALYSIS` reads only the record and
-/// returns the artifact stored under that analysis identity.
+/// `NAME` is a build of its recorded source when that source is on this
+/// machine, and otherwise the artifact its last line records. `NAME@ANALYSIS`
+/// reads only the record and is the artifact stored under that analysis
+/// identity.
+pub(crate) fn decide(reference: &Reference) -> Result<Decision, CliError> {
+    if reference.analysis.is_some() {
+        return recorded(reference).map(Decision::Recorded);
+    }
+    let name = &reference.name;
+    let mut line = reference.select(history(name)?).map_err(CliError::Corpus)?;
+    match line.definition.take() {
+        Some(definition) if definition.root.exists() => Ok(Decision::Build(definition)),
+        definition => {
+            line.verify(name).map_err(|error| {
+                CliError::Corpus(format!(
+                    "{error}. The source of corpus '{name}' is not on this machine: where it is, \
+                     run `{}`, copy the artifact here, and run `ling corpus name {name} ARTIFACT`",
+                    definition.as_ref().map_or_else(
+                        || format!("ling corpus build --name {name} ROOT"),
+                        |entry| entry.build_command(name)
+                    )
+                ))
+            })?;
+            Ok(Decision::Recorded(line.artifact))
+        }
+    }
+}
+
+/// The artifact `reference` stands for, building it when [`decide`] says to,
+/// and recording the result.
 pub(crate) fn resolve(
     reference: &Reference,
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<Option<EnsuredArtifact>, CliError> {
-    let name = &reference.name;
-    if reference.analysis.is_none() {
-        let Some(last) = history(name)?.pop() else {
-            return Err(CliError::Corpus(format!(
-                "corpus '{name}' has an empty record"
-            )));
-        };
-        let Some(definition) = last.definition.as_ref().filter(|entry| entry.root.exists()) else {
-            return match analysis_of(&last.artifact) {
-                Ok(found) if found == last.analysis => {
-                    Ok(Some(EnsuredArtifact::Reused(last.artifact)))
-                }
-                Ok(found) => Err(CliError::Corpus(format!(
-                    "{} holds analysis {found}, not the {} recorded for corpus '{name}'",
-                    last.artifact.display(),
-                    last.analysis
-                ))),
-                Err(error) => Err(CliError::Corpus(format!(
-                    "corpus '{name}' has no source on this machine and its artifact {} cannot be \
-                     read: {error}. Where the source is, run `{}`, copy the artifact here, and \
-                     run `ling corpus name {name} ARTIFACT`",
-                    last.artifact.display(),
-                    last.definition.as_ref().map_or_else(
-                        || format!("ling corpus build --name {name} ROOT"),
-                        |entry| entry.build_command(name)
-                    )
-                ))),
-            };
-        };
-        let found = ensure_artifact(
-            &definition.build_request()?,
-            &definition.config(config)?,
-            terminal,
-            true,
-            PublicationRole::IntermediateCommit,
-            output,
-        )?;
-        if let Some(EnsuredArtifact::Reused(path) | EnsuredArtifact::Prepared(path)) = &found {
-            record(name, Some(definition), path)?;
-        }
-        return Ok(found);
+    let definition = match decide(reference)? {
+        Decision::Recorded(artifact) => return Ok(Some(EnsuredArtifact::Reused(artifact))),
+        Decision::Build(definition) => definition,
+    };
+    let found = ensure_artifact(
+        &definition.build_request()?,
+        &definition.config(config)?,
+        terminal,
+        true,
+        PublicationRole::IntermediateCommit,
+        output,
+    )?;
+    if let Some(EnsuredArtifact::Reused(path) | EnsuredArtifact::Prepared(path)) = &found {
+        record(&reference.name, Some(&definition), path)?;
     }
-    let directory = history_path(name)?
-        .parent()
-        .map_or_else(PathBuf::new, Path::to_path_buf);
-    lingrep_cli_common::corpus_names::recorded_artifact(&directory, reference)
-        .map(|artifact| Some(EnsuredArtifact::Reused(artifact)))
-        .map_err(CliError::Corpus)
+    Ok(found)
+}
+
+/// The artifact `reference` stands for in the record, without building.
+pub(crate) fn recorded(reference: &Reference) -> Result<PathBuf, CliError> {
+    let line = reference
+        .select(history(&reference.name)?)
+        .map_err(CliError::Corpus)?;
+    line.verify(&reference.name).map_err(CliError::Corpus)?;
+    Ok(line.artifact)
+}
+
+/// Every artifact a corpus name in the store stands for, by its canonical
+/// path, with the names that stand for it.
+pub(crate) fn named_artifacts() -> Result<BTreeMap<PathBuf, Vec<String>>, CliError> {
+    let mut named = BTreeMap::<PathBuf, Vec<String>>::new();
+    let Some(directory) = corpus_names::directory() else {
+        return Ok(named);
+    };
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(named),
+        Err(source) => {
+            return Err(CliError::InputIo {
+                path: directory,
+                source,
+            });
+        }
+    };
+    for entry in entries {
+        let path = entry
+            .map_err(|source| CliError::InputIo {
+                path: directory.clone(),
+                source,
+            })?
+            .path();
+        let Some(name) = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|_| path.extension().is_some_and(|suffix| suffix == "jsonl"))
+        else {
+            continue;
+        };
+        let last = corpus_names::read::<serde::de::IgnoredAny>(&path)
+            .map_err(CliError::Corpus)?
+            .and_then(|mut lines| lines.pop());
+        if let Some(artifact) = last.and_then(|last| std::fs::canonicalize(last.artifact).ok()) {
+            named.entry(artifact).or_default().push(name.to_owned());
+        }
+    }
+    for names in named.values_mut() {
+        names.sort();
+    }
+    Ok(named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Command, CorpusCommand};
+
+    /// The analyzer a name stands for is the one it was built with, even when
+    /// that is the default and the caller's configuration names another.
+    #[test]
+    fn an_entry_without_analyzer_arguments_records_the_default_analyzer() {
+        let parse = |arguments: &[&str]| {
+            Cli::try_parse_from(["ling", "corpus", "build"].iter().chain(arguments)).unwrap()
+        };
+        let built = parse(&["corpus.md"]);
+        let entry = match &built.command {
+            Command::Corpus(crate::cli::CorpusArgs {
+                command: CorpusCommand::Build(args),
+            }) => Some(Entry::of_build(args).unwrap()),
+            _ => None,
+        }
+        .unwrap();
+        let caller = parse(&["--normalization", "nfc", "corpus.md"])
+            .execution_config()
+            .unwrap();
+        assert_eq!(
+            entry.config(&caller).unwrap().normalization,
+            built.execution_config().unwrap().normalization
+        );
+    }
 }

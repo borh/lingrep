@@ -223,6 +223,9 @@ pub enum PruneKeep {
     KeptTable,
     /// The realization is `damaged`. `corpus prune` never deletes it.
     Damaged,
+    /// The artifact a corpus name stands for: the last one its record in the
+    /// corpus store names. `corpus prune` never deletes it.
+    Named,
 }
 
 impl PruneKeep {

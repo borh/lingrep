@@ -9,7 +9,7 @@
           hx-target="#section-analysis" hx-swap="outerHTML">
       <fieldset aria-describedby="analysis-scope-help">
         <legend data-i18n="results.analysis_scope_legend">Sections shown in comparisons</legend>
-        <p class="scope-help" id="analysis-scope-help" data-i18n="results.analysis_scope_help">Choose sections for comparison and clustering within the current search scope.</p>
+        <p class="scope-help" id="analysis-scope-help" data-i18n="results.analysis_scope_help">Choose sections for comparison and clustering within the current scope.</p>
         {% if !metadata_filters.is_empty() %}
         <label><span data-i18n="results.pattern_filter">Patterns</span>
           <select name="pattern_filter"><option value="" data-i18n="results.pattern_filter_all">All patterns</option>{% for option in metadata_filters %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
@@ -19,7 +19,7 @@
         </label>
         {% endif %}
         <div class="scope-presets">
-          <button type="submit" name="selection_action" value="imrad" data-i18n="results.scope_imrad">IMRAD + related</button>
+          <button type="submit" name="selection_action" value="imrad" data-i18n="results.scope_imrad">IMRAD + related sections</button>
           <button type="submit" name="selection_action" value="all" data-i18n="results.scope_all">Select all</button>
           <button type="submit" name="selection_action" value="none" data-i18n="results.scope_none">Clear</button>
         </div>

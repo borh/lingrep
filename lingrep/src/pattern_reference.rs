@@ -386,7 +386,7 @@ ANALYTICAL INTERPRETATIONS
   interpret $possible as reading {voice: "potential"}
   interpret $affected as reading {voice: "passive"}
   classify by reading
-  rareru := (?<possible> [text=られる]) | (?<affected> [text=られる]).
+  rareru := (?<possible> られる) | (?<affected> られる).
 
 Each distinct assignment of role spans and typed labels is one interpretation
 of the emitted match. Repeated roles retain every occurrence. The optional

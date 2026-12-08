@@ -161,7 +161,7 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
     let Ok(clause) = scope_clause(&ready, &scope).await else {
         return failed(
             "diff.scope",
-            "The search scope cannot be applied to this comparison.",
+            "The scope cannot be applied to this comparison.",
         );
     };
     let (Ok(artifact), Ok(program)) = (

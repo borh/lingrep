@@ -48,32 +48,57 @@ use crate::terminal::TerminalArbiter;
 pub enum CommandOutcome {
     Success,
     Failure,
+    /// A step run as a child process rejected its input and reported the
+    /// error; the command exits as a usage error does, without a diagnostic
+    /// of its own.
+    Rejected,
     Cancelled,
     DisplayClosed,
 }
 
 /// Replaces each `--corpus NAME` of the commands that read an artifact
-/// directly with the artifact the name resolves to. Returns `false` when
-/// preparing one was cancelled.
+/// directly, or hand it to the server, with the artifact the name resolves
+/// to. `doctor` takes the recorded artifact and builds nothing. Returns
+/// `false` when preparing one was cancelled.
 pub fn resolve_named_corpora(
     cli: &mut Cli,
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<bool, CliError> {
     let output = cli.output;
+    let reference = |path: &std::path::Path| {
+        path.to_str()
+            .and_then(crate::corpus_store::Reference::parse)
+    };
+    #[cfg(feature = "web")]
+    let serving = |link: &Option<String>, serve: &Option<String>, plan: bool| {
+        link.is_none() && serve.is_some() && !plan
+    };
     let paths: Vec<&mut std::path::PathBuf> = match &mut cli.command {
         Command::Table(args) => vec![&mut args.corpus],
         Command::Contrast(args) => vec![&mut args.corpus],
         Command::Mine(args) => args.corpus.iter_mut().collect(),
-        Command::Doctor(args) => args.corpus.iter_mut().collect(),
         Command::Explore(args) => args.query.input.corpus.iter_mut().collect(),
+        #[cfg(feature = "web")]
+        Command::Matches(args) if serving(&args.link, &args.serve, args.plan) => {
+            args.input.corpus.iter_mut().collect()
+        }
+        #[cfg(feature = "web")]
+        Command::Summarize(args) if serving(&args.link, &args.serve, args.plan) => {
+            args.input.corpus.iter_mut().collect()
+        }
+        Command::Doctor(args) => {
+            if let Some(path) = &mut args.corpus
+                && let Some(reference) = reference(path)
+            {
+                *path = crate::corpus_store::recorded(&reference)?;
+            }
+            Vec::new()
+        }
         _ => Vec::new(),
     };
     for path in paths {
-        let Some(reference) = path
-            .to_str()
-            .and_then(crate::corpus_store::Reference::parse)
-        else {
+        let Some(reference) = reference(path) else {
             continue;
         };
         match crate::corpus_store::resolve(&reference, config, terminal, output)? {

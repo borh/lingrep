@@ -1,6 +1,6 @@
 mod args;
-#[cfg(unix)]
 pub mod corpus_names;
+#[cfg(unix)]
 pub mod external_analyzer;
 mod markdown_args;
 pub mod packaged_dictionaries;

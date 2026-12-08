@@ -1,4 +1,5 @@
-//! The standalone Sample debugger and the sample form shared with Workbench.
+//! The standalone Sample debugger and the sample form shared with the Analysis
+//! tools page.
 //!
 //! The page holds no workbench and does not re-post the corpus search's live
 //! pattern. A hit's debug link names a workbench revision, which the page
@@ -164,7 +165,7 @@ pub fn page_routes() -> Router<RequestStore> {
 struct SampleQuery {
     corpus: Option<String>,
     sentence: Option<u64>,
-    /// With `revision`, the Workbench run whose pattern seeds the page.
+    /// With `revision`, the Analysis tools run whose pattern seeds the page.
     workbench: Option<String>,
     revision: Option<u64>,
 }
@@ -200,8 +201,8 @@ const STARTER_PATTERN: &str = "\
 pattern thought := (?<verb> [lemma in {考える, 思う}]) [lemma in {られる, れる}].
 ";
 
-/// Seeded from the pattern of the Workbench run a hit's debug link names while
-/// that run is displayed, otherwise from the `--patterns` file when the
+/// Seeded from the pattern of the Analysis tools run that a match's debug link
+/// names while that run is displayed, otherwise from the `--patterns` file when the
 /// operator named one, and otherwise from [`STARTER_PATTERN`]. Each page's
 /// pattern box then persists its own draft under its own id.
 async fn sample_page(
@@ -342,7 +343,7 @@ pub async fn run_sample(
                 return fragment(
                     StatusCode::CONFLICT,
                     "sample.scope_unavailable",
-                    "This search is no longer available. Open a result from the current search.",
+                    "This run is no longer available. Open a result from the current run.",
                 );
             };
             admission = snapshot.admission.clone();

@@ -30,7 +30,7 @@ impl std::fmt::Display for TrustedFragmentHtml {
     }
 }
 
-/// Shared links set these Workbench options with `d`, `g`, `n`, and `o`.
+/// Shared links set these Analysis tools options with `d`, `g`, `n`, and `o`.
 /// The category value is retained when compound derivation is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunControls {
@@ -910,7 +910,7 @@ mod tests {
              <span lang=\"en\">Unexpected &#60;script&#62;"
         ));
         assert!(!failure_html.contains("<script>"));
-        assert!(failure_html.contains("Latest query did not complete"));
+        assert!(failure_html.contains("Latest run did not complete"));
     }
 
     #[test]
@@ -924,7 +924,7 @@ mod tests {
                     .into(),
                 args: "{}".into(),
             }],
-            message: "Search complete.".into(),
+            message: "Run complete.".into(),
  message_key: None,
 message_args: None,
             diagnostic: None,
@@ -946,7 +946,7 @@ message_args: None,
 
         let clean = RevisionStatus {
             notices: Vec::new(),
-            message: "Search complete.".into(),
+            message: "Run complete.".into(),
             message_key: None,
             message_args: None,
             diagnostic: None,
@@ -1423,7 +1423,7 @@ message_args: None,
             "{html}"
         );
         assert!(html.contains("href=\"api/export/wb1/5\""));
-        assert!(html.contains("Download results in this search scope"));
+        assert!(html.contains("Download results in this scope"));
     }
 
     #[test]
@@ -1432,7 +1432,7 @@ message_args: None,
 
         let status = |stale_export_revision| RevisionStatus {
             notices: Vec::new(),
-            message: "This search failed.".into(),
+            message: "This run failed.".into(),
             message_key: None,
             message_args: None,
             diagnostic: None,

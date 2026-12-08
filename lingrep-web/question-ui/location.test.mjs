@@ -235,3 +235,21 @@ test('a lingrep.question/v2 file this reader cannot answer in full is rejected b
   assert.throws(()=>savedQuestion({...v2,catalog:{pattern:'near'}}),/question document/);
   assert.throws(()=>savedQuestion({...v2,vectors_blake3:12}),/digest/);
 });
+test('a question opens with the scope its `where` asks when the saved page conditions say otherwise',()=>{
+  const v2=fixture('./question-v2.json'),v1=fixture('./question-v1.json');
+  const essays='@document.genre = "essay"';
+  for(const doc of [savedQuestion({...v2,where:essays}),savedQuestion({...v1,where:essays}),savedQuestion({...v2,where:essays,presentation:{...v2.presentation,metadata:JSON.stringify({genre:{list:false,exclude:false,values:['novel']}}),raw:''}})]){
+    const settings=questionSettings(new URLSearchParams(Object.entries(doc).map(([key,value])=>[key,String(value)])));
+    assert.equal(scopeClause(settings.metadata,settings.raw),essays);
+  }
+  assert.equal(savedQuestion(v2).raw,v2.presentation.raw,'conditions that build `where` are kept');
+});
+test('presentation entries the page does not read are saved back unchanged',()=>{
+  const v2=fixture('./question-v2.json');
+  const saved={...v2,presentation:{...v2.presentation,pinned:true,note:{by:'me'},tags:['a'],run:'1'}};
+  const opened=savedQuestion(saved);
+  assert.equal(opened.run,undefined,'an unread entry does not reach the page address as a setting');
+  assert.deepEqual(questionFile(opened),saved);
+  const portable={format:'lingrep.question/v2',catalog:{source:'a := [upos=NOUN].'},presentation:{question:''}};
+  assert.deepEqual(questionFile(savedQuestion(portable)),portable);
+});

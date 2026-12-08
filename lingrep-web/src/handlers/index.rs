@@ -23,7 +23,7 @@ const NOTICE_UNREADABLE: LinkNotice = LinkNotice {
     key: "notice.unreadable",
 };
 const NOTICE_VECTOR_TABLE_CHANGED: LinkNotice = LinkNotice {
-    text: "This query requires a different word-vector table. Its source is available to edit.",
+    text: "This question requires a different word-vector table. Its source is available to edit.",
     key: "notice.vector_table_changed",
 };
 const NOTICE_CORPUS_LOADING: LinkNotice = LinkNotice {

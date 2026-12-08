@@ -11,8 +11,9 @@ absent or empty. The Soranoha author archives are downloaded into
 SHA-256 is already there.
 
 The expected counts are in student-scenario.expected.json. --write-expected
-replaces them with the counts this binary produces and then runs every later
-step against the new counts. Review the difference before committing it.
+replaces them with the counts this binary produces, runs every later step
+against the new counts, and rewrites the file only if every step passes. Review
+the difference before committing it.
 """
 
 import argparse
@@ -314,7 +315,7 @@ def question_run(server):
 
 
 def workbench_compounds(server):
-    started = step("6. Workbench search of the catalog with compound derivation (d=1)")
+    started = step("6. Analysis tools search of the catalog with compound derivation (d=1)")
     for corpus in EXPECTED:
         name, body = workbench_search(server, f"compounds-{corpus}", corpus, True)
         limited = name == "error" and any(message in body for message in COMPOUND_LIMIT_MESSAGES)
@@ -358,9 +359,9 @@ def frequency_totals(expected):
 
 def workbook_export(server):
     corpus = QUESTION_CORPUS
-    started = step(f"8. Workbench xlsx export over {corpus}")
+    started = step(f"8. Analysis tools xlsx export over {corpus}")
     name, _ = workbench_search(server, "export", corpus, False)
-    check(name == "result", f"Workbench search without compounds ended with {name}")
+    check(name == "result", f"Analysis tools search without compounds ended with {name}")
     workbook = zipfile.ZipFile(io.BytesIO(server.read("/api/export/export/1")))
     sheets = read_workbook(workbook)
     about = sheets["About"]
@@ -419,8 +420,6 @@ def serve(binary, work, write_expected):
             for corpus, expected in EXPECTED.items():
                 for pattern in ["nouns", "npv_adjacent"]:
                     expected[pattern] = frequency(server, corpus, pattern)
-            EXPECTED_FILE.write_text(json.dumps(EXPECTED, indent=2) + "\n", encoding="utf-8")
-            print(f"    wrote {EXPECTED_FILE}", flush=True)
         for path in ["/", "/workbench", "/workbench?d=1", "/frequencies", "/api/frequency/meta"]:
             check(server.read(path), f"{path}: empty response")
         datasets = server.json("/api/questions/config")["datasets"]
@@ -467,6 +466,9 @@ def main():
         serve(binary, work, args.write_expected)
     except ScenarioError as error:
         sys.exit(f"student scenario failed: {error}")
+    if args.write_expected:
+        EXPECTED_FILE.write_text(json.dumps(EXPECTED, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {EXPECTED_FILE}", flush=True)
     print(f"student scenario passed in {time.monotonic() - started:.1f} s", flush=True)
 
 

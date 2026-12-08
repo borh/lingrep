@@ -148,7 +148,7 @@ async fn hit_inspector_shows_overlapping_candidates_suppressed_by_policy() {
 async fn pattern_detail_flags_sample_overlaps_before_policy() {
     let html = detail_html("a := [text=食べる]. b := [text=食べる]. policy resolve patterns rank: [longest, start, end, pattern]. end", "/pattern-detail/capture-handler/1/0").await;
     assert!(html.contains("data-overlap-warning"), "{html}");
-    assert!(html.contains("1 of 1 shown hits"), "{html}");
+    assert!(html.contains("1 of 1 shown matches"), "{html}");
     assert!(html.contains("<code>b</code>"), "{html}");
     assert!(html.contains("class=\"overlap-marker\""), "{html}");
 }
@@ -206,7 +206,7 @@ async fn hit_inspector_explains_span_constrained_candidates_with_the_stored_span
         )
         .await;
         assert!(
-            scanned.contains("1 of 1 shown hits"),
+            scanned.contains("1 of 1 shown matches"),
             "{constrained}: {scanned}"
         );
         let html = detail_html_in(runtime, &source, "/hit-detail/capture-handler/1/0/0").await;
@@ -228,7 +228,7 @@ async fn repeated_sentence_hits_keep_their_own_overlap_spans() {
         tokens.clone(),
     )
     .await;
-    assert!(html.contains("2 of 2 shown hits"), "{html}");
+    assert!(html.contains("2 of 2 shown matches"), "{html}");
     assert_eq!(
         html.matches("class=\"overlap-marker\"").count(),
         2,

@@ -96,7 +96,7 @@ pub(crate) fn push_run_options(
     }
 }
 
-/// The Workbench link, relative to the server's base URL, that opens `pattern`
+/// The Analysis tools link, relative to the server's base URL, that opens `pattern`
 /// over the served corpus named `corpus` under a `--where` clause and an
 /// overlaps mode.
 ///

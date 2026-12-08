@@ -166,6 +166,8 @@ arguments, exit status, and streams. Add integration tests to an existing
   test binary. Child processes read their `LINGREP_TEST_*` variables only in
   builds with the `testing` feature.
 - Keep matcher snapshots under the compiler or integration suite that owns them.
+  After a reviewed change to a catalog or to the matcher, `just repin-catalogs`
+  regenerates every per-catalog snapshot; review the result with `git diff`.
 
 ### Browser tests
 

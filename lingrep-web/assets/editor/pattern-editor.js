@@ -1062,8 +1062,8 @@ export function definitionAtOffset(source, offset) {
 // only while open. Returns the function to call when the source or the cursor
 // changes.
 /**
- * The Workbench panel that compares the editor's pattern with the pattern of
- * the last search over the selected corpus.
+ * The Analysis tools panel that compares the editor's pattern with the pattern
+ * of the last search over the selected corpus.
  */
 function patternCompare(state, textarea) {
   const panel = document.querySelector(`[data-pattern-compare="${textarea.id}"]`);

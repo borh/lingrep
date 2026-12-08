@@ -65,6 +65,9 @@ pub fn run_build(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    if let Some(name) = &args.name {
+        crate::corpus_store::history_path(name)?;
+    }
     let markdown = args.markdown.resolve().map_err(CliError::InvalidArgs)?;
     let request = BuildRequest {
         root: args.root.clone(),

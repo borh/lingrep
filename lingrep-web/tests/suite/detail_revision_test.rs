@@ -174,7 +174,7 @@ async fn pattern_detail_projects_one_ordered_sample_for_distribution_and_kwic() 
         .unwrap();
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let body = body_string(response).await;
-    assert!(body.contains("3 retained hits"));
+    assert!(body.contains("3 retained matches"));
     assert_eq!(body.matches("class=\"kwic-row\"").count(), 3);
     // The wired path cross-tabulates, so the variation list reports the corpus
     // rather than the retained sample.

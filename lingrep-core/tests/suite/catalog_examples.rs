@@ -104,6 +104,55 @@ fn the_verified_example_counts_are_what_the_catalogs_contain() {
     });
 }
 
+/// The number of lines in `text` that open one of the annotation `keys`.
+///
+/// Read from the source text, not from the compiled catalog, so a regression
+/// in how examples or anchors are collected cannot lower both sides of the
+/// comparisons below.
+fn declared_annotations(text: &str, keys: &[&str]) -> usize {
+    text.lines()
+        .filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| keys.contains(&key.trim()))
+        })
+        .count()
+}
+
+/// Asserts that every catalog declaring one of `keys` checks at least one entry
+/// per declared key, and that at least one catalog declares one.
+fn assert_declared_claims_are_checked(keys: &[&str], checked: impl Fn(&str, &str) -> usize) {
+    let mut declaring = 0;
+    let mut short = Vec::new();
+    for (name, text) in tracked_catalog_sources() {
+        let declared = declared_annotations(&text, keys);
+        if declared == 0 {
+            continue;
+        }
+        declaring += 1;
+        let checked = checked(&name, &text);
+        if checked < declared {
+            short.push(format!(
+                "{name}: {declared} {keys:?} keys, {checked} entries checked"
+            ));
+        }
+    }
+    assert!(declaring > 0, "no tracked catalog declares {keys:?}");
+    assert!(
+        short.is_empty(),
+        "declared claims that were not checked:\n{}",
+        short.join("\n")
+    );
+}
+
+/// Unlike the snapshot above, `just repin-catalogs` cannot accept a catalog
+/// whose declared examples stopped being found.
+#[test]
+fn every_declared_examples_key_has_a_checked_entry() {
+    assert_declared_claims_are_checked(&["examples", "counterexamples"], |name, text| {
+        report_for(name, text).checked
+    });
+}
+
 #[test]
 fn a_malformed_examples_key_is_a_failure_not_a_skip() {
     // `examples: "text"` and `examples: [42]` are annotations nothing can
@@ -199,6 +248,15 @@ fn the_verified_nesting_claim_counts_are_what_the_catalogs_contain() {
         .join("\n");
     insta::with_settings!({description => CATALOG_PIN_HINT}, {
         insta::assert_snapshot!(counts);
+    });
+}
+
+/// Unlike the snapshot above, `just repin-catalogs` cannot accept a catalog
+/// whose declared anchor claims stopped being found.
+#[test]
+fn every_declared_nesting_claim_has_a_checked_entry() {
+    assert_declared_claims_are_checked(&["max_nesting"], |name, text| {
+        claims_for(name, text).checked
     });
 }
 

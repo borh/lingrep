@@ -623,3 +623,458 @@ fn a_name_without_its_source_reads_the_recorded_artifact() {
         "{stderr}"
     );
 }
+
+/// `ling` with the corpus store at `store`.
+fn ling_in(store: &std::path::Path) -> assert_cmd::Command {
+    let mut command = lingrep();
+    command.env("LINGREP_CORPUS_HOME", store);
+    command
+}
+
+/// Builds `root` with `arguments` and returns the artifact the build added.
+fn build_new(
+    store: &std::path::Path,
+    dictionary: &MiniDictionary,
+    root: &std::path::Path,
+    arguments: &[&str],
+) -> std::path::PathBuf {
+    let before = artifacts_beside(root);
+    let output = ling_in(store)
+        .args(["corpus", "build"])
+        .args(arguments)
+        .arg("--dict-path")
+        .arg(dictionary.path())
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let mut added = artifacts_beside(root)
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .collect::<Vec<_>>();
+    assert_eq!(added.len(), 1, "{arguments:?} adds one artifact");
+    added.remove(0)
+}
+
+/// What a `corpus prune --json` plan keeps by name and removes, by path.
+fn prune_plan(
+    store: &std::path::Path,
+    arguments: &[&std::ffi::OsStr],
+) -> (Vec<(String, String, String)>, Vec<String>) {
+    let output = ling_in(store)
+        .args(["--json", "corpus", "prune", "--include-all-superseded"])
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let records = crate::support::parse_jsonl(&output.stdout);
+    let of_type = |kind: &str| {
+        records
+            .iter()
+            .filter(|record| record["type"] == kind)
+            .map(|record| record["data"].clone())
+            .collect::<Vec<_>>()
+    };
+    let kept = of_type("kept")
+        .iter()
+        .map(|kept| {
+            (
+                kept["path"].as_str().unwrap().to_owned(),
+                kept["reason"].as_str().unwrap().to_owned(),
+                kept["message"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let removed = of_type("removal")
+        .iter()
+        .map(|removal| removal["path"].as_str().unwrap().to_owned())
+        .collect();
+    (kept, removed)
+}
+
+/// Every artifact a corpus name stands for survives a prune of its source,
+/// whichever name or path selects the source and whatever inputs the name
+/// recorded, token labels included.
+#[test]
+fn pruning_keeps_every_artifact_a_corpus_name_stands_for() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let source = directory.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let root = source.join("corpus.md");
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let labels = directory.path().join("labels.tsv");
+    fs::write(&labels, "0\t0\t1\tcat\n").unwrap();
+    let labelled = format!("sense.x={}", labels.display());
+
+    let plain = build_new(&store, &dictionary, &root, &["--name", "plain"]);
+    let lab = build_new(
+        &store,
+        &dictionary,
+        &root,
+        &["--name", "lab", "--token-labels", &labelled],
+    );
+    let nfc = build_new(
+        &store,
+        &dictionary,
+        &root,
+        &["--name", "nfc", "--normalization", "nfc"],
+    );
+    let unnamed = build_new(
+        &store,
+        &dictionary,
+        &root,
+        &["--md-recover-conversion-artifacts"],
+    );
+    let path = |artifact: &std::path::Path| artifact.display().to_string();
+    let named = |artifact: &std::path::Path, name: &str| {
+        (
+            path(artifact),
+            "named".to_owned(),
+            format!("corpus name '{name}' stands for it"),
+        )
+    };
+
+    assert_eq!(
+        prune_plan(&store, &["--name".as_ref(), "lab".as_ref()]),
+        (
+            sorted(vec![named(&nfc, "nfc"), named(&plain, "plain")]),
+            vec![path(&unnamed)]
+        ),
+        "the name's own artifact is current and the other names' are kept"
+    );
+    let by_source = (
+        sorted(vec![named(&lab, "lab"), named(&nfc, "nfc")]),
+        vec![path(&unnamed)],
+    );
+    let dict = ["--dict-path".as_ref(), dictionary.path().as_os_str()];
+    assert_eq!(
+        prune_plan(
+            &store,
+            &[&dict[..], &["--source".as_ref(), root.as_os_str()]].concat()
+        ),
+        by_source
+    );
+    assert_eq!(
+        prune_plan(&store, &[&dict[..], &[source.as_os_str()]].concat()),
+        by_source
+    );
+
+    let execute = ling_in(&store)
+        .args(["corpus", "prune", "--name", "lab"])
+        .args(["--include-all-superseded", "--execute"])
+        .output()
+        .unwrap();
+    assert_success(&execute);
+    assert_eq!(artifacts_beside(&root), sorted(vec![plain, lab, nfc]));
+}
+
+fn sorted<T: Ord>(mut items: Vec<T>) -> Vec<T> {
+    items.sort();
+    items
+}
+
+/// The `matches` records of `--pattern [text=猫].` over `--corpus corpus`,
+/// or the code and message of each diagnostic when the run fails.
+fn cat_matches(store: &std::path::Path, corpus: &str) -> Result<Vec<String>, String> {
+    let output = ling_in(store)
+        .args([
+            "matches",
+            "--json",
+            "--pattern",
+            "[text=猫].",
+            "--corpus",
+            corpus,
+        ])
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        return Err(crate::support::parse_jsonl(&output.stderr)
+            .iter()
+            .map(|diagnostic| {
+                let data = &diagnostic["data"];
+                format!(
+                    "{}: {}",
+                    data["code"].as_str().unwrap_or_default(),
+                    data["message"].as_str().unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
+    Ok(String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("\"type\":\"match\""))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// An append that never finished does not break the name, and the next
+/// append starts its own line; a damaged complete line is named by its line
+/// number together with the remedy.
+#[test]
+fn an_unfinished_record_line_is_ignored_and_a_damaged_one_is_named() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    build_new(&store, &dictionary, &root, &["--name", "animals"]);
+    let record = store.join("animals.jsonl");
+    let fragment = r#"{"schema":"lingrep.corpus-res"#;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&record)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, fragment.as_bytes()))
+        .unwrap();
+    assert_eq!(cat_matches(&store, "animals").unwrap().len(), 1);
+
+    fs::write(&root, "猫。\n猫。\n").unwrap();
+    build_new(&store, &dictionary, &root, &["--name", "animals"]);
+    assert_eq!(
+        cat_matches(&store, "animals").unwrap_err(),
+        format!(
+            "corpus: {}:2: EOF while parsing a string at line 1 column 29; \
+             delete that line to use the name again",
+            record.display()
+        )
+    );
+
+    let text = fs::read_to_string(&record).unwrap();
+    let repaired = text
+        .lines()
+        .filter(|line| *line != fragment)
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    assert_eq!(repaired.lines().count(), 2, "{text}");
+    fs::write(&record, repaired).unwrap();
+    assert_eq!(
+        cat_matches(&store, "animals").unwrap().len(),
+        2,
+        "the line appended after the fragment survives on its own"
+    );
+}
+
+/// `NAME@ANALYSIS` must begin exactly one recorded analysis, and a line in a
+/// schema this release does not read is rejected.
+#[test]
+fn an_analysis_prefix_must_select_one_recorded_analysis() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    fs::create_dir(&store).unwrap();
+    let line = |schema: &str, analysis: &str| {
+        serde_json::json!({
+            "schema": schema,
+            "at_unix_seconds": 0,
+            "definition": null,
+            "analysis": analysis,
+            "artifact": directory.path().join(format!("{analysis}.lingcorpus")),
+        })
+        .to_string()
+            + "\n"
+    };
+    let schema = "lingrep.corpus-resolution/v1";
+    let (first, second) = (
+        format!("ab12{}", "0".repeat(60)),
+        format!("ab34{}", "0".repeat(60)),
+    );
+    fs::write(
+        store.join("pair.jsonl"),
+        line(schema, &first) + &line(schema, &second),
+    )
+    .unwrap();
+    let future = store.join("future.jsonl");
+    fs::write(&future, line("lingrep.corpus-resolution/v2", &first)).unwrap();
+
+    assert_eq!(
+        cat_matches(&store, "pair@ab").unwrap_err(),
+        "corpus: 'ab' begins more than one analysis identity of corpus 'pair'; \
+         write more digits"
+    );
+    assert_eq!(
+        cat_matches(&store, "pair@cd").unwrap_err(),
+        "corpus: corpus 'pair' has never resolved to an analysis beginning cd"
+    );
+    let missing = cat_matches(&store, "pair@ab3").unwrap_err();
+    assert!(
+        missing.starts_with(&format!(
+            "corpus: corpus 'pair' resolved to analysis {second} at {}, which cannot be read: ",
+            directory
+                .path()
+                .join(format!("{second}.lingcorpus"))
+                .display()
+        )),
+        "{missing}"
+    );
+    assert_eq!(
+        cat_matches(&store, "future").unwrap_err(),
+        format!(
+            "corpus: {}:1: unsupported record schema 'lingrep.corpus-resolution/v2'; \
+             this release reads {schema}",
+            future.display()
+        )
+    );
+}
+
+/// A name is checked before anything is built: one that cannot name a corpus
+/// is rejected, and so is one too long to be a name.
+#[test]
+fn an_invalid_corpus_name_is_rejected_before_building() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    let long = "a".repeat(65);
+    for name in ["a.b", "-x", "_x", long.as_str()] {
+        let output = ling_in(&store)
+            .args(["corpus", "build", &format!("--name={name}"), "--dict-path"])
+            .arg(dictionary.path())
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        assert!(artifacts_beside(&root).is_empty(), "{name}");
+    }
+    assert_eq!(
+        cat_matches(&store, &long).unwrap_err(),
+        format!(
+            "invalid_invocation: Invalid arguments: a corpus name has at most 64 \
+             characters; write a path as './{long}'"
+        )
+    );
+}
+
+/// The corpus store is located by absolute paths only, as XDG requires of
+/// `XDG_DATA_HOME`.
+#[test]
+fn a_relative_corpus_home_is_ignored() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = lingrep()
+        .env("LINGREP_CORPUS_HOME", "relative")
+        .env("XDG_DATA_HOME", "relative")
+        .env("HOME", directory.path())
+        .args(["matches", "--pattern", "[text=猫].", "--corpus", "birds"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "error[invalid_invocation]: Invalid arguments: --corpus 'birds' is not a corpus named \
+             in {}; name one with `ling corpus build --name birds ROOT`, or write a path as \
+             './birds'\n",
+            directory
+                .path()
+                .join(".local/share/lingrep/corpora")
+                .display()
+        )
+    );
+}
+
+/// A name stands for what its record says: `doctor` reads the recorded
+/// artifact without building, and `--plan` reports what the run would read,
+/// with the dictionary the name recorded.
+#[test]
+fn a_name_is_resolved_from_its_record_alone() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    let first = build_new(&store, &dictionary, &root, &["--name", "animals"]);
+    let record = store.join("animals.jsonl");
+
+    fs::write(&root, "猫。\n犬。\n").unwrap();
+    let doctor = ling_in(&store)
+        .args(["doctor", "--corpus", "animals"])
+        .output()
+        .unwrap();
+    assert_success(&doctor);
+    assert!(
+        String::from_utf8_lossy(&doctor.stdout).contains(&first.display().to_string()),
+        "{doctor:?}"
+    );
+    assert_eq!(
+        artifacts_beside(&root),
+        std::slice::from_ref(&first),
+        "doctor builds nothing"
+    );
+    assert_eq!(fs::read_to_string(&record).unwrap().lines().count(), 1);
+
+    let named = ling_in(&store)
+        .args(["corpus", "name", "pets"])
+        .arg(&first)
+        .output()
+        .unwrap();
+    assert_success(&named);
+    let analysis = first.to_str().unwrap().split(".a1.").nth(1).unwrap();
+    let pinned = format!("animals@{}", analysis.chars().take(12).collect::<String>());
+    let plan = |corpus: &str| {
+        let output = ling_in(&store)
+            .env_remove("LINGREP_DICTIONARY_PATH")
+            .args([
+                "matches",
+                "--plan",
+                "--pattern",
+                "[text=猫].",
+                "--corpus",
+                corpus,
+            ])
+            .output()
+            .unwrap();
+        assert_success(&output);
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("input: ") || line.starts_with("dictionary: "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        plan("animals"),
+        [
+            "input: cached".to_owned(),
+            format!("dictionary: {}", dictionary.path().display())
+        ],
+        "the recorded dictionary"
+    );
+    assert_eq!(plan(&pinned), ["input: prepared"]);
+    assert_eq!(plan("pets"), ["input: prepared"]);
+}
+
+/// `--serve` hands the server the artifact a name resolves to, not the name.
+#[cfg(all(unix, feature = "web"))]
+#[test]
+fn serving_a_named_corpus_serves_its_artifact() {
+    use std::io::BufRead as _;
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    build_new(&store, &dictionary, &root, &["--name", "animals"]);
+
+    let mut child = crate::support::lingrep_std()
+        .current_dir(directory.path())
+        .env("LINGREP_CORPUS_HOME", &store)
+        .env("BROWSER", "true")
+        .args(["matches", "--serve=127.0.0.1:0", "--pattern", "[text=猫]."])
+        .args(["--corpus", "animals"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut listening = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut listening)
+        .unwrap();
+    crate::support::signal_child(&child, libc::SIGINT).unwrap();
+    let code = child.wait().unwrap().code();
+    assert!(
+        listening.starts_with("lingrep-web listening on http://127.0.0.1:"),
+        "{listening:?}"
+    );
+    assert_eq!(code, Some(0));
+}

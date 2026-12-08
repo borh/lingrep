@@ -579,7 +579,12 @@ async fn a_superseding_revision_starts_scanning_only_after_the_superseded_scan_e
                 )
                 .await;
             views.borrow_and_update();
-            views.changed().await.unwrap();
+            tokio::time::timeout(WAIT, views.changed())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("the session view did not change after accepting r{next}")
+                })
+                .unwrap();
             run_ready_tasks().await;
             if phase_of(&registry, &workbench).await == AttemptPhase::Queued {
                 break 'held superseding;

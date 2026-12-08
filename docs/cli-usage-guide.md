@@ -10,9 +10,9 @@ options and defaults. Use `ling describe COMMAND` for capabilities and examples,
 |---|---|
 | Install the CLI and a dictionary | [Installation](installation.md) |
 | Validate a catalog and its examples | [Catalogs and matching](#catalogs-and-matching) |
-| Search a source or prepare it for repeat queries | [Prepared corpora](#prepared-v1-corpora) |
+| Search a source or prepare it for repeat runs | [Prepared corpora](#prepared-v1-corpora) |
 | Count matches, windows, or documents | [Summary workflows](#what-summarize-groups-by) |
-| Filter a corpus by metadata | [Scope conditioning](#scope-conditioning-with---where) |
+| Restrict a run to part of a corpus | [Scope conditioning](#scope-conditioning-with---where) |
 | Compare occurrences from two patterns | [Occurrence comparison](#comparing-two-patterns-occurrences) |
 | Set up an analyzer | [Analyzer selection](#choose-an-analyzer) |
 | Browse results in a terminal or browser | [TUI](tui-guide.md) · [Web deployment](deployment-guide.md) |
@@ -39,9 +39,10 @@ exit status unchanged. Use the reported stopping element to revise a
 failed claim.
 [Pattern language reference](pattern-language-reference.md)
 
-Open a Workbench match in the Sample debugger to use its stored tokens and
-inspect which catalog element matched each token. A link from the current
-search carries its scope. Edit the sample text to switch to live analysis.
+Open a match from the Analysis tools page in the Sample debugger to use its
+stored tokens and inspect which catalog element matched each token. A link
+from the current run carries its scope. Edit the sample text to switch to
+live analysis.
 The sentence reader also offers **Debug sentence**.
 [Sample analyzer setup](deployment-guide.md#configure-live-analysis-for-the-sample-debugger)
 
@@ -412,7 +413,7 @@ with an optional `count dimensions` header. To pin a bundle, place
 
 Use `b3sum vectors.vec` for the digest. Keep the installed bundle immutable
 and retain its license. A packed bundle preserves scores and provenance.
-Retain the original bundle if a saved query pins its digest.
+Retain the original bundle if a saved question pins its digest.
 
 ```bash
 cargo run --release --locked -p lingrep-corpus --example pack-word-vectors -- \
@@ -468,9 +469,9 @@ tests membership in that set. `@section = x` and `@section != x` are
 complements when the input records section labels. Ordered comparisons
 and `contains` are invalid for section labels.
 
-The reader applies its admission settings before the query applies the
+The reader applies its admission settings before the run applies the
 scope. To select references with `@section = references`, configure the
-Markdown reader to admit references. A scoped query may skip entire token
+Markdown reader to admit references. A scoped run may skip entire token
 blocks.
 Use `ling corpus inspect --verify` to check the whole artifact.
 [Markdown admission rules](markdown-corpus-dialect.md)
@@ -518,7 +519,7 @@ while none of its sentences passes a section condition.
 Use scope counts as corpus denominators only when `scope.basis` is
 `corpus`. A direct run stopped by `--limit` reports an observed prefix.
 Prepared scope counts cover the artifact even when matching stops early.
-Prepared sentence ordinals stay fixed under filtering. Direct input
+Prepared sentence ordinals stay fixed under a scope. Direct input
 compacts ordinals as it admits sentences.
 [Output lookup](#machine-output)
 
@@ -542,22 +543,29 @@ ling --json question run question.json --summarize -- --top 20
 ling question run question.json --corpus novels
 ```
 
-The corpus is resolved [by name](#name-a-corpus). When `corpus.analysis`
-is present and the corpus now has a different analysis identity, the run
-fails without output: the question records what it was asked of. Omit the
-field to ask the corpus as it is now.
+When `corpus.analysis` is present, the run reads the artifact the name was
+recorded at under that analysis, as `--corpus NAME@ANALYSIS` does, without
+reading the source again. When no such artifact is recorded, the corpus is
+resolved [by name](#name-a-corpus), and if it now has a different analysis
+identity the run fails without output. Omit the field to ask the corpus as
+it is now.
 
 A question without `corpus` can be asked of any corpus: give one with
 `--corpus`, by name or path. `--corpus` also replaces the corpus and the
 analysis a question records. A question with `exclude_sentences` is the
 exception, because its ordinals count one analysis: the corpus given must
-have that analysis. The question interface opens a question without
-`corpus` against the corpus selected on the page.
+have that analysis, and when the name was recorded with it, the error gives
+the `--corpus NAME@ANALYSIS` value that reads that artifact. The question
+interface opens a question without `corpus` against the corpus selected on
+the page.
 
-Options after `--` go to `matches`
-or `summarize` and choose only how the answer is written.
+Options after `--` go to `matches`, `summarize` or `contrast` and choose
+only how the answer is written, such as `--limit`, `--top` or `--context`.
+The question file defines the answer, so an option that would change it,
+such as `--where`, `--sample`, `--overlaps` or `--by-document`, is rejected
+with the name of the question field to edit.
 
-Three optional fields narrow or regroup what is asked. Only
+Four optional fields narrow, regroup or compare what is asked. Only
 `ling question run` applies them; the question interface rejects a question
 that sets one.
 
@@ -570,8 +578,10 @@ that sets one.
 
 A question with `group_by` is answered by `summarize`. A question with
 `contrast` is answered by `ling contrast` over a count table that the run
-writes to a temporary directory; it cannot also set `group_by`, `sample` or
-`exclude_sentences`, because a count table counts every sentence.
+writes to a temporary directory and deletes, so the `table` of its run
+record is empty. It cannot also set `group_by`, `sample` or
+`exclude_sentences`, because a count table counts every sentence, and it
+has no `--summarize` or TSV answer.
 
 The question interface saves this format and opens it. Three further
 fields record limits that only the interface applies: `catalog.pattern`
@@ -583,7 +593,10 @@ sets any of them. The interface rejects a question that sets `overlaps`.
 A `lingrep.question/v1` file saved by an earlier question interface is
 accepted. A v2 file with a field this release does not define is rejected,
 so a later field that changes the answer cannot be ignored. `presentation`
-is the exception: readers keep it and do not interpret it.
+is the exception: readers keep it and do not interpret it, and the
+interface saves back unchanged the entries it does not read. `where` is
+what is asked: when the interface's own `raw` and `metadata` entries
+describe another scope, it opens the question with `where`.
 
 ## Sampling a corpus with `--sample`
 
@@ -820,9 +833,9 @@ ling corpus inspect --verify corpus.lingcorpus
 ling matches --corpus corpus.lingcorpus --patterns catalog.lx
 ```
 
-Use direct input for a one-off query. Use `--cache` to prepare or reuse an
-artifact from a query over a filesystem source. Cache reuse checks the
-source identity. An explicit `--corpus` query reads the artifact without
+Use direct input for a one-off run. Use `--cache` to prepare or reuse an
+artifact from a run over a filesystem source. Cache reuse checks the
+source identity. An explicit `--corpus` run reads the artifact without
 rescanning the source or loading a dictionary. Its stored reader and
 analyzer settings apply, so pass different settings when rebuilding.
 
@@ -858,18 +871,26 @@ to `corpus build --name`, such as `--analyzer sudachi` or
 `--normalization nfc`, are recorded with it.
 
 The spelling of a `--corpus` value decides what it is. A value made only of
-letters and digits of any script, `_` and `-` is a name, whatever exists on
-disk, so `青空文庫` is a name; write an artifact directory of that spelling
-as `./NAME`. Any value containing `/`
-or `.` is a path.
+letters and digits of any script, `_` and `-`, beginning with a letter or
+digit, is a name, whatever exists on disk, so `青空文庫` is a name; write an
+artifact directory of that spelling as `./NAME`. Any value containing `/`
+or `.` is a path. A name has at most 64 characters, and a longer value of
+that spelling is an error.
 
 Each name has one append-only file, `NAME.jsonl`, in
 `$LINGREP_CORPUS_HOME`, or `lingrep/corpora` under `$XDG_DATA_HOME` or
-`~/.local/share`. Every line records the build options in force, the
-analysis identity they produced and the artifact holding it. The name
-stands for its last line. `--corpus NAME@ANALYSIS`, with a prefix of an
-analysis identity, reads the artifact an earlier line recorded without
-reading the source, and fails if that artifact is gone.
+`~/.local/share`; a relative value of either variable is ignored. Every
+line records the build options in force, the analysis identity they
+produced and the artifact holding it. The name stands for its last line.
+`--corpus NAME@ANALYSIS`, with a prefix of an analysis identity, reads the
+artifact an earlier line recorded without reading the source, and fails if
+that artifact is gone. `ling doctor --corpus NAME` checks the artifact the
+last line records and builds nothing.
+
+A line left incomplete by an interrupted append is skipped, and the next
+append starts on a line of its own. Any other unreadable line stops every
+use of the name with an error that gives its line number; delete that line
+to use the name again.
 
 A machine that holds an artifact without its source, such as a server that
 receives a built copy, names it with `ling corpus name NAME ARTIFACT`. The
@@ -884,10 +905,13 @@ links, serves the artifact the name last resolved to. The service reads the
 record and does not rebuild: after the source changes, run a `ling` command
 on the name, or `ling corpus build --name`, and restart the service.
 `KEY=essays@0586af49` serves one recorded analysis. A relative path without
-`/` or `.` is read as a name, so write `./essays` for such a path.
+`/` or `.` is read as a name, so write `./essays` for such a path. A bare
+`NAME` is also the key, which must match `[A-Za-z0-9_-]{1,64}`, so a name
+such as `青空文庫` is served as `--corpus aozora=青空文庫`.
 
 `ling corpus prune --name essays` selects the current artifact with the
-recorded options, so none are passed again.
+recorded options, so none are passed again. Every prune keeps the artifact
+each name in the store stands for, and reports it as `named`.
 
 ### Add standoff token labels
 

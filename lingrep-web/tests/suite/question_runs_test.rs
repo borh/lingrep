@@ -1558,7 +1558,7 @@ async fn a_stream_whose_run_was_replaced_ends_with_a_failed_patch() {
             "reset": false,
             "patch": {
                 "phase": "failed",
-                "error": "This search was replaced. Run the saved query again.",
+                "error": "This run was replaced. Run the saved question again.",
                 "version": "<version>"
             },
             "append": {}

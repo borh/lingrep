@@ -38,7 +38,7 @@
 
 {% macro export_link(workbench_id, revision) %}<a class="export-download" data-export-link target="_blank" rel="noopener"
        href="api/export/{{ workbench_id }}/{{ revision }}">
-      <span data-i18n="results.download">Download results in this search scope</span>
+      <span data-i18n="results.download">Download results in this scope</span>
     </a>{% endmacro %}
 
 {% macro corpus_name(name, digest, key) %}<p class="corpus-context-name"><span data-i18n="corpus.label">Corpus:</span> <span{% if !digest.is_empty() %} title="{{ digest }}"{% endif %}{% if !key.is_empty() %} data-i18n="{{ key }}"{% endif %}>{{ name }}</span></p>{% endmacro %}

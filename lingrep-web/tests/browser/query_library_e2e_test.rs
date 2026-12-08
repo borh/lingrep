@@ -52,9 +52,9 @@ const PAGE: &str = r##"<!doctype html>
       </form>
     </div>
     <details class="query-library" data-query-library open>
-      <summary>Queries <span data-query-edited hidden>Edited</span></summary>
+      <summary>Questions <span data-query-edited hidden>Edited</span></summary>
       <div class="query-library-body">
-        <div class="query-tabs" role="tablist" aria-label="Query library">
+        <div class="query-tabs" role="tablist" aria-label="Question library">
           <button type="button" role="tab" id="query-tab-recent"
                   aria-controls="query-panel" aria-selected="true"
                   data-query-tab="recent">Recent</button>
@@ -148,9 +148,9 @@ const CATALOG_PAGE_TEMPLATE: &str = r##"<!doctype html>
       </form>
     </div>
     <details class="query-library" data-query-library>
-      <summary>Queries <span data-query-edited hidden>Edited</span></summary>
+      <summary>Questions <span data-query-edited hidden>Edited</span></summary>
       <div class="query-library-body">
-        <div class="query-tabs" role="tablist" aria-label="Query library">
+        <div class="query-tabs" role="tablist" aria-label="Question library">
           <button type="button" role="tab" id="query-tab-recent"
                   aria-controls="query-panel" aria-selected="true"
                   data-query-tab="recent">Recent</button>
@@ -881,7 +881,7 @@ async fn undo_that_collides_with_a_resubmitted_query_reports_failure_and_stays_a
         wait_for(
             &driver,
             r#"return document.querySelector("[data-query-status]").firstChild?.textContent
-                 === "Could not undo: a removed query has been added again.";"#,
+                 === "Could not undo: a removed question has been added again.";"#,
             "the failed undo in the status line",
         )
         .await?;

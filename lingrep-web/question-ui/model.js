@@ -104,22 +104,22 @@ export const SNAPSHOT_FIELDS = Object.keys(snapshotChecks);
 export function parseUpdate(text) {
     const value = JSON.parse(text);
     if (!objectValue(value) || typeof value.id !== 'string' || typeof value.reset !== 'boolean' || !objectValue(value.patch) || !objectValue(value.append))
-        throw new Error('Invalid search update envelope.');
+        throw new Error('Invalid run update envelope.');
     if (value.patch.id !== undefined && value.patch.id !== value.id)
-        throw new Error('Search update identity mismatch.');
+        throw new Error('Run update identity mismatch.');
     for (const [key, field] of Object.entries(value.patch))
         if (!Object.hasOwn(snapshotChecks, key) || !snapshotChecks[key](field))
-            throw new Error(`Invalid search update field: ${key}.`);
+            throw new Error(`Invalid run update field: ${key}.`);
     for (const rows of Object.values(value.append))
         if (!Array.isArray(rows) || !rows.every(matchValue))
-            throw new Error('Invalid example records in search update.');
+            throw new Error('Invalid match records in run update.');
     if (Object.values(value.append).some(rows => rows.length) && !finiteNumber(value.patch.version))
-        throw new Error('Example update has no version.');
+        throw new Error('Match update has no version.');
     return value;
 }
 export function parseSnapshot(value) {
     if (!objectValue(value) || !objectValue(value.rows) || !SNAPSHOT_FIELDS.every(key => Object.hasOwn(value, key)))
-        throw new Error('The saved search could not be read. Run the question again.');
+        throw new Error('The saved result could not be read. Run the question again.');
     parseUpdate(JSON.stringify({ id: value.id, reset: true, patch: Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'rows')), append: value.rows }));
     return value;
 }

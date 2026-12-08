@@ -2,9 +2,9 @@
 
 set TE_DE := {て, で}.
 
-fragment NAI := [text in {ない, 無い, ず, ぬ, なかっ, 無かっ, ねえ}] [text=た]?.
-fragment ARU := [lemma in {ある, 有る} & text not in {あろう, 有ろう, あれ, 有れ}] [text=た]?.
-fragment DA := ([text in {だ, です, でし, だっ} & lemma=だ] [text=た]? | で @ARU).
+fragment NAI := [text in {ない, 無い, ず, ぬ, なかっ, 無かっ, ねえ}] た?.
+fragment ARU := [lemma in {ある, 有る} & text not in {あろう, 有ろう, あれ, 有れ}] た?.
+fragment DA := ([text in {だ, です, でし, だっ} & lemma=だ] た? | で @ARU).
 fragment RARE := [lemma=られる].
 fragment RERU := [lemma=れる].
 fragment SURU := [lemma=為る].

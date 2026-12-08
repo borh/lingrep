@@ -2898,7 +2898,7 @@ async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<(
         )
         .await?;
         let chip = "return document.querySelector('[data-clear-limit=entry]')?.textContent ?? null";
-        observed(&driver, chip, json!("Examples: 猫 ×"), "the entry chip").await?;
+        observed(&driver, chip, json!("Matches: 猫 ×"), "the entry chip").await?;
         let step = |direction: &'static str| {
             format!("document.querySelector('[data-example-step=\"{direction}\"]').click()")
         };
@@ -3919,13 +3919,17 @@ async fn a_saved_question_is_a_v2_file_that_opens_like_its_v1_record() -> WebDri
                  transfer.items.add(new File([JSON.stringify(doc)], 'question.json', {type: 'application/json'})); \
                  input.files = transfer.files; input.dispatchEvent(new Event('change')); \
                  for (let wait = 0; wait < 200 && opened.length === before && error.hidden; wait++) await new Promise(resolve => setTimeout(resolve, 10)); \
-                 return opened.length > before ? [...new URLSearchParams(new URL(opened.at(-1)).hash.slice(1))].sort() : error.textContent; \
+                 return opened.length > before ? [...new URLSearchParams(new URL(opened.at(-1)).hash.slice(1))].sort() \
+                   : error.hidden ? 'within 2 s the page opened no question and showed no error' : error.textContent; \
                }; \
                let blob; const native = URL.createObjectURL; \
                URL.createObjectURL = value => { blob = value; return native.call(URL, value); }; \
                document.querySelector('#save-question').click(); \
                const text = await blob.text(), saved = JSON.parse(text); \
-               return [text, await open(saved), await open(window.__probe.questionDocument()), await open({...saved, sample: {rate: 0.1}})]; \
+               const kept = {...saved, presentation: {...saved.presentation, note: {by: 'me'}}}; \
+               const answers = [text, await open(saved), await open(window.__probe.questionDocument()), await open({...saved, sample: {rate: 0.1}})]; \
+               const keptOpened = await open(kept); \
+               return [...answers, Array.isArray(keptOpened) ? opened.at(-1) : keptOpened]; \
              })();",
             Vec::new(),
         ).await?.json().clone();
@@ -3938,9 +3942,41 @@ async fn a_saved_question_is_a_v2_file_that_opens_like_its_v1_record() -> WebDri
         assert_eq!(question.corpus.as_ref().unwrap().document, Some(0));
         assert!(question.corpus.as_ref().unwrap().analysis.is_some());
         assert!(question.presentation.unwrap().contains_key("view"));
-        assert!(observed[1].as_array().unwrap().contains(&json!(["pattern", "noun"])), "{}", observed[1]);
+        let opened = observed[1]
+            .as_array()
+            .unwrap_or_else(|| panic!("the saved v2 file did not open: {}", observed[1]));
+        assert!(opened.contains(&json!(["pattern", "noun"])), "{}", observed[1]);
         assert_eq!(observed[1], observed[2], "the v2 file and the v1 record open the same address");
-        assert!(observed[3].as_str().unwrap().contains("`sample`"), "{}", observed[3]);
+        assert!(observed[3].as_str().is_some_and(|error| error.contains("`sample`")), "{}", observed[3]);
+
+        // A `presentation` entry the page does not read is saved back unchanged.
+        let kept = observed[4]
+            .as_str()
+            .filter(|url| url.starts_with("http"))
+            .unwrap_or_else(|| panic!("the v2 file with a nested presentation entry did not open: {}", observed[4]));
+        // The address differs from the current one only after `#`, so a
+        // blank page in between makes the browser load it afresh.
+        driver.goto("about:blank").await?;
+        driver.goto(kept).await?;
+        wait_for(&driver, "return window.__probe?.questionDocument !== undefined", "the opened question").await?;
+        let saved = driver.execute(
+            "return (async () => { \
+               let blob; const native = URL.createObjectURL; \
+               URL.createObjectURL = value => { blob = value; return native.call(URL, value); }; \
+               document.querySelector('#save-question').click(); \
+               return await blob.text(); \
+             })();",
+            Vec::new(),
+        ).await?.json().clone();
+        let resaved = lingrep_cli_common::protocol::question::Question::from_json(
+            saved.as_str().unwrap_or_default().as_bytes(),
+        )
+        .unwrap_or_else(|error| panic!("the page saved an unreadable question ({error}): {saved}"));
+        assert_eq!(
+            resaved.presentation.unwrap_or_default().get("note"),
+            Some(&json!({"by": "me"})),
+            "{saved}"
+        );
         Ok(())
     }
     .await;
@@ -4037,7 +4073,7 @@ async fn an_address_for_a_changed_catalog_searches_only_once_the_reader_chooses(
             &driver,
             "return [document.querySelector('#catalog-notice').textContent, new URLSearchParams(location.hash.slice(1)).get('catalog')]",
             json!([
-                "The server's patterns have changed since this link was made. A search with the current patterns may give different results.Search with the current patternsOpen the default question",
+                "The server's patterns have changed since this link was made. A run with the current patterns may give different results.Search with the current patternsOpen the default question",
                 linked["catalog"]
             ]),
             "the notice and the address that keeps the linked fingerprint",
@@ -4454,7 +4490,7 @@ async fn an_oversized_example_keeps_its_place_beside_readable_rows() -> WebDrive
              return [rows[0].querySelector('mark').textContent, rows[0].hasAttribute('href'), \
                 rows[1].querySelector('mark').textContent, rows[1].hasAttribute('href'), \
                 document.querySelector('#error').hidden]",
-            json!(["Full example in JSONL download", false, "cat", true, true]),
+            json!(["Full match in JSONL download", false, "cat", true, true]),
             "an omitted preview beside an ordinary match",
         )
         .await?;

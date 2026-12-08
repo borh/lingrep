@@ -28,9 +28,7 @@ pub enum ResultIndexError {
         "Too many results to retain. Narrow the pattern or document conditions and search again."
     )]
     BudgetExceeded,
-    #[error(
-        "The server's result storage is full. Try again after other searches or exports finish."
-    )]
+    #[error("The server's result storage is full. Try again after other runs or exports finish.")]
     ServerBudgetExceeded,
     #[error("The complete results could not be stored or read: {0}")]
     Storage(String),

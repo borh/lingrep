@@ -82,7 +82,7 @@ test("names trim by Unicode code point and never truncate", () => {
 test("labels and previews use value fallbacks and Unicode-safe caps", () => {
   assert.equal(entryLabel(entry({ name: "Named" })), "Named");
   assert.equal(entryLabel(entry()), "first");
-  assert.equal(entryLabel(entry({ firstDefinition: null })), "Untitled pattern");
+  assert.equal(entryLabel(entry({ firstDefinition: null })), "Untitled question");
   assert.equal([...sourcePreview("猫".repeat(200))].length, 161);
   assert.match(sourcePreview("猫".repeat(200)), /…$/u);
 });
@@ -376,7 +376,7 @@ test("store validates malformed records and reports one warning", async () => {
   const result = await createQueryStore(adapter).list();
   assert.equal(result.ok, true);
   assert.equal(result.value.length, 1);
-  assert.equal(result.warning, "Some saved queries could not be read.");
+  assert.equal(result.warning, "Some saved questions could not be read.");
 });
 
 test("store rejects malformed timestamps before rendering", async () => {
@@ -384,7 +384,7 @@ test("store rejects malformed timestamps before rendering", async () => {
   const result = await createQueryStore(memoryAdapter([malformed])).list();
   assert.equal(result.ok, true);
   assert.deepEqual(result.value, []);
-  assert.equal(result.warning, "Some saved queries could not be read.");
+  assert.equal(result.warning, "Some saved questions could not be read.");
 });
 
 test("newer IndexedDB schemas are classified without destructive recovery", () => {
@@ -428,7 +428,7 @@ test("capture queue flushes submissions released before storage is ready", async
   assert.deepEqual(seen, ["a", "b", "c"]);
 });
 
-test("Tab wraps at either end of the Queries panel and enters it from outside", async () => {
+test("Tab wraps at either end of the Questions panel and enters it from outside", async () => {
   const { dialogTabTarget } = await import("../assets/query-library.js");
   const [first, middle, last, outside] = ["first", "middle", "last", "outside"];
   const stops = [first, middle, last];

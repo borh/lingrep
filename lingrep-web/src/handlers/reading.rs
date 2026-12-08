@@ -452,7 +452,7 @@ fn invalid_request() -> Response {
     super::sanitized(
         StatusCode::BAD_REQUEST,
         "reading.invalid_request",
-        "Invalid context range or page. Reopen context from a hit.",
+        "Invalid context range or page. Reopen context from a match.",
     )
 }
 

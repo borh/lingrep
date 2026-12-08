@@ -92,6 +92,17 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    answer(args, args.table.display().to_string(), terminal, output)
+}
+
+/// Answers as [`run`] does, naming the count table `table_name` in the run
+/// record.
+pub(super) fn answer(
+    args: &ContrastArgs,
+    table_name: String,
+    terminal: &TerminalArbiter,
+    output: OutputMode,
+) -> Result<CommandOutcome, CliError> {
     let started = Instant::now();
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let top = resolve_summary_top(output, args.top);
@@ -182,7 +193,7 @@ pub fn run(
         emit_immediate(
             &mut writer,
             ContrastEvent::Run(ContrastRun {
-                table: args.table.display().to_string(),
+                table: table_name,
                 analysis_identity: key.analysis_identity.to_string(),
                 catalog_fingerprint: key.catalog_fingerprint.clone(),
                 matcher_revision: key.matcher_revision.clone(),

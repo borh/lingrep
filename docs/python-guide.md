@@ -183,7 +183,7 @@ structs are converted to Polars in batches through Arrow. The `char_start` and
 `CompiledQuery`, compiles once for the expression, and analyzes only the
 attributes that the query reads. Spans are `{start, end}` structs of `UInt32`.
 
-Each hit includes the pattern, token and character spans, captures and lexical
+Each match includes the pattern, token and character spans, captures and lexical
 identity. The `interpretations_json` and `graph_bindings_json` fields contain
 JSON arrays so query-specific keys and value types survive across batches.
 Graph bindings have the fields of `ling --json` match records in both the

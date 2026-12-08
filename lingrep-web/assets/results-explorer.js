@@ -2463,7 +2463,7 @@ if (typeof document !== "undefined") {
       return;
     }
 
-    // Workbench-level keys: "/" focuses the pattern filter, "["/"]" cycle
+    // Page-level keys: "/" focuses the pattern filter, "["/"]" cycle
     // through visible patterns, Escape closes the inspector dock when the
     // focus is anywhere else (rows handle their own Escape above).
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;

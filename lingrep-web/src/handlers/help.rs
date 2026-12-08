@@ -35,7 +35,7 @@ pub const HELP_EXAMPLES: &[HelpExample] = &[
     },
     HelpExample {
         title: "Regular lookaround",
-        source: "pattern contextual := [text=そう] followed_by(([lemma=だ] $)).\npattern hearsay := not_preceded_by([unidic.cform=連用形-一般]) [text=そう].",
+        source: "pattern contextual := そう followed_by(([lemma=だ] $)).\npattern hearsay := not_preceded_by([unidic.cform=連用形-一般]) そう.",
     },
     HelpExample {
         title: "Match modes",

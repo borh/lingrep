@@ -22,10 +22,10 @@ const ja: Record<string,string> = {
   readingOptions:'表示の設定',questionActions:'問いの操作',questionNav:'問い',sampleNav:'サンプルデバッガー',neighborsNav:'類似語',remix:'問いを複製',saveQuestion:'問いを保存',openQuestion:'開く',searchFor:'',among:'の',update:'検索する',done:'完了',exclude:'選んだ値を除外',previousValues:'前の値',nextValues:'次の値',clearConditions:'条件を消去',textClause:'条件式を直接編集',kwicLines:'KWIC の表示行数',contextLabel:'前後の文脈',contextTokens:'トークンずつ',closeAnalysis:'用例を閉じる',tokenHelp:'トークンを選ぶと、属性を確認できます。',remixTest:'条件を追加',showLatest:'新しい結果を表示',prototypeOptions:'検索の設定',searchNav:'検索',incumbentNav:'分析ツール',frequencyNav:'頻度',compareNav:'比較',helpNav:'ヘルプ',stopReplay:'再生を停止', find:'', in:'', patternSource:'パターンのソース', toSearch:'で検索', draft:'Ctrl+Enter または「検索する」で検索します。',formatSource:'パターンを整形',run:'検索する',where:'文書の条件',edited:'編集済み · 検索して適用',ready:'検索できます。',stop:'検索を停止',retry:'もう一度検索',during:'新しい検索の実行中は',keep:'完了した結果を表示',live:'途中の結果を表示',compare:'前回と今回を並べる',replay:'検索の経過を再生',replayNote:'検索の経過を再生しています。',boundary:'検索結果について',boundaryBody:'選択したコーパスとコンパイル済みのパターンに基づく検索結果です。用例はページごとに表示します。検索中の件数は途中経過です。原文は検索条件で絞り込まずに表示します。',return:'一致箇所に戻る',paragraph:'段落を読む',document:'文書を読む',
   current:'今回の結果',previous:'前回の完了した結果',completed:'検索完了',partial:'検索中 · 件数は途中経過',cancelled:'停止済み · 件数は途中経過',failed:'検索に失敗',retained:'表示中の用例',noLines:'このパターンの用例はまだありません。',download:'JSONL で保存',source:'検索時のパターン',copy:'CLI コマンドをコピー',copied:'コピーしました',savedQuery:'検索時の query.lx を保存',runNumber:'検索',scope:'文書の条件',all:'すべての文書',soFar:'件が見つかりました',running:'検索しています',notTotal:'検索中の件数は途中経過です。',stopped:'検索を停止しました。途中の件数はコーパス全体の件数ではありません。',failedKeep:'検索に失敗しました。前回の検索結果を表示しています。',errorRetry:'パターンや条件を確認して、もう一度検索してください。',draftRunning:'新しいパターンを編集中です。実行中の検索には影響しません。',keeping:'新しい検索の間、前回の完了した結果を表示しています。',loadingRead:'原文を読み込んでいます…',readError:'原文を読み込めませんでした。もう一度開いてください。',tokenContext:'トークンによる前後の文脈',real:'検索',replayed:'記録した検索の再生',unknownProgress:'進捗の割合は不明',dependencies:'係り受け',viewBunsetsu:'文節',viewWords:'語',viewVertical:'全文（縦）',evidenceCaption:'この用例が結び付ける語',evidenceWord:'語番号',evidenceRoles:'役割',evidenceText:'表層形',evidenceLemma:'辞書形',evidencePos:'品詞',evidenceHead:'係り先',evidenceRel:'関係',root:'文の中心',frequencyReturn:'頻度に戻る',occurrenceMissing:'頻度表の出現をこの検索で開けませんでした。',
 };
-const extra: Record<string,string> = {readingOptions:'Reading options',questionActions:'Question actions',stopReplay:'Stop replay',current:'Current results',previous:'Previous results',completed:'Complete',partial:'Searching · counts are partial',cancelled:'Stopped · counts are partial',failed:'Search failed',retained:'Displayed examples',noLines:'No lines for this pattern yet.',download:'Download JSONL',source:'Pattern used for this search',copy:'Copy CLI command',copied:'Copied',savedQuery:'Download this query.lx',runNumber:'Search',scope:'Document condition',all:'All documents',soFar:'matches found',running:'Searching',notTotal:'Counts are partial until the search finishes.',stopped:'Search stopped. Counts are partial.',failedKeep:'Search failed. Previous results are retained.',errorRetry:'Check the pattern or condition and run the search again.',draftRunning:'Editing the next pattern. The running search is unchanged.',keeping:'Showing previous results while searching.',loadingRead:'Loading the original text…',readError:'Could not load the original text. Open it again to retry.',tokenContext:'Token context',real:'Live search',replayed:'Recorded search replay',unknownProgress:'Scan percentage unavailable',occurrenceMissing:'Could not open the frequency table occurrence in this search.'};
+const extra: Record<string,string> = {readingOptions:'Reading options',questionActions:'Question actions',stopReplay:'Stop replay',current:'Current results',previous:'Previous results',completed:'Complete',partial:'Searching · counts are partial',cancelled:'Stopped · counts are partial',failed:'Run failed',retained:'Displayed matches',noLines:'No lines for this pattern yet.',download:'Download JSONL',source:'Pattern used for this run',copy:'Copy CLI command',copied:'Copied',savedQuery:'Download the catalog as query.lx',runNumber:'Run',scope:'Document condition',all:'All documents',soFar:'matches found',running:'Searching',notTotal:'Counts are partial until the run finishes.',stopped:'Run stopped. Counts are partial.',failedKeep:'Run failed. Previous results are retained.',errorRetry:'Check the pattern or condition and search again.',draftRunning:'Editing the next pattern. The current run is unchanged.',keeping:'Showing previous results while searching.',loadingRead:'Loading the original text…',readError:'Could not load the original text. Open it again to retry.',tokenContext:'Token context',real:'Live run',replayed:'Recorded run replay',unknownProgress:'Scan percentage unavailable',occurrenceMissing:'Could not open the frequency table occurrence in this run.'};
 const t = (key: string) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
 Object.assign(ja,{catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。',current:'用例',previous:'前回の完了した用例',boundaryBody:'検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。',return:'一致箇所に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
-Object.assign(extra,{root:'heads the sentence',noMatches:'No examples match this pattern.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This search has no example in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the example cannot be located.'});extra.current='Results';extra.resultLimit='Too many results to retain. Narrow the pattern or document conditions and search again.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
+Object.assign(extra,{root:'heads the sentence',noMatches:'This pattern has no matches.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This run has no match in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.'});extra.current='Results';extra.resultLimit='Too many results to retain. Narrow the pattern or document conditions and search again.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
 let config: Configuration;
 const named=(attribute:string,value:string)=>valueName(config?.value_names,attribute,value,locale);
 let controls: QuestionControls;
@@ -38,7 +38,7 @@ const tokenSummary=document.createElement('summary');tokenDetails.append(tokenSu
 const dependencyPanel=$('#dependency-panel');
 for(const element of [...tokenLab.children].slice(1))if(element!==dependencyPanel)tokenDetails.append(element);
 tokenLab.append(focusedSentence,exampleSteps,dependencyPanel,tokenDetails);
-function localizeExample(){exampleSteps.setAttribute('aria-label',locale==='ja'?'用例':'Examples');tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';$('[data-example-step="-1"]',exampleSteps).textContent=locale==='ja'?'前の用例':'Previous example';$('[data-example-step="1"]',exampleSteps).textContent=locale==='ja'?'次の用例':'Next example';}
+function localizeExample(){exampleSteps.setAttribute('aria-label',locale==='ja'?'用例':'Matches');tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';$('[data-example-step="-1"]',exampleSteps).textContent=locale==='ja'?'前の用例':'Previous match';$('[data-example-step="1"]',exampleSteps).textContent=locale==='ja'?'次の用例':'Next match';}
 const readerPanel=$<HTMLDialogElement>('#inspector');
 const readerStatus=document.createElement('p');readerStatus.className='reader-status';readerStatus.setAttribute('role','status');$('#document-body').before(readerStatus);
 let readerContentKey:string|null=null;
@@ -49,6 +49,8 @@ let tokenIndex=0;
 let attributeKey='lemma';
 let attributeMember:string|undefined;
 let analysisExpectation:string|null=null;
+/** The JSON text of the `presentation` entries of an opened v2 question that the page does not read, saved back with the question. */
+let keptPresentation:string|null=null;
 let vectorsExpectation:string|undefined;
 let configRefresh:ReturnType<typeof setTimeout>|undefined;
 const tokenCache=new Map<string,StoredSentence>();
@@ -110,10 +112,10 @@ function renderSavedSearches(){
   const missing=savedManifest.filter(link=>!availableRun(link.id));
   $('#saved-searches').hidden=!missing.length&&!restoreController;
   const notice=$('#saved-searches-note');
-  notice.textContent=restoreError??(restoreController?(locale==='ja'?'保存した検索を順番に実行しています。表示中の用例はそのまま残ります。':'Running saved searches in order. Completed results remain visible.'):(locale==='ja'?'検索結果の保存期間が終了しました。保存した検索条件と、検索どうしのつながりは残っています。':'Results expire with the server session. Saved queries and their relationships are retained.'));
-  $('#saved-searches-list').replaceChildren(...missing.map(link=>{const item=document.createElement('li');const recipe=link.recipe;item.textContent=(recipe?`${config.datasets[recipe.dataset]?.label??recipe.dataset} · ${recipe.source}${recipe.where?' · '+recipe.where:''}`:link.id)+' · '+(!recipe?(locale==='ja'?'古い保存形式には検索のソースが含まれていません。':'This older saved search does not include its query source.'):(unavailableSearches.get(link.id)?.message??(locale==='ja'?'保存した検索':'Saved search')));return item;}));
+  notice.textContent=restoreError??(restoreController?(locale==='ja'?'保存した検索を順番に実行しています。表示中の用例はそのまま残ります。':'Running saved questions in order. Completed results remain visible.'):(locale==='ja'?'検索結果の保存期間が終了しました。保存した検索条件と、検索どうしのつながりは残っています。':'Results expire with the server session. Saved questions and their relationships are retained.'));
+  $('#saved-searches-list').replaceChildren(...missing.map(link=>{const item=document.createElement('li');const recipe=link.recipe;item.textContent=(recipe?`${config.datasets[recipe.dataset]?.label??recipe.dataset} · ${recipe.source}${recipe.where?' · '+recipe.where:''}`:link.id)+' · '+(!recipe?(locale==='ja'?'古い保存形式には検索のソースが含まれていません。':'This older saved question does not include its catalog source.'):(unavailableSearches.get(link.id)?.message??(locale==='ja'?'保存した検索':'Saved question')));return item;}));
   const button=$<HTMLButtonElement>('#restore-searches');button.disabled=!!restoreController||loadingSaved||!missing.some(link=>link.recipe)&&![...unavailableSearches.values()].some(value=>!value.expired);
-  button.textContent=[...unavailableSearches.values()].some(value=>!value.expired)?(locale==='ja'?'保存した検索を再読み込み':'Retry loading saved searches'):(locale==='ja'?'保存した検索を実行':'Run saved searches');
+  button.textContent=[...unavailableSearches.values()].some(value=>!value.expired)?(locale==='ja'?'保存した検索を再読み込み':'Retry loading saved questions'):(locale==='ja'?'保存した検索を実行':'Run saved questions');
 }
 let restoreError:string|null=null;
 async function loadSavedSections(){
@@ -129,20 +131,20 @@ async function loadSavedSections(){
   }finally{loadingSaved=false;renderSavedSearches();}
 }
 async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:AbortSignal):Promise<string>{
-  if(signal.aborted)throw new Error('Saved-search restore stopped. Run saved searches to continue.');
+  if(signal.aborted)throw new Error('Saved-question restore stopped. Run saved questions to continue.');
   const recipe=link.recipe;
-  if(!Object.hasOwn(config.datasets,recipe.dataset))throw new Error(`The corpus for this saved query is unavailable: ${recipe.dataset}.`);
+  if(!Object.hasOwn(config.datasets,recipe.dataset))throw new Error(`The corpus for this saved question is unavailable: ${recipe.dataset}.`);
   setSource(recipe.source);$<HTMLSelectElement>('#corpus').value=recipe.dataset;
   searchLimit = {source: recipe.source, pattern: recipe.pattern ?? null, document: recipe.document ?? null};
   analysisExpectation=recipe.analysis;vectorsExpectation=recipe.vectors_blake3;controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:recipe.where}));updateCorpus();
   const {id} = await post('api/questions/runs', searchRequest(recipe), signal);
   submittedRecipes.set(id, recipe);
-  if(signal.aborted){await post(`api/questions/runs/${id}/cancel`);throw new Error('Saved-search restore stopped. Run saved searches to continue.');}
+  if(signal.aborted){await post(`api/questions/runs/${id}/cancel`);throw new Error('Saved-question restore stopped. Run saved questions to continue.');}
   state=begin(state,runningSnapshot(id,recipe));viewEvidence=null;activeId=id;render();
   return new Promise<string>((resolve,reject)=>{
     const events=new EventSource(serviceURL(`api/questions/runs/${id}/events`));stream=events;
     const stop=()=>{events.close();signal.removeEventListener('abort',cancel);if(activeId===id)activeId=null;};
-    const cancel=()=>{stop();void post(`api/questions/runs/${id}/cancel`).catch(()=>{});if(state.current?.id===id)state={...state,current:{...state.current,phase:'cancelled'}};reject(new Error('Saved-search restore stopped. Run saved searches to continue.'));};
+    const cancel=()=>{stop();void post(`api/questions/runs/${id}/cancel`).catch(()=>{});if(state.current?.id===id)state={...state,current:{...state.current,phase:'cancelled'}};reject(new Error('Saved-question restore stopped. Run saved questions to continue.'));};
     signal.addEventListener('abort',cancel,{once:true});
     events.addEventListener('update',event=>{
       if(signal.aborted||activeId!==id)return;
@@ -150,7 +152,7 @@ async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:
         state=receiveUpdate(state,parseUpdate(event.data));const run=state.current!;render();
         if(run.phase==='running')return;
         stop();
-        if(run.phase!=='complete'){reject(new Error(runError(run,t)??'Saved search did not complete. Run saved searches to retry.'));return;}
+        if(run.phase!=='complete'){reject(new Error(runError(run,t)??'Saved question did not complete. Run saved questions to retry.'));return;}
         documentSections.set(id,{run,origin:link.origin});sessionStorage.setItem('ling-questions-completed',id);sessionStorage.setItem('ling-questions-run',id);resolve(id);
       }catch(error){stop();void post(`api/questions/runs/${id}/cancel`).catch(()=>{});reject(error);}
     });
@@ -160,7 +162,7 @@ async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:
 $('#restore-searches').addEventListener('click',async()=>{
   if(restoreController)return;
   if([...unavailableSearches.values()].some(value=>!value.expired)){await loadSavedSections();render();return;}
-  if(activeId){$('#saved-searches-note').textContent=locale==='ja'?'実行中の検索を停止してから再試行してください。':'Stop the current search before restoring saved searches.';return;}
+  if(activeId){$('#saved-searches-note').textContent=locale==='ja'?'実行中の検索を停止してから再試行してください。':'Stop the current run before restoring saved questions.';return;}
   restoreError=null;restoreController=new AbortController();++requestEpoch;++navigationEpoch;viewLocation=defaultView();render();renderSavedSearches();
   try{
     await restoreSections(savedManifest,new Set(savedManifest.filter(link=>availableRun(link.id)?.phase==='complete').map(link=>link.id)),link=>executeSavedSection(link,restoreController!.signal),manifest=>{
@@ -169,7 +171,7 @@ $('#restore-searches').addEventListener('click',async()=>{
       try{sessionStorage.setItem('ling-questions-sections',JSON.stringify(savedManifest));}catch{}
       renderSavedSearches();
     });
-  }catch(error){restoreError=restoreController?.signal.aborted?(locale==='ja'?'保存した検索の実行を停止しました。再実行すると続きから再開します。':'Saved-search restore stopped. Run saved searches to continue.'):errorMessage(error);}
+  }catch(error){restoreError=restoreController?.signal.aborted?(locale==='ja'?'保存した検索の実行を停止しました。再実行すると続きから再開します。':'Saved-question restore stopped. Run saved questions to continue.'):errorMessage(error);}
   finally{restoreController=null;render();renderSavedSearches();updateDraft();}
 });
 
@@ -329,12 +331,12 @@ function translate() {
   $<HTMLSelectElement>('#corpus').setAttribute('aria-label',locale==='ja'?'コーパス':'Corpus');
   $<HTMLSelectElement>('#metadata-field').setAttribute('aria-label',locale==='ja'?'メタデータの項目':'Metadata field');
   $('#results').setAttribute('aria-label',locale==='ja'?'検索結果':'Search results');
-  $('.search-status').setAttribute('aria-label',locale==='ja'?'今回の検索':'Current search');
+  $('.search-status').setAttribute('aria-label',locale==='ja'?'今回の検索':'Current run');
   $('#question-actions nav').setAttribute('aria-label',locale==='ja'?'問いのファイル操作':'Question document');
   $('.query').setAttribute('aria-label',locale==='ja'?'研究の問い':'Research question');
   $('#metadata-picker').setAttribute('aria-label',locale==='ja'?'文書のメタデータ':'Document metadata');
   tokenLab.setAttribute('aria-label',locale==='ja'?'トークンの属性':'Token attributes');
-  $('#saved-searches').setAttribute('aria-label',locale==='ja'?'保存した検索':'Saved searches');
+  $('#saved-searches').setAttribute('aria-label',locale==='ja'?'保存した検索':'Saved questions');
   $('.reader-document-nav').setAttribute('aria-label',locale==='ja'?'文書の移動':'Document navigation');
   updateCorpus();
   updateDraft();
@@ -346,7 +348,7 @@ function updateCorpus() {
   const facts:string[]=[];
   if(dataset.documents!=null)facts.push(`${count(dataset.documents)} ${locale==='ja'?'文書':'documents'}`);
   if(dataset.sentences!=null)facts.push(`${count(dataset.sentences)} ${locale==='ja'?'文':'sentences'}`);
-  if(dataset.readiness!=='ready')facts.push(locale==='ja'?(dataset.readiness==='failed'?'コーパスの準備に失敗しました。検索で再試行できます。':'コーパスを準備しています。検索すると準備の完了を待ちます。'):(dataset.readiness==='failed'?'Corpus preparation failed. Search to retry.':'Corpus preparing · searches wait until it is ready.'));
+  if(dataset.readiness!=='ready')facts.push(locale==='ja'?(dataset.readiness==='failed'?'コーパスの準備に失敗しました。検索で再試行できます。':'コーパスを準備しています。検索すると準備の完了を待ちます。'):(dataset.readiness==='failed'?'Corpus preparation failed. Search to retry.':'Corpus preparing · runs wait until it is ready.'));
   $('#corpus-meta').textContent=dataset.readiness==='ready'?'':facts.join(' · ');
   $('#corpus').title=facts.join(' · ');
   scheduleWorkbenchLink();
@@ -412,7 +414,7 @@ function renderLimits(limit:SearchLimit|null){
   const label=$('#scope-label'),dataset=$<HTMLSelectElement>('#corpus').value;
   if(limit?.document!=null){label.textContent=documentName(dataset,limit.document);label.dataset.limited='';}
   else if(label.dataset.limited!==undefined){delete label.dataset.limited;label.textContent=locale==='ja'?'すべての文書':'all documents';}
-  const chips=[...(limit?.pattern?[['pattern',locale==='ja'?`定義: ${limit.pattern}`:`Definition: ${limit.pattern}`]]:[]),...(limit?.document!=null?[['document',locale==='ja'?`文書: ${documentName(dataset,limit.document)}`:`Document: ${documentName(dataset,limit.document)}`]]:[]),...(entryShown(displayedEvidence())?[['entry',locale==='ja'?`用例: ${entryLines!.words.join(' ')}`:`Examples: ${entryLines!.words.join(' ')}`]]:[])];
+  const chips=[...(limit?.pattern?[['pattern',locale==='ja'?`定義: ${limit.pattern}`:`Definition: ${limit.pattern}`]]:[]),...(limit?.document!=null?[['document',locale==='ja'?`文書: ${documentName(dataset,limit.document)}`:`Document: ${documentName(dataset,limit.document)}`]]:[]),...(entryShown(displayedEvidence())?[['entry',locale==='ja'?`用例: ${entryLines!.words.join(' ')}`:`Matches: ${entryLines!.words.join(' ')}`]]:[])];
   const signature=JSON.stringify(chips);if(renderSignatures.get(limitChips)===signature)return;renderSignatures.set(limitChips,signature);
   limitChips.replaceChildren(...chips.map(([kind,text])=>{const button=document.createElement('button');button.type='button';button.className='scope-chip';button.dataset.clearLimit=kind;button.setAttribute('aria-label',kind==='pattern'&&menuDefinitions().some(definition=>definition.count_only)?(locale==='ja'?`${text} を別の定義に変える`:`Choose another definition than ${text}`):locale==='ja'?`${text} の限定を外す`:`Remove the limit ${text}`);button.innerHTML=`${escape(text)}<span aria-hidden="true"> ×</span>`;return button;}));
 }
@@ -449,7 +451,7 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   if(restoreController)return;
   if(changedCatalog!==null)settleCatalog();
   const parent=displayedEvidence();
-  const origin=derivedFrom??(documentSections.size&&parent?{parent:parent.id,view:viewLocation,label:locale==='ja'?'前の検索':'previous search'}:undefined);
+  const origin=derivedFrom??(documentSections.size&&parent?{parent:parent.id,view:viewLocation,label:locale==='ja'?'前の検索':'previous run'}:undefined);
   if(origin&&parent&&!documentSections.has(parent.id)){documentSections.set(parent.id,{run:parent,origin:null});saveSections();}
   const epoch = ++requestEpoch;
   viewEvidence=null;pendingView=null;++navigationEpoch;
@@ -505,7 +507,7 @@ function connect(id: string) {
   stream.addEventListener('update',event=>{
     if (id !== activeId) return;
     try {state=receiveUpdate(state,parseUpdate(event.data));}
-    catch(error){const failed={...state.current!,phase:'failed' as const,error:locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Search updates could not be read. Run the question again.'};state=receive(state,failed);stream?.close();activeId=null;post(`api/questions/runs/${id}/cancel`).catch(()=>{});render(true);return;}
+    catch(error){const failed={...state.current!,phase:'failed' as const,error:locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Run updates could not be read. Run the question again.'};state=receive(state,failed);stream?.close();activeId=null;post(`api/questions/runs/${id}/cancel`).catch(()=>{});render(true);return;}
     const snapshot=state.current!;
     if(viewEvidence?.id===snapshot.id)viewEvidence=snapshot;
     if (snapshot.phase!=='running' || (history.length<239 && (!history.length || snapshot.received!==history.at(-1)!.received))) history.push(snapshot);
@@ -544,7 +546,7 @@ function render(force=false) {
   $<HTMLInputElement>('#timeline').max=String(Math.max(0,recorded.length-1));
   if(!isReplay)$<HTMLInputElement>('#timeline').value=String(Math.max(0,recorded.length-1));
   $<HTMLButtonElement>('#cancel').hidden=!activeId&&!isReplay&&!restoreController;
-  $<HTMLButtonElement>('#cancel').textContent=restoreController?(locale==='ja'?'保存した検索の実行を停止':'Stop saved searches'):t(isReplay?'stopReplay':'stop');
+  $<HTMLButtonElement>('#cancel').textContent=restoreController?(locale==='ja'?'保存した検索の実行を停止':'Stop saved questions'):t(isReplay?'stopReplay':'stop');
   $<HTMLButtonElement>('#retry').hidden=!current || current.phase==='running' || current.phase==='complete' || overflowed(current) || current.error_code==='analysis_changed' || !!patternFailure(current);
   $<HTMLButtonElement>('#replay').disabled=!recorded.length || !!activeId || isReplay;
   $('#error').hidden=!current?.error;
@@ -575,7 +577,7 @@ function render(force=false) {
     const preparing=grouped?!!pattern&&work.total===null&&!work.error:page.documents===null&&!page.error;
     if(preparing){
       visibleRuns=[state.previous];
-      $('#status').textContent=locale==='ja'?'検索完了 · 新しい用例を準備しています…':'Search complete · preparing the new examples…';
+      $('#status').textContent=locale==='ja'?'検索完了 · 新しい用例を準備しています…':'Run complete · preparing the new matches…';
       if(grouped){if(!work.loading)void loadWorkPage(null,current,pattern,work);}
       else if(!page.loading)void loadDocumentPage(null,current,pattern);
     }
@@ -584,7 +586,7 @@ function render(force=false) {
   $('.search-status').classList.toggle('has-update',!!pinned);
   if(pinned&&current){
     const shownRun=viewEvidence??inspecting?.run,label=config.datasets[current.dataset]?.label??current.dataset,other=shownRun&&shownRun.dataset!==current.dataset?config.datasets[shownRun.dataset]?.label??shownRun.dataset:null;
-    $('#status').textContent=locale==='ja'?`${other?`${label} の`:'新しい'}検索が完了しました。開いている用例は${other?` ${other} の`:''}前回の検索結果です。`:`The ${other?`search of ${label}`:'new search'} is complete. The open example is from the previous search${other?` of ${other}`:''}.`;
+    $('#status').textContent=locale==='ja'?`${other?`${label} の`:'新しい'}検索が完了しました。開いている用例は${other?` ${other} の`:''}前回の検索結果です。`:`The ${other?`run of ${label}`:'new run'} is complete. The open match is from the previous run${other?` of ${other}`:''}.`;
   }
   const shown=[...new Map([...documentSections.values()].map(section=>section.run).concat(visibleRuns.filter((run):run is RunSnapshot=>run!=null&&!(run.phase==='failed'&&!Object.keys(run.counts).length))).map(run=>[run.id,run])).values()];
   const lineRuns=shown.filter(run=>!byWork(run)&&!entryShown(run));
@@ -604,7 +606,7 @@ function render(force=false) {
     if (!panel) {
       panel=document.createElement('article');
       panel.className='result-panel';panel.dataset.run=run.id;
-      panel.innerHTML='<p class="result-scope"></p><ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><div class="result-reading"><details class="pattern-picker"><summary></summary><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><div class="kwic-list"></div><nav class="document-pages" aria-label="Example pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><pre></pre><div class="query-tools"><button type="button" data-copy></button><button type="button" data-source></button></div></details>';
+      panel.innerHTML='<p class="result-scope"></p><ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><div class="result-reading"><details class="pattern-picker"><summary></summary><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><pre></pre><div class="query-tools"><button type="button" data-copy></button><button type="button" data-source></button></div></details>';
       $<HTMLDetailsElement>('.document-nav',panel).open=false;
       bindResultModes(panel,run.id);
       $('.kwic-list',panel).addEventListener('click',event=>{const row=(event.target as Element).closest<HTMLElement>('[data-entry-line]');if(row)void openEntryLine(runFor(run.id),Number(row.dataset.entryLine));});
@@ -687,7 +689,7 @@ function render(force=false) {
     renderLines(panel,run,force);
   }
 }
-const runFor=(id: string): RunSnapshot=>{const run=[state.current,state.previous,state.completed,inspecting?.run,viewEvidence,documentSections.get(id)?.run].find(run=>run?.id===id);if(!run)throw new Error('Search is no longer displayed.');return run;};
+const runFor=(id: string): RunSnapshot=>{const run=[state.current,state.previous,state.completed,inspecting?.run,viewEvidence,documentSections.get(id)?.run].find(run=>run?.id===id);if(!run)throw new Error('This run is no longer displayed.');return run;};
 
 function documentView(run: RunSnapshot,pattern: string): DocumentView {
   const key=`${run.id}:${pattern}`;
@@ -925,7 +927,7 @@ function renderPageNavigation(
   }
   const button=$<HTMLButtonElement>('[data-page-retry]',paging);
   button.hidden=!error;
-  button.textContent=locale==='ja'?'用例を再読み込み':'Retry loading examples';
+  button.textContent=locale==='ja'?'用例を再読み込み':'Retry loading matches';
   button.onclick=retry;
 }
 function updateNavigationLink(link:HTMLAnchorElement,href:string|null,busy:boolean){
@@ -1019,13 +1021,13 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
   }
   setConcordanceText($('.evidence-sentence',panel),summary);
   const note=$('.line-note',panel);
-  setConcordanceText(note,work.error??(work.loading?(locale==='ja'?'用例を読み込んでいます…':'Loading examples…'):''));
+  setConcordanceText(note,work.error??(work.loading?(locale==='ja'?'用例を読み込んでいます…':'Loading matches…'):''));
   note.hidden=!note.textContent;
   list.setAttribute('aria-busy',String(!!work.loading));
 
   const pages=$('.work-pages',panel);
   pages.hidden=work.previous==null&&work.next==null&&!work.error;
-  pages.setAttribute('aria-label',locale==='ja'?'用例のページ':'Example pages');
+  pages.setAttribute('aria-label',locale==='ja'?'用例のページ':'Match pages');
   for(const link of pages.querySelectorAll<HTMLAnchorElement>('[data-work-page]')){
     const forward=link.dataset.workPage==='next',after=forward?work.next:work.previous;
     link.hidden=after==null;
@@ -1034,7 +1036,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
   }
   const retry=$<HTMLButtonElement>('[data-work-retry]',pages);
   retry.hidden=!work.error;
-  setConcordanceText(retry,locale==='ja'?'もう一度読み込む':'Retry loading examples');
+  setConcordanceText(retry,locale==='ja'?'もう一度読み込む':'Retry loading matches');
 
   let nodes=concordanceNodes.get(list);
   if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
@@ -1111,7 +1113,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         const link=node(`work-hit:${sequence}`,'a','kwic-row');
         const mark=node(`work-mark:${sequence}`,'mark','');
         const omitted=row.preview_omitted===true;
-        const omittedText=locale==='ja'?'用例の全文は JSONL で確認できます':'Full example in JSONL download';
+        const omittedText=locale==='ja'?'用例の全文は JSONL で確認できます':'Full match in JSONL download';
         mark.lang=omitted?locale:'ja';
         setConcordanceText(mark,omitted?omittedText:text||'+');
         mountResultNodes(link,[mark]);
@@ -1252,9 +1254,9 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
   }
   const note=$('.line-note',panel);note.setAttribute('role','status');
   note.textContent=sortedMode
-    ?error?(locale==='ja'?`用例を読み込めませんでした。${error}`:`Examples could not be loaded. ${error}`)
+    ?error?(locale==='ja'?`用例を読み込めませんでした。${error}`:`Matches could not be loaded. ${error}`)
       :busy?(locale==='ja'?'用例を並べ替えています…':'Sorting matches…'):''
-    :view.loading&&(!rows.length||view.documents!==null)?(locale==='ja'?'用例を読み込んでいます…':'Loading examples…'):view.loading?'':view.error?(locale==='ja'?`用例を読み込めませんでした。${view.error}`:`Examples could not be loaded. ${view.error}`):run.phase==='running'?t('notTotal'):'';
+    :view.loading&&(!rows.length||view.documents!==null)?(locale==='ja'?'用例を読み込んでいます…':'Loading matches…'):view.loading?'':view.error?(locale==='ja'?`用例を読み込めませんでした。${view.error}`:`Matches could not be loaded. ${view.error}`):run.phase==='running'?t('notTotal'):'';
   note.hidden=!note.textContent;
   list.setAttribute('aria-busy',String(busy));
   let nodes=concordanceNodes.get(list);if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
@@ -1294,7 +1296,7 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
     const omitted=row.preview_omitted===true;
     link.toggleAttribute('data-view',!omitted);
     if(omitted)link.setAttribute('aria-disabled','true');else link.removeAttribute('aria-disabled');
-    const matchText=omitted?(locale==='ja'?'用例の全文は JSONL で確認できます':'Full example in JSONL download'):row.surface;
+    const matchText=omitted?(locale==='ja'?'用例の全文は JSONL で確認できます':'Full match in JSONL download'):row.surface;
     const ordinal=start+allRows.indexOf(row)+1;
     const rowTitle=sortedMode?documentTitle(row):'';if(link.title!==rowTitle)link.title=rowTitle;
     const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden);if(link.getAttribute('aria-expanded')!==expanded)link.setAttribute('aria-expanded',expanded);
@@ -1726,7 +1728,7 @@ async function replay() {
 function questionDocument(overrides: Partial<SavedQuestion>={}): SavedQuestion {
   const source=$<HTMLTextAreaElement>('#source').value;
   const digest=draftVectors(source);
-  return {format:'lingrep.question/v1',...(digest?{vectors_blake3:digest}:{}),evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),question:'',sections:JSON.stringify(sectionLinks()),...(documentSections.size&&state.current?{attempt:state.current.id}:{}),source,...limitFields(),corpus:$<HTMLSelectElement>('#corpus').value,analysis:analysisExpectation??config.datasets[$<HTMLSelectElement>('#corpus').value].analysis_identity??'',where:controls.where(),...controls.entries(),...overrides};
+  return {format:'lingrep.question/v1',...(digest?{vectors_blake3:digest}:{}),evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),question:'',sections:JSON.stringify(sectionLinks()),...(documentSections.size&&state.current?{attempt:state.current.id}:{}),source,...limitFields(),corpus:$<HTMLSelectElement>('#corpus').value,analysis:analysisExpectation??config.datasets[$<HTMLSelectElement>('#corpus').value].analysis_identity??'',where:controls.where(),...controls.entries(),...(keptPresentation!==null?{presentation:keptPresentation}:{}),...overrides};
 }
 function limitFields():{pattern?:string;document?:number}{const limit=activeLimit();return {...(limit?.pattern?{pattern:limit.pattern}:{}),...(limit?.document!=null?{document:limit.document}:{})};}
 function openQuestion(doc: SavedQuestion) {
@@ -1819,9 +1821,9 @@ function renderDefinitionMenu(){
   const item=(definition:CatalogDefinition)=>{
     const pair=definition.count_only?table(definition.name):undefined;
     if(pair)return `<li><a href="frequencies#${escape(new URLSearchParams({corpus,catalog:pair.catalog,pattern:definition.name}).toString())}">${escape(definition.name)}</a> <span class="definition-note">${ja?'頻度表で開く':'opens in Frequencies'}</span></li>`;
-    return `<li><button type="button" data-definition="${escape(definition.name)}" aria-pressed="${definition.name===chosen}">${escape(definition.name)}</button>${definition.count_only?` <span class="definition-note">${ja?'用例が多く、検索が途中で止まることがあります':'may stop: too many examples to keep'}</span>`:''}</li>`;
+    return `<li><button type="button" data-definition="${escape(definition.name)}" aria-pressed="${definition.name===chosen}">${escape(definition.name)}</button>${definition.count_only?` <span class="definition-note">${ja?'用例が多く、検索が途中で止まることがあります':'may stop: too many matches to keep'}</span>`:''}</li>`;
   };
-  const markup=`<h2 id="definition-menu-title">${ja?'検索する定義':'Definition to search'}</h2>${definitions.length>12?`<input type="search" class="definition-filter" aria-label="${ja?'定義を絞り込む':'Filter definitions'}" placeholder="${ja?'定義を絞り込む':'Filter definitions'}">`:''}<ul>${definitions.filter(definition=>!definition.count_only).map(item).join('')}</ul>${counted.length?`<h3>${ja?'頻度表のみ':'Counts only (see Frequencies)'}</h3><p>${ja?'語ごとの件数を数える定義です。用例を一覧するには数が多すぎます。':'These definitions count words; they have too many examples to list.'}</p><ul>${counted.map(item).join('')}</ul>`:''}<p class="definition-actions">${counted.length?'':`<button type="button" data-definition="" aria-pressed="${chosen===null}">${ja?'すべての定義を検索':'Search every definition'}</button>`}<button type="button" data-edit-source>${ja?'パターンのソースを編集':'Edit the pattern source'}</button></p>`;
+  const markup=`<h2 id="definition-menu-title">${ja?'検索する定義':'Definition to search'}</h2>${definitions.length>12?`<input type="search" class="definition-filter" aria-label="${ja?'定義を絞り込む':'Filter definitions'}" placeholder="${ja?'定義を絞り込む':'Filter definitions'}">`:''}<ul>${definitions.filter(definition=>!definition.count_only).map(item).join('')}</ul>${counted.length?`<h3>${ja?'頻度表のみ':'Counts only (see Frequencies)'}</h3><p>${ja?'語ごとの件数を数える定義です。用例を一覧するには数が多すぎます。':'These definitions count words; they have too many matches to list.'}</p><ul>${counted.map(item).join('')}</ul>`:''}<p class="definition-actions">${counted.length?'':`<button type="button" data-definition="" aria-pressed="${chosen===null}">${ja?'すべての定義を検索':'Search every definition'}</button>`}<button type="button" data-edit-source>${ja?'パターンのソースを編集':'Edit the pattern source'}</button></p>`;
   definitionMenu.setAttribute('aria-labelledby','definition-menu-title');
   if(renderSignatures.get(definitionMenu)===markup)return;
   const focused=definitionMenu.contains(document.activeElement)?(document.activeElement as HTMLElement).textContent:null;
@@ -1884,7 +1886,7 @@ function hrefFor(run:RunSnapshot,view:ViewLocation):string {
 }
 async function readRun(identifier:string):Promise<RunSnapshot> {
   const run=parseSnapshot(await request<unknown>(`api/questions/runs/${encodeURIComponent(identifier)}`));
-  if(!Object.hasOwn(config.datasets,run.dataset)||run.contract_run&&config.datasets[run.dataset].analysis_identity!=null&&config.datasets[run.dataset].analysis_identity!==run.contract_run.analysis_identity)throw new Error('The corpus for this saved search is unavailable.');
+  if(!Object.hasOwn(config.datasets,run.dataset)||run.contract_run&&config.datasets[run.dataset].analysis_identity!=null&&config.datasets[run.dataset].analysis_identity!==run.contract_run.analysis_identity)throw new Error('The corpus for this saved question is unavailable.');
   return run;
 }
 function questionParams(url:URL,run:RunSnapshot):URLSearchParams {
@@ -1904,7 +1906,7 @@ async function readLocatedMatch(run:RunSnapshot,pattern:string,target:HitLocatio
   return target.sequence===null||row?.sequence===target.sequence?row:undefined;
 }
 async function applyView(run:RunSnapshot,target:ViewLocation,pin=true,epoch=++navigationEpoch):Promise<void> {
-  if(run.phase==='complete'&&target.pattern&&!run.definitions.includes(target.pattern)&&!Object.hasOwn(run.counts,target.pattern))throw new Error('This pattern is not part of the saved search.');
+  if(run.phase==='complete'&&target.pattern&&!run.definitions.includes(target.pattern)&&!Object.hasOwn(run.counts,target.pattern))throw new Error('This pattern is not part of the saved question.');
   viewEvidence=pin?run:null;viewLocation=target;
   const parent=target.kind==='concordance'?target:target.returnTo;
   const context=parent.kind==='concordance'?parent:parent.returnTo;
@@ -1921,7 +1923,7 @@ async function applyView(run:RunSnapshot,target:ViewLocation,pin=true,epoch=++na
     const row=inspecting?.run.id===run.id&&inspecting.row.sequence===target.sequence
       ?inspecting.row:await readLocatedMatch(run,target.pattern,target);
     if(epoch!==navigationEpoch)return;
-    if(!row)throw new Error('This saved location has no matching example. Choose another document.');
+    if(!row)throw new Error('This saved location has no match. Choose another document.');
     readerTarget={run,row};viewLocation={...target,sequence:row.sequence,returnTo:origin.sequence==null&&inspecting?{...origin,sequence:inspecting.row.sequence}:origin};
     if(!readerPanel.open)openReader();updateReaderNavigation();await readDocument('document');updateDraft();return;
   }
@@ -1969,7 +1971,7 @@ async function applyView(run:RunSnapshot,target:ViewLocation,pin=true,epoch=++na
     if(!row&&run.phase!=='complete'){pendingView=target;return;}
     if(!row)row=await readLocatedMatch(run,pattern,target);
     if(epoch!==navigationEpoch)return;
-    if(!row)throw new Error('This saved location has no matching example. Choose another document.');
+    if(!row)throw new Error('This saved location has no match. Choose another document.');
     const entryRow=entryShown(run)&&entryLines!.lines[entryLines!.at].sentence===row.corpus_sentence_ordinal?panel.querySelector<HTMLElement>(`[data-entry-line="${entryLines!.at}"]`):null;
     let link=entryRow??panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
     if(!link&&grouped){
@@ -1994,7 +1996,7 @@ async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'
   if(isReplay){++replayEpoch;isReplay=false;state={...state,current:state.completed};$('#replay-note').hidden=true;}
   try {
     const url=new URL(href,location.href),params=new URLSearchParams(url.hash.slice(1)),identifier=params.get('evidence');
-    if(!identifier)throw new Error('This link has no saved search.');
+    if(!identifier)throw new Error('This link has no saved question.');
     const target=parseView(params.get('view'));
     const run=[viewEvidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)?.run].find(run=>run?.id===identifier)??await readRun(identifier);
     if(epoch!==navigationEpoch)return;
@@ -2026,6 +2028,7 @@ async function init() {
   const seed=document.querySelector<HTMLScriptElement>('#question-seed');
   let params=seedParams(seed?JSON.parse(seed.textContent??'null'):null,location.hash);
   changedCatalog=resolveCatalog(params,servedCatalog()).changed;
+  keptPresentation=params.get('presentation');
   $('#catalog-notice').hidden=changedCatalog===null;
   const initialView=parseView(params.get('view'));viewLocation=initialView;
   const seededQuestion=!!seed&&!params.has('evidence')&&!params.has('attempt')&&!params.has('sections');

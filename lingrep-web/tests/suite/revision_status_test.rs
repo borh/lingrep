@@ -183,7 +183,7 @@ fn a_revision_cancelled_for_an_absent_page_is_not_reported_as_superseded() {
     assert_eq!(status.message_key, Some("status.abandoned"));
     assert!(status.terminal);
     assert!(!status.busy);
-    assert!(status.message.contains("Run the search again"));
+    assert!(status.message.contains("Search again"));
 }
 
 fn failed_status(

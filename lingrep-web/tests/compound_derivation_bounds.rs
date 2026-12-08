@@ -10,7 +10,7 @@
     clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
-//! A Workbench search deriving compounds stops at the per-sentence chain-byte
+//! An Analysis tools search deriving compounds stops at the per-sentence chain-byte
 //! limit and at the per-search compound limit at 1×, 10× and 100× one
 //! fixture.
 //!
@@ -83,7 +83,7 @@ fn store(sentences: Vec<Vec<TokenInfo>>) -> (ArtifactFixture, RequestStore) {
     (fixture, store)
 }
 
-/// Posts the Workbench search form with 複合項目を生成 checked and waits for
+/// Posts the Analysis tools search form with 複合項目を生成 checked and waits for
 /// the revision to end.
 async fn derive_compounds(catalog: &str, sentences: Vec<Vec<TokenInfo>>) -> QueryAttempt {
     let (_fixture, store) = store(sentences);

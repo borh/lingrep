@@ -15,33 +15,33 @@ export function parseSections(text) {
         values = JSON.parse(text);
     }
     catch {
-        throw new Error('The linked searches could not be read. Open an individual search.');
+        throw new Error('The linked runs could not be read. Open an individual run.');
     }
     if (!Array.isArray(values))
-        throw new Error('The linked searches could not be read. Open an individual search.');
+        throw new Error('The linked runs could not be read. Open an individual run.');
     const ids = new Set();
     return values.map((value) => {
         if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !value.id || ids.has(value.id) || !('origin' in value))
-            throw new Error('The linked searches contain an invalid search reference.');
+            throw new Error('The linked runs contain an invalid run reference.');
         let origin = null;
         if (value.origin !== null) {
             const item = value.origin;
             if (!item || typeof item !== 'object' || !('parent' in item) || typeof item.parent !== 'string' || !ids.has(item.parent) || !('label' in item) || typeof item.label !== 'string' || !('view' in item))
-                throw new Error('The linked searches contain an invalid parent reference.');
+                throw new Error('The linked runs contain an invalid parent reference.');
             origin = { parent: item.parent, label: item.label, view: parseView(JSON.stringify(item.view)) };
         }
         let recipe;
         if ('recipe' in value) {
             const item = value.recipe;
             if (!item || typeof item !== 'object' || !('source' in item) || typeof item.source !== 'string' || !('dataset' in item) || typeof item.dataset !== 'string' || !('where' in item) || typeof item.where !== 'string' || !('analysis' in item) || (item.analysis !== null && typeof item.analysis !== 'string'))
-                throw new Error('A linked search contains an invalid saved query.');
+                throw new Error('A linked run contains an invalid saved question.');
             if ('vectors_blake3' in item && !validVectorDigest(item.vectors_blake3))
-                throw new Error('A linked search contains an invalid word-vector digest.');
+                throw new Error('A linked run contains an invalid word-vector digest.');
             const pattern = 'pattern' in item ? item.pattern : undefined;
             const document = 'document' in item ? item.document : undefined;
             if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)
                 || document !== undefined && (typeof document !== 'number' || !Number.isSafeInteger(document) || document < 0 || item.where !== '')) {
-                throw new Error('A linked search contains an invalid saved query scope.');
+                throw new Error('A linked run contains an invalid saved question scope.');
             }
             recipe = {
                 source: item.source, dataset: item.dataset, where: item.where, analysis: item.analysis,

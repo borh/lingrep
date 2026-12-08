@@ -229,6 +229,8 @@ fn query(
     limit: Option<Option<u64>>,
     cache: &CacheArgs,
 ) -> Result<Plan, CliError> {
+    let mut analyzer_config = std::borrow::Cow::Borrowed(config);
+    let mut dict_path = input.dict_path.clone();
     let (input_kind, format) = match preflight(input, cache)? {
         Preflight::Decided(ResolvedCorpus {
             corpus: Some(artifact),
@@ -256,12 +258,20 @@ fn query(
                 super::corpus::validate_build_root(&root, input.input_format, config)?;
             ("cached", Some(format))
         }
-        Preflight::Named(reference) => {
-            let request = crate::corpus_store::lookup(&reference.name)?.build_request()?;
-            let (_, format) =
-                super::corpus::validate_build_root(&request.root, request.input_format, config)?;
-            ("cached", Some(format))
-        }
+        Preflight::Named(reference) => match crate::corpus_store::decide(&reference)? {
+            crate::corpus_store::Decision::Recorded(_) => ("prepared", None),
+            crate::corpus_store::Decision::Build(definition) => {
+                let request = definition.build_request()?;
+                analyzer_config = std::borrow::Cow::Owned(definition.config(config)?);
+                dict_path = request.dict_path;
+                let (_, format) = super::corpus::validate_build_root(
+                    &request.root,
+                    request.input_format,
+                    &analyzer_config,
+                )?;
+                ("cached", Some(format))
+            }
+        },
     };
     let mut plan = Plan {
         command,
@@ -280,8 +290,8 @@ fn query(
     if let Some(format) = format {
         plan.select_analyzer(InputAnalyzer::select(
             format,
-            config,
-            input.dict_path.as_deref(),
+            &analyzer_config,
+            dict_path.as_deref(),
         )?)?;
     } else {
         plan.dictionary_source = Some("prepared");

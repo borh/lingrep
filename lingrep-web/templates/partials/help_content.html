@@ -1,5 +1,5 @@
 <h1><span data-i18n="help.title">Help with analysis and patterns</span></h1>
-<nav class="help-toc" aria-label="Contents" data-i18n-aria-label="help.contents"><ul><li><a href="#help-pages" data-i18n="help.h_pages">Pages</a></li><li><a href="#help-frequencies" data-i18n="help.h_frequencies">Frequencies</a></li><li><a href="#help-compare" data-i18n="help.h_compare">Compare</a></li><li><a href="#help-download" data-i18n="help.h_download">Download results</a></li><li><a href="#help-cli" data-i18n="help.h_cli">CLI commands</a></li><li><a href="#help-predicates" data-i18n="help.h_predicates">Token predicates</a></li><li><a href="#help-composition" data-i18n="help.h_composition">Composition</a></li><li><a href="#help-captures" data-i18n="help.h_captures">Captures and comparison</a></li><li><a href="#help-boundaries" data-i18n="help.h_boundaries">Boundaries and assertions</a></li><li><a href="#help-graph" data-i18n="help.h_graph">Dependency graphs</a></li><li><a href="#help-editor" data-i18n="help.h_editor">Pattern editor</a></li><li><a href="#help-workbench" data-i18n="help.h_workbench">Workbench keys</a></li><li><a href="#help-examples" data-i18n="help.h_examples">Examples</a></li></ul></nav>
+<nav class="help-toc" aria-label="Contents" data-i18n-aria-label="help.contents"><ul><li><a href="#help-pages" data-i18n="help.h_pages">Pages</a></li><li><a href="#help-frequencies" data-i18n="help.h_frequencies">Frequencies</a></li><li><a href="#help-compare" data-i18n="help.h_compare">Compare</a></li><li><a href="#help-download" data-i18n="help.h_download">Download results</a></li><li><a href="#help-cli" data-i18n="help.h_cli">CLI commands</a></li><li><a href="#help-predicates" data-i18n="help.h_predicates">Token predicates</a></li><li><a href="#help-composition" data-i18n="help.h_composition">Composition</a></li><li><a href="#help-captures" data-i18n="help.h_captures">Captures and comparison</a></li><li><a href="#help-boundaries" data-i18n="help.h_boundaries">Boundaries and assertions</a></li><li><a href="#help-graph" data-i18n="help.h_graph">Dependency graphs</a></li><li><a href="#help-editor" data-i18n="help.h_editor">Pattern editor</a></li><li><a href="#help-workbench" data-i18n="help.h_workbench">Analysis tools keys</a></li><li><a href="#help-examples" data-i18n="help.h_examples">Examples</a></li></ul></nav>
 <section class="pattern-help">
   <h2 id="help-pages" data-i18n="help.h_pages">Pages</h2>
   <p data-i18n="help.p_question">Question searches a corpus for one or more definitions and shows the matches by work or as a concordance.</p>
@@ -12,9 +12,9 @@
   <h2 id="help-compare" data-i18n="help.h_compare">Compare</h2>
   <p data-i18n="help.p_compare">Choose two document selections from the same corpus and catalog. Compare shows counts, rates and log-likelihood scores for their entries. The selections can overlap; the page reports their shared documents and tokens. Check the scope descriptions before interpreting a difference.</p>
   <h2 id="help-download" data-i18n="help.h_download">Download results</h2>
-  <p data-i18n="help.p_download">After a corpus search completes, Download results in this search scope writes an Excel workbook for that search scope. Filtering or paging the displayed concordance does not narrow the export. The About sheet records the scope, overlap policy and any omitted rows. If a search fails, the displayed results from the previous completed search remain available for download.</p>
+  <p data-i18n="help.p_download">After a run completes, Download results in this scope writes an Excel workbook for that scope. Filtering or paging the displayed concordance does not narrow the export. The About sheet records the scope, overlap policy and any omitted rows. If a run fails, the displayed results from the previous completed run remain available for download.</p>
   <h2 id="help-cli" data-i18n="help.h_cli">CLI commands</h2>
-  <p data-i18n="help.p_cli">Frequencies and Compare show commands for the same query over your local count table, corpus and catalog. These commands include exact key values but not the page’s sort order or text filter. Run relative paths from their common parent directory; replace TABLE.lingtable, CORPUS.lingcorpus and CATALOG.lx with your local paths when shown. Copy a page link to preserve its browser controls and selections.</p>
+  <p data-i18n="help.p_cli">Frequencies shows a ling table command and Compare a ling contrast command that reproduce their counts from your local count table, corpus and catalog. These commands include exact key values but not the page’s sort order or text filter. Run relative paths from their common parent directory; replace TABLE.lingtable, CORPUS.lingcorpus and CATALOG.lx with your local paths when shown. Copy a page link to preserve its browser controls and selections.</p>
 </section>
 
 <section class="pattern-help">
@@ -56,14 +56,14 @@
   </table>
   <p data-i18n="help.p7">On macOS use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. Moving focus out of the editor formats the pattern and re-checks it against the server.</p>
 
-  <h2 id="help-workbench"><span data-i18n="help.h_workbench">Workbench keys</span></h2>
+  <h2 id="help-workbench"><span data-i18n="help.h_workbench">Analysis tools keys</span></h2>
   <table class="pattern-editor-keys">
     <thead><tr><th data-i18n="help.col_key">Key</th><th data-i18n="help.col_action">Action</th></tr></thead>
     <tbody>
-      <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td data-i18n="help.k_run">Run the corpus search from anywhere</td></tr>
-      <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td data-i18n="help.k_fold">Fold / expand the query editor</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td data-i18n="help.k_run">Search the corpus from anywhere</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td data-i18n="help.k_fold">Fold / expand the pattern editor</td></tr>
       <tr><td><kbd>j</kbd> / <kbd>k</kbd></td><td data-i18n="help.k_nav">Move down / up the KWIC list (alias for ↓ / ↑)</td></tr>
-      <tr><td><kbd>Enter</kbd></td><td data-i18n="help.k_open">Open the focused hit in the inspector</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td data-i18n="help.k_open">Open the focused match in the inspector</td></tr>
       <tr><td><kbd>Esc</kbd></td><td data-i18n="help.k_close_inspector">Close the inspector</td></tr>
       <tr><td><kbd>/</kbd></td><td data-i18n="help.k_filter">Focus the pattern filter</td></tr>
       <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td data-i18n="help.k_cycle_pattern">Select the previous / next pattern</td></tr>

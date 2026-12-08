@@ -52,7 +52,7 @@ type Result<T> = std::result::Result<T, ApiError>;
 fn expired() -> ApiError {
     ApiError::new(
         StatusCode::GONE,
-        "This search has expired. Run the saved query again.".into(),
+        "This run has expired. Run the saved question again.".into(),
     )
 }
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -62,7 +62,7 @@ fn unavailable(error: impl std::fmt::Display) -> ApiError {
     tracing::warn!(cause=%error,"question result access failed");
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        "The results could not be read. Try again or rerun this search.".into(),
+        "The results could not be read. Try again or run the question again.".into(),
     )
 }
 fn workbench(id: &str) -> Result<WorkbenchId> {
@@ -105,7 +105,7 @@ async fn submit(
     body: std::result::Result<Json<Submission>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>> {
     let Json(body) = body.map_err(|_| {
-        invalid("The search request could not be read. Check the pattern and document conditions.")
+        invalid("The run request could not be read. Check the pattern and document conditions.")
     })?;
     if body.source.len() > 1024 * 1024 {
         return Err(invalid(
@@ -155,10 +155,10 @@ async fn submit(
                 StatusCode::SERVICE_UNAVAILABLE,
                 match error {
                     crate::coordinator::AdmitError::RegistryFull => {
-                        "This server is busy with other searches. Try again shortly.".into()
+                        "This server is busy with other runs. Try again shortly.".into()
                     }
                     crate::coordinator::AdmitError::CorpusConflict => {
-                        "This search belongs to another corpus. Start a new search.".into()
+                        "This run belongs to another corpus. Search again.".into()
                     }
                 },
             )
@@ -230,7 +230,7 @@ async fn view(store: &RequestStore, id: &str) -> Result<(WorkbenchId, Coordinato
     {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "This search was replaced. Run the saved query again.".into(),
+            "This run was replaced. Run the saved question again.".into(),
         ));
     }
     Ok((workbench, view))
@@ -239,7 +239,7 @@ fn check_evidence_corpus(ready: &ReadyCorpus, expected: &CorpusIdentity) -> Resu
     if &ready.identity != expected {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "The corpus for this search has changed. Run the query again.".into(),
+            "The corpus for this run has changed. Run the question again.".into(),
         ));
     }
     Ok(())
@@ -256,7 +256,7 @@ async fn completed(
     ) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "Complete this search before browsing or exporting all its results.".into(),
+            "Let this run complete before browsing or exporting all its results.".into(),
         ));
     }
     let snapshot = store
@@ -279,7 +279,7 @@ async fn completed(
     let index = snapshot.result_index.clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::CONFLICT,
-            "Complete results are unavailable for this search. Run it again.".into(),
+            "Complete results are unavailable for this run. Run the question again.".into(),
         )
     })?;
     Ok((snapshot, ready, index))
@@ -313,7 +313,7 @@ async fn project_run_with_cache(
     if attempt.revision != REVISION {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "This search was replaced. Run the saved query again.".into(),
+            "This run was replaced. Run the saved question again.".into(),
         ));
     }
     let snapshot = view
@@ -708,7 +708,7 @@ async fn occurrence(
     if fingerprint != query.fingerprint {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "This search's catalog differs from the one the frequency table counts. The occurrence cannot be located.".into(),
+            "This run's catalog differs from the one the frequency table counts. The occurrence cannot be located.".into(),
         ));
     }
     let key = snapshot
@@ -716,7 +716,7 @@ async fn occurrence(
         .iter()
         .find(|pattern| pattern.name == query.pattern)
         .map(|p| p.key)
-        .ok_or_else(|| invalid("Choose a pattern from this search."))?;
+        .ok_or_else(|| invalid("Choose a pattern from this run."))?;
     let found = index
         .sentence_occurrences(key, query.sentence)
         .await
@@ -732,7 +732,7 @@ async fn occurrence(
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::NOT_FOUND,
-                "This search has no occurrence in that sentence with the same words in the same roles.".into(),
+                "This run has no occurrence in that sentence with the same words in the same roles.".into(),
             )
         })?;
     Ok(Json(
@@ -989,7 +989,7 @@ async fn documents(
     })?;
     if query.q.as_ref().is_some_and(|q| q.len() > 256) {
         return Err(invalid(
-            "The document filter is too long. Use a shorter title or author.",
+            "The document condition is too long. Use a shorter title or author.",
         ));
     }
     let _permit = store.coordinators.acquire_reading_permit().await;
@@ -999,7 +999,7 @@ async fn documents(
         .iter()
         .find(|pattern| pattern.name == query.pattern)
         .map(|p| p.key)
-        .ok_or_else(|| invalid("Choose a pattern from this search."))?;
+        .ok_or_else(|| invalid("Choose a pattern from this run."))?;
     let continuous = query.continuous == Some(1);
     let scoped = if continuous { None } else { query.document };
     let mut after = query.after.unwrap_or(-1);
@@ -1101,7 +1101,7 @@ fn sort_error(error: ResultIndexError) -> ApiError {
     match error {
         ResultIndexError::BudgetExceeded => ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "These results exceed the space available for sorting. Narrow the search or sort one document.".into(),
+            "These results exceed the space available for sorting. Narrow the pattern or document conditions, or sort one document.".into(),
         ),
         ResultIndexError::ServerBudgetExceeded => ApiError::new(
             StatusCode::INSUFFICIENT_STORAGE,
@@ -1233,7 +1233,7 @@ async fn sorted_documents(
         .iter()
         .find(|pattern| pattern.name == query.pattern)
         .map(|pattern| pattern.key)
-        .ok_or_else(|| invalid("Choose a pattern from this search."))?;
+        .ok_or_else(|| invalid("Choose a pattern from this run."))?;
     let scope = SortScope {
         pattern,
         document: query.document,
@@ -1344,7 +1344,7 @@ async fn work_samples(
         .patterns
         .iter()
         .find(|pattern| pattern.name == query.pattern)
-        .ok_or_else(|| invalid("Choose a pattern from this search."))?
+        .ok_or_else(|| invalid("Choose a pattern from this run."))?
         .key;
     let (documents, total, next) = if let Some(document) = query.document {
         (vec![document], None, None)
@@ -1423,7 +1423,7 @@ async fn work_results(
         .patterns
         .iter()
         .find(|pattern| pattern.name == query.pattern)
-        .ok_or_else(|| invalid("Choose a pattern from this search."))?
+        .ok_or_else(|| invalid("Choose a pattern from this run."))?
         .key;
     let page = index
         .page(pattern, query.document, after, limit)
@@ -1790,7 +1790,7 @@ mod tests {
         };
         assert!(matches!(
             project_run(&store, &id, &view).await,
-            Err(error) if error.message().contains("corpus for this search has changed")
+            Err(error) if error.message().contains("corpus for this run has changed")
         ));
         completed.corpus_identity = replaced_identity;
         assert!(view.state.apply_terminal(CoordinatorEvent::Completed {
@@ -1800,7 +1800,7 @@ mod tests {
         view.live_summary = None;
         assert!(matches!(
             project_run(&store, &id, &view).await,
-            Err(error) if error.message().contains("corpus for this search has changed")
+            Err(error) if error.message().contains("corpus for this run has changed")
         ));
     }
 

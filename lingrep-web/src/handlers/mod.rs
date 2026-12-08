@@ -124,12 +124,12 @@ pub(crate) fn inspection_response(error: EndpointInspectionError) -> Response {
         EndpointInspectionError::StaleCorpus => sanitized(
             StatusCode::CONFLICT,
             "inspector.stale_corpus",
-            "These results belong to an older corpus cache. Run the search again to inspect current results.",
+            "These results belong to an older corpus cache. Search again to inspect current results.",
         ),
         EndpointInspectionError::InvalidSpan => sanitized(
             StatusCode::CONFLICT,
             "inspector.invalid_span",
-            "The saved token range is invalid. Run the search again.",
+            "The saved token range is invalid. Search again.",
         ),
         EndpointInspectionError::CacheCorruption => sanitized(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -402,7 +402,7 @@ pub(crate) fn invalid_provenance_response() -> Response {
     sanitized(
         StatusCode::CONFLICT,
         "inspector.invalid_provenance",
-        "The saved hit location is invalid. Run the search again.",
+        "The saved match location is invalid. Search again.",
     )
 }
 

@@ -54,7 +54,7 @@ test('incremental updates preserve omitted counts and share unchanged example re
 test('stream updates reject changed query identity and invalid example records',()=>{
   const current=begin(initial,attempt('stream'));
   assert.throws(()=>receiveUpdate(current,{id:'stream',reset:false,patch:{source:'another query'},append:{}}),/identity/);
-  assert.throws(()=>parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{version:1},append:{p:[{sequence:1}]}})),/example/);
+  assert.throws(()=>parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{version:1},append:{p:[{sequence:1}]}})),/match records/);
 });
 
 test('pattern names that match object properties retain their example records',()=>{

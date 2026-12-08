@@ -285,7 +285,7 @@ async fn export_admits_the_sentences_the_displayed_run_admitted() {
             .map(ToString::to_string)
     };
     assert_eq!(
-        value("Search scope").as_deref(),
+        value("Scope").as_deref(),
         Some("Whole corpus without filters, excluding skipped sentences")
     );
     let skipped = value("Skipped sentences").expect("the About sheet states the omission");
@@ -329,7 +329,7 @@ async fn superseded_revision_is_a_conflict_that_points_to_the_newer_results() {
     assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
     let body = body_text(response).await;
     assert!(
-        body.contains("A newer search replaced these results."),
+        body.contains("A newer run replaced these results."),
         "{body}"
     );
 }
@@ -399,7 +399,7 @@ async fn a_search_over_displayed_results_disables_their_download_while_it_runs()
     );
     assert!(
         html.contains(
-            r#"<span id="export-waiting-reason" class="export-waiting-reason" data-i18n="results.download_waiting">Available when the running query finishes.</span>"#
+            r#"<span id="export-waiting-reason" class="export-waiting-reason" data-i18n="results.download_waiting">Available when the run finishes.</span>"#
         ),
         "{html}"
     );
@@ -414,7 +414,7 @@ async fn a_workbench_the_server_does_not_hold_is_not_found_with_a_next_step() {
     assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
     let body = body_text(response).await;
     assert!(
-        body.contains("The server no longer holds these results. Run the search again"),
+        body.contains("The server no longer holds these results. Search again"),
         "{body}"
     );
 }
@@ -431,7 +431,7 @@ async fn rejections_follow_the_requested_locale_and_default_to_english() {
         (
             &stale,
             axum::http::StatusCode::CONFLICT,
-            "A newer search replaced these results.",
+            "A newer run replaced these results.",
             "この結果は新しい検索の結果に置き換わりました。元のページに表示されている結果をダウンロードしてください。",
         ),
         (

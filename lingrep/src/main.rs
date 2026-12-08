@@ -101,6 +101,7 @@ fn run_process() -> i32 {
     let termination = match command_result {
         Ok(CommandOutcome::Success) => Termination::Success,
         Ok(CommandOutcome::Failure) => Termination::Failure,
+        Ok(CommandOutcome::Rejected) => Termination::Usage,
         Ok(CommandOutcome::DisplayClosed) => Termination::Success,
         Ok(CommandOutcome::Cancelled) => signals.termination().unwrap_or(Termination::Failure),
         Err(error)

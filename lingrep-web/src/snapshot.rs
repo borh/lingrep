@@ -171,8 +171,8 @@ pub struct CompletedSnapshot {
     pub excluded_sentences: u64,
     /// The sentences `search_scope` admitted in this run's artifact.
     pub admission: lingrep_core::execution::SentenceAdmission,
-    /// CLI arguments for the catalog, scope and overlaps; excludes Workbench
-    /// compound rows.
+    /// CLI arguments for the catalog, scope and overlaps; excludes the compound
+    /// rows of the Analysis tools page.
     pub cli_arguments: String,
     pub revision: RevisionId,
     pub corpus_identity: CorpusIdentity,

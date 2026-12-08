@@ -75,6 +75,8 @@ pub enum ContrastEvent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContrastRun {
+    /// The count table, as `--table` named it; empty when a contrast question
+    /// counted into a table deleted when the run ended.
     pub table: String,
     /// The key the table was checked against: the artifact's analysis
     /// identity, the catalog fingerprint and the matcher revision.

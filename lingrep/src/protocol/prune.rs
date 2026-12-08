@@ -99,7 +99,7 @@ pub struct PruneKept {
     pub apparent_bytes: Option<u64>,
     /// For a `damaged` realization, the validation failure; for
     /// `foreign_entries`, the entries that are not components; for
-    /// `kept_table`, the kept table.
+    /// `kept_table`, the kept table; for `named`, the corpus names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }

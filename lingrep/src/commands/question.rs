@@ -1,7 +1,11 @@
-//! `ling question run`: answer a saved question with `matches` or `summarize`.
+//! `ling question run`: answer a saved question with `matches`, `summarize`
+//! or `contrast`.
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
+use clap::{CommandFactory as _, ValueEnum as _};
+use lingrep_cli_common::corpus_names::{Reference, recorded_artifact};
 use lingrep_cli_common::protocol::question::Question;
 
 use super::CommandOutcome;
@@ -59,12 +63,20 @@ pub fn run(
                 "a contrast question is answered by `ling contrast`; drop --summarize".to_owned(),
             ));
         }
-        if cli.output == OutputMode::Tsv {
+        if args.options.iter().any(|option| option == "--tsv") {
             return Err(CliError::InvalidArgs(
                 "`ling contrast` has no TSV output; use --json".to_owned(),
             ));
         }
     }
+    let subcommand = if question.contrast.is_some() {
+        "contrast"
+    } else if args.summarize || question.group_by.is_some() {
+        "summarize"
+    } else {
+        "matches"
+    };
+    reject_answer_options(subcommand, &args.options)?;
 
     // `--corpus` replaces the question's corpus and the analysis it was asked
     // of. Sentence ordinals count one analysis, so a question that excludes
@@ -91,8 +103,19 @@ pub fn run(
             args.file.display()
         )));
     };
-    let artifact = match crate::corpus_store::Reference::parse(corpus) {
-        Some(reference) => {
+    let reference = Reference::parse(corpus);
+    // When the question records its analysis, the answer comes from the
+    // artifact recorded for the name under that analysis, and the source is
+    // not read again.
+    let pinned = match (&args.corpus, &reference, recorded) {
+        (None, Some(reference), Some(analysis)) if reference.analysis.is_none() => {
+            recorded_analysis(&reference.name, analysis)
+        }
+        _ => None,
+    };
+    let artifact = match (pinned, reference) {
+        (Some(artifact), _) => artifact,
+        (None, Some(reference)) => {
             let Some(artifact) =
                 crate::corpus_store::resolve(&reference, config, terminal, cli.output)?
             else {
@@ -100,8 +123,8 @@ pub fn run(
             };
             artifact.into_path()
         }
-        None if args.corpus.is_some() => std::path::PathBuf::from(corpus),
-        None => {
+        (None, None) if args.corpus.is_some() => PathBuf::from(corpus),
+        (None, None) => {
             return Err(CliError::InvalidArgs(format!(
                 "'{corpus}' cannot name a corpus"
             )));
@@ -110,15 +133,28 @@ pub fn run(
     if let Some(required) = required {
         let found = crate::corpus_store::analysis_of(&artifact)?;
         if !found.eq_ignore_ascii_case(required) {
+            let prefix = required.get(..12).unwrap_or(required);
+            let elsewhere = Reference::parse(corpus)
+                .filter(|reference| reference.analysis.is_none() && args.corpus.is_some())
+                .filter(|reference| recorded_analysis(&reference.name, required).is_some())
+                .map_or_else(String::new, |reference| {
+                    format!(
+                        ". The corpus was recorded with the question's analysis; ask that \
+                         artifact with --corpus {}@{prefix}",
+                        reference.name
+                    )
+                });
             return Err(CliError::Corpus(format!(
                 "the question was asked of analysis {required}, but corpus '{corpus}' has analysis \
-                 {found}; its source or analysis settings differ from when the question was saved"
+                 {found}; its source or analysis settings differ from when the question was saved\
+                 {elsewhere}"
             )));
         }
     }
 
     // The exclusion list reaches `matches` as the file `--exclude-sentences`
-    // reads, which names the analysis its ordinals belong to.
+    // reads, which names the analysis its ordinals belong to. It is checked
+    // here so that an error names the question's field, not that file.
     let exclusions = match (&question.exclude_sentences, required) {
         (Some(ordinals), Some(analysis)) => {
             let mut file = tempfile::NamedTempFile::new().map_err(CliError::Io)?;
@@ -130,12 +166,28 @@ pub fn run(
                 }),
             )
             .map_err(|error| CliError::Io(error.into()))?;
+            lingrep_corpus::SentenceExclusions::read(
+                file.path(),
+                &lingrep_corpus::CorpusArtifact::open(&artifact)?,
+            )
+            .map_err(|error| {
+                CliError::InvalidArgs(format!(
+                    "{}: `exclude_sentences`: {error}",
+                    args.file.display()
+                ))
+            })?;
             Some(file)
         }
         _ => None,
     };
 
     let source = lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+    let color = format!(
+        "--color={}",
+        cli.color
+            .to_possible_value()
+            .map_or_else(|| "auto".to_owned(), |value| value.get_name().to_owned())
+    );
     if let Some(contrast) = question.contrast {
         return contrast_answer(
             &source,
@@ -145,18 +197,15 @@ pub fn run(
             contrast.versus.as_deref(),
             args,
             cli,
+            &color,
             terminal,
         );
     }
 
     let mut command: Vec<OsString> = vec![
         "ling".into(),
-        if args.summarize || question.group_by.is_some() {
-            "summarize"
-        } else {
-            "matches"
-        }
-        .into(),
+        color.into(),
+        subcommand.into(),
         "--pattern".into(),
         source.into(),
         "--corpus".into(),
@@ -192,17 +241,109 @@ pub fn run(
             Some(GroupBy::Metadata { key }) => command.push(format!("--by-metadata={key}").into()),
         }
     }
-    match cli.output {
-        OutputMode::Jsonl => command.push("--json".into()),
-        OutputMode::Tsv => command.push("--tsv".into()),
-        OutputMode::Human => {}
+    if cli.output == OutputMode::Jsonl {
+        command.push("--json".into());
     }
     command.extend(args.options.iter().map(OsString::from));
-    let mut lowered =
-        Cli::try_parse_from(command).map_err(|error| CliError::InvalidArgs(error.to_string()))?;
-    whole_catalog(&mut lowered);
+    let lowered = lower(command, subcommand)?;
     let config = lowered.execution_config()?;
     super::dispatch(&lowered, &config, terminal)
+}
+
+/// The artifact `name` was recorded at under `analysis`, if it is still there.
+fn recorded_analysis(name: &str, analysis: &str) -> Option<PathBuf> {
+    let reference = Reference {
+        name: name.to_owned(),
+        analysis: Some(analysis.to_ascii_lowercase()),
+    };
+    recorded_artifact(&lingrep_cli_common::corpus_names::directory()?, &reference).ok()
+}
+
+/// Help headings of the options that choose how the answer is written, bounded
+/// or reported. An option under any other heading is rejected after `--`.
+const OUTPUT_HEADINGS: [&str; 5] = [
+    "Output",
+    "Diagnostics",
+    "Diagrams",
+    "Safety limits",
+    "Execution",
+];
+
+/// Rejects an option after `--` that would change the answer: the question
+/// file defines what is asked, and the options after `--` choose only how the
+/// answer is written.
+fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), CliError> {
+    let command = Cli::command();
+    // An option of another answering command, such as `--by-document` after
+    // `--` of a matches question, is rejected with the field that sets it.
+    let commands = [subcommand, "matches", "summarize", "contrast"]
+        .into_iter()
+        .filter_map(|name| command.find_subcommand(name))
+        .collect::<Vec<_>>();
+    let arguments = || commands.iter().flat_map(|command| command.get_arguments());
+    for option in options {
+        let arg = if let Some(long) = option.strip_prefix("--") {
+            let long = long.split_once('=').map_or(long, |(name, _)| name);
+            arguments().find(|arg| arg.get_long() == Some(long))
+        } else if let Some(short) = option
+            .strip_prefix('-')
+            .and_then(|rest| rest.chars().next())
+        {
+            arguments().find(|arg| arg.get_short() == Some(short))
+        } else {
+            None
+        };
+        let Some(arg) = arg else { continue };
+        let long = arg.get_long().unwrap_or_default();
+        let regroups = long.starts_with("by-")
+            || matches!(
+                long,
+                "window-position-basis" | "pattern-filter" | "group-patterns-by"
+            );
+        if !regroups
+            && arg
+                .get_help_heading()
+                .is_none_or(|heading| OUTPUT_HEADINGS.contains(&heading))
+        {
+            continue;
+        }
+        let field = match long {
+            "where" => Some("where"),
+            "versus" => Some("contrast.versus"),
+            "overlaps" => Some("overlaps"),
+            "sample" | "sample-seed" | "sample-blocks" => Some("sample"),
+            "exclude-sentences" => Some("exclude_sentences"),
+            "pattern" | "patterns" => Some("catalog.source"),
+            _ if long.starts_with("by-") => Some("group_by"),
+            _ => None,
+        };
+        let remedy = match (long, field) {
+            ("corpus", _) => "give `--corpus` before `--`".to_owned(),
+            (_, Some(field)) => format!("edit the question's `{field}` instead"),
+            (_, None) => "a question has no field for it".to_owned(),
+        };
+        return Err(CliError::InvalidArgs(format!(
+            "`--{long}` after `--` would change the answer, which the question file defines; \
+             {remedy}"
+        )));
+    }
+    Ok(())
+}
+
+/// Parses the command a question is answered by. Everything but the options
+/// after `--` is generated, so a parse error is reported as theirs.
+fn lower(command: Vec<OsString>, subcommand: &str) -> Result<Cli, CliError> {
+    let mut lowered = Cli::try_parse_from(command).map_err(|error| {
+        let rendered = error.to_string();
+        let message = rendered.lines().next().unwrap_or_default();
+        CliError::InvalidArgs(format!(
+            "{} in the options after `--` of `ling question run`; `ling {subcommand} --help` \
+             lists them",
+            message.strip_prefix("error: ").unwrap_or(message)
+        ))
+    })?;
+    whole_catalog(&mut lowered);
+    Ok(lowered)
 }
 
 /// Reads the lowered command's `--pattern` text as a complete catalog. A
@@ -222,44 +363,25 @@ fn whole_catalog(cli: &mut Cli) {
 #[allow(clippy::too_many_arguments)]
 fn contrast_answer(
     source: &str,
-    artifact: &std::path::Path,
+    artifact: &Path,
     scope: Option<&str>,
     overlaps: Option<&str>,
     versus: Option<&str>,
     args: &QuestionRunArgs,
     cli: &Cli,
+    color: &str,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
+    // The catalog is compiled here first, so that its errors are reported as
+    // a matches question reports them.
+    crate::catalog_input::load_and_compile(&crate::catalog_input::CatalogInput::Catalog(
+        source.to_owned(),
+    ))?;
     let directory = tempfile::tempdir().map_err(CliError::Io)?;
     let table = directory.path().join("question.lingtable");
-    // `summarize --write-table` writes its own records to standard output, so
-    // it runs as a child whose standard output is discarded; only the
-    // contrast is the answer.
-    let mut step = std::process::Command::new(std::env::current_exe().map_err(CliError::Io)?);
-    let catalog = directory.path().join("inline.lx");
-    std::fs::write(&catalog, source).map_err(CliError::Io)?;
-    step.args(["summarize", "--write-table"])
-        .arg(&table)
-        .arg("--patterns")
-        .arg(&catalog)
-        .arg("--corpus")
-        .arg(artifact);
-    if let Some(overlaps) = overlaps {
-        step.args(["--overlaps", overlaps]);
-    }
-    let status = step
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(CliError::Io)?;
-    if !status.success() {
-        return Err(CliError::Corpus(format!(
-            "writing the count table for the contrast failed ({status})"
-        )));
-    }
-
     let mut command: Vec<OsString> = vec![
         "ling".into(),
+        color.into(),
         "contrast".into(),
         "--table".into(),
         table.into(),
@@ -278,9 +400,53 @@ fn contrast_answer(
         command.push("--json".into());
     }
     command.extend(args.options.iter().map(OsString::from));
-    let mut lowered =
-        Cli::try_parse_from(command).map_err(|error| CliError::InvalidArgs(error.to_string()))?;
-    whole_catalog(&mut lowered);
-    let config = lowered.execution_config()?;
-    super::dispatch(&lowered, &config, terminal)
+    let lowered = lower(command, "contrast")?;
+    let Command::Contrast(contrast) = &lowered.command else {
+        return Err(CliError::InvalidArgs(
+            "the options after `--` select a command other than `contrast`".to_owned(),
+        ));
+    };
+
+    // `summarize --write-table` writes its own records to standard output, so
+    // it runs as a child whose standard output is discarded; only the
+    // contrast is the answer. It reads the catalog as `inline.lx` from its
+    // working directory, so its diagnostics name the catalog as a matches
+    // question's do, and they reach standard error in the answer's format.
+    let artifact = std::path::absolute(artifact).map_err(CliError::Io)?;
+    std::fs::write(directory.path().join("inline.lx"), source).map_err(CliError::Io)?;
+    let mut step = std::process::Command::new(std::env::current_exe().map_err(CliError::Io)?);
+    step.current_dir(directory.path())
+        .arg(color)
+        .args([
+            "summarize",
+            "--write-table",
+            "question.lingtable",
+            "--patterns",
+            "inline.lx",
+            "--corpus",
+        ])
+        .arg(&artifact);
+    if lowered.output == OutputMode::Jsonl {
+        step.arg("--json");
+    }
+    if let Some(overlaps) = overlaps {
+        step.args(["--overlaps", overlaps]);
+    }
+    let status = step
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(CliError::Io)?;
+    if !status.success() {
+        return Ok(if terminal.cancellation().is_cancelled() {
+            CommandOutcome::Cancelled
+        } else if status.code() == Some(2) {
+            CommandOutcome::Rejected
+        } else {
+            CommandOutcome::Failure
+        });
+    }
+    // The table is deleted with `directory` when the answer is written, so
+    // the run record names none.
+    super::contrast::answer(contrast, String::new(), terminal, lowered.output)
 }

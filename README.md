@@ -55,10 +55,11 @@ download steps, and [update instructions](docs/installation.md#install-script).
 
 ## Quick start
 
-Patterns are written in the lingrep pattern language. Each bracket matches one
-token by its attributes, and a pattern ends with `.`: `[upos=VERB].` matches
-any verb, and `[upos=NOUN] [text=が].` matches a noun followed by が. A catalog
-is a `.lx` file consisting of one or more patterns, reused across corpora.
+Patterns are written in the lingrep patterns language. A bracket matches one
+token by its attributes, a bare word matches one token with that text, and a
+pattern ends with `.`: `[upos=VERB].` matches any verb, and `[upos=NOUN] が.`
+matches a noun followed by が. A catalog is a `.lx` file of definitions,
+reused across corpora.
 
 ### CoNLL-U
 
@@ -100,7 +101,7 @@ To count matches for every pattern in a catalog, save two patterns as
 
 ```text
 verb := [upos=VERB].
-subject := [upos=NOUN] [text=が].
+subject := [upos=NOUN] が.
 ```
 
 and summarize them:

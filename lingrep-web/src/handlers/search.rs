@@ -51,7 +51,7 @@ const MAX_PATTERN_BYTES: usize = 1 << 20;
 /// are different facts: this one names something the reader can act on.
 const CORPUS_CONFLICT_ALERT: &str = concat!(
     "<div class=\"alert alert-error\" role=\"status\" data-i18n=\"corpus.conflict\">",
-    "This search belongs to a different corpus than the one this workbench was ",
+    "This run belongs to a different corpus than the one this page was ",
     "opened for. Reload the page to search this corpus.</div>"
 );
 
@@ -97,7 +97,7 @@ pub async fn search(
         Ok(scope) => scope,
         Err(message) => {
             return Html(format!(
-                "<div class=\"alert alert-error\" role=\"status\"><span data-i18n=\"status.invalid_scope\">Invalid search scope.</span> <span lang=\"en\">{}</span></div>",
+                "<div class=\"alert alert-error\" role=\"status\"><span data-i18n=\"status.invalid_scope\">Invalid scope.</span> <span lang=\"en\">{}</span></div>",
                 askama::filters::escape(&message, askama::filters::Html)
                     .map_or_default(|escaped| escaped.to_string())
             ));

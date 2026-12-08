@@ -646,12 +646,12 @@ async fn follow_analysis_tools(driver: &WebDriver) -> WebDriverResult<serde_json
             break tab;
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(WebDriverError::Timeout("the Workbench tab".into()));
+            return Err(WebDriverError::Timeout("the Analysis tools tab".into()));
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
     driver.switch_to_window(tab).await?;
-    let opened = wait_for(driver, WORKBENCH, "the Workbench").await?;
+    let opened = wait_for(driver, WORKBENCH, "the Analysis tools page").await?;
     assert_no_page_errors(driver).await?;
     driver.close_window().await?;
     driver.switch_to_window(original).await?;
@@ -714,12 +714,12 @@ async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDri
         let link = wait_for(
             &driver,
             "const a = document.querySelector('[data-fq-source] a'); return a && a.href",
-            "the Workbench link",
+            "the Analysis tools link",
         )
         .await?;
         driver.goto(link.as_str().unwrap()).await?;
         assert_eq!(
-            wait_for(&driver, WORKBENCH, "the Workbench from Frequencies").await?,
+            wait_for(&driver, WORKBENCH, "the Analysis tools page from Frequencies").await?,
             json!({"pattern": CATALOG, "corpus": "plain", "compounds": false})
         );
         assert_no_page_errors(&driver).await

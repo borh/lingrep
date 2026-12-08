@@ -187,7 +187,7 @@ fn results_gone(locale: WorkbookLocale) -> Response {
     rejection(
         StatusCode::NOT_FOUND,
         locale,
-        "The server no longer holds these results. Run the search again, then download them.",
+        "The server no longer holds these results. Search again, then download them.",
         "この結果はサーバーに残っていません。もう一度検索してから、ダウンロードしてください。",
     )
 }
@@ -206,7 +206,7 @@ fn export_failed(locale: WorkbookLocale) -> Response {
     rejection(
         StatusCode::INTERNAL_SERVER_ERROR,
         locale,
-        "The server could not build the download. Run the search again, then download the \
+        "The server could not build the download. Search again, then download the \
          results. The server log records the cause.",
         "ダウンロードするファイルを作成できませんでした。もう一度検索してから、ダウンロードしてください。原因はサーバーのログに記録されています。",
     )
@@ -227,7 +227,7 @@ fn lookup_rejection(error: SnapshotLookupError, locale: WorkbookLocale) -> Respo
         SnapshotLookupError::StaleSnapshot => rejection(
             StatusCode::CONFLICT,
             locale,
-            "A newer search replaced these results. Download the results the page shows.",
+            "A newer run replaced these results. Download the results the page shows.",
             "この結果は新しい検索の結果に置き換わりました。元のページに表示されている結果をダウンロードしてください。",
         ),
     }

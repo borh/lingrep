@@ -94,7 +94,36 @@ fn corpus_flag_reads_named_corpora_from_the_record() {
         unknown.contains("'essays' has no record") && unknown.contains("./essays"),
         "{unknown}"
     );
-    assert!(declare("猫の本").unwrap_err().contains("猫の本"));
+    assert_eq!(
+        declare("猫の本").unwrap_err(),
+        "--corpus \"猫の本\": a bare NAME is also its URL key, which must match \
+         [A-Za-z0-9_-]{1,64} and not be 'default'; write --corpus KEY=猫の本"
+    );
+
+    // `ling` and the service reject a line in a schema this release does not
+    // read.
+    let future = names.path().join("future.jsonl");
+    fs::write(
+        &future,
+        serde_json::json!({
+            "schema": "lingrep.corpus-resolution/v2",
+            "at_unix_seconds": 0,
+            "analysis": analysis,
+            "artifact": fixture.path,
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    assert_eq!(
+        declare("future").unwrap_err(),
+        format!(
+            "--corpus \"future\": {}:1: unsupported record schema \
+             'lingrep.corpus-resolution/v2'; this release reads lingrep.corpus-resolution/v1; \
+             write ./future to serve a path",
+            future.display()
+        )
+    );
 }
 
 /// A two-file Markdown directory is a first-class corpus input: with no

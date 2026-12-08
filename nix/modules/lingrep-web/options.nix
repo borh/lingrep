@@ -281,7 +281,7 @@
       maxActiveSessions = lib.mkOption {
         type = lib.types.ints.positive;
         default = 256;
-        description = "Maximum concurrently retained workbench sessions (`--max-active-sessions`).";
+        description = "Maximum number of Analysis tools page sessions retained at once (`--max-active-sessions`).";
       };
       maxRecordBytes = lib.mkOption {
         type = lib.types.ints.positive;
