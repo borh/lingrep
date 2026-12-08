@@ -32,6 +32,7 @@ fn events(documents: &[(serde_json::Value, &[&str])]) -> Vec<std::io::Result<Cor
             events.push(Ok(CorpusEvent::Sentence {
                 text: (*text).to_owned(),
                 words: None,
+                document_relations: None,
                 enhanced_graph: None,
                 active_labels: Box::new([]),
                 metadata: Box::new([]),

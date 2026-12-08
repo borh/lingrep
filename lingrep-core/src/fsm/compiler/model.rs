@@ -1559,9 +1559,55 @@ pub(crate) enum ExecutionRoute {
     WholeDefinition,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AnnotationTest {
+    pub(crate) key: String,
+    pub(crate) value: String,
+}
+
+impl AnnotationTest {
+    pub(crate) fn owned_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.key.len())
+            .saturating_add(self.value.len())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SpanSelection {
+    Span(String),
+    Alternate,
+}
+
+impl SpanSelection {
+    pub(crate) fn kind(&self) -> Option<&str> {
+        match self {
+            Self::Span(kind) => Some(kind),
+            Self::Alternate => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DocumentLinkLayer {
+    Relation(crate::corpus::document_relations::RelationLayer),
+    Entity(crate::corpus::document_relations::MembershipKind),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DocumentLinkFilter {
+    pub(crate) layer: DocumentLinkLayer,
+    pub(crate) label: Option<String>,
+    pub(crate) anchor_is_source: bool,
+    pub(crate) endpoint_name: Option<CompactString>,
+    pub(crate) edge_name: Option<CompactString>,
+    pub(crate) properties: Vec<AnnotationTest>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedSpanPath {
-    pub(crate) kind: String,
+    pub(crate) selection: SpanSelection,
+    pub(crate) document_link: Option<DocumentLinkFilter>,
     pub(crate) operands: Vec<ParsedSpanOperand>,
 }
 
@@ -1571,6 +1617,8 @@ pub(crate) struct ParsedSpanOperand {
     pub(crate) source: SourceSpan,
     pub(crate) position: SpanPosition,
     pub(crate) label: Option<String>,
+    pub(crate) incoming_label: Option<String>,
+    pub(crate) properties: Vec<AnnotationTest>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
@@ -1584,7 +1632,8 @@ pub(crate) enum SpanPosition {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SpanConstraint {
-    pub(crate) kind: String,
+    pub(crate) selection: SpanSelection,
+    pub(crate) document_link: Option<DocumentLinkFilter>,
     /// Ordered from dependent to governor so evaluation follows stored links.
     pub(crate) nodes: Box<[SpanOperand]>,
 }
@@ -1595,6 +1644,48 @@ pub(crate) struct SpanOperand {
     pub(crate) capture: Option<CaptureId>,
     pub(crate) position: SpanPosition,
     pub(crate) label: Option<String>,
+    pub(crate) incoming_label: Option<String>,
+    pub(crate) properties: Vec<AnnotationTest>,
+}
+
+impl SpanOperand {
+    pub(crate) fn metadata_matches(&self, span: &crate::token_match::SentenceSpan) -> bool {
+        self.label
+            .as_ref()
+            .is_none_or(|label| span.label.as_ref() == Some(label))
+            && self.incoming_label.as_ref().is_none_or(|label| {
+                span.annotations
+                    .as_ref()
+                    .and_then(|a| a.dependency_type.as_ref())
+                    == Some(label)
+            })
+            && self.properties.iter().all(|test| {
+                span.annotations
+                    .as_ref()
+                    .is_some_and(|a| match test.key.as_str() {
+                        "feature" => a.features.contains(&test.value),
+                        "memo" => a.memo.as_ref() == Some(&test.value),
+                        "head_source" => a.head_source.as_ref() == Some(&test.value),
+                        "case_frame" => a.case_frame.as_ref() == Some(&test.value),
+                        "unfilled_case" => a.unfilled_cases.contains(&test.value),
+                        "dependency_type" => a.dependency_type.as_ref() == Some(&test.value),
+                        _ => false,
+                    })
+            })
+    }
+}
+
+pub(crate) fn alternate_reading_matches(entry: &str, properties: &[AnnotationTest]) -> bool {
+    let Some(payload) = entry.strip_prefix("knp.alternate=") else {
+        return false;
+    };
+    let decoded = crate::corpus::conllu::decode_knp_misc(payload);
+    let Ok(reading) = serde_json::from_str::<BTreeMap<String, String>>(&decoded) else {
+        return false;
+    };
+    properties
+        .iter()
+        .all(|test| reading.get(&test.key) == Some(&test.value))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

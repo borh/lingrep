@@ -176,6 +176,7 @@ fn sentence(sentence: u64, document: u64, local: u64) -> AdmittedCorpusEvent {
         document_sentence_ordinal: local,
         text: format!("sentence {sentence}"),
         words: None,
+        document_relations: None,
         enhanced_graph: None,
         active_labels: Box::new([]),
         metadata: Box::new([]),
@@ -321,6 +322,7 @@ async fn named_span_tree_measurements_match_before_and_after_preparation() {
         .unwrap();
     let spans = vec![
         SentenceSpan {
+            annotations: None,
             kind: "custom.layer".into(),
             start: 0,
             end: 1,
@@ -329,6 +331,7 @@ async fn named_span_tree_measurements_match_before_and_after_preparation() {
             governor: Some(1),
         },
         SentenceSpan {
+            annotations: None,
             kind: "custom.layer".into(),
             start: 1,
             end: 2,
@@ -466,6 +469,7 @@ async fn enhanced_graph_component_round_trips_and_stays_lazy_for_morphology() {
             document_sentence_ordinal: ordinal,
             text: parsed.text().to_owned(),
             words: Some(direct.clone()),
+            document_relations: None,
             enhanced_graph: Some(if ordinal == 0 {
                 parsed.enhanced_graph().clone()
             } else {
@@ -1356,6 +1360,7 @@ async fn artifact_composition_orders_regions_by_start_then_widest_span() {
             document_sentence_ordinal: ordinal as u64,
             text: format!("sentence {ordinal}"),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: labels.iter().map(|label| (*label).into()).collect(),
             metadata: Box::new([]),
@@ -2261,6 +2266,7 @@ async fn labelled_artifact(parent: &Path, labels: &[&[&str]]) -> CorpusArtifact 
             document_sentence_ordinal: ordinal as u64,
             text: format!("sentence {ordinal}"),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: active.iter().map(|label| (*label).into()).collect(),
             metadata: Box::new([]),

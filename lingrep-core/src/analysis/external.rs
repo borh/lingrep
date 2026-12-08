@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::token_match::{
     AttributeKey, AttributeKind, BoundProjection, BoundTokenSentence, ProjectedAttributeValue,
-    SchemaAttribute, TokenSchema,
+    SchemaAttribute, SentenceSpan, TokenSchema,
 };
 
 use super::{
@@ -1189,6 +1189,24 @@ impl<'a> ExternalBatchAssembler<'a> {
             values,
         )
         .map_err(|error| analysis_error(error, batch_id).input(sentence.input_id))?;
+        let words = if sentence.spans.is_empty() {
+            words
+        } else {
+            if sentence.spans.iter().any(|span| {
+                span.kind.len() > self.limits.max_schema_key_bytes
+                    || span
+                        .label
+                        .as_ref()
+                        .is_some_and(|label| label.len() > self.limits.max_warning_message_bytes)
+            }) {
+                return Err(
+                    limit_error("span kind or label bytes", batch_id).input(sentence.input_id)
+                );
+            }
+            words
+                .with_spans(sentence.spans)
+                .map_err(|error| analysis_error(error, batch_id).input(sentence.input_id))?
+        };
         let resident_charge = words
             .resident_bytes()
             .map_err(|error| analysis_error(error, batch_id).input(sentence.input_id))?;
@@ -1919,6 +1937,8 @@ struct Sentence {
     word_count: u64,
     values: Vec<Option<WireAttributeValue>>,
     warnings: Vec<WireWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spans: Vec<SentenceSpan>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

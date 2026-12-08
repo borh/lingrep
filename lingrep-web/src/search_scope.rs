@@ -1,3 +1,5 @@
+use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
+
 use std::sync::Arc;
 
 use lingrep_core::execution::SentenceAdmission;
@@ -432,17 +434,38 @@ impl BoundScope {
         artifact: &CorpusArtifact,
         projection: &BoundProjection,
         division_kinds: Vec<compact_str::CompactString>,
+        document_relations: DocumentLinkRequirements,
         decode_pool: Arc<rayon::ThreadPool>,
     ) -> Result<PreparedSentenceSource, CorpusError> {
-        let source = artifact
+        let mut source = artifact
             .bound_sentence_source(projection)?
             .with_decode_pool(decode_pool)
             .with_admission(self.admission);
-        match self.provenance {
-            Some((provenance, runtime)) if !division_kinds.is_empty() => artifact
-                .with_shared_lookaround_divisions(source, division_kinds, provenance, runtime),
-            _ => Ok(source),
+        if let Some((provenance, runtime)) = self.provenance {
+            if !division_kinds.is_empty() {
+                source = artifact.with_shared_lookaround_divisions(
+                    source,
+                    division_kinds,
+                    Arc::clone(&provenance),
+                    runtime.clone(),
+                )?;
+            }
+            if !document_relations.is_empty() {
+                source = artifact.with_shared_relation_lookup(
+                    source,
+                    provenance,
+                    runtime,
+                    document_relations,
+                )?;
+            }
+        } else if !document_relations.is_empty() {
+            source = artifact.with_relation_lookup(
+                source,
+                artifact.provenance_reader()?,
+                document_relations,
+            )?;
         }
+        Ok(source)
     }
 }
 

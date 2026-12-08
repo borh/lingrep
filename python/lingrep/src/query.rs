@@ -511,6 +511,10 @@ enum RawBinding<'a> {
         dependent: RawNode,
         relation: &'a str,
     },
+    Document {
+        name: &'a str,
+        value: &'a lingrep_core::corpus::document_relations::DocumentBinding,
+    },
 }
 
 impl<'a> From<&'a GraphBinding> for RawBinding<'a> {
@@ -540,6 +544,7 @@ impl<'a> From<&'a GraphBinding> for RawBinding<'a> {
                     })
                     .collect(),
             },
+            GraphBinding::Document { name, value } => Self::Document { name, value },
             GraphBinding::Edge {
                 name,
                 head,

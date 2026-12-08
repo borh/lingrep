@@ -515,6 +515,10 @@ struct BoundExecutionTokens<'a> {
 }
 
 impl TokenSequence for BoundExecutionTokens<'_> {
+    fn document_links(&self) -> Option<&crate::corpus::document_relations::SentenceRelationLinks> {
+        self.tokens.document_links()
+    }
+
     fn spans(&self) -> &[crate::token_match::SentenceSpan] {
         self.tokens.spans()
     }

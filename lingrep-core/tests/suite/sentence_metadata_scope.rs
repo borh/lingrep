@@ -122,6 +122,7 @@ fn conllu_like_stream() -> Vec<io::Result<CorpusEvent>> {
     let sentence = |text: &str, sent_id: Option<&str>| CorpusEvent::Sentence {
         text: text.to_owned(),
         words: None,
+        document_relations: None,
         enhanced_graph: None,
         active_labels: Box::new([]),
         metadata: sent_id.map_or_else(Metadata::default, |id| {

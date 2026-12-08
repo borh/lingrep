@@ -1425,6 +1425,7 @@ pub(crate) fn test_ready_corpus(
                 document_sentence_ordinal: ordinal as u64,
                 text: String::new(),
                 words: None,
+                document_relations: None,
                 enhanced_graph: None,
                 active_labels: Box::new([]),
                 metadata: Box::new([]),

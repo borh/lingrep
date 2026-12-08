@@ -148,6 +148,7 @@ struct CatalogStatic {
     vectors: Box<[crate::fsm::CatalogVectors]>,
     near_tests: Box<[crate::fsm::NearTest]>,
     label_declarations: Box<[crate::fsm::LabelDeclaration]>,
+    document_links: crate::corpus::document_relations::DocumentLinkRequirements,
     span_constraint_kinds: BTreeMap<String, Vec<CompactString>>,
     attribute_kind_sites: crate::fsm::compiler::kinds::KindSites,
 }
@@ -470,12 +471,27 @@ impl CompiledCatalog {
         let mut span_constraint_kinds: BTreeMap<String, Vec<CompactString>> = BTreeMap::new();
         for definition in &parts.execution {
             for constraint in &definition.span_constraints {
-                let names = span_constraint_kinds
-                    .entry(constraint.kind.clone())
-                    .or_default();
+                let Some(kind) = constraint.selection.kind() else {
+                    continue;
+                };
+                let names = span_constraint_kinds.entry(kind.to_owned()).or_default();
                 if names.last() != Some(&definition.name) {
                     names.push(definition.name.clone());
                 }
+            }
+        }
+        use crate::corpus::document_relations::DocumentLinkRequirements;
+        use crate::fsm::compiler::model::DocumentLinkLayer;
+        let mut document_links = DocumentLinkRequirements::default();
+        for link in parts
+            .execution
+            .iter()
+            .flat_map(|definition| &definition.span_constraints)
+            .filter_map(|constraint| constraint.document_link.as_ref())
+        {
+            match link.layer {
+                DocumentLinkLayer::Relation(_) => document_links.relations = true,
+                DocumentLinkLayer::Entity(_) => document_links.entity_memberships = true,
             }
         }
         let mut capture_plans = vec![None; dense.pattern_count()].into_boxed_slice();
@@ -544,6 +560,7 @@ impl CompiledCatalog {
             vectors: parts.vectors.into_boxed_slice(),
             near_tests: parts.near_tests.into_boxed_slice(),
             label_declarations: parts.label_declarations.into_boxed_slice(),
+            document_links,
             span_constraint_kinds,
             attribute_kind_sites: parts.attribute_kind_sites,
         });
@@ -613,6 +630,16 @@ impl CompiledCatalog {
     #[must_use]
     pub fn vectors(&self) -> &[crate::fsm::CatalogVectors] {
         &self.shared.vectors
+    }
+
+    pub fn requires_document_relations(&self) -> bool {
+        !self.shared.document_links.is_empty()
+    }
+
+    pub fn document_link_requirements(
+        &self,
+    ) -> crate::corpus::document_relations::DocumentLinkRequirements {
+        self.shared.document_links
     }
 
     /// The sentence-span kinds that `where span(…)`, `within_span` and

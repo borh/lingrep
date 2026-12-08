@@ -53,6 +53,10 @@ fn event_bytes(event: &AdmittedCorpusEvent) -> io::Result<usize> {
         AdmittedCorpusEvent::Sentence(sentence) => Ok(validate_metadata(&sentence.metadata)?
             + AnnotatedText::annotation_bytes(&sentence.annotations)
             + sentence.text.len()
+            + sentence.document_relations.as_deref().map_or(
+                0,
+                lingrep_core::corpus::document_relations::SentenceRelations::resident_bytes,
+            )
             + sentence
                 .active_labels
                 .iter()

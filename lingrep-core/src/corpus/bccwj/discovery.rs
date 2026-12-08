@@ -448,6 +448,7 @@ impl BccwEvents {
                 events.push(CorpusEvent::Sentence {
                     text: sentence.clone(),
                     words: None,
+                    document_relations: None,
                     enhanced_graph: None,
                     active_labels: coded_labels(&paragraph.tags),
                     metadata: Box::new([]),
@@ -683,6 +684,7 @@ one	bib	題		vol	resp	社	2000	isbn	page					rid	pid	著			LB
                 CorpusEvent::Sentence {
                     text: "引用文。".to_owned(),
                     words: None,
+                    document_relations: None,
                     enhanced_graph: None,
                     active_labels: ["speech"].map(String::from).into(),
                     metadata: Box::new([]),

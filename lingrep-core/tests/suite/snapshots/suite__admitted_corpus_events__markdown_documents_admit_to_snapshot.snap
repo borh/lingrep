@@ -194,6 +194,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [],
                 metadata: [],
             },
@@ -363,6 +364,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [
                     "methods",
                 ],
@@ -592,6 +594,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [
                     "methods",
                 ],
@@ -805,6 +808,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [
                     "caption",
                     "methods",
@@ -1050,6 +1054,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [
                     "caption",
                     "methods",
@@ -1251,6 +1256,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [
                     "results",
                 ],
@@ -1381,6 +1387,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [],
                 metadata: [],
             },
@@ -1494,6 +1501,7 @@ expression: "admitted(AdmittedCorpus::new(markdown(MARKDOWN,\n\"first.md\").chai
                 annotations: [],
                 words: None,
                 enhanced_graph: None,
+                document_relations: None,
                 active_labels: [],
                 metadata: [],
             },

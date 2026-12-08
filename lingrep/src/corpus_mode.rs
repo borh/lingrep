@@ -35,6 +35,7 @@ pub struct ResolvedCorpus {
     /// than from this one. So this is reported to a person, not to the
     /// protocol, and no contract moves.
     pub origin: CorpusOrigin,
+    _temporary: Option<tempfile::TempDir>,
 }
 
 /// How a run's corpus was chosen.
@@ -48,6 +49,7 @@ pub enum CorpusOrigin {
     Prepared,
     /// ROOT is analyzed directly because caching was not requested.
     Direct,
+    Temporary,
 }
 
 /// Decides which corpus a query reads, before any reading begins.
@@ -103,11 +105,59 @@ pub fn resolve(
     Ok(resolved)
 }
 
+pub(crate) fn resolve_matching(
+    input: &QueryInputArgs,
+    cache: &CacheArgs,
+    matcher: &lingrep_core::fsm::CompiledCatalog,
+    config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
+    output: OutputMode,
+) -> Result<Option<ResolvedCorpus>, CliError> {
+    if !matcher.requires_document_relations() || cache.cache || input.corpus.is_some() {
+        return resolve(input, cache, &input.markdown, config, terminal, output).map(Some);
+    }
+    let root = input
+        .root
+        .as_ref()
+        .filter(|path| path.as_path() != Path::new("-"))
+        .filter(|_| input.direct_format() == lingrep_core::corpus::CorpusFormat::Conllu)
+        .ok_or_else(|| {
+            CliError::InvalidArgs(
+                "document relation queries require a CoNLL-U filesystem input or --corpus".into(),
+            )
+        })?;
+    let temporary = tempfile::Builder::new()
+        .prefix("lingrep-relations-")
+        .tempdir()?;
+    let request = BuildRequest {
+        root: root.clone(),
+        output: Some(temporary.path().join("query.lingcorpus")),
+        dict_path: input.dict_path.clone(),
+        markdown: input.markdown.resolve().map_err(CliError::InvalidArgs)?,
+        input_format: Some(lingrep_core::corpus::CorpusFormat::Conllu),
+        token_labels: None,
+    };
+    let artifact = ensure_artifact(
+        &request,
+        config,
+        terminal,
+        true,
+        PublicationRole::IntermediateCommit,
+        output,
+    )?;
+    Ok(artifact.map(|artifact| ResolvedCorpus {
+        corpus: Some(artifact.into_path()),
+        origin: CorpusOrigin::Temporary,
+        _temporary: Some(temporary),
+    }))
+}
+
 /// Analyzing ROOT directly: no artifact is read and none is written.
 fn direct_run() -> ResolvedCorpus {
     ResolvedCorpus {
         corpus: None,
         origin: CorpusOrigin::Direct,
+        _temporary: None,
     }
 }
 
@@ -136,6 +186,7 @@ pub(crate) fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Result<Pre
         return Ok(Preflight::Decided(ResolvedCorpus {
             corpus: Some(path.clone()),
             origin: CorpusOrigin::Addressed,
+            _temporary: None,
         }));
     }
     if cache.cache
@@ -174,10 +225,12 @@ fn decide(
                 match crate::corpus_store::resolve(&reference, config, terminal, output)? {
                     Some(EnsuredArtifact::Reused(path)) => ResolvedCorpus {
                         origin: CorpusOrigin::Reused,
+                        _temporary: None,
                         corpus: Some(path),
                     },
                     Some(EnsuredArtifact::Prepared(path)) => ResolvedCorpus {
                         origin: CorpusOrigin::Prepared,
+                        _temporary: None,
                         corpus: Some(path),
                     },
                     None => direct_run(),
@@ -199,10 +252,12 @@ fn decide(
     match found {
         Some(EnsuredArtifact::Reused(path)) => Ok(ResolvedCorpus {
             origin: CorpusOrigin::Reused,
+            _temporary: None,
             corpus: Some(path),
         }),
         Some(EnsuredArtifact::Prepared(path)) => Ok(ResolvedCorpus {
             origin: CorpusOrigin::Prepared,
+            _temporary: None,
             corpus: Some(path),
         }),
         // Cancelled, or nothing to reuse and nothing asked to be built. A

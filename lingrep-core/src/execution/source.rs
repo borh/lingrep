@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::analysis::TextUnit;
+use crate::corpus::document_relations::SentenceRelations;
 use crate::corpus::{DivisionId, DocumentId};
 use crate::fsm::CompiledCatalog;
 use crate::{
@@ -172,6 +173,7 @@ pub enum EnhancedGraphInput {
 pub struct BoundSentenceInput {
     words: BoundTokenSentence,
     enhanced_graph: EnhancedGraphInput,
+    relations: Option<Box<SentenceRelations>>,
 }
 
 impl BoundSentenceInput {
@@ -180,7 +182,19 @@ impl BoundSentenceInput {
         Self {
             words,
             enhanced_graph,
+            relations: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_relations(mut self, relations: Option<Box<SentenceRelations>>) -> Self {
+        self.relations = relations;
+        self
+    }
+
+    #[must_use]
+    pub fn relations(&self) -> Option<&SentenceRelations> {
+        self.relations.as_deref()
     }
 
     #[must_use]
@@ -206,7 +220,10 @@ impl BoundSentenceInput {
             EnhancedGraphInput::NotRequested => 0,
             EnhancedGraphInput::Observation(observation) => observation.resident_bytes()?,
         };
-        words.checked_add(graph)
+        words.checked_add(graph)?.checked_add(
+            self.relations()
+                .map_or(0, SentenceRelations::resident_bytes),
+        )
     }
 }
 

@@ -88,6 +88,7 @@ pub struct BoundTokenSentence {
     /// bounds against its sibling variants.
     char_offsets: Option<Arc<Vec<CharSpan>>>,
     spans: Option<Arc<Vec<super::SentenceSpan>>>,
+    document_links: Option<Arc<crate::corpus::document_relations::SentenceRelationLinks>>,
 }
 
 /// One token-sized row borrowed from a [`BoundTokenSentence`].
@@ -139,6 +140,14 @@ impl fmt::Display for BoundTokenError {
 impl std::error::Error for BoundTokenError {}
 
 impl BoundTokenSentence {
+    pub fn with_document_links(
+        mut self,
+        links: crate::corpus::document_relations::SentenceRelationLinks,
+    ) -> Self {
+        self.document_links = Some(Arc::new(links));
+        self
+    }
+
     pub fn with_spans(mut self, spans: Vec<super::SentenceSpan>) -> Result<Self, String> {
         super::SentenceSpan::validate(&spans, self.token_count)?;
         self.spans = (!spans.is_empty()).then(|| Arc::new(spans));
@@ -243,6 +252,7 @@ impl BoundTokenSentence {
         Self::from_projected_attribute_values(target, self.token_count, values).map(
             |mut sentence| {
                 sentence.spans.clone_from(&self.spans);
+                sentence.document_links.clone_from(&self.document_links);
                 sentence.with_char_offsets(self.char_offsets.clone())
             },
         )
@@ -365,6 +375,7 @@ impl BoundTokenSentence {
             values,
             char_offsets: None,
             spans: None,
+            document_links: None,
         })
     }
 
@@ -516,8 +527,16 @@ impl BoundTokenSentence {
                 bytes = bytes
                     .checked_add(span.kind.capacity())
                     .and_then(|n| n.checked_add(span.label.as_ref().map_or(0, String::capacity)))
+                    .and_then(|n| {
+                        n.checked_add(span.annotations.as_ref().map_or(0, |a| a.resident_bytes()))
+                    })
                     .ok_or(BoundTokenError::ResourceAccounting)?;
             }
+        }
+        if let Some(links) = &self.document_links {
+            bytes = bytes
+                .checked_add(links.resident_bytes())
+                .ok_or(BoundTokenError::ResourceAccounting)?;
         }
         if let Some(offsets) = &self.char_offsets {
             bytes = bytes
@@ -536,6 +555,10 @@ impl TokenInfoTrait for BoundToken<'_> {
 }
 
 impl TokenSequence for BoundTokenSentence {
+    fn document_links(&self) -> Option<&crate::corpus::document_relations::SentenceRelationLinks> {
+        self.document_links.as_deref()
+    }
+
     fn spans(&self) -> &[super::SentenceSpan] {
         self.spans.as_deref().map_or(&[], Vec::as_slice)
     }

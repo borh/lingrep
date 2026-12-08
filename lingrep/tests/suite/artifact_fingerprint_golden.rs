@@ -551,10 +551,10 @@ fn conllu_artifact_identity_is_pinned() {
     );
     assert_eq!(
         manifest["token_schema_identity"],
-        "0e9730975b1419cbe452daf56b439edc9358cd1904083f17a55a848ed01c981e"
+        "f20e6af8803c5e35ceb7ddb384538fe75dc293a9021f4aa255bfec0629011944"
     );
     assert_eq!(
         manifest["analysis_identity"],
-        "4a7674607679b920f7cf9ff9b51b1f9524a48904f272aaa6135b3b93621c1df1"
+        "b4fc81b2e9f7a988835c213bd4c5fdc30b9aff3b707e743d83ca602588a3e7b2"
     );
 }

@@ -167,6 +167,7 @@ fn a_two_zip_distribution_streams_documents_in_inventory_order() {
             CorpusEvent::Sentence {
                 text: "本文。".to_owned(),
                 words: None,
+                document_relations: None,
                 enhanced_graph: None,
                 active_labels: Box::new([]),
                 metadata: Box::new([]),

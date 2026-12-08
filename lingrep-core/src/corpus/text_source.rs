@@ -58,6 +58,7 @@ impl<R: BufRead> Iterator for ConlluEvents<R> {
             }
             match self.sentences.next() {
                 Some(Ok(sentence)) => {
+                    let document_relations = sentence.relations().cloned().map(Box::new);
                     let (text, words, enhanced_graph, sent_id, newdoc) = match sentence
                         .into_projected_parts(&self.projection)
                     {
@@ -91,6 +92,7 @@ impl<R: BufRead> Iterator for ConlluEvents<R> {
                     self.pending.push_back(CorpusEvent::Sentence {
                         text,
                         words: Some(words),
+                        document_relations,
                         enhanced_graph: Some(enhanced_graph),
                         active_labels: Box::new([]),
                         metadata,
@@ -201,6 +203,7 @@ impl<R: BufRead> Iterator for PlaintextEvents<R> {
                     return Some(Ok(CorpusEvent::Sentence {
                         text: segment,
                         words: None,
+                        document_relations: None,
                         enhanced_graph: None,
                         active_labels: Box::new([]),
                         metadata: Box::new([]),
@@ -301,6 +304,7 @@ fn jsonl_document_events(
             events.push(CorpusEvent::Sentence {
                 text,
                 words: None,
+                document_relations: None,
                 enhanced_graph: None,
                 active_labels: Box::new([]),
                 metadata: Box::new([]),
@@ -385,6 +389,7 @@ fn push_sentences(
         events.push(CorpusEvent::Sentence {
             text,
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata,

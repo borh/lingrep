@@ -669,6 +669,7 @@ ValidatedAnalysisBatch {
                             ],
                         ),
                         spans: None,
+                        document_links: None,
                     },
                 },
                 AnalyzedSentence {
@@ -1661,6 +1662,7 @@ ValidatedAnalysisBatch {
                             ],
                         ),
                         spans: None,
+                        document_links: None,
                     },
                 },
                 AnalyzedSentence {
@@ -2098,6 +2100,7 @@ ValidatedAnalysisBatch {
                             ],
                         ),
                         spans: None,
+                        document_links: None,
                     },
                 },
             ],

@@ -8,6 +8,7 @@ pub(crate) fn partition<'a>(
     for (index, label) in boundaries.enumerate() {
         match label {
             Some("B") => spans.push(SentenceSpan {
+                annotations: None,
                 kind: kind.to_owned(),
                 start: index,
                 end: index + 1,
@@ -107,6 +108,7 @@ mod tests {
             spans,
             [
                 SentenceSpan {
+                    annotations: None,
                     kind: "bunsetsu".into(),
                     start: 0,
                     end: 2,
@@ -115,6 +117,7 @@ mod tests {
                     governor: None
                 },
                 SentenceSpan {
+                    annotations: None,
                     kind: "bunsetsu".into(),
                     start: 2,
                     end: 3,
@@ -139,6 +142,7 @@ mod tests {
             spans,
             [
                 SentenceSpan {
+                    annotations: None,
                     kind: "bunsetsu".into(),
                     start: 0,
                     end: 2,
@@ -147,6 +151,7 @@ mod tests {
                     governor: Some(1)
                 },
                 SentenceSpan {
+                    annotations: None,
                     kind: "bunsetsu".into(),
                     start: 2,
                     end: 3,

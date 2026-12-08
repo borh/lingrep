@@ -374,6 +374,7 @@ pub async fn build_single_sentence_artifact(destination: &Path, text: &str, toke
             document_sentence_ordinal: 0,
             text: text.into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),

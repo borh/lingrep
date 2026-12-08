@@ -1148,6 +1148,7 @@ fn reference_bytes(reference: &MatchRef) -> usize {
                 }
                 GraphBinding::Count { name, .. } | GraphBinding::Measure { name, .. } => name.len(),
                 GraphBinding::Edge { name, relation, .. } => name.len() + relation.len(),
+                GraphBinding::Document { name, value } => name.len() + value.resident_bytes(),
             })
             .sum::<usize>()
         + reference.lexical.as_ref().map_or(0, |lexical| {

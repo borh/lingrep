@@ -159,6 +159,10 @@ pub enum GraphBinding {
         name: CompactString,
         value: Option<usize>,
     },
+    Document {
+        name: CompactString,
+        value: Box<crate::corpus::document_relations::DocumentBinding>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +209,8 @@ impl GraphBinding {
             Self::Node { name, .. }
             | Self::Edge { name, .. }
             | Self::Count { name, .. }
-            | Self::Measure { name, .. } => name,
+            | Self::Measure { name, .. }
+            | Self::Document { name, .. } => name,
         }
     }
 
@@ -217,7 +222,10 @@ impl GraphBinding {
                 .find(|value| value.name == *attribute)
                 .map(|value| value.value.as_str()),
             Self::Edge { relation, .. } if attribute.as_str() == "dep.rel" => Some(relation),
-            Self::Edge { .. } | Self::Count { .. } | Self::Measure { .. } => None,
+            Self::Edge { .. }
+            | Self::Count { .. }
+            | Self::Measure { .. }
+            | Self::Document { .. } => None,
         }
     }
 }

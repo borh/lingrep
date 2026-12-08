@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 /// Its ID is its position in the sentence span table. A governor names another
 /// span of the same kind, while the head indexes a token inside this interval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SentenceSpan {
     pub kind: String,
     pub start: usize,
@@ -11,6 +12,43 @@ pub struct SentenceSpan {
     pub head: Option<usize>,
     pub label: Option<String>,
     pub governor: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Box<SpanAnnotations>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpanAnnotations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_frame: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfilled_cases: Vec<String>,
+}
+
+impl SpanAnnotations {
+    pub fn resident_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.features.capacity() * std::mem::size_of::<String>()
+            + self.features.iter().map(String::capacity).sum::<usize>()
+            + self.dependency_type.as_ref().map_or(0, String::capacity)
+            + self.memo.as_ref().map_or(0, String::capacity)
+            + self.head_source.as_ref().map_or(0, String::capacity)
+            + self.case_frame.as_ref().map_or(0, String::capacity)
+            + self.unfilled_cases.capacity() * std::mem::size_of::<String>()
+            + self
+                .unfilled_cases
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+    }
 }
 
 impl SentenceSpan {
@@ -57,6 +95,7 @@ mod tests {
 
     fn chunk(start: usize, end: usize, governor: Option<usize>) -> SentenceSpan {
         SentenceSpan {
+            annotations: None,
             kind: "chunk".into(),
             start,
             end,

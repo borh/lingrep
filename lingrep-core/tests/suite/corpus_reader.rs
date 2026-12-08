@@ -153,6 +153,7 @@ fn structured_admission_assigns_identity_once_after_whitespace_filtering() {
         Ok(CorpusEvent::Sentence {
             text: "一。".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -160,6 +161,7 @@ fn structured_admission_assigns_identity_once_after_whitespace_filtering() {
         Ok(CorpusEvent::Sentence {
             text: " \t".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -167,6 +169,7 @@ fn structured_admission_assigns_identity_once_after_whitespace_filtering() {
         Ok(CorpusEvent::Sentence {
             text: "二。".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -178,6 +181,7 @@ fn structured_admission_assigns_identity_once_after_whitespace_filtering() {
         Ok(CorpusEvent::Sentence {
             text: "三。".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -227,6 +231,7 @@ fn structured_admission_rejects_sentence_outside_paragraph() {
     let events = vec![Ok(CorpusEvent::Sentence {
         text: "orphan".into(),
         words: None,
+        document_relations: None,
         enhanced_graph: None,
         active_labels: Box::new([]),
         metadata: Box::new([]),
@@ -255,6 +260,7 @@ fn admitted_sentence_ids_are_contiguous_for_arbitrary_text(tc: hegel::TestCase) 
         Ok(CorpusEvent::Sentence {
             text,
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),

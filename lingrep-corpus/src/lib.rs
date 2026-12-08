@@ -32,6 +32,8 @@
 //! use lingrep_corpus::ProvenanceWriter;
 //! ```
 
+mod document_relations;
+pub use lingrep_core::corpus::document_relations::StoredRelation;
 mod artifact;
 pub mod build_window;
 mod count_table;

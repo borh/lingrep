@@ -75,7 +75,12 @@ pub(crate) fn materialize_program(
         use super::model::{ExecutionGraphBindingDecl, MeasureSource, NamedMeasure};
         let mut names = BTreeSet::new();
         let mut captures = BTreeMap::new();
-        if !definition.measures.is_empty() {
+        let has_document_bindings = definition.span_paths().iter().any(|path| {
+            path.document_link
+                .as_ref()
+                .is_some_and(|link| link.endpoint_name.is_some() || link.edge_name.is_some())
+        });
+        if !definition.measures.is_empty() || has_document_bindings {
             collect_capture_names(&expr, &mut captures);
             names.extend(captures.keys().copied());
             names.extend(graph_bindings.iter().map(|b| match b {
@@ -89,6 +94,19 @@ pub(crate) fn materialize_program(
                 }
                 _ => None,
             }));
+        }
+        for path in definition.span_paths() {
+            if let Some(link) = &path.document_link {
+                for name in [&link.endpoint_name, &link.edge_name].into_iter().flatten() {
+                    if !names.insert(name.as_str()) {
+                        return Err(state.at(
+                            path.operands[0].source,
+                            DiagnosticCode::EnhancedGraphBindingDuplicate,
+                            &format!("duplicate document relation binding `${name}`"),
+                        ));
+                    }
+                }
+            }
         }
         let mut measures = Vec::new();
         for m in &definition.measures {
@@ -615,7 +633,7 @@ impl Materializer<'_> {
     }
 
     fn span_constraints(
-        &self,
+        &mut self,
         metadata: &super::model::Metadata,
         paths: &[super::model::ParsedSpanPath],
         expr: &ExecutionExpr,
@@ -641,15 +659,50 @@ impl Materializer<'_> {
                             .transpose()?,
                         position,
                         label,
+                        ..SpanOperand::default()
                     })
                 })
                 .collect::<Result<Box<[_]>, CompileError>>()?;
             constraints.push(SpanConstraint {
-                kind: path.kind,
+                selection: super::model::SpanSelection::Span(path.kind),
+                document_link: None,
                 nodes,
             });
         }
         for path in paths {
+            use super::model::AnnotationTest;
+            let mut bytes = std::mem::size_of::<SpanConstraint>()
+                .saturating_add(path.selection.kind().map_or(0, str::len));
+            for operand in &path.operands {
+                bytes = bytes
+                    .saturating_add(std::mem::size_of::<SpanOperand>())
+                    .saturating_add(operand.label.as_ref().map_or(0, String::len))
+                    .saturating_add(operand.incoming_label.as_ref().map_or(0, String::len));
+                bytes = operand
+                    .properties
+                    .iter()
+                    .map(AnnotationTest::owned_bytes)
+                    .fold(bytes, usize::saturating_add);
+            }
+            if let Some(link) = &path.document_link {
+                bytes = bytes
+                    .saturating_add(link.label.as_ref().map_or(0, String::len))
+                    .saturating_add(link.endpoint_name.as_ref().map_or(0, CompactString::len))
+                    .saturating_add(link.edge_name.as_ref().map_or(0, CompactString::len));
+                bytes = link
+                    .properties
+                    .iter()
+                    .map(AnnotationTest::owned_bytes)
+                    .fold(bytes, usize::saturating_add);
+            }
+            self.owned_bytes = self.owned_bytes.saturating_add(bytes);
+            if self.owned_bytes > self.limits.max_generated_owned_bytes() {
+                return Err(self.at(
+                    path.operands[0].source,
+                    DiagnosticCode::LimitExceeded,
+                    "annotation constraints exceed the generated owned byte limit",
+                ));
+            }
             let nodes = path
                 .operands
                 .iter()
@@ -665,11 +718,14 @@ impl Materializer<'_> {
                         position: operand.position,
                         label: operand.label.clone(),
                         source: Some(operand.source),
+                        incoming_label: operand.incoming_label.clone(),
+                        properties: operand.properties.clone(),
                     })
                 })
                 .collect::<Result<Box<[_]>, CompileError>>()?;
             constraints.push(SpanConstraint {
-                kind: path.kind.clone(),
+                selection: path.selection.clone(),
+                document_link: path.document_link.clone(),
                 nodes,
             });
         }

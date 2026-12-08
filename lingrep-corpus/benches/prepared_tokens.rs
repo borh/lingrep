@@ -134,6 +134,7 @@ fn build_corpus(path: &Path, text: &str, sentences: usize) {
                 document_sentence_ordinal: index as u64,
                 text: text.into(),
                 words: None,
+                document_relations: None,
                 enhanced_graph: None,
                 active_labels: Box::new([]),
                 metadata: Box::new([]),

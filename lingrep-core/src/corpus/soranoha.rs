@@ -281,6 +281,7 @@ impl<R: Read + Seek> Iterator for SoranohaEvents<R> {
                             CorpusEvent::Sentence {
                                 text,
                                 words: None,
+                                document_relations: None,
                                 enhanced_graph: None,
                                 active_labels: Box::new([]),
                                 metadata: Box::new([]),

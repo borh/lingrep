@@ -1368,6 +1368,7 @@ impl<R: BufRead> DialectIterator<R> {
         let event = CorpusEvent::Sentence {
             text: sentence,
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: sections.iter().cloned().collect(),
             metadata: Box::new([]),

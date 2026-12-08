@@ -354,6 +354,7 @@ mod tests {
     }
     fn inner_span() -> crate::token_match::SentenceSpan {
         crate::token_match::SentenceSpan {
+            annotations: None,
             kind: "chunk".into(),
             start: 0,
             end: 2,

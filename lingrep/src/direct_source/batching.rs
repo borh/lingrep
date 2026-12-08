@@ -422,7 +422,10 @@ where
                             } else {
                                 EnhancedGraphInput::NotRequested
                             };
-                            DirectSentenceValue::Bound(BoundSentenceInput::new(words, graph))
+                            DirectSentenceValue::Bound(
+                                BoundSentenceInput::new(words, graph)
+                                    .with_relations(sentence.document_relations),
+                            )
                         } else {
                             DirectSentenceValue::Text(if sentence.annotations.is_empty() {
                                 match self.segmentation {
@@ -741,6 +744,7 @@ mod tests {
             document_sentence_ordinal: ordinal,
             text: text.to_owned(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -785,6 +789,7 @@ mod tests {
                 document_sentence_ordinal: 0,
                 text: parsed.text().to_owned(),
                 words: Some(parsed.project(&projection).unwrap()),
+                document_relations: None,
                 enhanced_graph: Some(expected.clone()),
                 active_labels: Box::new([]),
                 metadata: Box::new([]),

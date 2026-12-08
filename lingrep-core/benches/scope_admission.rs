@@ -63,6 +63,7 @@ fn corpus_events(labelled: bool) -> Vec<std::io::Result<CorpusEvent>> {
                 active_labels,
                 metadata: Box::new([]),
                 words: None,
+                document_relations: None,
                 enhanced_graph: None,
             }));
         }

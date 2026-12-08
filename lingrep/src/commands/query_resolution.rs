@@ -1,5 +1,7 @@
 //! Unified direct/prepared corpus resolution and matching-query execution session.
 
+use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -285,6 +287,7 @@ pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) char_offsets: bool,
     pub(crate) block_sample: Option<CorpusSample>,
     pub(crate) needs_provenance: bool,
+    pub(crate) document_relations: DocumentLinkRequirements,
     pub(crate) decode_pool: Option<Arc<ThreadPool>>,
     /// Applied only to prepared sources.
     pub(crate) cancellation: Option<CancellationFlag>,
@@ -305,6 +308,7 @@ impl CorpusSourceSpec<'_> {
             char_offsets: true,
             block_sample: None,
             needs_provenance: false,
+            document_relations: DocumentLinkRequirements::default(),
             decode_pool: None,
             cancellation: None,
         }
@@ -312,6 +316,7 @@ impl CorpusSourceSpec<'_> {
 
     fn needs_prepared_provenance(&self) -> bool {
         self.needs_provenance
+            || !self.document_relations.is_empty()
             || self.scope_clause.is_some()
             || self.document.is_some()
             || matches!(self.sentences, SourceSentences::All(Some(_)))
@@ -341,7 +346,6 @@ pub(crate) struct BoundTokenStream {
     pub(crate) run: QueryRunFacts,
     pub(crate) scope: QueryScope,
     pub(crate) is_prepared: bool,
-    pub(crate) pretokenized_conllu: bool,
 }
 
 impl ResolvedCorpusSource {
@@ -368,7 +372,6 @@ impl ResolvedCorpusSource {
             run: self.run,
             scope: self.scope,
             is_prepared: self.is_prepared,
-            pretokenized_conllu: self.pretokenized_conllu,
         }
     }
 }
@@ -620,6 +623,15 @@ fn prepared_sentence_stream(
             Arc::clone(provenance.expect("lookaround divisions opened provenance")),
         )?
     };
+    let source = if spec.document_relations.is_empty() {
+        source
+    } else {
+        artifact.with_relation_lookup(
+            source,
+            Arc::clone(provenance.expect("document relations opened provenance")),
+            spec.document_relations,
+        )?
+    };
     let source = if spec.char_offsets {
         source
     } else {
@@ -649,6 +661,11 @@ impl OpenedDirectCorpus<'_> {
         spec: CorpusSourceSpec<'_>,
         config: &ExecutionCliConfig,
     ) -> Result<ResolvedCorpusSource, CliError> {
+        if !spec.document_relations.is_empty() {
+            return Err(CliError::InvalidArgs(
+                "document relation queries require a prepared corpus".into(),
+            ));
+        }
         let Self {
             input,
             root,
@@ -954,6 +971,7 @@ impl MatchingQuerySession {
                 char_offsets: spec.char_offsets,
                 block_sample,
                 needs_provenance: spec.needs_provenance,
+                document_relations: spec.compiled.matcher.document_link_requirements(),
                 decode_pool: Some(Arc::clone(&pool)),
                 cancellation: Some(terminal.cancellation().clone()),
             },

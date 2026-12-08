@@ -254,6 +254,7 @@ fn document(year: &str, sentences: &[(&str, &[&str])]) -> Vec<std::io::Result<Co
         events.push(Ok(CorpusEvent::Sentence {
             text: (*text).to_owned(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: labels(active).into_boxed_slice(),
             metadata: Box::new([]),

@@ -205,6 +205,10 @@ enum BorrowedGraphBinding<'a> {
         dependent: ProtocolGraphNodeId,
         relation: &'a str,
     },
+    Document {
+        name: &'a str,
+        value: &'a lingrep_core::corpus::document_relations::DocumentBinding,
+    },
 }
 
 impl Serialize for BorrowedGraphBindings<'_> {
@@ -239,6 +243,9 @@ impl Serialize for BorrowedGraphBindings<'_> {
                         published: self.published,
                     },
                 },
+                lingrep_core::fsm::GraphBinding::Document { name, value } => {
+                    BorrowedGraphBinding::Document { name, value }
+                }
                 lingrep_core::fsm::GraphBinding::Edge {
                     name,
                     head,
@@ -701,16 +708,17 @@ pub(super) fn run_with_writers(
         QueryMode::Matches,
     )?;
 
-    // Before query execution: direct execution is the default; `--cache`
-    // observes ROOT, then reuses or creates a compatible artifact beside it.
-    let resolved_corpus = crate::corpus_mode::resolve(
+    let Some(resolved_corpus) = crate::corpus_mode::resolve_matching(
         &args.input,
         &args.cache,
-        &args.input.markdown,
+        &compiled.matcher,
         config,
         terminal,
         output,
-    )?;
+    )?
+    else {
+        return Ok(CommandOutcome::Cancelled);
+    };
     let char_offsets_available = output != OutputMode::Tsv;
     let (base_attributes, projected_attributes) =
         matches_attributes(args, output, &compiled.matcher);
@@ -1032,7 +1040,8 @@ fn match_evidence(
     for binding in record.graph_bindings {
         match binding {
             lingrep_core::fsm::GraphBinding::Count { .. }
-            | lingrep_core::fsm::GraphBinding::Measure { .. } => {}
+            | lingrep_core::fsm::GraphBinding::Measure { .. }
+            | lingrep_core::fsm::GraphBinding::Document { .. } => {}
             lingrep_core::fsm::GraphBinding::Node { name, node, .. } => {
                 bind(*node, name.to_string())
             }
@@ -2037,6 +2046,7 @@ mod tests {
         ])))
         .with_spans(vec![
             SentenceSpan {
+                annotations: None,
                 kind: "clause".into(),
                 start: 0,
                 end: 4,
@@ -2045,6 +2055,7 @@ mod tests {
                 governor: None,
             },
             SentenceSpan {
+                annotations: None,
                 kind: "chunk".into(),
                 start: 1,
                 end: 3,

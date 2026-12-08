@@ -76,6 +76,9 @@ run_common_checks() {
         scripts/check-stanza-adapter.sh static
     fi
 
+    echo "Checking the optional Japanese adapter mappings"
+    PYTHONPATH=python/japanese-adapters python -m unittest discover -s python/japanese-adapters/tests
+
     echo "Checking the Hugging Face dataset adapter"
     uv lock --check --script scripts/huggingface_dataset.py
     python -m unittest scripts/test/test_huggingface_dataset.py scripts/test/test_wo_predicate_export.py \

@@ -1918,6 +1918,7 @@ mod tests {
                     document_sentence_ordinal: 0,
                     text: String::new(),
                     words: None,
+                    document_relations: None,
                     enhanced_graph: None,
                     active_labels: Box::new([]),
                     metadata: Box::new([]),

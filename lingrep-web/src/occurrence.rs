@@ -41,7 +41,9 @@ pub fn roles<'a>(
     };
     for binding in graph_bindings {
         match binding {
-            GraphBinding::Count { .. } | GraphBinding::Measure { .. } => {}
+            GraphBinding::Count { .. }
+            | GraphBinding::Measure { .. }
+            | GraphBinding::Document { .. } => {}
             GraphBinding::Node { name, node, .. } => word(name.to_string(), node),
             GraphBinding::Edge {
                 name,

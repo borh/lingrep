@@ -7,6 +7,7 @@ mod analysis_identity;
 pub mod bccwj;
 pub mod conllu;
 pub mod discovery;
+pub mod document_relations;
 pub mod markdown_dialect;
 pub mod markdown_render;
 pub mod scope_observation;

@@ -6,7 +6,7 @@ mod maps;
 mod schema;
 mod sentence_span;
 mod storage;
-pub use sentence_span::SentenceSpan;
+pub use sentence_span::{SentenceSpan, SpanAnnotations};
 
 pub use crate::analysis::vibrato::{featurize, resolve_pos, tokenize, tokenize_bound};
 pub use attribute_key::{AttributeKey, AttributeKeyError};

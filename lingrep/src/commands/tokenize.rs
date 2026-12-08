@@ -165,15 +165,25 @@ pub fn run(
     // in scope by definition. Built once for the selected schema.
     let full_projection = PublishedProjection::new(opened.schema().keys());
     let metadata = conllu.then(conllu_export::metadata).transpose()?;
-    let mut stream = opened
-        .into_source(
-            CorpusSourceSpec {
-                sentences: SourceSentences::All(metadata),
-                ..CorpusSourceSpec::new(SourceProfile::TokenStream, bound_projection.clone())
-            },
-            config,
-        )?
-        .into_bound_stream(bound_projection);
+    let resolved = opened.into_source(
+        CorpusSourceSpec {
+            sentences: SourceSentences::All(metadata),
+            ..CorpusSourceSpec::new(SourceProfile::TokenStream, bound_projection.clone())
+        },
+        config,
+    )?;
+    let mut export = if conllu {
+        let export = ConlluExport::new(resolved.pretokenized_conllu)
+            .with_provenance(resolved.provenance.clone());
+        Some(if limit.is_some() {
+            export.with_prefix_budget(config.max_temp_bytes)?
+        } else {
+            export
+        })
+    } else {
+        None
+    };
+    let mut stream = resolved.into_bound_stream(bound_projection);
 
     let presentation_progress = PresentationProgress::stderr(
         &config.stderr,
@@ -223,7 +233,6 @@ pub fn run(
         worker_count: 1,
     })));
 
-    let mut export = conllu.then(|| ConlluExport::new(stream.pretokenized_conllu));
     let invalid_batch_message = if stream.is_prepared {
         "prepared tokenization source returned raw text"
     } else {
@@ -288,7 +297,7 @@ pub fn run(
         if !terminal.try_claim_completion() {
             return Ok(CommandOutcome::Cancelled);
         }
-        if let Some(export) = &export {
+        if let Some(export) = export {
             export.finish(&mut writer, termination)?;
             writer.flush().map_err(execution_output_io)?;
             return Ok(CommandOutcome::Success);

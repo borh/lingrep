@@ -1,4 +1,5 @@
 mod directed;
+mod document;
 mod interpret;
 mod measure;
 
@@ -199,11 +200,13 @@ struct GraphAssignment {
         compact_str::CompactString,
         (EnhancedNodeId, EnhancedNodeId, compact_str::CompactString),
     >,
+    document: Vec<GraphBinding>,
 }
 
 impl GraphAssignment {
     fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            .saturating_add(document::binding_bytes(&self.document))
             .saturating_add(btree_storage_bytes::<
                 compact_str::CompactString,
                 EnhancedNodeId,
@@ -472,32 +475,60 @@ impl Program {
         start: usize,
         spans: &[crate::token_match::SentenceSpan],
     ) -> bool {
-        use crate::fsm::compiler::model::SpanPosition;
-        self.definition.span_constraints.iter().all(|path| {
-            spans.iter().any(|leaf| {
-                let mut current = Some(leaf);
-                path.nodes.iter().all(|operand| {
-                    let Some(span) = current else {
-                        return false;
-                    };
-                    current = span.governor.and_then(|id| spans.get(id));
-                    let range = match operand.capture {
-                        Some(id) => candidate.slots[id.index()],
-                        None => Some((start, candidate.position)),
-                    };
-                    span.kind == path.kind
-                        && operand
-                            .label
-                            .as_ref()
-                            .is_none_or(|l| span.label.as_ref() == Some(l))
-                        && range.is_some_and(|(a, b)| match operand.position {
-                            SpanPosition::Inside => a < b && span.start <= a && b <= span.end,
-                            SpanPosition::Whole => (a, b) == (span.start, span.end),
-                            SpanPosition::Head => span.head == Some(a) && b - a == 1,
-                        })
+        self.definition
+            .span_constraints
+            .iter()
+            .filter(|path| path.document_link.is_none() && path.selection.kind().is_some())
+            .all(|path| {
+                spans.iter().any(|leaf| {
+                    let mut current = Some(leaf);
+                    path.nodes.iter().all(|operand| {
+                        let Some(span) = current else {
+                            return false;
+                        };
+                        current = span.governor.and_then(|id| spans.get(id));
+                        span_matches(path, operand, candidate, start, span)
+                    })
                 })
             })
-        })
+    }
+
+    fn alternate_constraints_hold<S: TokenSequence + ?Sized>(
+        &self,
+        candidate: &Candidate,
+        tokens: &S,
+        misc: &AttributeKey,
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<bool, MatchResourceError> {
+        use crate::fsm::compiler::model::{SpanSelection, alternate_reading_matches};
+        for clause in &self.definition.span_constraints {
+            if clause.selection != SpanSelection::Alternate {
+                continue;
+            }
+            let operand = &clause.nodes[0];
+            let Some((token, end)) = operand.capture.and_then(|id| candidate.slots[id.index()])
+            else {
+                return Ok(false);
+            };
+            if end != token + 1 {
+                return Ok(false);
+            }
+            let Some(AttributeValueRef::StringSet(entries)) = tokens.value_key(token, misc) else {
+                return Ok(false);
+            };
+            let mut found = false;
+            for entry in entries {
+                budget.work(&self.definition.name, 1 + entry.len())?;
+                if alternate_reading_matches(entry, &operand.properties) {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn matches<S: TokenSequence + ?Sized, A: AssertionLookup>(
@@ -547,11 +578,19 @@ impl Program {
             .definition
             .span_constraints
             .iter()
+            .filter(|path| path.document_link.is_none() && path.selection.kind().is_some())
             .map(|path| path.nodes.len().saturating_sub(1).max(1))
             .sum::<usize>();
         if constraint_count > 0 && spans.is_empty() {
             return Ok(Vec::new());
         }
+        let links = tokens.document_links();
+        let alternate_projection = self
+            .definition
+            .span_constraints
+            .iter()
+            .any(|clause| clause.selection == crate::fsm::compiler::model::SpanSelection::Alternate)
+            .then(|| AttributeKey::new("conllu.misc").expect("canonical MISC key"));
         let span_probes = spans.len().saturating_mul(constraint_count);
         let mut matches = Vec::new();
         let mut observations = measure::Observations::default();
@@ -613,8 +652,22 @@ impl Program {
                         continue;
                     }
                 }
+                if let Some(misc) = &alternate_projection
+                    && !self.alternate_constraints_hold(&candidate, tokens, misc, budget)?
+                {
+                    continue;
+                }
                 let assignments =
                     self.enhanced_assignments(budget, &candidate, tokens, enhanced_graph)?;
+                let assignments = document::extend_assignments(
+                    budget,
+                    &self.definition,
+                    &candidate,
+                    start,
+                    spans,
+                    links,
+                    assignments,
+                )?;
                 if !assignments.is_empty() {
                     if !counts.is_empty() {
                         let bytes = counts
@@ -681,11 +734,12 @@ impl Program {
                     continue;
                 }
                 for assignment in assignments {
-                    let graph_bytes = if self.enhanced_relations.is_empty() {
-                        0
-                    } else {
-                        self.public_graph_bytes(budget, assignment, tokens, enhanced_graph)?
-                    };
+                    let graph_bytes =
+                        if self.enhanced_relations.is_empty() && assignment.document.is_empty() {
+                            0
+                        } else {
+                            self.public_graph_bytes(budget, assignment, tokens, enhanced_graph)?
+                        };
                     if !self.enhanced_relations.is_empty() {
                         budget.allocate(
                             self.definition.name.as_str(),
@@ -702,7 +756,10 @@ impl Program {
                         )?;
                     }
                     budget.output.reserve_vec(&mut matches, 1)?;
-                    if !assignment.nodes.is_empty() || !assignment.edges.is_empty() {
+                    if !assignment.nodes.is_empty()
+                        || !assignment.edges.is_empty()
+                        || !assignment.document.is_empty()
+                    {
                         budget.output.reserve(graph_bytes)?;
                     }
                     let (captures, interpretations) = if let Some(recipe) =
@@ -728,7 +785,9 @@ impl Program {
                                             == measures
                                     {
                                         let comparisons = other.assignments.len().saturating_mul(
-                                            1 + assignment.nodes.len() + assignment.edges.len(),
+                                            1 + assignment.nodes.len()
+                                                + assignment.edges.len()
+                                                + assignment.document.len(),
                                         );
                                         budget.interpretation(
                                             &self.definition.name,
@@ -1094,6 +1153,14 @@ impl Program {
     pub(crate) fn required_attributes(&self) -> impl Iterator<Item = AttributeKey> + '_ {
         let mut attributes = Vec::new();
         collect_attributes(&self.definition.expr, &mut attributes);
+        if self
+            .definition
+            .span_constraints
+            .iter()
+            .any(|clause| clause.selection == crate::fsm::compiler::model::SpanSelection::Alternate)
+        {
+            attributes.push(AttributeKey::new("conllu.misc").expect("canonical MISC key"));
+        }
         for m in &self.definition.measures {
             use crate::fsm::compiler::model::{MeasureSource, TreeLayer};
             if matches!(
@@ -1309,8 +1376,30 @@ impl Program {
                     })
                 }
             })
+            .chain(assignment.document.iter().cloned())
             .collect()
     }
+}
+
+fn span_matches(
+    path: &crate::fsm::compiler::model::SpanConstraint,
+    operand: &crate::fsm::compiler::model::SpanOperand,
+    candidate: &Candidate,
+    start: usize,
+    span: &crate::token_match::SentenceSpan,
+) -> bool {
+    use crate::fsm::compiler::model::SpanPosition;
+    let range = match operand.capture {
+        Some(id) => candidate.slots[id.index()],
+        None => Some((start, candidate.position)),
+    };
+    path.selection.kind() == Some(span.kind.as_str())
+        && operand.metadata_matches(span)
+        && range.is_some_and(|(a, b)| match operand.position {
+            SpanPosition::Inside => a < b && span.start <= a && b <= span.end,
+            SpanPosition::Whole => (a, b) == (span.start, span.end),
+            SpanPosition::Head => span.head == Some(a) && b - a == 1,
+        })
 }
 
 fn dependency_observation_is_usable<S: TokenSequence + ?Sized>(

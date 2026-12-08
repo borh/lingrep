@@ -1,3 +1,5 @@
+use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
+
 use std::{collections::HashMap, sync::Arc};
 
 use axum::response::{IntoResponse, Response};
@@ -87,6 +89,7 @@ struct ScanWindows {
     admission: SentenceAdmission,
     provenance: Arc<lingrep_corpus::ProvenanceView>,
     division_kinds: Vec<compact_str::CompactString>,
+    document_relations: DocumentLinkRequirements,
     scoped: bool,
 }
 
@@ -112,6 +115,7 @@ impl ScanWindows {
             admission: admission.clone(),
             provenance,
             division_kinds: catalog.lookaround_division_kinds(),
+            document_relations: catalog.document_link_requirements(),
             scoped: !catalog.lookaround_reach().is_empty(),
         })
     }
@@ -148,6 +152,7 @@ impl ScanWindows {
                     &self.ready.artifact,
                     self.bound.projection(),
                     self.division_kinds.clone(),
+                    self.document_relations,
                     Arc::clone(&self.ready.pool),
                 )
                 .map_err(|_| corrupt())?

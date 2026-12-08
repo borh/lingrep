@@ -85,6 +85,21 @@ the full span.
 Use where span(bunsetsu, $v.head@VP -> $n.head@NP) to select spans by their
 heads and labels. A dotted layer or quoted label is accepted. Combine span
 paths and token relations with commas. Span-only queries read the span layer.
+Use -["P"]-> for a typed KNP link and $n.head[feature="並列"] to test span
+properties. Available properties include memo, dependency_type, head_source,
+case_frame and unfilled_case.
+
+Use where alternate($w, [lemma="北" & juman.posid=6]) to test one alternate
+reading of a single-token capture. The original token matches once.
+
+Use where relation(pas, $p.head -["ヲ"]-> _) to require an imported PAS edge.
+Use the capture on either side of the arrow. The other endpoint can bind a
+document span or referent with (?<peer> []). Add as $edge after the label to
+bind the edge. Layers are pas, bridging, coreference and discourse.
+Use & argument_type=O after a PAS label to require an omitted argument.
+Use where same_entity($m.head, (?<peer> [])) to bind another mention that
+shares a resolved entity. Add membership=nonidentical to select pairs
+with a nonidentical membership in the shared entity.
 
 An emitting pattern may close with a `where` clause of comma-separated edge
 constraints over its named captures:

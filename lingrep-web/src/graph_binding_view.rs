@@ -1,6 +1,7 @@
 //! The projection of a match's graph binding shared by the question API,
 //! which serializes it, and the workbench hit detail, which displays it.
 
+use lingrep_core::corpus::document_relations::DocumentBinding;
 use lingrep_core::fsm::{GraphBinding, GraphNodeAttribute};
 use serde::{Serialize, Serializer};
 
@@ -18,12 +19,7 @@ impl Serialize for GraphBindingView<'_> {
 
 impl GraphBindingView<'_> {
     pub fn name(&self) -> &str {
-        match self.0 {
-            GraphBinding::Node { name, .. }
-            | GraphBinding::Measure { name, .. }
-            | GraphBinding::Count { name, .. }
-            | GraphBinding::Edge { name, .. } => name,
-        }
+        self.0.name()
     }
 
     pub fn kind(&self) -> &'static str {
@@ -32,6 +28,10 @@ impl GraphBindingView<'_> {
             GraphBinding::Measure { .. } => "measure",
             GraphBinding::Count { .. } => "count",
             GraphBinding::Edge { .. } => "edge",
+            GraphBinding::Document { value, .. } => match value.as_ref() {
+                DocumentBinding::Endpoint { .. } => "node",
+                DocumentBinding::Edge { .. } => "edge",
+            },
         }
     }
 
@@ -40,6 +40,7 @@ impl GraphBindingView<'_> {
     pub fn identity(&self) -> String {
         match self.0 {
             GraphBinding::Node { node, .. } => node.spelling(),
+            GraphBinding::Document { value, .. } => value.to_string(),
             GraphBinding::Measure { value, .. } => value
                 .number()
                 .map_or_else(|| value.status().to_owned(), |n| n.to_string()),
@@ -72,13 +73,14 @@ mod tests {
     use std::num::NonZeroU64;
 
     use lingrep_core::corpus::conllu::EnhancedNodeId;
+    use lingrep_core::corpus::document_relations::{DocumentBinding, DocumentEndpoint};
     use lingrep_core::fsm::{GraphBinding, GraphNodeAttribute, Measurement};
     use lingrep_core::token_match::AttributeKey;
     use serde_json::json;
 
     use super::GraphBindingView;
 
-    fn bindings() -> [GraphBinding; 6] {
+    fn bindings() -> [GraphBinding; 7] {
         [
             GraphBinding::Node {
                 name: "predicate".into(),
@@ -119,6 +121,14 @@ mod tests {
                 dependent: EnhancedNodeId::Word { token_index: 7 },
                 relation: "obl".into(),
             },
+            GraphBinding::Document {
+                name: "author".into(),
+                value: Box::new(DocumentBinding::Endpoint {
+                    endpoint: DocumentEndpoint::Referent {
+                        referent: "著者".into(),
+                    },
+                }),
+            },
         ]
     }
 
@@ -131,6 +141,7 @@ mod tests {
             json!({"binding_kind":"count","name":"dependents","value":4}),
             json!({"binding_kind":"count","name":"unbounded","value":null}),
             json!({"binding_kind":"edge","name":"role","head":{"node_kind":"empty","boundary":14,"subindex":1},"dependent":{"node_kind":"word","token_index":7},"relation":"obl"}),
+            json!({"binding_kind":"document","name":"author","value":{"kind":"endpoint","endpoint":{"kind":"referent","referent":"著者"}}}),
         ];
         for (binding, expected) in bindings().iter().zip(expected) {
             assert_eq!(
@@ -169,6 +180,7 @@ mod tests {
                 "dependents count 4 None []",
                 "unbounded count — None []",
                 r#"role edge 14.1 → 8 Some("obl") []"#,
+                "author node 著者 None []",
             ]
         );
     }

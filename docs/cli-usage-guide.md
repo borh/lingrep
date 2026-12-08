@@ -934,9 +934,123 @@ selection. Use their help for the options. For a custom protocol adapter,
 use `kind = "protocol"`, an `entrypoint`, `language`, and a `schema` array
 of `{ key, kind }` entries. Put literal argument strings in `arguments`
 and declare additional files in `implementation` and `resources`. The
-adapter implements `lingrep.external-morphology/v1`. If it emits `text`,
+adapter implements `lingrep.external-morphology/v1`. Current versions accept
+an optional `spans` array in sentence responses, using the same coordinates
+as the `lingrep_spans` CoNLL-U comment. If the adapter emits `text`,
 `ling` derives `surface` from the source. Leave `surface` out of the
 adapter's schema.
+
+### Use CaboCha, KyTea, or KNP
+
+Run the optional adapter helper from a Lingrep source checkout with Python
+3.10 or newer. Put the analyzer executable on PATH or pass `--binary`.
+The commands write an analyzer configuration that records the installed
+executables and resources. Keep the checkout and the specified resources
+available when analyzing raw text.
+
+```bash
+adapter=python/japanese-adapters/adapter.py
+
+python3 "$adapter" setup cabocha --output cabocha.toml \
+  --dictionary /path/to/mecab-unidic \
+  --parser-model /path/to/dep.unidic.model \
+  --chunker-model /path/to/chunk.unidic.model
+
+python3 "$adapter" setup kytea --output kytea.toml \
+  --model /path/to/kytea.model --pos-reading
+
+python3 "$adapter" setup knp --output knp.toml \
+  --model /path/to/jumandic.jppmdl --knprc /path/to/knprc \
+  --resource /path/to/knp/dict
+
+ling matches --analyzer-config cabocha.toml \
+  --pattern 'word := [lemma=猫].' source.txt
+ling corpus build --analyzer-config cabocha.toml --output parsed.lingcorpus source.txt
+```
+
+CaboCha expects a UTF-8 MeCab UniDic directory and the corresponding
+UniDic parser and chunker models. It supplies `lemma`, native `xpos`,
+`unidic.*` fields, and native `bunsetsu` span dependencies.
+For KyTea, use `--pos-reading` with a UTF-8 model whose first two tag layers
+are POS and pronunciation. The adapter publishes `xpos` and `kytea.pron`.
+Omit the option for segmentation. KNP runs Juman++ and KNP `-tab` on input
+sentences. List all dictionaries and other files selected by the KNP config
+with repeatable `--resource` options. It supplies `lemma`, native `xpos`,
+selected `juman.*` fields, `bunsetsu`, and `knp.base_phrase` spans.
+[Query phrase boundaries and dependencies](pattern-language-reference.md#sentence-spans).
+
+Convert saved UTF-8 KNP tabular output with Python alone. For a rhoknp
+sentence or document, save the result of `to_knp()` as the input file.
+
+```bash
+python3 "$adapter" import-knp parsed.knp > parsed.conllu
+ling corpus build --output parsed.lingcorpus parsed.conllu
+```
+
+The conversion reconstructs sentence text from the morpheme forms and
+carries KNP sentence IDs as `sent_id`. Native POS and lemma go in XPOS
+and LEMMA. Query the selected reading with `[juman.reading=ねこ]` or
+`[juman.posid=6 & knp.feature has 漢字]`. Juman category IDs are available
+as `juman.posid`, `juman.subposid`, `juman.ctypeid`, and `juman.cformid`.
+`juman.semantics` carries the source field, including `NIL` when supplied.
+`juman.semantic` contains individual entries. `conllu.misc` also retains
+the escaped source entries and raw KNP alternate tags. Rebuild prepared
+corpora made with the older CoNLL-U schema to query the typed Juman and
+KNP fields. Use
+[`where alternate(...)`](pattern-language-reference.md#alternate-morpheme-readings)
+to query decoded alternatives. The `# lingrep_spans` sentence
+comment carries the complete span table as JSON. Intervals and heads use
+zero-based matcher-word positions, interval ends are exclusive, and
+governors index another span of the same kind in that table. Use `.inside`
+in a span query when the input has a phrase edge and omits its head marker.
+
+### Import named entities and clauses from KWJA or KNP
+
+Use `--semantic-spans` to read named entities and clauses with rhoknp and
+emit them in the same CoNLL-U stream. Lingrep queries the `ner` and
+`knp.clause` layers in direct or prepared corpora. A clause's token
+head comes from its head base phrase when that phrase has a marked
+morpheme head. Clause governor links follow the base-phrase dependencies.
+
+```bash
+uv run --no-project --with rhoknp==1.8.2 python "$adapter" \
+  import-knp parsed.knp --semantic-spans > parsed.conllu
+
+ling --json matches --pattern 'within_span: {kind: "ner", label: "PERSON", position: "whole"}
+person := []+.' parsed.conllu
+```
+
+Use `--semantic-relations` to include those spans and preserve PAS,
+bridging, explicit coreference, resolved entity memberships, and discourse
+in the same CoNLL-U file. PAS also preserves the predicate's case-frame ID
+and unfilled case slots when present.
+This mode uses rhoknp and takes one KNP document. Supplied sentence IDs
+must be unique. Lingrep assigns document-local IDs to sentences without IDs.
+The corpus builder resolves the inline annotations within each document
+and stores the links inside the prepared corpus.
+
+```bash
+uv run --no-project --with rhoknp==1.8.2 python "$adapter" \
+  import-knp parsed.knp --semantic-relations > parsed.conllu
+ling corpus build --output parsed.lingcorpus parsed.conllu
+ling --json matches --corpus parsed.lingcorpus --pattern '
+  object := (?<predicate> [lemma=読む])
+    where relation(pas, $predicate.head -["ヲ" as $case]-> (?<argument> [])).'
+```
+
+The same pattern accepts `parsed.conllu` as filesystem input in place of
+`--corpus parsed.lingcorpus`. Prepare the corpus once when running repeated
+queries. Use [document relation constraints](pattern-language-reference.md#document-relations)
+for directed links, [shared entity constraints](pattern-language-reference.md#shared-entities)
+for resolved mention peers, and ordinary span patterns for NER and clauses.
+
+`ling tokenize --output-format conllu` retains inline span and relation
+annotations from files and prepared corpora. With `--limit N`, it retains
+links between exported sentences and records each excluded target's
+original sentence ID and span ID. An excluded target supplies no witness
+after reimport.
+
+### Use GiNZA bunsetsu spans
 
 GiNZA's bunsetu recognizer supplies `spacy.ginza.bunsetu` on tokens and
 `bunsetsu` spans. CoNLL-U can supply these intervals through

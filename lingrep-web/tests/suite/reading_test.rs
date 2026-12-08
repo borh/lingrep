@@ -159,6 +159,7 @@ async fn fixture(words: Vec<String>, paragraphs: Vec<Range<usize>>) -> Fixture {
                     document_sentence_ordinal: index as u64,
                     text,
                     words: Some(bound.clone()),
+                    document_relations: None,
                     enhanced_graph: None,
                     structure: Default::default(),
                     active_labels: if source.ordinal != 0 {

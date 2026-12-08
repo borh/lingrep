@@ -1,11 +1,18 @@
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use lingrep_core::corpus::SourceMetadataProjection;
 use lingrep_core::corpus::conllu::{EnhancedGraph, EnhancedNodeId};
+use lingrep_core::corpus::document_relations::{
+    MAX_RELATION_COMMENT_BYTES, RelationTarget, SentenceRelations,
+};
 use lingrep_core::execution::{
     BoundSentenceInput, EnhancedGraphInput, ExecutionError, ExecutionSentence,
 };
+use lingrep_core::spill::{BudgetedWriter, TempBudget, TempReservation};
 use lingrep_core::token_match::{
     AttributeKey, AttributeOrdinal, AttributeValueRef, BoundTokenSentence, TokenSequence,
 };
@@ -24,23 +31,44 @@ pub(super) fn metadata() -> Result<SourceMetadataProjection, CliError> {
 
 pub(super) struct ConlluExport {
     pretokenized: bool,
+    provenance: Option<Arc<lingrep_corpus::BlockingProvenance>>,
     previous_document: Option<u64>,
     pending: Option<PendingSentence>,
+    prefix: Option<PrefixExport>,
 }
 
 struct PendingSentence {
     bytes: Vec<u8>,
     comment_bytes: usize,
     row_count: usize,
+    document: u64,
+    relation_offset: Option<usize>,
 }
 
 impl ConlluExport {
     pub(super) const fn new(pretokenized: bool) -> Self {
         Self {
             pretokenized,
+            provenance: None,
             previous_document: None,
             pending: None,
+            prefix: None,
         }
+    }
+
+    pub(super) fn with_provenance(
+        mut self,
+        provenance: Option<Arc<lingrep_corpus::BlockingProvenance>>,
+    ) -> Self {
+        self.provenance = provenance;
+        self
+    }
+
+    pub(super) fn with_prefix_budget(mut self, max_bytes: u64) -> Result<Self, CliError> {
+        if self.pretokenized {
+            self.prefix = Some(PrefixExport::new(max_bytes).map_err(CliError::stdout)?);
+        }
+        Ok(self)
     }
 
     pub(super) fn sentence(
@@ -95,6 +123,11 @@ impl ConlluExport {
         }
         if let Some(id) = metadata_value("sentence", "sent_id") {
             comment(&mut output, "sent_id", id).map_err(format_error)?;
+            if let Some(prefix) = &mut self.prefix {
+                prefix
+                    .include(location.document_ordinal, id)
+                    .map_err(execution_output_io)?;
+            }
         } else if !self.pretokenized {
             comment(
                 &mut output,
@@ -138,6 +171,36 @@ impl ConlluExport {
             }
             comment(&mut output, "text", &text).map_err(format_error)?;
         }
+        if !tokens.spans().is_empty() {
+            let json = serde_json::to_string(tokens.spans())
+                .map_err(|error| format_error(&error.to_string()))?;
+            if json.len() > lingrep_core::corpus::conllu::MAX_SPAN_COMMENT_BYTES {
+                return Err(format_error("CoNLL-U span comment exceeds the 1 MiB limit"));
+            }
+            comment(&mut output, "lingrep_spans", &json).map_err(format_error)?;
+        }
+        let prepared_relations = self
+            .provenance
+            .as_ref()
+            .map(|reader| {
+                reader.block_on(
+                    reader
+                        .view()
+                        .outgoing_relations(location.corpus_sentence_ordinal),
+                )
+            })
+            .transpose()
+            .map_err(|error| format_error(&error.to_string()))?
+            .flatten();
+        let relation_offset =
+            if let Some(relations) = words.relations().or(prepared_relations.as_ref()) {
+                let offset = output.len();
+                relation_comment(&mut output, relations)
+                    .map_err(|error| format_error(&error.to_string()))?;
+                Some(offset)
+            } else {
+                None
+            };
         let comment_bytes = output.len();
         let mut spans = if self.pretokenized {
             Vec::new()
@@ -245,20 +308,51 @@ impl ConlluExport {
             bytes: output,
             comment_bytes,
             row_count: words.len() + graph.map_or(0, |graph| graph.empty_nodes().len()),
+            document: location.document_ordinal,
+            relation_offset,
         }) {
-            writer
-                .write_all(&previous.bytes)
-                .map_err(execution_output_io)?;
+            if let Some(prefix) = &mut self.prefix {
+                prefix.stage(previous).map_err(execution_output_io)?;
+            } else {
+                writer
+                    .write_all(&previous.bytes)
+                    .map_err(execution_output_io)?;
+            }
         }
         Ok(())
     }
 
     pub(super) fn finish(
-        &self,
+        self,
         writer: &mut impl Write,
         termination: Termination,
     ) -> Result<(), CliError> {
-        if let Some(pending) = &self.pending {
+        if let Some(mut pending) = self.pending {
+            if let Some(prefix) = self.prefix {
+                let (file, _reservation) = prefix.output.into_parts();
+                let mut file = file
+                    .into_inner()
+                    .map_err(|error| CliError::stdout(error.into_error()))?;
+                file.rewind().map_err(CliError::stdout)?;
+                let mut input = BufReader::new(file);
+                for _ in 0..prefix.staged {
+                    let mut sentence =
+                        PendingSentence::read(&mut input).map_err(CliError::stdout)?;
+                    if termination == Termination::ResultLimit {
+                        sentence
+                            .exclude_absent_targets(&prefix.index)
+                            .map_err(CliError::stdout)?;
+                    }
+                    writer
+                        .write_all(&sentence.bytes)
+                        .map_err(CliError::stdout)?;
+                }
+                if termination == Termination::ResultLimit {
+                    pending
+                        .exclude_absent_targets(&prefix.index)
+                        .map_err(CliError::stdout)?;
+                }
+            }
             let state = match termination {
                 Termination::Eof => "complete",
                 Termination::ResultLimit => "prefix",
@@ -271,6 +365,122 @@ impl ConlluExport {
         }
         writer.flush().map_err(CliError::stdout)
     }
+}
+
+struct PrefixExport {
+    output: BudgetedWriter<BufWriter<File>>,
+    index: tempfile::TempDir,
+    index_reservation: TempReservation,
+    staged: usize,
+}
+
+impl PrefixExport {
+    fn new(limit: u64) -> io::Result<Self> {
+        let budget = Arc::new(TempBudget::new(limit));
+        Ok(Self {
+            output: BudgetedWriter::new(BufWriter::new(tempfile::tempfile()?), budget.reserve(0)?),
+            index: tempfile::tempdir()?,
+            index_reservation: budget.reserve(0)?,
+            staged: 0,
+        })
+    }
+
+    fn include(&mut self, document: u64, id: &str) -> io::Result<()> {
+        // Reserve a filesystem block for the index entry and its metadata.
+        self.index_reservation.grow(4096)?;
+        let path = prefix_address(&self.index, document, id);
+        File::create(path).map(drop)
+    }
+
+    fn stage(&mut self, sentence: PendingSentence) -> io::Result<()> {
+        for field in [
+            sentence.bytes.len() as u64,
+            sentence.comment_bytes as u64,
+            sentence.document,
+            sentence.relation_offset.map_or(u64::MAX, |n| n as u64),
+        ] {
+            self.output.write_all(&field.to_le_bytes())?;
+        }
+        self.output.write_all(&sentence.bytes)?;
+        self.staged += 1;
+        Ok(())
+    }
+}
+
+fn prefix_address(index: &tempfile::TempDir, document: u64, id: &str) -> PathBuf {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&document.to_le_bytes());
+    hasher.update(id.as_bytes());
+    index.path().join(hasher.finalize().to_hex().as_str())
+}
+
+impl PendingSentence {
+    fn read(input: &mut impl Read) -> io::Result<Self> {
+        let mut field = || {
+            let mut buffer = [0; 8];
+            input.read_exact(&mut buffer)?;
+            Ok::<_, io::Error>(u64::from_le_bytes(buffer))
+        };
+        let len = field()? as usize;
+        let comment_bytes = field()? as usize;
+        let document = field()?;
+        let relation_offset = usize::try_from(field()?).ok().filter(|&n| n != usize::MAX);
+        let mut bytes = vec![0; len];
+        input.read_exact(&mut bytes)?;
+        Ok(Self {
+            bytes,
+            comment_bytes,
+            row_count: 0,
+            document,
+            relation_offset,
+        })
+    }
+
+    fn exclude_absent_targets(&mut self, index: &tempfile::TempDir) -> io::Result<()> {
+        let Some(offset) = self.relation_offset else {
+            return Ok(());
+        };
+        let json = self.bytes[offset..self.comment_bytes]
+            .strip_prefix(b"# lingrep_relations = ")
+            .and_then(|bytes| {
+                bytes.strip_suffix(
+                    b"
+",
+                )
+            })
+            .expect("staged relation comment");
+        let mut relations: SentenceRelations = serde_json::from_slice(json)?;
+        let mut changed = false;
+        for edge in &mut relations.edges {
+            if let RelationTarget::Span { sentence, span } = &mut edge.target
+                && !prefix_address(index, self.document, sentence).try_exists()?
+            {
+                edge.target = RelationTarget::ExcludedSpan {
+                    sentence: std::mem::take(sentence),
+                    span: *span,
+                };
+                changed = true;
+            }
+        }
+        if changed {
+            let rows = self.bytes.split_off(self.comment_bytes);
+            self.bytes.truncate(offset);
+            relation_comment(&mut self.bytes, &relations)?;
+            self.comment_bytes = self.bytes.len();
+            self.bytes.extend_from_slice(&rows);
+        }
+        Ok(())
+    }
+}
+
+fn relation_comment(output: &mut Vec<u8>, relations: &SentenceRelations) -> io::Result<()> {
+    let json = serde_json::to_string(relations)?;
+    if json.len() > MAX_RELATION_COMMENT_BYTES {
+        return Err(io::Error::other(
+            "CoNLL-U relation comment exceeds the 1 MiB limit",
+        ));
+    }
+    comment(output, "lingrep_relations", &json).map_err(io::Error::other)
 }
 
 fn comment(writer: &mut Vec<u8>, name: &str, value: &str) -> Result<(), &'static str> {
@@ -498,6 +708,7 @@ mod tests {
         ])))
         .with_spans(vec![
             SentenceSpan {
+                annotations: None,
                 kind: "bunsetsu".into(),
                 start: 0,
                 end: 2,
@@ -506,6 +717,7 @@ mod tests {
                 governor: None,
             },
             SentenceSpan {
+                annotations: None,
                 kind: "luw".into(),
                 start: 1,
                 end: 2,
@@ -541,6 +753,8 @@ mod tests {
             String::from_utf8(output).unwrap(),
             "# sent_id = lingrep-7\n\
              # text = 猫だ\n\
+             # lingrep_spans = [{\"kind\":\"bunsetsu\",\"start\":0,\"end\":2,\"head\":0,\"label\":null,\"governor\":null},\
+             {\"kind\":\"luw\",\"start\":1,\"end\":2,\"head\":null,\"label\":\"助動詞,=\",\"governor\":null}]\n\
              # lingrep_export = complete 2\n\
              1\t猫\t猫\tNOUN\t_\tCase=Acc,Nom\t_\t_\t_\t\
              BunsetuBILabel=B|BunsetuPositionType=SEM_HEAD|SpaceAfter=No|norm=ネコ|\

@@ -580,6 +580,7 @@ fn append_b_spans(
 
 fn split_span(kind: &str, start: usize, end: usize) -> SentenceSpan {
     SentenceSpan {
+        annotations: None,
         kind: kind.into(),
         start,
         end,

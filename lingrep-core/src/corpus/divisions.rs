@@ -444,6 +444,7 @@ mod tests {
         CorpusEvent::Sentence {
             text: text.into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Metadata::default(),

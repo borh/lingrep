@@ -173,10 +173,19 @@ pub fn report_catalog_drift_with_vectors(
                         .iter()
                         .map(|path| {
                             (
-                                path.kind.clone(),
+                                path.selection.clone(),
+                                path.document_link.clone(),
                                 path.operands
                                     .iter()
-                                    .map(|n| (Some(n.capture.clone()), n.position, n.label.clone()))
+                                    .map(|n| {
+                                        (
+                                            Some(n.capture.clone()),
+                                            n.position,
+                                            n.label.clone(),
+                                            n.incoming_label.clone(),
+                                            n.properties.clone(),
+                                        )
+                                    })
                                     .collect::<Vec<_>>(),
                             )
                         })
@@ -195,8 +204,18 @@ pub fn report_catalog_drift_with_vectors(
                                         ),
                                     ])
                                 })?;
-                        canonical_paths
-                            .extend(annotated.into_iter().map(|path| (path.kind, path.operands)));
+                        canonical_paths.extend(annotated.into_iter().map(|path| {
+                            (
+                                super::model::SpanSelection::Span(path.kind),
+                                None,
+                                path.operands
+                                    .into_iter()
+                                    .map(|(name, position, label)| {
+                                        (name, position, label, None, Vec::new())
+                                    })
+                                    .collect(),
+                            )
+                        }));
                     }
                     canonical_paths.sort();
                     canonical_paths.dedup();
@@ -428,7 +447,17 @@ enum CanonicalExpr {
 
 /// A layer and its operands, governor first. Native `where span(...)` clauses
 /// and the `within_span` and `span_dependency` annotations share this form.
-type CanonicalSpanPath = (String, Vec<super::materialize::AnnotatedSpanOperand>);
+type CanonicalSpanPath = (
+    super::model::SpanSelection,
+    Option<super::model::DocumentLinkFilter>,
+    Vec<(
+        Option<CompactString>,
+        super::model::SpanPosition,
+        Option<String>,
+        Option<String>,
+        Vec<super::model::AnnotationTest>,
+    )>,
+);
 
 type CanonicalMeasure = (
     super::model::Reducer,

@@ -574,6 +574,7 @@ pub enum CorpusEvent {
         /// `Some(Unavailable)` means it can observe the graph but this sentence
         /// supplied no DEPS evidence.
         enhanced_graph: Option<super::conllu::EnhancedGraphObservation>,
+        document_relations: Option<Box<super::document_relations::SentenceRelations>>,
         active_labels: Box<[String]>,
         /// Sentence fields are queried explicitly through `@sentence.KEY`.
         metadata: Metadata,
@@ -595,6 +596,7 @@ pub struct AdmittedSentence {
     /// Graph-capable prepared storage consumes it as the sentence sidecar
     /// observation; direct execution carries the same value with the words.
     pub enhanced_graph: Option<super::conllu::EnhancedGraphObservation>,
+    pub document_relations: Option<Box<super::document_relations::SentenceRelations>>,
     pub active_labels: Box<[String]>,
     pub metadata: Metadata,
 }
@@ -944,6 +946,7 @@ impl<I> AdmittedCorpus<I> {
                     CorpusEvent::Sentence {
                         text,
                         words: None,
+                        document_relations: None,
                         enhanced_graph: None,
                         active_labels,
                         metadata,
@@ -1110,6 +1113,7 @@ impl<I> AdmittedCorpus<I> {
                 text,
                 words,
                 enhanced_graph,
+                document_relations,
                 active_labels,
                 metadata,
             } => {
@@ -1169,6 +1173,7 @@ impl<I> AdmittedCorpus<I> {
                     annotations,
                     words,
                     enhanced_graph,
+                    document_relations,
                     active_labels,
                     metadata,
                 })))

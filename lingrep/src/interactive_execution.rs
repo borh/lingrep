@@ -1,5 +1,7 @@
 //! Bounded direct/prepared execution shared by retained human workflows.
 
+use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
+
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::OnceLock;
@@ -339,7 +341,13 @@ impl InteractiveExecution {
             InputSpec::Prepared { artifact } => {
                 let artifact = CorpusArtifact::open(artifact)?;
                 let schema = artifact.token_schema()?;
-                prepared_source(&artifact, full_projection(&schema)?, Vec::new(), None)?;
+                prepared_source(
+                    &artifact,
+                    full_projection(&schema)?,
+                    Vec::new(),
+                    DocumentLinkRequirements::default(),
+                    None,
+                )?;
             }
             InputSpec::Direct { analysis, .. } => {
                 let (schema, _, _) = direct_binding(analysis);
@@ -488,11 +496,17 @@ impl InteractiveExecution {
                     &artifact,
                     bound.projection().clone(),
                     division_kinds,
+                    matcher.document_link_requirements(),
                     Some(Arc::clone(&pool)),
                 )?;
                 (source, schema, bound, None)
             }
             InputSpec::Direct { analysis, .. } => {
+                if matcher.requires_document_relations() {
+                    return Err(CliError::InvalidArgs(
+                        "interactive document relation queries require --corpus".into(),
+                    ));
+                }
                 let (schema, name, plan) = direct_binding(analysis);
                 let bound = bind(matcher, &schema, &name)?;
                 let source = self.open_direct(division_kinds, bound.projection().clone())?;
@@ -606,10 +620,12 @@ fn prepared_source(
     artifact: &CorpusArtifact,
     projection: BoundProjection,
     division_kinds: Vec<compact_str::CompactString>,
+    document_relations: DocumentLinkRequirements,
     decode_pool: Option<Arc<rayon::ThreadPool>>,
 ) -> Result<BoxQuerySource, CliError> {
     let spec = CorpusSourceSpec {
         lookaround_divisions: division_kinds,
+        document_relations,
         decode_pool,
         ..CorpusSourceSpec::new(SourceProfile::Interactive, projection)
     };

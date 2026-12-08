@@ -405,6 +405,25 @@ Add `@label` for an exact phrase label. Quote labels containing punctuation
 or leading or trailing spaces. Layers may be identifiers, dotted names,
 or strings.
 
+Put exact annotation predicates in brackets on an operand. Join them with
+`&` to require every property on the same span. KNP exposes `feature`,
+`memo`, and `dependency_type`; clauses can supply `head_source` as
+`declared` or `derived`. Predicate base phrases can supply `case_frame`
+and `unfilled_case`. A missing annotation fails its predicate.
+
+```pattern
+parallel := (?<d> []) []* (?<g> [])
+  where span(bunsetsu, $g.head -["P"]-> $d.head[feature="並列"]).
+
+unfilled := (?<p> [lemma=読む])
+  where span(knp.base_phrase, $p.head[unfilled_case="ニ"]).
+```
+
+A labeled arrow tests the dependency type on its dependent span. KNP
+records `D`, `P`, `A`, and `I`. The arrow requires a governor link.
+An explicitly annotated root can still satisfy an operand's
+`dependency_type` predicate.
+
 Two edges in one path share the middle span. Separate clauses choose
 witnesses independently, so overlapping spans can satisfy separate
 constraints on one capture. Span-only clauses use the span layer
@@ -414,7 +433,88 @@ lack the layer, CLI queries report `span_kind_unavailable`.
 The metadata form `span_dependency: "bunsetsu: $v.head -> $n.head"`
 uses the same path matching. The metadata path ignores whitespace
 around its punctuation. Every step requires a recorded governor
-link. For other phrase relations, use external annotations.
+link.
+
+### Alternate morpheme readings
+
+Use `alternate($word, [lemma=北 & juman.posid=6])` in a `where` clause
+to test alternatives attached to a single captured token. One alternate
+must satisfy every predicate. The match emits the original token once.
+The available alternate fields are `lemma`, `juman.reading`,
+`juman.posid`, `juman.subposid`, `juman.ctypeid`, `juman.cformid`,
+and `juman.semantics`. Use ordinary token predicates for the selected
+reading.
+
+```pattern
+can_read_as_north := (?<word> [])
+  where alternate($word, [lemma="北" & juman.posid=6]).
+```
+
+### Document relations
+
+Use `where relation(layer, edge)` to follow one imported annotation edge
+within a document. The layers are `pas`, `bridging`, `coreference` and
+`discourse`. PAS, bridging and coreference anchor in `knp.base_phrase`.
+Discourse anchors in `knp.clause`. Use a quoted label or `*` for any label.
+
+```pattern
+object_predicate := (?<predicate> [lemma=読む])
+  where relation(pas, $predicate.head -["ヲ"]-> _).
+
+object_argument := (?<argument> [lemma=本])
+  where relation(pas, _ -["ヲ"]-> $argument.head).
+
+object_link := (?<predicate> [lemma=読む])
+  where relation(pas, $predicate.head -["ヲ" & argument_type=O as $case]-> (?<argument> [])).
+```
+
+Use `& property=value` after the edge label to qualify the same edge.
+PAS and bridging support `argument_type`, `mode`, and `optional`.
+Coreference supports `mode`. Discourse supports `tag` and `explicit`.
+Use `true` or `false` for `optional` and `explicit`. Missing properties
+fail the test.
+
+One endpoint is a capture in the pattern body. It supports `.inside`,
+`.whole`, `.head`, and `@label` as in span paths. Put the capture on either
+side of the arrow to select outgoing or incoming links. The other endpoint
+can be in the same sentence, in another admitted sentence in the document,
+or an external referent such as `著者`. Unresolved references supply no
+witness. Coreference follows the explicit imported edge in its recorded
+direction.
+
+`_` asks for existence. `(?<argument> [])` emits one assignment per
+distinct endpoint. `as $case` emits one per edge, including parallel edges
+between the same endpoints. These assignments appear in `graph_bindings`
+with `binding_kind: "document"`. A span endpoint is identified by corpus
+sentence ordinal and zero-based span ID. An edge includes its corpus ordinal,
+layer, label, endpoints and available source metadata. Body captures and
+the match's surface remain in the anchor sentence.
+
+A relation constraint filters candidates before longest-match selection.
+Sentence scope and sentence exclusion lists apply to both ends of a link.
+Use a prepared corpus or pass the annotated CoNLL-U file to `ling matches`
+or `ling summarize`. For a file query, Lingrep builds and removes a
+temporary corpus with the same build limits as `ling corpus build`.
+[Import annotations from KNP or KWJA](cli-usage-guide.md#import-named-entities-and-clauses-from-kwja-or-knp).
+
+### Shared entities
+
+Use `same_entity($mention.head, (?<peer> []))` to find other mentions
+with the same resolved identity. The captured mention is anchored in a
+`knp.base_phrase`. You can use `_` to test existence. Two mentions can
+share an entity through links via other mentions. Use
+`membership=nonidentical` to select pairs in which at least one mention
+has nonidentical membership in the shared entity.
+
+```pattern
+other_mentions := (?<mention> [lemma=太郎])
+  where same_entity($mention.head, (?<peer> [])).
+```
+
+A named peer appears in `graph_bindings` as a document span endpoint.
+The same scope and sentence exclusions apply to both mentions.
+`relation(coreference, ...)` queries explicit edges, including their
+direction and recorded mode.
 
 ## Dependency constraints
 

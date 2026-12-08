@@ -228,6 +228,7 @@ fn role_positions(data: &MatchData) -> BTreeMap<String, String> {
                 dependent,
                 ..
             } => Some((name.clone(), format!("{}>{}", node(head), node(dependent)))),
+            GraphBinding::Document { name, value } => Some((name.clone(), value.to_string())),
             GraphBinding::Measure { .. } | GraphBinding::Count { .. } => None,
         });
     captures.chain(bindings).collect()

@@ -13,7 +13,10 @@ use lingrep_core::{
         SourceDocument, conllu::EnhancedGraphObservation,
     },
     digest::decode_digest,
-    token_match::{AttributeProvider, BoundProjection, BoundTokenSentence, TokenInfo, TokenSchema},
+    token_match::{
+        AttributeProvider, BoundProjection, BoundTokenSentence, TokenInfo, TokenSchema,
+        TokenSequence,
+    },
 };
 
 use crate::{
@@ -1177,11 +1180,36 @@ impl CorpusBuilder {
             sentence_metadata_json: metadata_json(&sentence.metadata)?,
         };
         self.location_writer.append(&location)?;
+        let relations = sentence
+            .document_relations
+            .as_deref()
+            .map(|relations| {
+                let sent_id = sentence
+                    .metadata
+                    .iter()
+                    .find_map(|(key, value)| {
+                        if key == "sent_id"
+                            && let lingrep_core::corpus::MetadataValue::Scalar(
+                                lingrep_core::corpus::MetadataScalar::String(value),
+                            ) = value
+                        {
+                            return Some(value.as_str());
+                        }
+                        None
+                    })
+                    .ok_or_else(|| invalid_builder("relation annotation requires a sentence ID"))?;
+                let words = sentence.words.as_ref().ok_or_else(|| {
+                    invalid_builder("relation annotation requires annotated words")
+                })?;
+                crate::document_relations::RelationRecord::new(sent_id, words.spans(), relations)
+            })
+            .transpose()?;
         self.provenance_writer.push_sentence_with_text(
             &location,
             &rich,
             text,
             sentence.words.as_ref(),
+            relations,
         )?;
         let enhanced_graph = match (&self.enhanced_writer, &sentence.enhanced_graph) {
             (Some(_), Some(observation)) => Some(observation.clone()),
@@ -1853,10 +1881,10 @@ impl CorpusArtifact {
         reader: Arc<crate::BlockingProvenance>,
     ) -> Result<PreparedSentenceSource, CorpusError> {
         self.validate_provenance_reader(&reader)?;
-        Ok(
-            source
-                .with_lookaround_divisions(kinds, crate::tokens::DivisionLookup::Blocking(reader)),
-        )
+        Ok(source.with_lookaround_divisions(
+            kinds,
+            crate::tokens::PreparedProvenanceLookup::Blocking(reader),
+        ))
     }
 
     /// [`Self::with_lookaround_divisions`] over a shared provenance view,
@@ -1875,7 +1903,34 @@ impl CorpusArtifact {
         self.validate_provenance_view(&view)?;
         Ok(source.with_lookaround_divisions(
             kinds,
-            crate::tokens::DivisionLookup::Shared { view, runtime },
+            crate::tokens::PreparedProvenanceLookup::Shared { view, runtime },
+        ))
+    }
+
+    pub fn with_relation_lookup(
+        &self,
+        source: PreparedSentenceSource,
+        reader: Arc<crate::BlockingProvenance>,
+        requirements: lingrep_core::corpus::document_relations::DocumentLinkRequirements,
+    ) -> Result<PreparedSentenceSource, CorpusError> {
+        self.validate_provenance_reader(&reader)?;
+        Ok(source.with_relation_lookup(
+            requirements,
+            crate::tokens::PreparedProvenanceLookup::Blocking(reader),
+        ))
+    }
+
+    pub fn with_shared_relation_lookup(
+        &self,
+        source: PreparedSentenceSource,
+        view: Arc<ProvenanceView>,
+        runtime: tokio::runtime::Handle,
+        requirements: lingrep_core::corpus::document_relations::DocumentLinkRequirements,
+    ) -> Result<PreparedSentenceSource, CorpusError> {
+        self.validate_provenance_view(&view)?;
+        Ok(source.with_relation_lookup(
+            requirements,
+            crate::tokens::PreparedProvenanceLookup::Shared { view, runtime },
         ))
     }
 

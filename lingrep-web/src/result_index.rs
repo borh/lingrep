@@ -849,6 +849,10 @@ pub(crate) mod bindings {
             name: compact_str::CompactString,
             value: lingrep_core::fsm::Measurement,
         },
+        Document {
+            name: compact_str::CompactString,
+            value: Box<lingrep_core::corpus::document_relations::DocumentBinding>,
+        },
     }
     #[derive(Serialize)]
     enum BorrowedBinding<'a> {
@@ -871,6 +875,10 @@ pub(crate) mod bindings {
         Measure {
             name: &'a compact_str::CompactString,
             value: lingrep_core::fsm::Measurement,
+        },
+        Document {
+            name: &'a compact_str::CompactString,
+            value: &'a lingrep_core::corpus::document_relations::DocumentBinding,
         },
     }
     fn serialize_attributes<S: Serializer>(
@@ -905,6 +913,7 @@ pub(crate) mod bindings {
                 name,
                 value: *value,
             },
+            GraphBinding::Document { name, value } => BorrowedBinding::Document { name, value },
             GraphBinding::Edge {
                 name,
                 head,
@@ -936,6 +945,7 @@ pub(crate) mod bindings {
                         .map(|(name, value)| GraphNodeAttribute { name, value })
                         .collect(),
                 },
+                Binding::Document { name, value } => GraphBinding::Document { name, value },
                 Binding::Measure { name, value } => GraphBinding::Measure { name, value },
                 Binding::Count { name, value } => GraphBinding::Count { name, value },
                 Binding::Edge {

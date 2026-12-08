@@ -76,6 +76,7 @@ impl BoundScan {
                 artifact,
                 bound.projection(),
                 matcher.lookaround_division_kinds(),
+                matcher.document_link_requirements(),
                 Arc::clone(pool),
             )
             .map_err(ScanSetupError::Source)?

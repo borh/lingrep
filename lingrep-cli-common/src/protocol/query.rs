@@ -684,6 +684,10 @@ pub enum GraphBinding {
         dependent: GraphNodeId,
         relation: String,
     },
+    Document {
+        name: String,
+        value: Box<lingrep_core::corpus::document_relations::DocumentBinding>,
+    },
 }
 
 impl From<lingrep_core::corpus::conllu::EnhancedNodeId> for GraphNodeId {
@@ -738,6 +742,10 @@ impl GraphBinding {
                         value: attribute.value.to_string(),
                     })
                     .collect(),
+            },
+            Bound::Document { name, value } => Self::Document {
+                name: name.to_string(),
+                value: value.clone(),
             },
             Bound::Edge {
                 name,

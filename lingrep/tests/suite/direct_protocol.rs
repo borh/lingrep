@@ -2111,6 +2111,7 @@ fn a_deferred_oversized_sentence_retains_its_typed_resource_failure() {
             document_sentence_ordinal: 0,
             text: "a".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -2123,6 +2124,7 @@ fn a_deferred_oversized_sentence_retains_its_typed_resource_failure() {
             document_sentence_ordinal: 1,
             text: "oversized".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -2166,6 +2168,7 @@ fn deferred_source_errors_use_the_global_next_sentence_ordinal() {
             document_sentence_ordinal: 0,
             text: "a".into(),
             words: None,
+            document_relations: None,
             enhanced_graph: None,
             active_labels: Box::new([]),
             metadata: Box::new([]),
@@ -4216,4 +4219,485 @@ fn a_surface_key_requires_alignment_only_between_tokens() {
     let diagnostic = assert_post_run_diagnostic(&refused, "missing_surface_offsets", "matching");
     assert_eq!(diagnostic["data"]["location"]["token_index"], 1);
     assert!(!table.exists());
+}
+
+#[test]
+fn conllu_native_phrase_edges_survive_preparation_without_word_dependencies() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("native.conllu");
+    std::fs::write(
+        &input,
+        concat!(
+            "# lingrep_spans = [{\"kind\":\"bunsetsu\",\"start\":0,\"end\":2,\"head\":0,\"governor\":1},",
+            "{\"kind\":\"bunsetsu\",\"start\":2,\"end\":3,\"head\":2},",
+            "{\"kind\":\"knp.base_phrase\",\"start\":0,\"end\":3}]\n",
+            "1\t猫\t猫\t_\t名詞\t_\t_\t_\t_\tSpaceAfter=No\n",
+            "2\tが\tが\t_\t助詞\t_\t_\t_\t_\tSpaceAfter=No\n",
+            "3\t寝る\t寝る\t_\t動詞\t_\t_\t_\t_\tSpaceAfter=No\n\n",
+        ),
+    )
+    .unwrap();
+    let pattern =
+        "p := (?<d> [text=猫]) [] (?<g> [text=寝る]) where span(bunsetsu, $g.head -> $d.head).";
+    let query = |prepared: Option<&Path>| {
+        let mut command = lingrep();
+        command.args(["--json", "matches", "--pattern", pattern, "--limit", "all"]);
+        if let Some(artifact) = prepared {
+            command.arg("--corpus").arg(artifact);
+        } else {
+            command.arg(&input);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        match_events(&output)
+    };
+    let direct = query(None);
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0]["data"]["surface"], "猫が寝る");
+
+    let artifact = directory.path().join("native.lingcorpus");
+    let built = lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(query(Some(&artifact)), direct);
+
+    let exported = lingrep()
+        .args(["tokenize", "--output-format", "conllu", "--corpus"])
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(exported.status.success());
+    std::fs::write(&input, exported.stdout).unwrap();
+    assert_eq!(query(None), direct);
+}
+
+#[test]
+fn native_document_relations_resolve_in_both_directions_inside_the_artifact() {
+    use lingrep_core::corpus::document_relations::{RelationLayer, RelationTarget};
+
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("relations.conllu");
+    let corpus = concat!(
+        "# sent_id = first\n",
+        r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":1,"head":0},{"kind":"knp.clause","start":0,"end":2}]"#,
+        "\n",
+        r#"# lingrep_relations = {"version":1,"edges":["#,
+        r#"{"layer":"pas","label":"ヲ","source_span":0,"target":{"kind":"span","sentence":"second","span":0}},"#,
+        r#"{"layer":"pas","label":"ヲ","source_span":0,"target":{"kind":"span","sentence":"second","span":0},"argument_type":"O"},"#,
+        r#"{"layer":"pas","label":"ガ","source_span":0,"target":{"kind":"referent","referent":"著者"}},"#,
+        r#"{"layer":"pas","label":"ニ","source_span":0,"target":{"kind":"unresolved","reference":"missing/0"}},"#,
+        r#"{"layer":"bridging","label":"ノ","source_span":0,"target":{"kind":"span","sentence":"second","span":0}},"#,
+        r#"{"layer":"coreference","label":"=","source_span":0,"target":{"kind":"span","sentence":"second","span":0}},"#,
+        r#"{"layer":"discourse","label":"原因・理由","source_span":1,"target":{"kind":"span","sentence":"second","span":1},"explicit":true}]}"#,
+        "\n",
+        "1\t読む\t読む\t_\t_\t_\t_\t_\t_\tSpaceAfter=No\n",
+        "2\t。\t。\t_\t_\t_\t_\t_\t_\t_\n\n",
+        "# sent_id = second\n",
+        r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":1,"head":0},{"kind":"knp.clause","start":0,"end":1}]"#,
+        "\n",
+        r#"# lingrep_relations = {"version":1,"observed":["pas"],"edges":[]}"#,
+        "\n",
+        "1\t本\t本\t_\t_\t_\t_\t_\t_\t_\n\n",
+        "# sent_id = third\n",
+        "1\t走る\t走る\t_\t_\t_\t_\t_\t_\t_\n\n",
+    );
+    std::fs::write(&input, corpus).unwrap();
+    let output = directory.path().join("relations.lingcorpus");
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&output)
+        .arg(&input)
+        .assert()
+        .success();
+
+    let artifact = lingrep_corpus::CorpusArtifact::open(&output).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let view = artifact.provenance_view().await.unwrap();
+        assert_eq!(
+            view.relation_observation(1).await.unwrap(),
+            Some(vec![RelationLayer::Pas])
+        );
+        assert_eq!(view.relation_observation(2).await.unwrap(), None);
+        let from = view.adjacent_relations(0, 7).await.unwrap();
+        let into = view.adjacent_relations(1, 5).await.unwrap();
+        assert_eq!(from.len(), 7);
+        assert_eq!(into, [&from[..2], &from[4..]].concat());
+        assert_eq!(from[0].target_sentence, Some(1));
+        assert_eq!(from[2].target_sentence, None);
+        assert!(matches!(
+            &from[2].annotation.target,
+            RelationTarget::Referent { referent } if referent == "著者"
+        ));
+        assert!(view.adjacent_relations(0, 1).await.is_err());
+    });
+
+    let patterns = directory.path().join("relations.lx");
+    std::fs::write(
+        &patterns,
+        r#"
+object := (?<p> [lemma=読む] []?) where relation(pas, $p.whole -["ヲ"]-> _).
+argument := (?<a> [text=本]) where relation(pas, _ -["ヲ"]-> $a.whole).
+bridge := (?<p> [lemma=読む]) where relation(bridging, $p.head -["ノ"]-> _).
+coref := (?<a> [text=本]) where relation(coreference, _ -["="]-> $a.head).
+discourse := (?<d> [lemma=読む] []) where relation(discourse, $d.whole -[*]-> _).
+external := (?<p> [lemma=読む]) where relation(pas, $p.head -["ガ"]-> (?<author> [])).
+unresolved := (?<p> [lemma=読む]) where relation(pas, $p.head -["ニ"]-> _).
+endpoint := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ"]-> (?<argument> [])).
+edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?<argument> [])).
+"#,
+    )
+    .unwrap();
+    let query = |prepared: bool, scope: Option<&str>| {
+        let mut cmd = lingrep();
+        cmd.args(["--json", "matches", "--patterns"]).arg(&patterns);
+        if let Some(scope) = scope {
+            cmd.args(["--where", scope]);
+        }
+        if prepared {
+            cmd.arg("--corpus").arg(&output);
+        } else {
+            cmd.arg(&input);
+        }
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        match_events(&result)
+    };
+    let matches = query(true, None);
+    assert_eq!(matches, query(false, None));
+    let matched = |pattern: &str| {
+        matches
+            .iter()
+            .filter(|event| event["data"]["pattern"] == pattern)
+            .map(|event| &event["data"])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(matches.len(), 9);
+    assert_eq!(matched("object")[0]["surface"], "読む");
+    assert_eq!(matched("argument")[0]["surface"], "本");
+    assert_eq!(matched("bridge")[0]["surface"], "読む");
+    assert_eq!(matched("coref")[0]["surface"], "本");
+    assert_eq!(matched("discourse")[0]["surface"], "読む。");
+    assert_eq!(
+        matched("external")[0]["graph_bindings"][0]["value"]["endpoint"]["referent"],
+        "著者"
+    );
+    assert!(matched("unresolved").is_empty());
+    assert_eq!(matched("endpoint").len(), 1);
+    let edges = matched("edge");
+    assert_eq!(edges.len(), 2);
+    let bindings = edges[0]["graph_bindings"].as_array().unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0]["name"], "argument");
+    assert_eq!(bindings[0]["value"]["endpoint"]["sentence_ordinal"], 1);
+    assert_eq!(bindings[1]["name"], "case");
+    assert_eq!(bindings[1]["value"]["edge"]["label"], "ヲ");
+    assert_ne!(
+        bindings[1]["value"]["edge"]["edge_ordinal"],
+        edges[1]["graph_bindings"][1]["value"]["edge"]["edge_ordinal"]
+    );
+    assert_eq!(
+        edges[1]["graph_bindings"][1]["value"]["edge"]["argument_type"],
+        "O"
+    );
+    let scoped = query(true, Some("@sentence.sent_id = first"));
+    assert_eq!(scoped, query(false, Some("@sentence.sent_id = first")));
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0]["data"]["pattern"], "external");
+
+    let relation_comments = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .filter_map(|line| line.strip_prefix("# lingrep_relations = "))
+            .map(|value| serde_json::from_str::<serde_json::Value>(value).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for prepared in [false, true] {
+        std::fs::write(&input, corpus).unwrap();
+        let mut export = lingrep();
+        export.args(["tokenize", "--output-format", "conllu"]);
+        if prepared {
+            export.arg("--corpus").arg(&output);
+        } else {
+            export.arg(&input);
+        }
+        let exported = export.output().unwrap();
+        assert!(
+            exported.status.success(),
+            "{}",
+            String::from_utf8_lossy(&exported.stderr)
+        );
+        assert_eq!(
+            relation_comments(&exported.stdout),
+            relation_comments(corpus.as_bytes())
+        );
+        std::fs::write(&input, exported.stdout).unwrap();
+        assert_eq!(matches, query(false, None));
+    }
+
+    for (limit, expected) in [("1", scoped.as_slice()), ("2", matches.as_slice())] {
+        for prepared in [false, true] {
+            std::fs::write(&input, corpus).unwrap();
+            let mut export = lingrep();
+            export.args(["tokenize", "--output-format", "conllu", "--limit", limit]);
+            if prepared {
+                export.arg("--corpus").arg(&output);
+            } else {
+                export.arg(&input);
+            }
+            let exported = export.output().unwrap();
+            assert!(
+                exported.status.success(),
+                "{}",
+                String::from_utf8_lossy(&exported.stderr)
+            );
+            let comments = relation_comments(&exported.stdout);
+            if limit == "1" {
+                assert_eq!(
+                    comments[0]["edges"][0]["target"],
+                    serde_json::json!({"kind": "excluded_span", "sentence": "second", "span": 0})
+                );
+            } else {
+                assert_eq!(comments, relation_comments(corpus.as_bytes()));
+            }
+            std::fs::write(&input, exported.stdout).unwrap();
+            assert_eq!(expected, query(false, None));
+        }
+    }
+
+    let rejected = directory.path().join("rejected.lingcorpus");
+    std::fs::write(
+        &input,
+        corpus.replace(r#""sentence":"second""#, r#""sentence":"missing""#),
+    )
+    .unwrap();
+    let build = lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&rejected)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(!build.status.success());
+    assert!(String::from_utf8_lossy(&build.stderr).contains("unresolved relation"));
+    assert!(!rejected.exists());
+}
+
+#[test]
+fn native_annotation_predicates_share_span_edge_and_reading_witnesses() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("annotations.conllu");
+    let corpus = concat!(
+        "# sent_id = s1\n",
+        r#"# lingrep_spans = [{"kind":"bunsetsu","start":0,"end":1,"head":0,"governor":1,"annotations":{"dependency_type":"P","features":["並列"],"memo":"係り先"}},{"kind":"bunsetsu","start":1,"end":2,"head":1},{"kind":"knp.base_phrase","start":1,"end":2,"head":1,"annotations":{"case_frame":"読む/よむ:動1","unfilled_cases":["ニ"]}},{"kind":"bunsetsu","start":0,"end":1,"head":0,"annotations":{"memo":"別"}},{"kind":"ner","start":0,"end":1,"label":"PERSON"}]"#,
+        "\n",
+        r#"# lingrep_relations = {"version":1,"edges":[{"layer":"pas","label":"ヲ","source_span":2,"target":{"kind":"referent","referent":"著者"},"argument_type":"O","optional":false},{"layer":"pas","label":"ヲ","source_span":2,"target":{"kind":"referent","referent":"著者"},"argument_type":"C"}]}"#,
+        "\n",
+        "1\t来た\t来る\t_\t動詞\t_\t_\t_\t_\t",
+        r#"knp.alternate={"lemma":"北","juman.posid":"6"}|knp.alternate={"lemma":"着く","juman.posid":"2"}|knp.alternate={"lemma":"北","juman.posid":"6","juman.reading":"ほく"}|juman.posid=2|juman.semantics=NIL|knp.feature=用言"#,
+        "\n2\t読む\t読む\t_\t動詞\t_\t_\t_\t_\t_\n\n",
+    );
+    std::fs::write(&input, corpus).unwrap();
+    let patterns = directory.path().join("annotations.lx");
+    std::fs::write(&patterns, r#"
+parallel := (?<d> []) (?<h> []) where span(bunsetsu, $h.head -["P"]-> $d.head[feature="並列" & memo="係り先"]).
+wrong_span := (?<d> []) where span(bunsetsu, $d.head[feature="並列" & memo="別"]).
+unfilled := (?<p> [lemma=読む]) where span(knp.base_phrase, $p.head[case_frame="読む/よむ:動1" & unfilled_case="ニ"]).
+person := (?<word> []) where span(ner, $word.whole@PERSON).
+wrong_link := (?<d> []) (?<h> []) where span(bunsetsu, $h.head -["D"]-> $d.head).
+omitted := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" & argument_type=O & optional=false as $edge]-> _).
+wrong_edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" & argument_type=O & argument_type=C]-> _).
+alternate_noun := (?<w> [lemma=来る]) where alternate($w, [lemma="北" & juman.posid=6]).
+crossed_readings := (?<w> []) where alternate($w, [lemma="北" & juman.posid=2]).
+selected_reading := [lemma=来る & juman.posid=2 & juman.semantics=NIL & knp.feature has 用言].
+"#).unwrap();
+    let artifact = directory.path().join("annotated.lingcorpus");
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&input)
+        .assert()
+        .success();
+    let query = |prepared: bool| {
+        let mut command = lingrep();
+        command
+            .args(["--json", "matches", "--patterns"])
+            .arg(&patterns);
+        if prepared {
+            command.arg("--corpus").arg(&artifact);
+        } else {
+            command.arg(&input);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        match_events(&output)
+    };
+    let direct = query(false);
+    assert_eq!(direct, query(true));
+    let actual: std::collections::BTreeSet<_> = direct
+        .iter()
+        .map(|event| event["data"]["pattern"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "alternate_noun",
+            "omitted",
+            "parallel",
+            "person",
+            "selected_reading",
+            "unfilled"
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(direct.len(), 6);
+    let omitted = direct
+        .iter()
+        .find(|event| event["data"]["pattern"] == "omitted")
+        .unwrap();
+    assert_eq!(
+        omitted["data"]["graph_bindings"][0]["value"]["edge"]["argument_type"],
+        "O"
+    );
+    let exported = lingrep()
+        .args(["tokenize", "--output-format", "conllu", "--corpus"])
+        .arg(&artifact)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    std::fs::write(&input, exported).unwrap();
+    assert_eq!(direct, query(false));
+}
+
+#[test]
+fn native_shared_entities_find_transitive_peers_and_respect_scope() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("mentions.conllu");
+    let output = directory.path().join("mentions.lingcorpus");
+    let patterns = directory.path().join("mentions.lx");
+    let mut input_text = String::new();
+    for (id, entity, kind, edges) in [
+        ("a", 1, "identity", "[]"),
+        (
+            "b",
+            1,
+            "identity",
+            r#"[{"layer":"coreference","label":"=","source_span":0,"target":{"kind":"span","sentence":"a","span":0}}]"#,
+        ),
+        (
+            "c",
+            1,
+            "identity",
+            r#"[{"layer":"coreference","label":"=","source_span":0,"target":{"kind":"span","sentence":"b","span":0}}]"#,
+        ),
+        ("d", 1, "nonidentical", "[]"),
+        ("e", 2, "identity", "[]"),
+    ] {
+        input_text.push_str(&format!(
+            concat!(
+                "# sent_id = {}\n",
+                r#"# lingrep_spans = [{{"kind":"knp.base_phrase","start":0,"end":1,"head":0}}]"#,
+                "\n",
+                r#"# lingrep_relations = {{"version":1,"edges":{},"entities":[{{"entity":{},"span":0,"membership":"{}"}}]}}"#,
+                "\n1\t{}\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+            ),
+            id, edges, entity, kind, id,
+        ));
+    }
+    input_text.push_str(concat!(
+        "# newdoc id = other\n# sent_id = c\n",
+        r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":1,"head":0}]"#,
+        "\n",
+        r#"# lingrep_relations = {"version":1,"edges":[],"entities":[{"entity":1,"span":0,"membership":"identity"}]}"#,
+        "\n1\tz\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+    ));
+    std::fs::write(&input, input_text).unwrap();
+    std::fs::write(&patterns, concat!(
+        "same := (?<a> [text=a]) where same_entity($a.head, (?<peer> [])).\n",
+        "related := (?<a> [text=a]) where same_entity($a.head, (?<peer> []), membership=nonidentical).\n",
+        "direct := (?<a> [text=a]) where relation(coreference, _ -[\"=\"]-> $a.head).\n",
+    )).unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&output)
+        .arg(&input)
+        .assert()
+        .success();
+    let query = |prepared: bool, scope: Option<&str>| {
+        let mut cmd = lingrep();
+        cmd.args(["--json", "matches", "--patterns"]).arg(&patterns);
+        if let Some(scope) = scope {
+            cmd.args(["--where", scope]);
+        }
+        if prepared {
+            cmd.arg("--corpus").arg(&output);
+        } else {
+            cmd.arg(&input);
+        }
+        match_events(&cmd.assert().success().get_output().clone())
+    };
+    let direct = query(false, None);
+    assert_eq!(direct, query(true, None));
+    let exported = lingrep()
+        .args(["tokenize", "--output-format", "conllu", "--corpus"])
+        .arg(&output)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    std::fs::write(&input, exported).unwrap();
+    assert_eq!(direct, query(false, None));
+    let matches_for = |name: &str| {
+        direct
+            .iter()
+            .filter(|event| event["data"]["pattern"] == name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(matches_for("direct").len(), 1);
+    let peers = |name: &str| {
+        matches_for(name)
+            .iter()
+            .map(|event| {
+                event["data"]["graph_bindings"][0]["value"]["endpoint"]["sentence_ordinal"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(peers("same"), [1, 2]);
+    assert_eq!(peers("related"), [3]);
+    let scope = Some("@sentence.sent_id in {a, c}");
+    let scoped = query(false, scope);
+    assert_eq!(scoped, query(true, scope));
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(
+        scoped[0]["data"]["graph_bindings"][0]["value"]["endpoint"]["sentence_ordinal"],
+        2
+    );
 }

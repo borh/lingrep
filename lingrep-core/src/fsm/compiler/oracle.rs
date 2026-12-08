@@ -47,6 +47,13 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     tokens: &[T],
     spans: &[crate::token_match::SentenceSpan],
 ) -> Vec<Match> {
+    if definition
+        .span_constraints
+        .iter()
+        .any(|constraint| constraint.document_link.is_some())
+    {
+        return Vec::new();
+    }
     let mut descriptors = Vec::new();
     collect_execution_captures(&definition.expr, &mut descriptors);
     descriptors.sort_by_key(|capture| capture.id);
@@ -93,7 +100,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
         });
         paths.retain(|path| {
             definition.span_constraints.iter().all(|constraint| {
-                use super::model::SpanPosition;
+                use super::model::{SpanPosition, SpanSelection, alternate_reading_matches};
                 let mut governors: Option<BTreeSet<usize>> = None;
                 for operand in constraint.nodes.iter().rev() {
                     let range = match operand.capture {
@@ -103,15 +110,21 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
                     let Some((a, b)) = range else {
                         return false;
                     };
+                    if constraint.selection == SpanSelection::Alternate {
+                        use crate::token_match::{AttributeKey, AttributeValueRef};
+                        let key = AttributeKey::new("conllu.misc").expect("canonical MISC key");
+                        return b == a + 1 && matches!(
+                            tokens[a].value_key(&key),
+                            Some(AttributeValueRef::StringSet(entries))
+                                if entries.iter().any(|entry| alternate_reading_matches(entry, &operand.properties))
+                        );
+                    }
                     let witnesses = spans
                         .iter()
                         .enumerate()
                         .filter(|(_, span)| {
-                            span.kind == constraint.kind
-                                && operand
-                                    .label
-                                    .as_ref()
-                                    .is_none_or(|l| span.label.as_ref() == Some(l))
+                            constraint.selection.kind() == Some(span.kind.as_str())
+                                && operand.metadata_matches(span)
                                 && governors.as_ref().is_none_or(|ids| {
                                     span.governor.is_some_and(|id| ids.contains(&id))
                                 })
@@ -1315,6 +1328,7 @@ mod tests {
                 vec![],
                 vec![
                     SentenceSpan {
+                        annotations: None,
                         kind: "bunsetsu".into(),
                         start: 0,
                         end: 1,
@@ -1323,6 +1337,7 @@ mod tests {
                         label: None,
                     },
                     SentenceSpan {
+                        annotations: None,
                         kind: "entity".into(),
                         start: 0,
                         end: 2,
@@ -1331,6 +1346,7 @@ mod tests {
                         label: None,
                     },
                     SentenceSpan {
+                        annotations: None,
                         kind: "bunsetsu".into(),
                         start: 1,
                         end: 3,
@@ -1396,6 +1412,7 @@ mod tests {
         governor: Option<usize>,
     ) -> crate::token_match::SentenceSpan {
         crate::token_match::SentenceSpan {
+            annotations: None,
             kind: "custom.layer".into(),
             start,
             end,
@@ -1440,6 +1457,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, governor)| SentenceSpan {
+                    annotations: None,
                     kind: "chunk".into(),
                     start: i,
                     end: i + 1,

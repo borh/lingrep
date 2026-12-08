@@ -10,6 +10,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
+use crate::document_relations::{RelationRecord, RelationWriter};
 use crate::{AnalysisIdentity, CorpusError, DocumentId, SentenceId, SentenceLocation};
 use lingrep_core::analysis::{
     AnalyzedInput, AnalyzedSentence, NormalizationPolicy, TextUnit, TextUnitKind,
@@ -363,8 +364,10 @@ impl ProvenanceHandle {
         rich: &RichSentenceMetadata,
         text: &str,
         words: Option<&lingrep_core::token_match::BoundTokenSentence>,
+        relations: Option<RelationRecord>,
     ) -> Result<(), CorpusError> {
         let mut record = SentenceRecord::new(location, rich, text);
+        record.relations = relations;
         if let Some(words) = words {
             record.surfaces = candidate::from_bound(text, words)?;
         }
@@ -401,6 +404,7 @@ impl ProvenanceHandle {
             },
             ProvenanceCommand::Sentence(record) => {
                 record.text.len()
+                    + record.relations.as_ref().map_or(0, RelationRecord::bytes)
                     + record
                         .region_labels
                         .iter()
@@ -516,6 +520,7 @@ fn recorder_panicked() -> CorpusError {
 /// Streaming writer for the immutable rich-provenance sidecar.
 pub(crate) struct ProvenanceWriter {
     connection: SqliteConnection,
+    relations: RelationWriter,
     path: PathBuf,
     next_sentence: u64,
     next_span_id: u64,
@@ -556,6 +561,7 @@ const TEXT_BLOCK_BYTES: usize = 1024 * 1024;
 /// One admitted sentence, as the recorder needs it.
 struct SentenceRecord {
     location: SentenceLocation,
+    relations: Option<RelationRecord>,
     region_labels: Box<[String]>,
     metadata_json: Option<String>,
     sentence_metadata_json: Option<String>,
@@ -568,6 +574,7 @@ impl SentenceRecord {
     fn new(location: &SentenceLocation, rich: &RichSentenceMetadata, text: &str) -> Self {
         Self {
             location: location.clone(),
+            relations: None,
             region_labels: rich.region_labels.clone(),
             metadata_json: rich.metadata_json.clone(),
             sentence_metadata_json: rich.sentence_metadata_json.clone(),
@@ -886,6 +893,7 @@ impl ProvenanceWriter {
         }
         Ok(Self {
             connection,
+            relations: RelationWriter::default(),
             path: path.to_path_buf(),
             next_sentence: 0,
             next_span_id: 1,
@@ -933,6 +941,11 @@ impl ProvenanceWriter {
         }
         self.flush_pending_provisional().await?;
         self.record_document(record).await?;
+        if let Some(relations) = &record.relations {
+            self.relations
+                .push(&mut self.connection, location, relations)
+                .await?;
+        }
         self.transition_regions(location, &record.region_labels)
             .await?;
         let region_labels_json = serde_json::to_string(&record.region_labels)
@@ -1264,6 +1277,7 @@ impl ProvenanceWriter {
         self.write_batch().await?;
         self.close_regions().await?;
         self.flush_document().await?;
+        self.relations.finish(&mut self.connection).await?;
         sqlx::query(
             "UPDATE provenance_identity
              SET analysis_identity=?, state='ready', sentence_count=?
@@ -1303,6 +1317,40 @@ macro_rules! input_columns_query {
 type TextBlock = Arc<[candidate::CandidateSentence]>;
 
 impl ProvenanceView {
+    /// Returns the declared relation layers for a sentence with an observation record.
+    pub async fn relation_observation(
+        &self,
+        sentence: u64,
+    ) -> Result<Option<Vec<lingrep_core::corpus::document_relations::RelationLayer>>, CorpusError>
+    {
+        crate::document_relations::observation(&self.pool, sentence).await
+    }
+
+    pub async fn outgoing_relations(
+        &self,
+        sentence: u64,
+    ) -> Result<Option<lingrep_core::corpus::document_relations::SentenceRelations>, CorpusError>
+    {
+        crate::document_relations::outgoing(&self.pool, sentence).await
+    }
+
+    /// Reads links incident to a corpus sentence, under the caller's result limit.
+    pub async fn entity_peers(
+        &self,
+        sentence: u64,
+        limit: usize,
+    ) -> Result<Vec<lingrep_core::corpus::document_relations::EntityPeer>, CorpusError> {
+        crate::document_relations::entity_peers(&self.pool, sentence, limit).await
+    }
+
+    pub async fn adjacent_relations(
+        &self,
+        sentence: u64,
+        limit: usize,
+    ) -> Result<Vec<crate::StoredRelation>, CorpusError> {
+        crate::document_relations::adjacent(&self.pool, sentence, limit).await
+    }
+
     async fn text_block(&self, sentence: u64) -> Result<(u64, TextBlock), CorpusError> {
         if let Some((first, block)) = self
             .last_text_block

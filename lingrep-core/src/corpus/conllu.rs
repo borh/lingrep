@@ -13,7 +13,7 @@ use compact_str::CompactString;
 
 use crate::token_match::{
     AttributeKey, AttributeKind, AttributeProvider, BoundProjection, BoundTokenSentence, CharSpan,
-    ProjectedAttributeValue, SchemaAttribute, TokenSchema,
+    ProjectedAttributeValue, SchemaAttribute, SentenceSpan, TokenSchema,
 };
 
 // CoNLL-U sentences span records, so the per-record reader bound alone cannot
@@ -21,6 +21,11 @@ use crate::token_match::{
 // batch target; ordinary configurable sentence/token residency limits still
 // apply after decoding.
 const MAX_SENTENCE_SOURCE_BYTES: usize = 64 << 20;
+/// Maximum JSON payload in a `lingrep_spans` sentence comment.
+pub const MAX_SPAN_COMMENT_BYTES: usize = 1 << 20;
+const SPAN_COMMENT: &str = "# lingrep_spans = ";
+const RELATION_COMMENT: &str = "# lingrep_relations = ";
+use super::document_relations::{MAX_RELATION_COMMENT_BYTES, SentenceRelations};
 
 /// The metadata keys this reader carries at **sentence** grain — the UD
 /// `# sent_id` comment, under UD's own bare spelling. Declared statically so
@@ -78,15 +83,30 @@ pub const UD_FEATURE_NAMES: [&str; 43] = [
     "Voice",
 ];
 
+const KNP_SCALARS: [&str; 9] = [
+    "juman.reading",
+    "juman.posid",
+    "juman.subpos",
+    "juman.subposid",
+    "juman.ctype",
+    "juman.ctypeid",
+    "juman.cform",
+    "juman.cformid",
+    "juman.semantics",
+];
+const KNP_SETS: [&str; 2] = ["juman.semantic", "knp.feature"];
+
 /// The fixed schema of a generic CoNLL-U stream.
 ///
 /// `conllu.feats` and `conllu.misc` retain complete entries as sets instead of
 /// discarding language-specific features or inventing portable meanings for
 /// producer-specific MISC keys. Known universal features are additionally
-/// projected as typed `feat.*` attributes.
+/// projected as typed `feat.*` attributes. KNP imports project Juman fields
+/// and morpheme features from their namespaced MISC entries.
 pub fn token_schema() -> TokenSchema {
     let portable = ["text", "surface", "lemma", "upos", "xpos"]
         .into_iter()
+        .chain(KNP_SCALARS)
         .map(|key| {
             SchemaAttribute::new(key, AttributeKind::Scalar)
                 .expect("canonical CoNLL-U scalar key must be valid")
@@ -108,8 +128,17 @@ pub fn token_schema() -> TokenSchema {
         SchemaAttribute::new("conllu.misc", AttributeKind::StringSet)
             .expect("canonical CoNLL-U MISC key must be valid"),
     ];
-    TokenSchema::new(portable.chain(features).chain(dependency))
-        .expect("canonical CoNLL-U schema must be valid")
+    let annotation_sets = KNP_SETS.into_iter().map(|key| {
+        SchemaAttribute::new(key, AttributeKind::StringSet)
+            .expect("canonical KNP annotation key must be valid")
+    });
+    TokenSchema::new(
+        portable
+            .chain(features)
+            .chain(dependency)
+            .chain(annotation_sets),
+    )
+    .expect("canonical CoNLL-U schema must be valid")
 }
 
 /// Implementation component of the CoNLL-U analyzer identity. Replace it only
@@ -119,6 +148,28 @@ const DECODER_REVISION: [u8; 32] = [
     0x9c, 0x2a, 0x93, 0xee, 0xa5, 0x83, 0x93, 0xeb, 0xc8, 0xde, 0xd0, 0x64, 0xde, 0x43, 0xec, 0xff,
     0x4e, 0xa0, 0x62, 0x1f, 0x13, 0x61, 0xbf, 0x2e, 0xda, 0x8a, 0x87, 0xe9, 0xe5, 0x48, 0xb3, 0x3f,
 ];
+
+fn knp_misc_values<'a>(
+    entries: &'a [CompactString],
+    key: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    entries.iter().filter_map(move |entry| {
+        let (name, value) = entry.split_once('=')?;
+        (name == key).then_some(value)
+    })
+}
+
+pub(crate) fn decode_knp_misc(value: &str) -> CompactString {
+    if value.contains('%') {
+        value
+            .replace("%3D", "=")
+            .replace("%7C", "|")
+            .replace("%25", "%")
+            .into()
+    } else {
+        value.into()
+    }
+}
 
 /// Semantic identity of canonical CoNLL-U decoding. The format supplies the
 /// analysis, so this describes decoding rather than an NLP model invocation.
@@ -141,7 +192,7 @@ pub fn analyzer_descriptor() -> crate::analysis::AnalyzerDescriptor {
         conllu_projection_digest(),
         *blake3::hash(b"lingrep.conllu-word-alignment/v2").as_bytes(),
         [0; 32],
-        *blake3::hash(b"lingrep.conllu-output/v1").as_bytes(),
+        *blake3::hash(b"lingrep.conllu-output/v3").as_bytes(),
         schema.digest(),
     )
     .expect("the fixed CoNLL-U descriptor is valid")
@@ -577,6 +628,8 @@ pub struct Sentence {
     enhanced_graph: EnhancedGraphObservation,
     sent_id: Option<String>,
     newdoc: Option<NewdocBoundary>,
+    explicit_spans: Option<Vec<SentenceSpan>>,
+    relations: Option<Box<SentenceRelations>>,
     /// Each token's code-point span within `text`, or `None` when the forms
     /// do not occur in a supplied `# text`.
     char_offsets: Option<Box<[CharSpan]>>,
@@ -633,6 +686,10 @@ impl Sentence {
         &self.enhanced_graph
     }
 
+    pub fn relations(&self) -> Option<&SentenceRelations> {
+        self.relations.as_deref()
+    }
+
     pub(super) fn into_projected_parts(
         self,
         projection: &BoundProjection,
@@ -656,8 +713,12 @@ impl Sentence {
         ))
     }
 
-    fn spans(&self) -> Vec<crate::token_match::SentenceSpan> {
+    fn spans(&self) -> Vec<SentenceSpan> {
         use super::span_annotations::{bunsetsu_heads, partition};
+
+        if let Some(spans) = &self.explicit_spans {
+            return spans.clone();
+        }
 
         let misc = |index: usize, prefix: &str| {
             self.words[index]
@@ -721,6 +782,17 @@ impl Sentence {
                     "conllu.feats" => {
                         ProjectedAttributeValue::string_set(word.raw_features.iter().cloned())
                     }
+                    key if KNP_SCALARS.contains(&key) => {
+                        let mut entries = knp_misc_values(&word.misc, key);
+                        let first = entries.next();
+                        let unambiguous = entries.all(|other| Some(other) == first);
+                        ProjectedAttributeValue::Scalar(
+                            first.filter(|_| unambiguous).map(decode_knp_misc),
+                        )
+                    }
+                    key if KNP_SETS.contains(&key) => ProjectedAttributeValue::string_set(
+                        knp_misc_values(&word.misc, key).map(decode_knp_misc),
+                    ),
                     _ if key.starts_with("feat.") => {
                         let name = key
                             .strip_prefix("feat.")
@@ -784,6 +856,8 @@ impl<R: BufRead> Iterator for Reader<R> {
         let mut text = None;
         let mut sent_id = None;
         let mut newdoc = None;
+        let mut explicit_spans = None;
+        let mut relations = None;
         let mut source_bytes = 0_usize;
         loop {
             match self.lines.next() {
@@ -800,6 +874,44 @@ impl<R: BufRead> Iterator for Reader<R> {
                         text = Some(value.to_owned());
                     } else if let Some(value) = line.strip_prefix("# sent_id = ") {
                         sent_id = Some(value.to_owned());
+                    } else if let Some(value) = line.strip_prefix(RELATION_COMMENT) {
+                        if relations.is_some() || value.len() > MAX_RELATION_COMMENT_BYTES {
+                            return Some(Err(invalid(
+                                &self.source_name,
+                                self.line_number,
+                                "duplicate or oversized lingrep_relations comment",
+                            )));
+                        }
+                        let annotation = match serde_json::from_str::<SentenceRelations>(value) {
+                            Ok(annotation) => annotation,
+                            Err(error) => {
+                                return Some(Err(invalid(
+                                    &self.source_name,
+                                    self.line_number,
+                                    &format!("invalid lingrep_relations JSON: {error}"),
+                                )));
+                            }
+                        };
+                        relations = Some((self.line_number, annotation));
+                    } else if let Some(value) = line.strip_prefix(SPAN_COMMENT) {
+                        if explicit_spans.is_some() || value.len() > MAX_SPAN_COMMENT_BYTES {
+                            return Some(Err(invalid(
+                                &self.source_name,
+                                self.line_number,
+                                "duplicate or oversized lingrep_spans comment",
+                            )));
+                        }
+                        let spans = match serde_json::from_str::<Vec<SentenceSpan>>(value) {
+                            Ok(spans) => spans,
+                            Err(error) => {
+                                return Some(Err(invalid(
+                                    &self.source_name,
+                                    self.line_number,
+                                    &format!("invalid lingrep_spans JSON: {error}"),
+                                )));
+                            }
+                        };
+                        explicit_spans = Some((self.line_number, spans));
                     } else if let Some(value) = line.strip_prefix("# newdoc id = ") {
                         newdoc = Some(NewdocBoundary {
                             id: Some(value.to_owned()),
@@ -829,14 +941,30 @@ impl<R: BufRead> Iterator for Reader<R> {
             }
         }
         self.sentence_number += 1;
-        Some(parse_sentence(
-            &self.source_name,
-            self.sentence_number,
-            text,
-            sent_id,
-            newdoc,
-            rows,
-        ))
+        Some(
+            parse_sentence(
+                &self.source_name,
+                self.sentence_number,
+                text,
+                sent_id,
+                newdoc,
+                rows,
+            )
+            .and_then(|mut sentence| {
+                if let Some((line, spans)) = explicit_spans {
+                    SentenceSpan::validate(&spans, sentence.words.len())
+                        .map_err(|error| invalid(&self.source_name, line, &error))?;
+                    sentence.explicit_spans = Some(spans);
+                }
+                if let Some((line, mut relations)) = relations {
+                    relations
+                        .validate(sentence.sent_id(), &sentence.spans())
+                        .map_err(|error| invalid(&self.source_name, line, &error))?;
+                    sentence.relations = Some(Box::new(relations));
+                }
+                Ok(sentence)
+            }),
+        )
     }
 }
 
@@ -1083,6 +1211,8 @@ fn parse_sentence(
         enhanced_graph,
         sent_id,
         newdoc,
+        explicit_spans: None,
+        relations: None,
         char_offsets,
     })
 }
@@ -1353,6 +1483,38 @@ mod tests {
 
     const UD_GSD: &str = "# sent_id = test-s1\n# text = 太郎は走る。\n1\t太郎\t太郎\tPROPN\t名詞-固有名詞\tCase=Nom\t3\tnsubj\t3:nsubj\tSpaceAfter=No\n2\tは\tは\tADP\t助詞\t_\t1\tcase\t1:case\tSpaceAfter=No\n3\t走る\t走る\tVERB\t動詞\tVerbForm=Fin\t0\troot\t0:root\tSpaceAfter=No\n4\t。\t。\tPUNCT\t補助記号-句点\t_\t3\tpunct\t3:punct\tSpaceAfter=No\n\n";
 
+    #[test]
+    fn parses_relations_with_span_and_referent_targets() {
+        let corpus = concat!(
+            "# sent_id = s1\n",
+            "# lingrep_spans = [{\"kind\":\"knp.base_phrase\",\"start\":0,\"end\":1}]\n",
+            "# lingrep_relations = {\"version\":1,\"edges\":[",
+            "{\"layer\":\"pas\",\"label\":\"ヲ\",\"source_span\":0,\"target\":{\"kind\":\"span\",\"sentence\":\"s2\",\"span\":0}},",
+            "{\"layer\":\"pas\",\"label\":\"ガ\",\"source_span\":0,\"target\":{\"kind\":\"referent\",\"referent\":\"著者\"}}]}\n",
+            "1\t読む\t読む\t_\t_\t_\t_\t_\t_\t_\n\n"
+        );
+        let parse = |input: &str| {
+            Reader::new(input.as_bytes(), "relations.conllu")
+                .next()
+                .unwrap()
+        };
+        let sentence = parse(corpus).unwrap();
+        let relations = sentence.relations().unwrap();
+        assert_eq!(relations.edges.len(), 2);
+        assert!(matches!(
+            &relations.edges[1].target,
+            crate::corpus::document_relations::RelationTarget::Referent { referent }
+                if referent == "著者"
+        ));
+        for bad in [
+            corpus.replace(r#""source_span":0"#, r#""source_span":5"#),
+            corpus.replace(r#""version":1"#, r#""version":2"#),
+            corpus.replace("# sent_id = s1\n", ""),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
+    }
+
     /// A sentence with no `# text` whose last token carries `SpaceAfter=No`.
     ///
     /// The reader falls back to reconstruction here, and the reconstruction is
@@ -1481,6 +1643,7 @@ mod tests {
         let words = sentence.project(&projection).unwrap();
         let span =
             |kind: &str, start, end, head, label: Option<&str>| crate::token_match::SentenceSpan {
+                annotations: None,
                 kind: kind.into(),
                 start,
                 end,

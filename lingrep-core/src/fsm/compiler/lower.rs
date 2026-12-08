@@ -2376,7 +2376,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         &self,
         node: Node<'_>,
     ) -> Result<super::model::ParsedSpanPath, CompileError> {
-        use super::model::{ParsedSpanOperand, ParsedSpanPath, SpanPosition};
+        use super::model::ParsedSpanPath;
         if node.has_error() {
             self.check_recovery_subtree(node)?;
         }
@@ -2384,48 +2384,322 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .child_by_field_name("layer")
             .ok_or_else(|| self.error(node, DiagnosticCode::Syntax, "expected a span layer"))?;
         let kind = self.lower_span_kind(layer)?;
+        let mut cursor = node.walk();
         let mut operands = Vec::new();
-        for operand in node.children_by_field_name("operand", &mut node.walk()) {
-            let capture = required_field(
-                self.source,
-                &self.source_label,
-                operand,
-                "capture",
-                "capture_reference",
-            )?;
-            let position = match operand.child_by_field_name("position") {
-                None => SpanPosition::Inside,
-                Some(p) => match self.text(p)? {
-                    "inside" => SpanPosition::Inside,
-                    "whole" => SpanPosition::Whole,
-                    "head" => SpanPosition::Head,
-                    _ => {
-                        return Err(self.error(
-                            p,
-                            DiagnosticCode::Syntax,
-                            "expected inside, whole or head",
-                        ));
-                    }
-                },
-            };
-            let label = operand
-                .child_by_field_name("label")
-                .map(|label| {
-                    if label.kind() == "metadata_string" {
-                        self.metadata_string_text(label)
-                    } else {
-                        Ok(self.text(label)?.to_owned())
-                    }
-                })
-                .transpose()?;
-            operands.push(ParsedSpanOperand {
+        let mut incoming_label = None;
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "metadata_string" if child.id() != layer.id() => {
+                    incoming_label = Some(self.metadata_string_text(child)?);
+                }
+                "span_operand" => {
+                    let mut operand = self.lower_span_operand(child)?;
+                    operand.incoming_label = incoming_label.take();
+                    operands.push(operand);
+                }
+                _ => {}
+            }
+        }
+        Ok(ParsedSpanPath {
+            selection: super::model::SpanSelection::Span(kind),
+            operands,
+            document_link: None,
+        })
+    }
+
+    fn lower_annotation_tests(
+        &self,
+        node: Node<'_>,
+        allowed: &[&str],
+    ) -> Result<Vec<super::model::AnnotationTest>, CompileError> {
+        let mut cursor = node.walk();
+        node.children_by_field_name("property", &mut cursor)
+            .map(|test| {
+                let key_node = required_field(
+                    self.source,
+                    &self.source_label,
+                    test,
+                    "key",
+                    "span_layer_name",
+                )?;
+                let key = self.lower_span_kind(key_node)?;
+                if !allowed.contains(&key.as_str()) {
+                    return Err(self.error(
+                        key_node,
+                        DiagnosticCode::Syntax,
+                        "unknown annotation property in this constraint",
+                    ));
+                }
+                let value = test.child_by_field_name("value").ok_or_else(|| {
+                    self.error(
+                        test,
+                        DiagnosticCode::Syntax,
+                        "expected an annotation property value",
+                    )
+                })?;
+                let value = if value.kind() == "metadata_string" {
+                    self.metadata_string_text(value)?
+                } else {
+                    self.text(value)?.to_owned()
+                };
+                if matches!(key.as_str(), "explicit" | "optional")
+                    && !matches!(value.as_str(), "true" | "false")
+                {
+                    return Err(self.error(
+                        test,
+                        DiagnosticCode::Syntax,
+                        format!("{key} requires true or false"),
+                    ));
+                }
+                Ok(super::model::AnnotationTest { key, value })
+            })
+            .collect()
+    }
+
+    fn lower_alternate_reading(
+        &self,
+        node: Node<'_>,
+    ) -> Result<super::model::ParsedSpanPath, CompileError> {
+        use super::model::{ParsedSpanOperand, ParsedSpanPath, SpanPosition, SpanSelection};
+        let capture = required_field(
+            self.source,
+            &self.source_label,
+            node,
+            "capture",
+            "capture_reference",
+        )?;
+        let mut cursor = node.walk();
+        let selector = node
+            .named_children(&mut cursor)
+            .find(|child| child.kind() == "annotation_selector")
+            .ok_or_else(|| {
+                self.error(
+                    node,
+                    DiagnosticCode::Syntax,
+                    "expected an alternate reading selector",
+                )
+            })?;
+        let properties = self.lower_annotation_tests(
+            selector,
+            &[
+                "lemma",
+                "juman.reading",
+                "juman.posid",
+                "juman.subposid",
+                "juman.ctypeid",
+                "juman.cformid",
+                "juman.semantics",
+            ],
+        )?;
+        Ok(ParsedSpanPath {
+            selection: SpanSelection::Alternate,
+            document_link: None,
+            operands: vec![ParsedSpanOperand {
                 capture: self.capture_name(capture)?,
                 source: self.span_of(capture)?,
-                position,
+                position: SpanPosition::Whole,
+                label: None,
+                incoming_label: None,
+                properties,
+            }],
+        })
+    }
+
+    fn lower_span_operand(
+        &self,
+        operand: Node<'_>,
+    ) -> Result<super::model::ParsedSpanOperand, CompileError> {
+        use super::model::{ParsedSpanOperand, SpanPosition};
+        let capture = required_field(
+            self.source,
+            &self.source_label,
+            operand,
+            "capture",
+            "capture_reference",
+        )?;
+        let position = match operand.child_by_field_name("position") {
+            None => SpanPosition::Inside,
+            Some(p) => match self.text(p)? {
+                "inside" => SpanPosition::Inside,
+                "whole" => SpanPosition::Whole,
+                "head" => SpanPosition::Head,
+                _ => {
+                    return Err(self.error(
+                        p,
+                        DiagnosticCode::Syntax,
+                        "expected inside, whole or head",
+                    ));
+                }
+            },
+        };
+        let label = operand
+            .child_by_field_name("label")
+            .map(|label| {
+                if label.kind() == "metadata_string" {
+                    self.metadata_string_text(label)
+                } else {
+                    Ok(self.text(label)?.to_owned())
+                }
+            })
+            .transpose()?;
+        let mut cursor = operand.walk();
+        let properties = operand
+            .named_children(&mut cursor)
+            .find(|child| child.kind() == "annotation_selector")
+            .map(|selector| {
+                self.lower_annotation_tests(
+                    selector,
+                    &[
+                        "feature",
+                        "memo",
+                        "dependency_type",
+                        "head_source",
+                        "case_frame",
+                        "unfilled_case",
+                    ],
+                )
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(ParsedSpanOperand {
+            capture: self.capture_name(capture)?,
+            source: self.span_of(capture)?,
+            position,
+            label,
+            incoming_label: None,
+            properties,
+        })
+    }
+
+    fn lower_document_link(
+        &self,
+        node: Node<'_>,
+    ) -> Result<super::model::ParsedSpanPath, CompileError> {
+        use super::model::{DocumentLinkFilter, DocumentLinkLayer, ParsedSpanPath};
+        use crate::corpus::document_relations::RelationLayer;
+
+        let get = |field| {
+            node.child_by_field_name(field).ok_or_else(|| {
+                self.error(node, DiagnosticCode::Syntax, "incomplete document relation")
+            })
+        };
+        let layer_node = get("layer")?;
+        let layer = match self.lower_span_kind(layer_node)?.as_str() {
+            "pas" => RelationLayer::Pas,
+            "bridging" => RelationLayer::Bridging,
+            "coreference" => RelationLayer::Coreference,
+            "discourse" => RelationLayer::Discourse,
+            _ => {
+                return Err(self.error(
+                    layer_node,
+                    DiagnosticCode::Syntax,
+                    "expected pas, bridging, coreference or discourse",
+                ));
+            }
+        };
+        let (source, target) = (get("source")?, get("target")?);
+        let (anchor, peer, anchor_is_source) = match (source.kind(), target.kind()) {
+            ("span_operand", _) => (source, target, true),
+            (_, "span_operand") => (target, source, false),
+            _ => {
+                return Err(self.error(
+                    node,
+                    DiagnosticCode::Syntax,
+                    "document relation requires a captured span at one endpoint",
+                ));
+            }
+        };
+        let endpoint_name = self.lower_document_peer(peer)?;
+        let edge_name = node
+            .child_by_field_name("edge")
+            .map(|name| self.capture_name(name))
+            .transpose()?;
+        let label = get("label")?;
+        let label = (label.kind() != "any_relation")
+            .then(|| self.metadata_string_text(label))
+            .transpose()?;
+        let property_keys: &[_] = match layer {
+            RelationLayer::Pas | RelationLayer::Bridging => &["argument_type", "mode", "optional"],
+            RelationLayer::Coreference => &["mode"],
+            RelationLayer::Discourse => &["tag", "explicit"],
+        };
+        Ok(ParsedSpanPath {
+            selection: super::model::SpanSelection::Span(layer.span_kind().to_owned()),
+            operands: vec![self.lower_span_operand(anchor)?],
+            document_link: Some(DocumentLinkFilter {
+                layer: DocumentLinkLayer::Relation(layer),
                 label,
-            });
+                anchor_is_source,
+                endpoint_name,
+                edge_name,
+                properties: self.lower_annotation_tests(node, property_keys)?,
+            }),
+        })
+    }
+
+    fn lower_document_peer(&self, peer: Node<'_>) -> Result<Option<CompactString>, CompileError> {
+        match peer.kind() {
+            "anonymous_dependency_node" => Ok(None),
+            "graph_node_binding" => {
+                let predicate = peer.child_by_field_name("predicate").ok_or_else(|| {
+                    self.error(peer, DiagnosticCode::Syntax, "missing endpoint selector")
+                })?;
+                if predicate.named_child_count() != 0 {
+                    return Err(self.error(
+                        predicate,
+                        DiagnosticCode::Syntax,
+                        "document endpoint bindings require []",
+                    ));
+                }
+                let name = peer.child_by_field_name("name").ok_or_else(|| {
+                    self.error(peer, DiagnosticCode::Syntax, "missing endpoint name")
+                })?;
+                Ok(Some(CompactString::new(self.text(name)?)))
+            }
+            _ => Err(self.error(
+                peer,
+                DiagnosticCode::Syntax,
+                "document peer must be _ or a named endpoint such as (?<mention> [])",
+            )),
         }
-        Ok(ParsedSpanPath { kind, operands })
+    }
+
+    fn lower_same_entity(
+        &self,
+        node: Node<'_>,
+    ) -> Result<super::model::ParsedSpanPath, CompileError> {
+        use super::model::{DocumentLinkFilter, DocumentLinkLayer, ParsedSpanPath, SpanSelection};
+        use crate::corpus::document_relations::MembershipKind;
+        let get = |field| {
+            node.child_by_field_name(field).ok_or_else(|| {
+                self.error(
+                    node,
+                    DiagnosticCode::Syntax,
+                    "incomplete same_entity clause",
+                )
+            })
+        };
+        let membership = node
+            .child_by_field_name("membership")
+            .map(|child| self.text(child))
+            .transpose()?;
+        let membership = if membership == Some("nonidentical") {
+            MembershipKind::Nonidentical
+        } else {
+            MembershipKind::Identity
+        };
+        Ok(ParsedSpanPath {
+            selection: SpanSelection::Span("knp.base_phrase".into()),
+            operands: vec![self.lower_span_operand(get("anchor")?)?],
+            document_link: Some(DocumentLinkFilter {
+                layer: DocumentLinkLayer::Entity(membership),
+                label: None,
+                anchor_is_source: true,
+                endpoint_name: self.lower_document_peer(get("peer")?)?,
+                edge_name: None,
+                properties: Vec::new(),
+            }),
+        })
     }
 
     fn lower_where_clause(&mut self, node: Node<'_>) -> Result<WhereClause, CompileError> {
@@ -2440,6 +2714,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .collect();
         for constraint in constraints {
             self.check_recovery_node(constraint)?;
+            if constraint.kind() == "document_relation_constraint" {
+                span_paths.push(self.lower_document_link(constraint)?);
+                continue;
+            }
+            if constraint.kind() == "same_entity_constraint" {
+                span_paths.push(self.lower_same_entity(constraint)?);
+                continue;
+            }
+            if constraint.kind() == "alternate_reading_constraint" {
+                span_paths.push(self.lower_alternate_reading(constraint)?);
+                continue;
+            }
             if constraint.kind() == "span_constraint" {
                 span_paths.push(self.lower_span_path(constraint)?);
                 continue;

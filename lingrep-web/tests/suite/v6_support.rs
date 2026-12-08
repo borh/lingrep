@@ -148,6 +148,7 @@ pub fn build_artifact_with_spans(
                     document_sentence_ordinal: local_ordinal as u64,
                     text: String::new(),
                     words: None,
+                    document_relations: None,
                     enhanced_graph: None,
                     active_labels: sections
                         .get(sentence_ordinal as usize)

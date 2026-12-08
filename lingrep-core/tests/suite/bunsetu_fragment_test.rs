@@ -131,6 +131,7 @@ fn the_guide_bunsetu_definitions_match_ginza_bunsetu_labels() {
 fn span_annotations_filter_candidates_before_longest_selection() {
     use lingrep_core::token_match::SentenceSpan;
     let span = |start, end, governor, label: &str| SentenceSpan {
+        annotations: None,
         kind: "bunsetsu".into(),
         start,
         end,

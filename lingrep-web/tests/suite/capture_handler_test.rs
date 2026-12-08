@@ -182,6 +182,7 @@ async fn hit_inspector_explains_span_constrained_candidates_with_the_stored_span
          b := (?<d> [text=飯]) [text=を] (?<g> [text=食べる]).",
     ] {
         let chunk = |start, end, label: &str, governor| lingrep_core::token_match::SentenceSpan {
+            annotations: None,
             kind: "bunsetsu".into(),
             start,
             end,

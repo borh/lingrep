@@ -120,6 +120,10 @@ pub trait TokenSequence {
         &[]
     }
 
+    fn document_links(&self) -> Option<&crate::corpus::document_relations::SentenceRelationLinks> {
+        None
+    }
+
     fn len(&self) -> usize;
 
     /// This token's sentence-relative code-point span, when the source

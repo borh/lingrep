@@ -4,6 +4,8 @@ use crate::sentence_walk::{OrdinalError, OrdinalWalk, Packed, admits, pack, reta
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
+use lingrep_core::corpus::document_relations::{DocumentLinkRequirements, SentenceRelationLinks};
+
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
@@ -1128,8 +1130,9 @@ pub struct PreparedSentenceSource {
     tokenized_admission: TokenizedAdmission,
     oversized_omissions: Option<OversizedSentenceOmissions>,
     source_metadata: Option<lingrep_core::corpus::SourceMetadataProjection>,
+    document_links: Option<(DocumentLinkRequirements, PreparedProvenanceLookup)>,
     provenance: Option<Arc<crate::BlockingProvenance>>,
-    lookaround_divisions: Option<(Box<[compact_str::CompactString]>, DivisionLookup)>,
+    lookaround_divisions: Option<(Box<[compact_str::CompactString]>, PreparedProvenanceLookup)>,
     char_offsets: bool,
     pub(crate) candidates: Option<crate::postings::Candidates>,
     sentences_proven_absent: u64,
@@ -1138,7 +1141,7 @@ pub struct PreparedSentenceSource {
     proven_absent_documents: Vec<u64>,
 }
 
-pub(crate) enum DivisionLookup {
+pub(crate) enum PreparedProvenanceLookup {
     Blocking(Arc<crate::BlockingProvenance>),
     Shared {
         view: Arc<crate::ProvenanceView>,
@@ -1217,6 +1220,7 @@ impl PreparedSentenceSource {
             tokenized_admission: TokenizedAdmission::Fail,
             oversized_omissions: None,
             source_metadata: None,
+            document_links: None,
             provenance: None,
             lookaround_divisions: None,
             char_offsets: true,
@@ -1316,7 +1320,7 @@ impl PreparedSentenceSource {
     pub(crate) fn with_lookaround_divisions(
         mut self,
         kinds: Vec<compact_str::CompactString>,
-        lookup: DivisionLookup,
+        lookup: PreparedProvenanceLookup,
     ) -> Self {
         self.lookaround_divisions = Some((kinds.into(), lookup));
         self
@@ -1468,9 +1472,20 @@ impl PreparedSentenceSource {
         Ok(None)
     }
 
+    pub(crate) fn with_relation_lookup(
+        mut self,
+        requirements: DocumentLinkRequirements,
+        lookup: PreparedProvenanceLookup,
+    ) -> Self {
+        self.document_links = Some((requirements, lookup));
+        self
+    }
+
     /// Selects and packs the next batch of ordinals from the walk.
     fn pack_next(&mut self, limits: &ExecutionLimits) -> Result<Packed, OrdinalError> {
-        let max_sentences = if self.projection.graph_requested {
+        let max_sentences = if self.document_links.is_some() {
+            1
+        } else if self.projection.graph_requested {
             limits.max_stage_sentences.min(BLOCK_SENTENCE_LIMIT)
         } else {
             limits.max_stage_sentences
@@ -1613,10 +1628,10 @@ impl PreparedSentenceSource {
         if let Some((kinds, lookup)) = &self.lookaround_divisions {
             for page in locations.chunks_mut(crate::MAX_PROVENANCE_PAGE_SIZE) {
                 let values = match lookup {
-                    DivisionLookup::Blocking(reader) => {
+                    PreparedProvenanceLookup::Blocking(reader) => {
                         reader.block_on(reader.view().lookaround_divisions(page, kinds))
                     }
-                    DivisionLookup::Shared { view, runtime } => {
+                    PreparedProvenanceLookup::Shared { view, runtime } => {
                         runtime.block_on(view.lookaround_divisions(page, kinds))
                     }
                 }
@@ -1627,6 +1642,60 @@ impl PreparedSentenceSource {
                 for (location, value) in page.iter_mut().zip(values) {
                     location.lookaround_divisions = Some(value);
                 }
+            }
+        }
+        if let Some((requirements, lookup)) = &self.document_links {
+            let sentence = ordinals[0];
+            let (edges, peers) = match lookup {
+                PreparedProvenanceLookup::Blocking(reader) => {
+                    reader.block_on(document_links(reader.view(), sentence, *requirements))
+                }
+                PreparedProvenanceLookup::Shared { view, runtime } => {
+                    runtime.block_on(document_links(view, sentence, *requirements))
+                }
+            }
+            .map_err(|error| ExecutionError::Source {
+                ordinal: sentence,
+                message: error.to_string(),
+            })?;
+            let admits_peer = |peer| {
+                admits(
+                    peer,
+                    self.excluded_sentences.as_deref(),
+                    &self.admission,
+                    |ordinal| self.locations.sentence(ordinal),
+                )
+                .map_err(|error| ExecutionError::Source {
+                    ordinal: sentence,
+                    message: error.to_string(),
+                })
+            };
+            let mut admitted_edges = Vec::with_capacity(edges.len());
+            for edge in edges {
+                let peer = if edge.source_sentence == sentence {
+                    edge.target_sentence
+                } else {
+                    Some(edge.source_sentence)
+                };
+                if let Some(peer) = peer
+                    && !admits_peer(peer)?
+                {
+                    continue;
+                }
+                admitted_edges.push(edge);
+            }
+            let mut admitted_peers = Vec::with_capacity(peers.len());
+            for peer in peers {
+                if admits_peer(peer.sentence)? {
+                    admitted_peers.push(peer);
+                }
+            }
+            if let Some(words) = decoded.pop() {
+                decoded.push(words.with_document_links(SentenceRelationLinks {
+                    sentence,
+                    edges: admitted_edges.into_boxed_slice(),
+                    peers: admitted_peers.into_boxed_slice(),
+                }));
             }
         }
         let mut charges = decoded
@@ -2035,7 +2104,12 @@ fn encode_block(
     for sentence in sentences {
         let present = sentence.char_span(0).is_some();
         let has_spans = !sentence.spans().is_empty();
-        let flags = u32::from(present) | (u32::from(has_spans) << 1);
+        let has_annotations = sentence
+            .spans()
+            .iter()
+            .any(|span| span.annotations.is_some());
+        let flags =
+            u32::from(present) | (u32::from(has_spans) << 1) | (u32::from(has_annotations) << 2);
         bytes.extend_from_slice(&flags.to_le_bytes());
         if present {
             let mut previous = None;
@@ -2065,6 +2139,18 @@ fn encode_block(
                 bytes.extend_from_slice(span.kind.as_bytes());
                 if let Some(label) = &span.label {
                     bytes.extend_from_slice(label.as_bytes());
+                }
+                if has_annotations {
+                    if let Some(annotations) = &span.annotations {
+                        let payload = serde_json::to_vec(annotations)
+                            .map_err(|error| invalid(error.to_string()))?;
+                        let length = u32::try_from(payload.len())
+                            .map_err(|_| invalid("span annotation size overflow"))?;
+                        bytes.extend_from_slice(&length.to_le_bytes());
+                        bytes.extend_from_slice(&payload);
+                    } else {
+                        bytes.extend_from_slice(&0u32.to_le_bytes());
+                    }
                 }
             }
         }
@@ -2328,7 +2414,7 @@ fn decode_block_indexed(
             None => annotation_offsets.push(cursor),
         }
         let flags = read_u32_at(raw, &mut cursor)?;
-        if flags > 3 || (!supports_spans && flags > 1) {
+        if flags > 7 || (flags & 4 != 0 && flags & 2 == 0) || (!supports_spans && flags > 1) {
             return Err(invalid("invalid sentence annotation flags"));
         }
         let present = flags & 1 != 0;
@@ -2389,13 +2475,35 @@ fn decode_block_indexed(
                 let label = (label_len != u32::MAX)
                     .then(|| string(label_len))
                     .transpose()?;
+                let extra = if flags & 4 != 0 {
+                    let len = read_u32_at(raw, &mut cursor)?;
+                    let payload = slice(raw, cursor as u64, u64::from(len))?;
+                    cursor += payload.len();
+                    payload
+                } else {
+                    &[]
+                };
                 if selected {
                     selected_bytes =
                         selected_bytes.saturating_add(kind.len() + label.map_or(0, str::len));
                     if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
                         return Ok((Vec::new(), None));
                     }
+                    let annotations = if extra.is_empty() {
+                        None
+                    } else {
+                        let annotations: Box<lingrep_core::token_match::SpanAnnotations> =
+                            serde_json::from_slice(extra)
+                                .map_err(|error| invalid(error.to_string()))?;
+                        selected_bytes =
+                            selected_bytes.saturating_add(annotations.resident_bytes());
+                        if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
+                            return Ok((Vec::new(), None));
+                        }
+                        Some(annotations)
+                    };
                     annotation.push(SentenceSpan {
+                        annotations,
                         kind: kind.to_owned(),
                         start,
                         end,
@@ -2657,12 +2765,27 @@ fn encoded_sentence_upper_bound(
     let mut bytes = SENTENCE_ENTRY_LEN + 4;
     if !sentence.spans().is_empty() {
         bytes += 4;
+        let has_annotations = sentence
+            .spans()
+            .iter()
+            .any(|span| span.annotations.is_some());
         for span in sentence.spans() {
             bytes = bytes
                 .checked_add(
                     24 + span.kind.len() as u64 + span.label.as_ref().map_or(0, |s| s.len() as u64),
                 )
                 .ok_or_else(|| invalid("span table size overflow"))?;
+            if has_annotations {
+                let payload = span
+                    .annotations
+                    .as_ref()
+                    .map(serde_json::to_vec)
+                    .transpose()
+                    .map_err(|error| invalid(error.to_string()))?;
+                bytes = bytes
+                    .checked_add(4 + payload.map_or(0, |value| value.len() as u64))
+                    .ok_or_else(|| invalid("span annotation size overflow"))?;
+            }
         }
     }
     if sentence.char_span(0).is_some() {
@@ -2822,6 +2945,30 @@ mod proofs {
             assert!(entry.first_sentence < end && end <= corpus_sentence_count);
         }
     }
+}
+
+async fn document_links(
+    view: &crate::ProvenanceView,
+    sentence: u64,
+    requirements: DocumentLinkRequirements,
+) -> Result<
+    (
+        Vec<crate::StoredRelation>,
+        Vec<lingrep_core::corpus::document_relations::EntityPeer>,
+    ),
+    CorpusError,
+> {
+    let edges = if requirements.relations {
+        view.adjacent_relations(sentence, 4096).await?
+    } else {
+        Vec::new()
+    };
+    let peers = if requirements.entity_memberships {
+        view.entity_peers(sentence, 4096).await?
+    } else {
+        Vec::new()
+    };
+    Ok((edges, peers))
 }
 
 #[cfg(test)]
@@ -3320,6 +3467,7 @@ mod tests {
         ];
         let words = words
             .with_spans(vec![lingrep_core::token_match::SentenceSpan {
+                annotations: None,
                 kind: "bunsetsu".into(),
                 start: 0,
                 end: 2,
@@ -3561,6 +3709,7 @@ mod tests {
             row("鳴く", &["Sing", "Plur"], Some("鳴く")),
         ])
         .with_spans(vec![lingrep_core::token_match::SentenceSpan {
+            annotations: None,
             kind: "bunsetsu".into(),
             start: 0,
             end: 2,

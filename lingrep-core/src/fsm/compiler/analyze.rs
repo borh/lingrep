@@ -60,21 +60,31 @@ pub(crate) fn analyze_program(
                 "one definition may use only one capture identity for span equality",
             ));
         }
-        for operand in definition
-            .span_constraints
-            .iter()
-            .flat_map(|path| &path.nodes)
-        {
-            if let (super::model::SpanPosition::Head, Some(id), Some(source)) =
-                (operand.position, operand.capture, operand.source)
-                && let Some(width) = capture_widths.get(&id)
-                && (width.min > 1 || width.max == Some(0))
-            {
+        for path in &definition.span_constraints {
+            for operand in &path.nodes {
+                let Some((width, source)) = operand
+                    .capture
+                    .and_then(|id| capture_widths.get(&id))
+                    .zip(operand.source)
+                else {
+                    continue;
+                };
+                let message = if path.selection == super::model::SpanSelection::Alternate
+                    && (width.min != 1 || width.max != Some(1))
+                {
+                    "an alternate reading requires a capture of exactly one token"
+                } else if operand.position == super::model::SpanPosition::Head
+                    && (width.min > 1 || width.max == Some(0))
+                {
+                    "a span head requires a capture that can cover one token"
+                } else {
+                    continue;
+                };
                 diagnostics.push(diagnostic(
                     sources,
                     source,
                     DiagnosticCode::WhereCaptureNotSingleToken,
-                    "a span head requires a capture that can cover one token",
+                    message,
                 ));
             }
         }

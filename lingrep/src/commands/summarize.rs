@@ -1029,16 +1029,17 @@ pub fn run(
 
     let mode = SummarizeMode::parse(args, sample)?;
 
-    // Before query execution: direct execution is the default; `--cache`
-    // observes ROOT, then reuses or creates a compatible artifact beside it.
-    let resolved_corpus = crate::corpus_mode::resolve(
+    let Some(resolved_corpus) = crate::corpus_mode::resolve_matching(
         &args.input,
         &args.cache,
-        &args.input.markdown,
+        &compiled.matcher,
         config,
         terminal,
         output,
-    )?;
+    )?
+    else {
+        return Ok(CommandOutcome::Cancelled);
+    };
     let selected_corpus = resolved_corpus.corpus.as_deref();
     mode.require_prepared_corpus(selected_corpus)?;
     let session = MatchingQuerySession::open(

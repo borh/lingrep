@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use lingrep_core::analysis::{
     ExternalErrorCategory, ExternalProtocolLimits, ExternalTranscript, InputUnitId,
 };
-use lingrep_core::token_match::{AttributeOrdinal, AttributeValueRef};
+use lingrep_core::token_match::{AttributeOrdinal, AttributeValueRef, TokenSequence};
 
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const ONE: &str = "0101010101010101010101010101010101010101010101010101010101010101";
@@ -50,6 +50,36 @@ fn mixed_transcript(values: &str) -> String {
     );
     let batch = batch().replace("[\"猫\",\"猫\",\"。\",\"。\"]", values);
     header + &ready + &batch
+}
+
+#[test]
+fn sentence_spans_preserve_governors_and_reject_invalid_graphs() {
+    let spans = r#"[{"kind":"bunsetsu","start":0,"end":1,"head":0,"governor":1},{"kind":"bunsetsu","start":1,"end":2},{"kind":"knp.base_phrase","start":0,"end":2}]"#;
+    let run = |spans: &str| {
+        let wire = valid_transcript().replace(
+            "\"warnings\":[]",
+            &format!(r#""warnings":[],"spans":{spans}"#),
+        );
+        ExternalTranscript::open(
+            Cursor::new(wire.into_bytes()),
+            ExternalProtocolLimits::default(),
+        )
+        .unwrap()
+        .next_validated_batch()
+    };
+    let batch = run(spans).unwrap().unwrap();
+    let words = batch.analysis().inputs()[0].sentences()[0].words();
+    assert_eq!(words.spans().len(), 3);
+    assert_eq!(words.spans()[0].head, Some(0));
+    assert_eq!(words.spans()[0].governor, Some(1));
+    for invalid in [
+        spans.replace(r#""head":0"#, r#""head":1"#),
+        spans.replace(r#""governor":1"#, r#""governor":2"#),
+        spans.replace(r#""end":2},{"kind""#, r#""end":2,"governor":0},{"kind""#),
+        spans.replace(r#""end":2}]"#, r#""end":3}]"#),
+    ] {
+        assert!(run(&invalid).is_err());
+    }
 }
 
 #[test]

@@ -291,8 +291,12 @@ fn publish_words(
         BoundTokenSentence::from_projected_attribute_values(projection, words.len(), values)
             .map_err(|_| AnalysisError::ResourceAccounting)?;
     let boundary = AttributeKey::new("spacy.ginza.bunsetu").expect("canonical attribute key");
-    if words.scalar_key(0, &boundary).is_none() {
-        return Ok(published);
+    if words.scalar_key(0, &boundary).is_none()
+        || words.spans().iter().any(|span| span.kind == "bunsetsu")
+    {
+        return published
+            .with_spans(words.spans().to_vec())
+            .map_err(AnalysisError::ProviderFailure);
     }
     let phrase = AttributeKey::new("spacy.ginza.bunsetuphrase").expect("canonical attribute key");
     let head = AttributeKey::new("dep.head").expect("canonical attribute key");
@@ -308,8 +312,14 @@ fn publish_words(
             words.scalar_key(i, &head).and_then(|v| v.parse().ok()),
         )
     });
+    let offset = words.spans().len();
+    for span in &mut spans {
+        span.governor = span.governor.map(|id| id + offset);
+    }
+    let mut published_spans = words.spans().to_vec();
+    published_spans.extend(spans);
     published
-        .with_spans(spans)
+        .with_spans(published_spans)
         .map_err(AnalysisError::ProviderFailure)
 }
 

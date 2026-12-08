@@ -216,7 +216,16 @@
 (any_relation) @constant.builtin
 
 (span_constraint "span" @keyword)
-(span_constraint "->" @operator)
+(document_relation_constraint "relation" @keyword)
+(document_relation_constraint ["-[" "]->"] @operator)
+(document_relation_constraint layer: (span_layer_name) @property)
+(span_constraint ["->" "-[" "]->"] @operator)
+(alternate_reading_constraint "alternate" @keyword)
+(entity_membership_kind) @constant.builtin
+
+(annotation_test key: (span_layer_name) @property)
+(annotation_test "=" @operator)
+(annotation_test value: (identifier) @constant)
 ((tree_source layer: (span_layer_name) @constant.builtin)
  (#any-of? @constant.builtin "word" "bunsetsu"))
 ((tree_source layer: (span_layer_name) @property)
