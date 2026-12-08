@@ -324,9 +324,8 @@ extension cannot have greater support than its prefix.
 If a sentence exceeds the mining work limit, the run fails before publishing
 a bundle. Lower `--max-width` or `--max-gap` to narrow the search.
 
-Use the same attributes, width and gap settings to count a saved list.
-Rows from `patterns.jsonl` can serve as that list. A supplied row's
-`max_gap` must agree with the invocation.
+To count rows from `patterns.jsonl`, use the same attributes, width, and
+gap settings as in discovery. Each row's `max_gap` must match the command.
 
 #### Mix lexical values with another attribute
 
@@ -388,10 +387,9 @@ values of the scanned tokens.
 Pass `--sequences selected.jsonl` with one row per sequence, such as
 `{"values":["の","ため"]}`. With lexical values or class labels, use the same
 options as discovery and retain each `lexical_mask` and `class_mask`, including
-zero. In
-`unit_counts.jsonl`, each nonzero row identifies a sequence by its input
-line number starting at zero, the unit ordinal, and its count. Keep the
-selection file to resolve the IDs. Parsed patterns stay in memory while the
+zero. Each row of `unit_counts.jsonl` gives the sequence ID, unit ordinal,
+and nonzero count. Resolve IDs using the selection file's zero-based line
+numbers. Parsed patterns stay in memory while the
 corpus is scanned. Each row may be up to 8 MiB. Use
 `--max-sequence-list-bytes` to cap the input file for a run. When splitting a
 list to fit available memory, add the number of rows in preceding chunks to
@@ -655,7 +653,7 @@ compacts ordinals as it admits sentences.
 ## Saved questions
 
 Use `ling question init > question.json` to generate an editable starter.
-Pass `--pattern SOURCE` to put your own catalog source in the file. Run
+Pass `--pattern SOURCE` to embed your catalog source. Run
 `ling --json contracts lingrep.question/v2` for the JSON Schema.
 
 ```json
@@ -678,20 +676,18 @@ artifact for that identity. If it is unavailable, the CLI resolves the
 [name](#name-a-corpus) and requires that analysis before writing results.
 Omit the field to use the current analysis.
 
-A question without `corpus` can be asked of any corpus: give one with
-`--corpus`, by name or path. `--corpus` also replaces the corpus and the
-analysis a question records. A question with `exclude_sentences` or
+Pass `--corpus` with a name or path when the question omits `corpus`
+or when you want to override its recorded corpus and analysis. A question with `exclude_sentences` or
 `corpus.document` requires the analysis its ordinals refer to. When the
 name was recorded with that analysis, the error gives the
 `--corpus NAME@ANALYSIS` value that reads the artifact. The question
 interface opens a question without `corpus` against the corpus selected on
 the page.
 
-Options after `--` go to `matches`, `summarize` or `contrast` and choose
-only how the answer is written, such as `--limit`, `--top` or `--context`.
-The question file defines the answer, so an option that would change it,
-such as `--where`, `--sample`, `--overlaps` or `--by-document`, is rejected
-with the name of the question field to edit.
+Pass output options such as `--limit`, `--top`, or `--context` after `--`.
+Set scope, sampling, overlap policy, and grouping in the question file.
+If you pass an option such as `--where` after `--`, the diagnostic identifies
+the question field to edit.
 
 Save a complete prepared-corpus answer and count it later:
 
@@ -703,8 +699,8 @@ ling --json summarize --match-set answer.lingmatches --corpus essays.lingcorpus 
 The destination must be new. It contains the resolved `question.json`, the
 complete `matches.jsonl` query stream, grouping values, and a versioned
 manifest that pins their digests and the prepared artifact. A canceled or
-failed run discards its staged output. Saving requires published matches and
-refuses sampling, sentence exclusions, result limits, and retention.
+failed run discards its staged output. Save the complete published stream
+with sampling, sentence exclusions, result limits, and retention disabled.
 
 The summary verifies the saved files and the prepared artifact's recorded
 identity. It counts the saved groups without rerunning the matcher or
@@ -719,7 +715,7 @@ questions that set any of them.
 |---|---|---|
 | `sample` | `{"rate_per_million": 100000, "seed": 7}`, optionally `"blocks": true` | `--sample`, `--sample-seed`, `--sample-blocks` |
 | `exclude_sentences` | Sentence ordinals to leave out; requires `corpus.analysis` | `--exclude-sentences` |
-| `group_by` | `{"kind": "document"}`, `"section"`, `"token_width"`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "sentences": N}` or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
+| `group_by` | `{"kind": "document"}`, `"section"`, `"token_width"`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "sentences": N}` (window size in tokens) or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
 | `contrast` | `{"versus": CLAUSE}`: compare the documents `where` selects with those `versus` selects; an absent clause selects every document | `ling contrast --where --versus` |
 
 With `group_by`, the CLI runs `summarize`. With `contrast`, it builds a
@@ -949,8 +945,8 @@ ling matches --corpus corpus.lingcorpus --patterns catalog.lx
 ```
 
 List the available Stanza languages, then look up the packages and defaults
-for the target language. The inventory reads the current Lingrep release's
-versioned Stanza resource catalog without downloading model weights. Use
+for the target language. The command reads the Stanza resource catalog pinned for this lingrep release.
+Model weights are downloaded during preparation. Use
 `--resources FILE` to read a local copy of that catalog.
 `ling analyzer packages ginza` shows the fixed GiNZA model.
 For Stanza, include POS and lemma together for morphology and include

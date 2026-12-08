@@ -65,8 +65,7 @@ impl Reference {
     ///
     /// # Errors
     ///
-    /// Returns a message when there are no lines, or the prefix begins no
-    /// recorded analysis or more than one.
+    /// Returns an error for an empty record or a prefix that matches zero or several analyses.
     pub fn select<D>(&self, mut lines: Vec<Line<D>>) -> Result<Line<D>, String> {
         let name = &self.name;
         if let Some(prefix) = &self.analysis {
@@ -161,8 +160,8 @@ pub fn record_path(directory: &Path, name: &str) -> Result<PathBuf, String> {
 ///
 /// # Errors
 ///
-/// Returns a message, with the line number, when the file cannot be read or
-/// a complete line is not a record line of [`SCHEMA`].
+/// Returns an error if the file cannot be read or a complete line fails validation.
+/// Validation errors include the line number.
 pub fn read<D: DeserializeOwned>(path: &Path) -> Result<Option<Vec<Line<D>>>, String> {
     let mut file = match File::open(path) {
         Ok(file) => file,

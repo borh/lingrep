@@ -57,9 +57,7 @@ pub(crate) struct ActiveSpawnTable {
     /// shares the predicate.
     predicate_groups: Vec<SpawnPredicateGroup>,
     predicate_entry_indexes: Vec<usize>,
-    /// Direct `(entry, from_state, next_state)` consuming edges per group,
-    /// allowing spawn admission to emit directly into `next_states` without
-    /// re-evaluating the group's predicate in the main frontier loop.
+    /// Consuming edges whose predicate is the group's predicate.
     predicate_direct_edges: Vec<SpawnDirectEdge>,
     #[cfg(feature = "bench-instrumentation")]
     shape_count: usize,
@@ -511,9 +509,6 @@ impl ConditionState {
 /// Shared by the dispatched and undispatched paths so the two cannot drift.
 ///
 /// `inline(always)` rather than `inline`: extracting this body from
-/// `inject_active_spawns` regressed the one-group path despite identical work;
-/// only code layout changed. Sharing one body prevents path drift, and forcing
-/// the inline keeps the shared helper out of the hot call path.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn inject_group<const DISPATCHED: bool, S: TokenSequence + ?Sized, F, T>(

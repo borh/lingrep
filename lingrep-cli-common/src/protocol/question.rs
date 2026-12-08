@@ -19,7 +19,7 @@ pub struct Question {
     /// The scope clause, in `--where` syntax.
     #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// `keep` or `longest`; absent applies the catalog's policy block.
+    /// Use `keep` or `longest`. If omitted, apply the catalog's overlap policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlaps: Option<String>,
     /// Require the word-vector table with this hexadecimal BLAKE3 digest.
@@ -92,7 +92,7 @@ pub enum GroupBy {
     Span {
         span: String,
     },
-    /// Windows of this many sentences, as for `--by-window`.
+    /// Target window size in tokens, as for `--by-window`.
     Window {
         sentences: u64,
     },

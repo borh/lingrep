@@ -35,10 +35,7 @@ const CLOSURE_FALLBACK: u32 = u32::MAX;
 const INLINE_NO_PATTERN: u32 = 0x7FFF_FFFF;
 const INLINE_NO_STATE: u32 = u32::MAX;
 
-/// Max states visited per state during compile-time pure-epsilon closure.
 const MAX_PURE_CLOSURE_STATES: usize = 64;
-/// Total entry cap across all expanded closures in a machine so pathological
-/// epsilon cliques bound build time and memory.
 const MAX_PURE_CLOSURE_TOTAL_ENTRIES: usize = 65_536;
 
 /// Compact 8-byte per-state summary of the unconditional pure-epsilon closure.
@@ -95,7 +92,7 @@ struct ExpandedClosure {
     asserts_end: u32,
 }
 
-/// Pre-computed unconditional pure-epsilon closure of one state.
+/// Precomputed closure of unconditional epsilon edges from one state.
 pub(crate) enum ResolvedClosure<'a> {
     Inline {
         final_pattern: Option<PatternIndex>,

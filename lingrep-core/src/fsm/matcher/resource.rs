@@ -184,12 +184,7 @@ const OUTPUT_LEASE_THRESHOLD: usize = 1024 * 1024;
 #[repr(align(64))]
 struct AlignedAtomicUsize(std::sync::atomic::AtomicUsize);
 
-/// Shared batch-level result allocation budget from which parallel matcher
-/// workers draw chunked leases so hot-path reservations stay thread-local.
-///
-/// The mutable `remaining` counter sits on its own cache line so infrequent
-/// lease refills never invalidate the read-mostly `cancel` and `exhausted`
-/// lines checked on every worker.
+/// Match workers reserve output bytes against one budget per batch.
 pub(crate) struct SharedOutputBudget {
     cancel: Option<crate::execution::CancellationFlag>,
     exhausted: std::sync::atomic::AtomicBool,
@@ -539,14 +534,12 @@ mod tests {
         {
             let lease = shared.lease();
             assert_eq!(lease.reserve(128), Ok(()));
-            // Lease drew a full chunk from the shared pool.
             assert_eq!(shared.allocated_bytes(), OUTPUT_LEASE_BYTES);
             assert_eq!(lease.allocated_bytes(), 128);
             assert_eq!(lease.reserve(256), Ok(()));
             assert_eq!(shared.allocated_bytes(), OUTPUT_LEASE_BYTES);
             assert_eq!(lease.allocated_bytes(), 384);
         }
-        // Dropping the lease returns unused headroom exactly.
         assert_eq!(shared.allocated_bytes(), 384);
     }
 

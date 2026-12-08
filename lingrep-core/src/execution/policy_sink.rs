@@ -476,21 +476,15 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
     }
 }
 
-/// Shared batch-level matcher output budget used by worker-local block
-/// evaluation.
+/// Share one budget across the blocks in a logical batch.
 pub struct BatchOutputBudget(SharedOutputBudget);
 
-/// Post-policy records produced for one sentence during worker-local block
-/// evaluation.
 pub enum BlockSentenceRecords {
-    /// Raw or synthetic-stripped matches (for policy-free or `--raw-matches` runs).
+    /// Matches from a run without publication policy, with synthetic matches omitted in raw mode.
     Raw(Vec<Match>),
-    /// Derived records produced by applying a declared publication policy.
     Published(Vec<PublishedRecord>),
 }
 
-/// Aggregated counters, policy tallies, and span observations produced by
-/// evaluating one decoded token block on a single worker.
 pub struct EvaluatedBlockSummary {
     pub sentences_matched: usize,
     pub tokens_scanned: usize,
@@ -500,12 +494,6 @@ pub struct EvaluatedBlockSummary {
     pub span_kinds_observed: Vec<bool>,
 }
 
-/// Worker-local matcher and policy evaluator for lookaround-free prepared
-/// blocks.
-///
-/// Runs matching and policy application on the same worker that decoded each
-/// token block so intermediate matches and published records stay in L1/L2
-/// cache and never cross threads or cache domains.
 pub struct BlockMatcher<'a> {
     catalog: &'a BoundCatalog,
     policy: CatalogPolicy,
@@ -580,7 +568,6 @@ impl<'a> BlockMatcher<'a> {
         }
     }
 
-    /// Merges one block's policy tallies and span observations into `report`.
     pub fn merge_block_summary(
         &self,
         report: &mut ExecutionReport,
@@ -602,9 +589,7 @@ impl<'a> BlockMatcher<'a> {
         }
     }
 
-    /// Matches and applies policy to every sentence in `sentences` on the
-    /// calling worker, handing each sentence's records to `on_sentence` before
-    /// advancing to the next sentence.
+    /// Calls `on_sentence` in input order on the calling thread.
     pub fn evaluate_block<E>(
         &self,
         sentences: &[BoundTokenSentence],

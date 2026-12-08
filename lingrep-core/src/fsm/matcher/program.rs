@@ -34,15 +34,9 @@ pub(crate) struct Program {
     variable_attributes: Box<[AttributeLocator]>,
     relations: Box<[RuntimeRelation]>,
     enhanced_relations: Box<[RuntimeEnhancedRelation]>,
-    /// Whether any positive graph relation requires an empty node (`node.kind=empty`),
-    /// so sentences whose enhanced graph carries no empty nodes can exit immediately.
     requires_empty_node: bool,
-    /// Indices of positive `RuntimeLayer::Enhanced` relations with a finite
-    /// `RelationLabels::Listed` set, ordered from smallest label set to largest
-    /// so rare labels reject non-matching sentences before indexing or token scanning.
+    /// Positive enhanced relations in ascending order of label count.
     required_enhanced_labels: Box<[usize]>,
-    /// Fast path for programs whose surface expression is a single one-token
-    /// capture `(?<x> P)` with no interpretation recipe.
     single_capture: Option<SingleCapture>,
     basic_binder_names: Box<[compact_str::CompactString]>,
     basic_surface_captures: Box<[CaptureId]>,

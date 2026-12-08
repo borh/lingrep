@@ -1,24 +1,6 @@
-//! Reference expansion: what a definition matches once every `@name` it
-//! stands on has been substituted into it.
-//!
-//! A catalog is written in fragments on purpose — `patterns/sf-experimental.lx`
-//! has eighteen of them under 86 emitting patterns — and reading one emitting
-//! definition therefore means reading a chain of others. This resolves the
-//! chain and hands back a single self-contained definition, so a reader can see
-//! what a pattern is without holding the catalog in their head. If a reference
-//! chain uses a named inclusion or passes a literal argument, the viewer shows
-//! the authored declaration to preserve its scope.
-//!
-//! The output is **lingrep patterns**, not a rendering of one: it re-parses, so it can be
-//! pasted back into an editor and compiled. That is the property that makes it
-//! worth substituting text rather than describing structure, and it is pinned
-//! below.
-//!
-//! Substitution walks the parse tree and is re-spaced by [`super::format`],
-//! which is why this module does not depend on binding. The preflight lowers
-//! the document — syntax and shape — and stops there: reference resolution
-//! belongs to `bind`, so an undefined name and a reference cycle are both
-//! rejected during expansion and named in the error.
+//! Expands definition references into source that can be compiled independently.
+//! For named inclusions and literal arguments, retain the authored declaration
+//! to preserve its scope.
 
 use tree_sitter::{Node, Parser};
 use tree_sitter_lingrep::LANGUAGE;

@@ -8,24 +8,20 @@ The `words` field in `--evidence` lists tokens.
 
 **attribute**: a named value on a token, such as `lemma`, `upos` or
 `unidic.cform`. A token test such as `[lemma=走る]` compares one attribute.
-Not metadata, which belongs to a document, a sentence or a definition.
-Example: `[upos=NOUN]` tests an attribute; `--where '@document.year >= 2010'`
-tests document metadata.
+Metadata belongs to documents, sentences, or definitions. Use
+`--where '@document.year >= 2010'` to select documents by metadata.
 
 **sentence**: the unit that is matched. A match and its captures lie inside
 one sentence.
 
-**document**: a unit of a source that carries metadata and is the unit of
-per-document counts.
+**document**: a source unit with its own metadata and counts.
 A JSONL file can hold one document per line, and a Soranoha archive holds
 one document per work. The Question page groups these matches by work.
 
-**section**: a label that is active at a sentence; a Markdown corpus takes
-it from a heading class. A sentence can carry several section labels.
-Not a division, which is an authored range of sentences with a kind and its
-own metadata.
-Example: `@section = methods` tests the labels of a sentence;
-`within(section, role=methods)` requires one enclosing division.
+**section**: a label assigned to a sentence. Markdown readers use heading
+classes as section labels. A sentence can carry several labels.
+Use `@section = methods` to test a label. Use
+`within(section, role=methods)` to test the metadata of an enclosing division.
 
 **source**: the files given to a command as `ROOT`, before analysis.
 
@@ -59,21 +55,17 @@ Fragments and sets are reusable definitions that publish no matches.
 file. References resolve inside one catalog. `--pattern TEXT` accepts one
 pattern definition.
 
-**example**: a sentence that a definition declares it matches, under the
-`examples:` annotation. `ling check --verify-examples` tests the claim.
-Not a match, which a run finds in a corpus.
+**example**: a sentence listed under a definition's `examples:` annotation
+as an expected match. Check it with `ling check --verify-examples`.
 
 ## What is asked and what comes back
 
 **scope**: the sentences that a run covers, selected by a `--where`
 clause. `ling table` and `ling contrast` select documents, because a count
-table stores counts per document. The Analysis tools page says "scope";
-the Question page labels the clause "Condition".
-Not a filter. In lingrep-web a filter narrows the display of a finished
-result and leaves its counts unchanged; `--pattern-filter` selects
-definitions.
-Example: `--where '@document.year >= 2010'` changes the denominator of a
-rate; the surface filter of the Analysis tools page does not.
+table stores counts per document. The Question page labels the clause
+"Condition". The scope determines the denominator of a rate. In Analysis
+tools, the surface filter narrows the display while preserving counts.
+The CLI option `--pattern-filter` selects definitions.
 
 **question**: a catalog with optional corpus, scope, and match selection.
 Use `ling question run` to answer a [saved question](cli-usage-guide.md#saved-questions).
@@ -89,8 +81,7 @@ identifies the analysis, and a `complete` record marks completion.
 
 **match**: one span of tokens in one sentence that a pattern publishes,
 with its captures and bindings.
-Not a raw match, which is a span before the catalog's policy block is
-applied; `--raw-matches` prints raw matches.
+Use `--raw-matches` to see matches before the catalog's policy is applied.
 The Analysis tools page retains a bounded number of matches per pattern,
 and its corpus counts are exact. The `--align-hits` flag of
 `ling matches` calls a match a hit.
@@ -101,8 +92,8 @@ Example: `ling diff --level span` treats two records with the same span as
 one occurrence, and `--level roles` compares the tokens of their captures;
 `ling mine` counts overlapping occurrences.
 
-**entry**: one row of a pattern's counts: the pattern together with one
-grouping key, such as a lemma or a matched surface. `ling summarize` calls
+**entry**: one row of counts for a pattern and a grouping key, such as a
+lemma or a matched surface. `ling summarize` calls
 an entry a group.
 
 **count table**: a `.lingtable` that stores, for one catalog over one
