@@ -56,6 +56,18 @@ nix build .#lingrep
 `nix run .#lingrep-web -- --help` exercises the separately packaged browser
 application.
 
+### Build a portable macOS archive
+
+On Apple silicon with Xcode Command Line Tools installed, run:
+
+```bash
+nix run .#darwin-release
+```
+
+The command uses the pinned Rust toolchain with Apple's SDK and linker. It
+checks that the binary links only to macOS system libraries before writing
+the archive to `target/darwin-package/`.
+
 ## Python bindings with uv
 
 From the repository root, enter `nix develop`. Build the CLI for the tests

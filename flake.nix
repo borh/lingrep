@@ -837,17 +837,56 @@
             config.allowUnfreePredicate = package: lib.getName package == "google-chrome";
           };
 
-          apps.default = lingrepApp;
-          apps.lingrep = lingrepApp;
-          apps.ling = lingrepApp;
-          apps.lingrep-web = lingrepWebApp;
-          apps.check-spacy-adapter = {
-            type = "app";
-            program = lib.getExe spacyAdapterCheck;
-          };
-          apps.check-stanza-adapter = {
-            type = "app";
-            program = lib.getExe stanzaAdapterCheck;
+          apps = {
+            default = lingrepApp;
+            lingrep = lingrepApp;
+            ling = lingrepApp;
+            lingrep-web = lingrepWebApp;
+            check-spacy-adapter = {
+              type = "app";
+              program = lib.getExe spacyAdapterCheck;
+            };
+            check-stanza-adapter = {
+              type = "app";
+              program = lib.getExe stanzaAdapterCheck;
+            };
+          }
+          // lib.optionalAttrs (!isLinux) {
+            darwin-release = {
+              type = "app";
+              program = lib.getExe (
+                pkgs.writeShellApplication {
+                  name = "lingrep-darwin-release";
+                  runtimeInputs = [
+                    pinnedToolchain
+                    pkgs.cmake
+                    pkgs.git
+                    pkgs.pkg-config
+                    pkgs.python314
+                  ];
+                  text = ''
+                    cd "$(git rev-parse --show-toplevel)"
+                    unset DEVELOPER_DIR SDKROOT
+                    unset NIX_CFLAGS_COMPILE NIX_CFLAGS_COMPILE_FOR_BUILD NIX_LDFLAGS NIX_LDFLAGS_FOR_BUILD
+                    unset CPATH LIBRARY_PATH PKG_CONFIG_PATH RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER CARGO_INCREMENTAL
+                    export CC=/usr/bin/clang CXX=/usr/bin/clang++
+                    export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/usr/bin/clang
+                    export SDKROOT
+                    SDKROOT="$(/usr/bin/xcrun --show-sdk-path)"
+                    export MACOSX_DEPLOYMENT_TARGET=14.0
+                    export CARGO_TARGET_DIR="$PWD/target/native-darwin"
+                    export CARGO_PROFILE_RELEASE_STRIP=symbols
+
+                    target=aarch64-apple-darwin
+                    cargo build --release --locked --target "$target" -p lingrep --bin ling
+                    profile_dir="$CARGO_TARGET_DIR/$target/release"
+                    scripts/check-release-linkage.sh "$profile_dir/ling"
+                    PROFILE_DIR="$profile_dir" DIST_DIR="$PWD/target/darwin-package" \
+                      scripts/package-release.sh "$target"
+                  '';
+                }
+              );
+            };
           };
 
           formatter = pkgs.nixfmt;
