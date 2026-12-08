@@ -15,13 +15,30 @@ use super::spawn_dispatch::SpawnAtomOperator;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PredicateId(u32);
 
+impl PredicateId {
+    #[inline(always)]
+    pub(crate) const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline(always)]
+    pub(crate) const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CompiledRegex {
     NonNewline,
+    SingleNonNewline,
+    Prefix(u32),
+    Exact(u32),
+    Contains(u32),
     Engine(u32),
 }
 
 const NON_NEWLINE_REGEX: &str = ".+";
+const SINGLE_NON_NEWLINE_REGEX: &str = ".";
 
 #[derive(Clone)]
 pub(crate) struct CompiledAttribute {
@@ -150,6 +167,8 @@ impl std::fmt::Debug for PredicateDigest {
 pub(crate) struct PredicateCatalog {
     predicates: Vec<CompiledPredicate>,
     regexes: Vec<regex::Regex>,
+    /// `(original_source, extracted_literal)` for regexes specialized to string checks.
+    regex_literals: Vec<(CompactString, CompactString)>,
     owner: Arc<()>,
     /// Each predicate's definition, chained in as it is first interned; see
     /// [`PredicateDigest`].
@@ -1097,11 +1116,9 @@ impl PredicateCatalog {
     }
 
     pub(crate) fn intern(&mut self, attrs: &[SymbolicAttrValue]) -> PredicateId {
-        if let Some(index) = self
-            .predicates
-            .iter()
-            .position(|predicate| predicate.definition_eq(attrs, &self.regexes))
-        {
+        if let Some(index) = self.predicates.iter().position(|predicate| {
+            predicate.definition_eq(attrs, &self.regexes, &self.regex_literals)
+        }) {
             return PredicateId(u32::try_from(index).expect("predicate index fits in u32"));
         }
 
@@ -1170,14 +1187,45 @@ impl PredicateCatalog {
         }
     }
 
+    fn intern_regex_literal(&mut self, source: &str, literal: &str) -> u32 {
+        if let Some(index) = self
+            .regex_literals
+            .iter()
+            .position(|(existing_source, _)| existing_source.as_str() == source)
+        {
+            return u32::try_from(index).expect("regex literal index fits in u32");
+        }
+        let index = u32::try_from(self.regex_literals.len()).expect("regex literal index fits u32");
+        self.regex_literals
+            .push((CompactString::from(source), CompactString::from(literal)));
+        index
+    }
+
     fn intern_regex(&mut self, regex: &regex::Regex) -> CompiledRegex {
-        if regex.as_str() == NON_NEWLINE_REGEX {
+        let source = regex.as_str();
+        if source == NON_NEWLINE_REGEX {
             return CompiledRegex::NonNewline;
+        }
+        if source == SINGLE_NON_NEWLINE_REGEX {
+            return CompiledRegex::SingleNonNewline;
+        }
+        if let Some(fast) = classify_literal_regex(source) {
+            return match fast {
+                LiteralRegex::Prefix(lit) => {
+                    CompiledRegex::Prefix(self.intern_regex_literal(source, lit))
+                }
+                LiteralRegex::Exact(lit) => {
+                    CompiledRegex::Exact(self.intern_regex_literal(source, lit))
+                }
+                LiteralRegex::Contains(lit) => {
+                    CompiledRegex::Contains(self.intern_regex_literal(source, lit))
+                }
+            };
         }
         if let Some(index) = self
             .regexes
             .iter()
-            .position(|candidate| candidate.as_str() == regex.as_str())
+            .position(|candidate| candidate.as_str() == source)
         {
             return CompiledRegex::Engine(u32::try_from(index).expect("regex index fits in u32"));
         }
@@ -1194,9 +1242,22 @@ impl PredicateCatalog {
         PredicateEvaluator { catalog: self }.matches(id, token)
     }
 
+    #[inline]
     fn regex_is_match(&self, regex: CompiledRegex, text: &str) -> bool {
-        let CompiledRegex::Engine(index) = regex else {
-            return text.bytes().any(|byte| byte != b'\n');
+        let index = match regex {
+            CompiledRegex::NonNewline | CompiledRegex::SingleNonNewline => {
+                return text.bytes().any(|byte| byte != b'\n');
+            }
+            CompiledRegex::Prefix(idx) => {
+                return text.starts_with(self.regex_literals[idx as usize].1.as_str());
+            }
+            CompiledRegex::Exact(idx) => {
+                return text == self.regex_literals[idx as usize].1.as_str();
+            }
+            CompiledRegex::Contains(idx) => {
+                return text.contains(self.regex_literals[idx as usize].1.as_str());
+            }
+            CompiledRegex::Engine(index) => index,
         };
         let index = usize::try_from(index).expect("u32 regex index fits in usize");
         LOCAL_REGEXES.with(|local| {
@@ -1223,6 +1284,63 @@ impl PredicateCatalog {
                 .expect("local regex slot initialized")
                 .is_match(text)
         })
+    }
+}
+
+enum LiteralRegex<'a> {
+    Prefix(&'a str),
+    Exact(&'a str),
+    Contains(&'a str),
+}
+
+fn is_plain_regex_literal(s: &str) -> bool {
+    !s.is_empty()
+        && !s.bytes().any(|b| {
+            matches!(
+                b,
+                b'\\'
+                    | b'.'
+                    | b'+'
+                    | b'*'
+                    | b'?'
+                    | b'('
+                    | b')'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'|'
+                    | b'^'
+                    | b'$'
+            )
+        })
+}
+
+/// Classifies regex patterns compiled with `regex::Regex::new` (default flags:
+/// no multiline, no case-folding) that reduce to exact string operations.
+fn classify_literal_regex(pattern: &str) -> Option<LiteralRegex<'_>> {
+    let (anchored_start, rest) = if let Some(rest) = pattern.strip_prefix(r"\A") {
+        (true, rest)
+    } else if let Some(rest) = pattern.strip_prefix('^') {
+        (true, rest)
+    } else {
+        (false, pattern)
+    };
+    let (anchored_end, body) = if let Some(body) = rest.strip_suffix(r"\z") {
+        (true, body)
+    } else if let Some(body) = rest.strip_suffix('$') {
+        (true, body)
+    } else {
+        (false, rest)
+    };
+    if !is_plain_regex_literal(body) {
+        return None;
+    }
+    match (anchored_start, anchored_end) {
+        (true, true) => Some(LiteralRegex::Exact(body)),
+        (true, false) => Some(LiteralRegex::Prefix(body)),
+        (false, false) => Some(LiteralRegex::Contains(body)),
+        (false, true) => None,
     }
 }
 
@@ -1374,25 +1492,35 @@ fn sorted_sets_intersect(left: &[CompactString], right: &[CompactString]) -> boo
 }
 
 impl CompiledPredicate {
-    fn definition_eq(&self, attrs: &[SymbolicAttrValue], regexes: &[regex::Regex]) -> bool {
+    fn definition_eq(
+        &self,
+        attrs: &[SymbolicAttrValue],
+        regexes: &[regex::Regex],
+        regex_literals: &[(CompactString, CompactString)],
+    ) -> bool {
         match self {
             Self::Empty => attrs.is_empty(),
             Self::Single(compiled) => {
-                attrs.len() == 1 && compiled.definition_eq(&attrs[0], regexes)
+                attrs.len() == 1 && compiled.definition_eq(&attrs[0], regexes, regex_literals)
             }
             Self::Multiple(compiled) => {
                 compiled.len() == attrs.len()
                     && compiled
                         .iter()
                         .zip(attrs)
-                        .all(|(compiled, raw)| compiled.definition_eq(raw, regexes))
+                        .all(|(compiled, raw)| compiled.definition_eq(raw, regexes, regex_literals))
             }
         }
     }
 }
 
 impl CompiledAttribute {
-    fn definition_eq(&self, raw: &SymbolicAttrValue, regexes: &[regex::Regex]) -> bool {
+    fn definition_eq(
+        &self,
+        raw: &SymbolicAttrValue,
+        regexes: &[regex::Regex],
+        regex_literals: &[(CompactString, CompactString)],
+    ) -> bool {
         self.attr.key() == &raw.attr
             && self.complement == raw.complement
             && match (&self.value, &raw.value) {
@@ -1415,7 +1543,7 @@ impl CompiledAttribute {
                 }
                 (CompiledValue::Regex(left), AttrValueType::Regex(right))
                 | (CompiledValue::NotRegex(left), AttrValueType::NotRegex(right)) => {
-                    left.source(regexes) == right.as_str()
+                    left.source(regexes, regex_literals) == right.as_str()
                 }
                 _ => false,
             }
@@ -1454,9 +1582,18 @@ impl PredicateId {
 }
 
 impl CompiledRegex {
-    fn source(self, regexes: &[regex::Regex]) -> &str {
+    fn source<'a>(
+        self,
+        regexes: &'a [regex::Regex],
+        regex_literals: &'a [(CompactString, CompactString)],
+    ) -> &'a str {
         match self {
             Self::NonNewline => NON_NEWLINE_REGEX,
+            Self::SingleNonNewline => SINGLE_NON_NEWLINE_REGEX,
+            Self::Prefix(index) | Self::Exact(index) | Self::Contains(index) => regex_literals
+                [usize::try_from(index).expect("u32 literal index fits in usize")]
+            .0
+            .as_str(),
             Self::Engine(index) => {
                 regexes[usize::try_from(index).expect("u32 regex index fits in usize")].as_str()
             }
@@ -2129,6 +2266,51 @@ mod tests {
             assert_eq!(scratch.predicate_counters[0].calls.get(), 0);
             assert_eq!(scratch.candidates_produced.get(), 0);
             assert_eq!(scratch.candidates_retained.get(), 0);
+        }
+    }
+
+    #[test]
+    fn literal_regex_fast_paths_match_regex_engine() {
+        let patterns = [
+            ".",
+            ".+",
+            r"\A連用形",
+            "^終止形",
+            r"\A未然形-一般\z",
+            "^foo$",
+            "サ変可能",
+            r"\A(?:a|b)",
+        ];
+        let samples = [
+            "",
+            "\n",
+            "\n\n",
+            "a",
+            "foo",
+            "foo\n",
+            "\nfoo",
+            "連用形-一般",
+            "未然形-一般",
+            "終止形-一般",
+            "名詞-普通名詞-サ変可能",
+            "\n連用形",
+        ];
+        for pattern in patterns {
+            let compiled_engine = regex::Regex::new(pattern).unwrap();
+            let mut catalog = PredicateCatalog::default();
+            let id = catalog.intern(&[attr(
+                TokenAttributeIndex::Orth,
+                AttrValueType::Regex(compiled_engine.clone()),
+            )]);
+            for sample in samples {
+                let mut tok = TokenInfo::default();
+                tok.set(TokenAttributeIndex::Orth, sample.into());
+                assert_eq!(
+                    catalog.matches(id, &tok),
+                    compiled_engine.is_match(sample),
+                    "pattern={pattern:?} sample={sample:?}"
+                );
+            }
         }
     }
 }

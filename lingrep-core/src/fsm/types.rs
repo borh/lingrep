@@ -9,13 +9,6 @@ use std::sync::Arc;
 
 use crate::corpus::conllu::EnhancedNodeId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct StateInfo {
-    pub state: usize,       // Current state in the state machine
-    pub start_token: usize, // Index of the first token in the sequence that led to this state
-    pub position: usize,    // Current position in token stream (tokens consumed total)
-}
-
 /// A pattern match found in a token sequence
 ///
 /// # End Position Convention
@@ -593,25 +586,6 @@ pub struct Pattern {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cmp::Ordering;
-
-    #[test]
-    fn state_info_orders_states_at_different_positions() {
-        let earlier = StateInfo {
-            state: 3,
-            start_token: 1,
-            position: 2,
-        };
-        let later = StateInfo {
-            position: 4,
-            ..earlier
-        };
-
-        assert_ne!(earlier, later);
-        assert_eq!(earlier.cmp(&later), Ordering::Less);
-        assert_eq!(later.cmp(&earlier), Ordering::Greater);
-        assert_eq!(earlier.partial_cmp(&later), Some(Ordering::Less));
-    }
 
     #[test]
     fn transition_label_stays_compact_for_dense_machine_cache_density() {

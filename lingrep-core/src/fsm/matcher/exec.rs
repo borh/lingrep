@@ -1,6 +1,5 @@
 //! Advances the NFA frontier and evaluates epsilon closures.
 
-use super::FastBuild;
 use super::assertion::AssertionLookup;
 #[cfg(test)]
 use super::assertion::NoAssertions;
@@ -9,13 +8,16 @@ use super::emit::{DenseSpan, MatchSink};
 use super::predicate::{CompiledPositionAssertion, PREDICATE_SITE_DENSE_MAIN, PredicateSession};
 use super::resource::{MatchResourceError, OutputBudget};
 use super::spawn;
-use crate::fsm::types::*;
 use crate::token_match::{AttributeKey, SequenceToken, TokenInfoTrait, TokenSequence};
 use compact_str::CompactString;
 use log::{debug, trace};
-use std::collections::HashSet;
 
-pub(crate) type StateSet = HashSet<StateInfo, FastBuild>;
+/// Compact 8-byte frontier entry carried between token positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveState {
+    pub(crate) state: u32,
+    pub(crate) start_token: u32,
+}
 
 fn form_key() -> &'static AttributeKey {
     static FORM: std::sync::LazyLock<AttributeKey> =
@@ -28,22 +30,17 @@ pub(crate) struct ExecScratch {
     /// Generation-stamped visited marks (state id -> generation).
     visited: Vec<u32>,
     visit_generation: u32,
-    /// Closure seeds, reordered in place so equal-provenance seeds are
-    /// contiguous. Held in scratch so grouping allocates nothing per call.
-    closure_seeds: Vec<StateInfo>,
-    /// Generation-stamped marks indexed by `start_token`, used only to count
-    /// how many distinct start tokens a seed set carries.
-    token_marks: Vec<u32>,
-    token_generation: u32,
+    /// BFS worklist of state IDs for epsilon-closure traversal.
+    closure_work: Vec<u32>,
     /// The two frontier buffers the position loop swaps between, held here so
     /// that each sentence reuses their allocations.
-    frontier: Vec<StateInfo>,
-    frontier_next: Vec<StateInfo>,
+    frontier: Vec<ActiveState>,
+    frontier_next: Vec<ActiveState>,
     /// Per-position spawn candidate bitset, reused across positions so the
     /// dispatched injection path allocates nothing per token.
     spawn_candidates: Vec<u64>,
     /// Consuming-transition successors of one position, cleared per position.
-    next_states: StateSet,
+    next_states: Vec<ActiveState>,
 }
 
 impl ExecScratch {
@@ -69,8 +66,7 @@ thread_local! {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ExecScratchCapacities {
     pub visited: usize,
-    pub closure_seeds: usize,
-    pub token_marks: usize,
+    pub closure_work: usize,
     pub frontier: usize,
     pub frontier_next: usize,
     pub spawn_candidates: usize,
@@ -83,8 +79,7 @@ pub(crate) fn exec_scratch_capacities() -> ExecScratchCapacities {
         let scratch = cell.borrow();
         ExecScratchCapacities {
             visited: scratch.visited.capacity(),
-            closure_seeds: scratch.closure_seeds.capacity(),
-            token_marks: scratch.token_marks.capacity(),
+            closure_work: scratch.closure_work.capacity(),
             frontier: scratch.frontier.capacity(),
             frontier_next: scratch.frontier_next.capacity(),
             spawn_candidates: scratch.spawn_candidates.capacity(),
@@ -99,11 +94,8 @@ pub(crate) fn clear_exec_scratch() {
         let mut scratch = cell.borrow_mut();
         scratch.visited.clear();
         scratch.visited.shrink_to_fit();
-        scratch.closure_seeds.clear();
-        scratch.closure_seeds.shrink_to_fit();
-        scratch.token_marks.clear();
-        scratch.token_marks.shrink_to_fit();
-        scratch.token_generation = 0;
+        scratch.closure_work.clear();
+        scratch.closure_work.shrink_to_fit();
         scratch.frontier.clear();
         scratch.frontier.shrink_to_fit();
         scratch.frontier_next.clear();
@@ -124,9 +116,6 @@ impl ExecScratch {
         if scratch.visited.len() < dense.state_count() {
             scratch.visited.resize(dense.state_count(), 0);
         }
-        if scratch.next_states.capacity() == 0 {
-            scratch.next_states.reserve(8);
-        }
         scratch
     }
 
@@ -142,33 +131,6 @@ impl ExecScratch {
         if self.visit_generation == 0 {
             self.visited.fill(0);
             self.visit_generation = 1;
-        }
-    }
-
-    /// Open a `start_token` counting generation over `token_count` tokens.
-    fn begin_token_generation(&mut self, token_count: usize) {
-        if self.token_marks.len() < token_count {
-            self.token_marks.resize(token_count, 0);
-        }
-        self.token_generation = self.token_generation.wrapping_add(1);
-        if self.token_generation == 0 {
-            self.token_marks.fill(0);
-            self.token_generation = 1;
-        }
-    }
-
-    /// Whether `start_token` is the first of its value this generation.
-    #[inline(always)]
-    fn mark_start_token(&mut self, start_token: usize) -> bool {
-        match self.token_marks.get_mut(start_token) {
-            Some(mark) if *mark != self.token_generation => {
-                *mark = self.token_generation;
-                true
-            }
-            // Outside the sized range: counted as distinct, which can only
-            // push the decision towards ordering. Ordering is always correct.
-            None => true,
-            Some(_) => false,
         }
     }
 
@@ -297,116 +259,126 @@ where
             continue;
         }
 
-        let token =
-            SequenceToken::new(tokens, index).expect("matching index is inside the token sequence");
-        next_states.clear();
-
-        trace!(
-            "Processing token[{}]: {:?} with {} active states",
-            index,
-            token.scalar_key(form_key()).unwrap_or("<no-text>"),
-            current_states.len()
-        );
-
-        for current_state in &current_states {
+        if log::log_enabled!(log::Level::Trace) {
+            let token = SequenceToken::new(tokens, index)
+                .expect("matching index is inside the token sequence");
             trace!(
-                "  Current state: state={}, position={}, start={}",
-                current_state.state, current_state.position, current_state.start_token
+                "Processing token[{}]: {:?} with {} active states",
+                index,
+                token.scalar_key(form_key()).unwrap_or("<no-text>"),
+                current_states.len()
             );
+        }
 
-            // Epsilon-created states from an earlier token cannot consume this one.
-            if current_state.position < index {
-                #[cfg(test)]
-                trace!(
-                    "    SKIP: stale state (position {} < index {})",
-                    current_state.position, index
-                );
-                continue;
-            }
+        next_states.clear();
+        let index_u32 = u32::try_from(index).expect("sentence token count fits u32");
 
-            if let Some(fs_name) = dense.final_pattern(current_state.state)
-                && index > current_state.start_token
-            {
-                sink.emit(fs_name, current_state.start_token, index)?;
-            }
-
-            {
-                let transitions = dense.transitions(current_state.state);
-                for (transition_index, (label, next_state_id)) in transitions.iter().enumerate() {
-                    let TransitionLabel::Consume(attrs) = label else {
-                        continue;
-                    };
-                    let matched = spec_matches_at::<PREDICATE_SITE_DENSE_MAIN, _>(
-                        dense,
-                        predicates,
-                        current_state.state,
-                        transition_index,
-                        attrs,
-                        tokens,
-                        index,
-                    );
-
-                    trace!(
-                        "    Transition: {}→{} matched={} attrs={:?}",
-                        current_state.state, next_state_id, matched, attrs
-                    );
-
-                    if !matched {
-                        trace!("      SKIP: token doesn't match transition");
-                        continue;
-                    }
-
-                    debug!("Transition: {}→{} ✓", current_state.state, next_state_id);
-
-                    on_transition(current_state.state, index, *next_state_id);
-
-                    let start_token = if current_state.state == 0 {
-                        index
-                    } else {
-                        current_state.start_token
-                    };
-                    next_states.insert(StateInfo {
-                        state: *next_state_id,
-                        start_token,
-                        position: index + 1,
-                    });
+        for &current_state in &current_states {
+            let state = current_state.state as usize;
+            let start_token = if state == 0 {
+                index_u32
+            } else {
+                current_state.start_token
+            };
+            for &edge in dense.consume_edges(state) {
+                let matched = match edge.predicate() {
+                    None => true,
+                    Some(predicate_id) => predicates
+                        .matches_at_site::<PREDICATE_SITE_DENSE_MAIN, _>(
+                            predicate_id,
+                            tokens,
+                            index,
+                        ),
+                };
+                if !matched {
+                    continue;
                 }
+                debug!("Transition: {}→{} ✓", state, edge.next_state);
+                on_transition(state, index, edge.next_state as usize);
+                next_states.push(ActiveState {
+                    state: edge.next_state,
+                    start_token,
+                });
             }
         }
 
         if next_states.is_empty() {
-            #[cfg(test)]
-            trace!("  No surviving states after position {index}");
-            // Later positions still inject fresh attempts through the spawn table.
             current_states.clear();
             continue;
         }
 
-        #[cfg(test)]
-        trace!("  Next states before epsilon closure: {next_states:?}");
-
-        // Get epsilon closure for next states, validating against the next
-        // token.
-        closed_buf.clear();
-        epsilon_closure_into(
-            dense,
-            next_states.iter().copied(),
-            Some((tokens, index + 1)),
-            &mut scratch,
-            assertion_holds,
-            &mut closed_buf,
-        );
-        let closed = &closed_buf;
-
-        #[cfg(test)]
-        trace!("  Next states after epsilon closure: {closed:?}");
-
-        for current_state in closed {
-            if let Some(fs_name) = dense.final_pattern(current_state.state) {
-                let end_pos = index + 1;
-                sink.emit(fs_name, current_state.start_token, end_pos)?;
-            }
+        // `current_states` is ordered by ascending `start_token` (carried states
+        // from prior steps followed by spawns at `index`), so `next_states` is
+        // normally already grouped. Verify cheaply and sort only if needed.
+        if !next_states.is_sorted_by_key(|seed| seed.start_token) {
+            next_states.sort_unstable_by_key(|seed| seed.start_token);
         }
+
+        // Expand the epsilon/assertion closure at `index + 1`, emitting final
+        // states directly and retaining only states with outgoing consuming
+        // edges for the next token.
+        closed_buf.clear();
+        let end_pos = index + 1;
+        let mut work = std::mem::take(&mut scratch.closure_work);
+        let mut group_start = 0usize;
+        while group_start < next_states.len() {
+            let start_token = next_states[group_start].start_token;
+            let mut group_end = group_start + 1;
+            while group_end < next_states.len() && next_states[group_end].start_token == start_token
+            {
+                group_end += 1;
+            }
+
+            scratch.begin_generation();
+            work.clear();
+            for &seed in &next_states[group_start..group_end] {
+                let state = seed.state as usize;
+                if !scratch.mark_visited(state) {
+                    continue;
+                }
+                if let Some(fs_name) = dense.final_pattern(state) {
+                    sink.emit(fs_name, start_token as usize, end_pos)?;
+                }
+                if dense.has_consume_edges(state) {
+                    closed_buf.push(seed);
+                }
+                if !dense.epsilon_edges(state).is_empty() {
+                    work.push(seed.state);
+                }
+            }
+
+            let mut cursor = 0usize;
+            while cursor < work.len() {
+                let state = work[cursor] as usize;
+                cursor += 1;
+                for &edge in dense.epsilon_edges(state) {
+                    if let Some(assertion_index) = edge.assertion_index()
+                        && !assertion_holds(dense.assertion_by_index(assertion_index), end_pos)
+                    {
+                        continue;
+                    }
+                    let next_state = edge.next_state as usize;
+                    if !scratch.mark_visited(next_state) {
+                        continue;
+                    }
+                    if let Some(fs_name) = dense.final_pattern(next_state) {
+                        sink.emit(fs_name, start_token as usize, end_pos)?;
+                    }
+                    if dense.has_consume_edges(next_state) {
+                        closed_buf.push(ActiveState {
+                            state: edge.next_state,
+                            start_token,
+                        });
+                    }
+                    if !dense.epsilon_edges(next_state).is_empty() {
+                        work.push(edge.next_state);
+                    }
+                }
+            }
+
+            group_start = group_end;
+        }
+        scratch.closure_work = work;
 
         std::mem::swap(&mut current_states, &mut closed_buf);
     }
@@ -457,124 +429,60 @@ fn assertion_holds_at<S: TokenSequence + ?Sized, A: AssertionLookup>(
     }
 }
 
-/// Memoized predicate evaluation for a transition identified by
-/// (state, local index) against the token at `position`.
-#[inline(always)]
-fn spec_matches_at<const SITE: usize, S: TokenSequence + ?Sized>(
+/// Fallback spawn injection when `SpawnTable` was declined: expands the epsilon
+/// and assertion closure of state 0 at `position` and appends every reachable
+/// consuming state to `frontier`.
+pub(crate) fn inject_declined_spawn<F: FnMut(&CompiledPositionAssertion, usize) -> bool>(
     dense: &DenseMachine,
-    predicates: &PredicateSession<'_>,
-    state: usize,
-    transition_index: usize,
-    attrs: &[SymbolicAttrValue],
-    tokens: &S,
     position: usize,
-) -> bool {
-    if attrs.is_empty() {
-        return true;
-    }
-    let predicate_id = dense.predicate_id[dense.transition_base[state] + transition_index];
-    predicates.matches_at_site::<SITE, S>(predicate_id, tokens, position)
-}
-
-/// Appends the epsilon closure of `states` to `closure`.
-///
-/// Epsilon transitions preserve each seed's start token and position.
-/// Assertions use the token position supplied for the call. Within each
-/// group of seeds sharing a start token and position, the traversal visits
-/// each state ID once.
-pub(crate) fn epsilon_closure_into<
-    S: TokenSequence + ?Sized,
-    I: IntoIterator<Item = StateInfo>,
-    F: FnMut(&CompiledPositionAssertion, usize) -> bool,
->(
-    dense: &DenseMachine,
-    states: I,
-    tokens: Option<(&S, usize)>,
     scratch: &mut ExecScratch,
     assertion_holds: &mut F,
-    closure: &mut Vec<StateInfo>,
+    frontier: &mut Vec<ActiveState>,
 ) {
-    let mut seeds = std::mem::take(&mut scratch.closure_seeds);
-    seeds.clear();
-
-    let token_count = tokens.map_or(0, |(sequence, _)| sequence.len());
-    let mut distinct = 0;
-    if token_count > 0 {
-        scratch.begin_token_generation(token_count);
-        for seed in states {
-            if scratch.mark_start_token(seed.start_token) {
-                distinct += 1;
-            }
-            seeds.push(seed);
-        }
-    } else {
-        seeds.extend(states);
+    let start_token = u32::try_from(position).expect("sentence token count fits u32");
+    if scratch.visited.len() < dense.state_count() {
+        scratch.visited.resize(dense.state_count(), 0);
     }
-    if seeds.is_empty() {
-        scratch.closure_seeds = seeds;
-        return;
-    }
-
-    // A start token that occurs once already forms its own group.
-    let provenance = |seed: &StateInfo| (seed.start_token, seed.position);
-    if token_count == 0 || distinct < seeds.len() {
-        seeds.sort_unstable_by_key(provenance);
-    }
-
-    let mut group_start = 0;
-    while group_start < seeds.len() {
-        let group = provenance(&seeds[group_start]);
-        let mut group_end = group_start + 1;
-        while group_end < seeds.len() && provenance(&seeds[group_end]) == group {
-            group_end += 1;
+    scratch.begin_generation();
+    let mut work = std::mem::take(&mut scratch.closure_work);
+    work.clear();
+    if scratch.mark_visited(0) {
+        if dense.has_consume_edges(0) {
+            frontier.push(ActiveState {
+                state: 0,
+                start_token,
+            });
         }
-
-        scratch.begin_generation();
-        let mut cursor = closure.len();
-        for seed in &seeds[group_start..group_end] {
-            closure.push(*seed);
-            scratch.mark_visited(seed.state);
+        if !dense.epsilon_edges(0).is_empty() {
+            work.push(0);
         }
-
-        while cursor < closure.len() {
-            let state_info = closure[cursor];
-            cursor += 1;
-            for (transition_index, (label, next_state)) in
-                dense.transitions(state_info.state).iter().enumerate()
+    }
+    let mut cursor = 0usize;
+    while cursor < work.len() {
+        let state = work[cursor] as usize;
+        cursor += 1;
+        for &edge in dense.epsilon_edges(state) {
+            if let Some(assertion_index) = edge.assertion_index()
+                && !assertion_holds(dense.assertion_by_index(assertion_index), position)
             {
-                let assertion_matches = match label {
-                    TransitionLabel::Epsilon => true,
-                    TransitionLabel::Consume(_) => false,
-                    TransitionLabel::Assert(_) => tokens.is_some_and(|(_, position)| {
-                        assertion_holds(
-                            dense.assertion(state_info.state, transition_index),
-                            position,
-                        )
-                    }),
-                };
-                if !assertion_matches {
-                    continue;
-                }
-                if !scratch.mark_visited(*next_state) {
-                    continue;
-                }
-
-                closure.push(create_epsilon_state(&state_info, *next_state));
+                continue;
+            }
+            let next_state = edge.next_state as usize;
+            if !scratch.mark_visited(next_state) {
+                continue;
+            }
+            if dense.has_consume_edges(next_state) {
+                frontier.push(ActiveState {
+                    state: edge.next_state,
+                    start_token,
+                });
+            }
+            if !dense.epsilon_edges(next_state).is_empty() {
+                work.push(edge.next_state);
             }
         }
-
-        group_start = group_end;
     }
-
-    scratch.closure_seeds = seeds;
-}
-
-fn create_epsilon_state(current: &StateInfo, next_state: usize) -> StateInfo {
-    StateInfo {
-        state: next_state,
-        start_token: current.start_token,
-        position: current.position,
-    }
+    scratch.closure_work = work;
 }
 
 #[cfg(test)]

@@ -15,7 +15,9 @@ pub(crate) struct PatternIndex(u32);
 
 impl PatternIndex {
     pub(crate) fn new(index: usize) -> Self {
-        Self(u32::try_from(index).expect("a catalog has fewer than 2^32 definitions"))
+        let raw = u32::try_from(index).expect("a catalog has fewer than 2^32 definitions");
+        assert!(raw != NO_PATTERN, "pattern index collides with sentinel");
+        Self(raw)
     }
 
     #[inline(always)]
@@ -24,23 +26,63 @@ impl PatternIndex {
     }
 }
 
+const NO_PATTERN: u32 = u32::MAX;
+const WILDCARD_PREDICATE: u32 = u32::MAX;
+const NO_ASSERTION: u32 = u32::MAX;
+
+/// Compact 8-byte consuming edge stored in [`DenseMachine::consume_edges`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DenseConsumeEdge {
+    pub(crate) next_state: u32,
+    predicate_or_wildcard: u32,
+}
+
+impl DenseConsumeEdge {
+    #[inline(always)]
+    pub(crate) const fn predicate(self) -> Option<PredicateId> {
+        if self.predicate_or_wildcard == WILDCARD_PREDICATE {
+            None
+        } else {
+            Some(PredicateId::from_raw(self.predicate_or_wildcard))
+        }
+    }
+}
+
+/// Compact 8-byte epsilon/assertion edge stored in [`DenseMachine::epsilon_edges`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DenseEpsilonEdge {
+    pub(crate) next_state: u32,
+    assertion_index: u32,
+}
+
+impl DenseEpsilonEdge {
+    #[inline(always)]
+    pub(crate) const fn assertion_index(self) -> Option<usize> {
+        if self.assertion_index == NO_ASSERTION {
+            None
+        } else {
+            Some(self.assertion_index as usize)
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DenseMachine {
-    /// Contiguous CSR transition table indexed by
-    /// `transition_base[state]..transition_base[state + 1]`.
-    transitions: Vec<(TransitionLabel, usize)>,
+    /// Contiguous CSR table of consuming edges, indexed by
+    /// `consume_base[state]..consume_base[state + 1]`.
+    consume_edges: Box<[DenseConsumeEdge]>,
+    consume_base: Box<[u32]>,
+    /// Contiguous CSR table of epsilon and position-assertion edges, indexed by
+    /// `epsilon_base[state]..epsilon_base[state + 1]`.
+    epsilon_edges: Box<[DenseEpsilonEdge]>,
+    epsilon_base: Box<[u32]>,
+    assertions: Box<[CompiledPositionAssertion]>,
     pattern_names: Box<[CompactString]>,
-    final_pattern: Vec<Option<PatternIndex>>,
-    /// Global id of a state's first transition, with a trailing sentinel equal
-    /// to `transitions.len()`; `transition_base[state] + i` identifies
-    /// transition `i` of `state` for per-sentence memo tables.
-    pub(crate) transition_base: Vec<usize>,
-    /// Distinct-predicate id per transition (indexed by global transition
-    /// id). Pattern references duplicate identical attribute tests across
-    /// many transitions; deduplicating them lets one memoized evaluation
-    /// serve every transition sharing the predicate.
-    pub(crate) predicate_id: Vec<PredicateId>,
-    compiled_assertion: Vec<Option<CompiledPositionAssertion>>,
+    /// Per-state final pattern index, or [`NO_PATTERN`] for non-final states.
+    final_pattern: Box<[u32]>,
+    /// Distinct attribute keys referenced by any consuming transition, collected
+    /// once at build time so symbolic transition labels do not stay resident.
+    required_attributes: Box<[AttributeKey]>,
     /// Whether any transition asserts a *general* lookaround.
     ///
     /// Stored rather than scanned, because
@@ -75,56 +117,98 @@ impl DenseMachine {
         let final_pattern = final_pattern
             .into_iter()
             .map(|name| {
-                name.map(|name| {
+                name.map_or(NO_PATTERN, |name| {
                     PatternIndex::new(
                         pattern_names
                             .binary_search(&name)
                             .expect("every final name is indexed"),
                     )
+                    .0
                 })
             })
-            .collect();
+            .collect::<Box<[_]>>();
         let state_count = state_transitions.len();
 
-        let mut transition_base = Vec::with_capacity(state_count + 1);
-        let mut total_transitions = 0usize;
-        for outgoing in &state_transitions {
-            transition_base.push(total_transitions);
-            total_transitions += outgoing.len();
-        }
-        transition_base.push(total_transitions);
+        let mut consume_base = Vec::with_capacity(state_count + 1);
+        let mut consume_edges = Vec::new();
+        let mut epsilon_base = Vec::with_capacity(state_count + 1);
+        let mut epsilon_edges = Vec::new();
+        let mut assertions = Vec::new();
+        let mut required_set = std::collections::BTreeSet::new();
 
-        let mut predicate_id = Vec::with_capacity(total_transitions);
-        let mut compiled_assertion = Vec::with_capacity(total_transitions);
         for outgoing in &state_transitions {
-            for (label, _) in outgoing {
-                predicate_id.push(predicates.intern(label.attrs()));
-                compiled_assertion.push(match label {
-                    TransitionLabel::Assert(assertion) => {
-                        Some(predicates.intern_position_assertion(assertion))
+            consume_base.push(
+                u32::try_from(consume_edges.len()).expect("consume transition count fits u32"),
+            );
+            epsilon_base.push(
+                u32::try_from(epsilon_edges.len()).expect("epsilon transition count fits u32"),
+            );
+            for (label, next_state) in outgoing {
+                for attr in label.attrs() {
+                    required_set.insert(attr.attr.clone());
+                }
+                let interned = predicates.intern(label.attrs());
+                let next_state = u32::try_from(*next_state).expect("NFA state id fits u32");
+                match label {
+                    TransitionLabel::Consume(attrs) => {
+                        let predicate_or_wildcard = if attrs.is_empty() {
+                            WILDCARD_PREDICATE
+                        } else {
+                            let raw = interned.raw();
+                            assert!(
+                                raw != WILDCARD_PREDICATE,
+                                "predicate id collides with wildcard sentinel"
+                            );
+                            raw
+                        };
+                        consume_edges.push(DenseConsumeEdge {
+                            next_state,
+                            predicate_or_wildcard,
+                        });
                     }
-                    TransitionLabel::Epsilon | TransitionLabel::Consume(_) => None,
-                });
+                    TransitionLabel::Epsilon => {
+                        epsilon_edges.push(DenseEpsilonEdge {
+                            next_state,
+                            assertion_index: NO_ASSERTION,
+                        });
+                    }
+                    TransitionLabel::Assert(assertion) => {
+                        let compiled = predicates.intern_position_assertion(assertion);
+                        let assertion_index = u32::try_from(assertions.len())
+                            .expect("assertion transition count fits u32");
+                        assert!(
+                            assertion_index != NO_ASSERTION,
+                            "assertion index collides with sentinel"
+                        );
+                        assertions.push(compiled);
+                        epsilon_edges.push(DenseEpsilonEdge {
+                            next_state,
+                            assertion_index,
+                        });
+                    }
+                }
             }
         }
-        let spawn_table = SpawnTable::build(&state_transitions, predicates);
-        let has_lookaround_assertion = compiled_assertion
-            .iter()
-            .flatten()
-            .any(|assertion| matches!(assertion, CompiledPositionAssertion::Lookaround(_)));
+        consume_base
+            .push(u32::try_from(consume_edges.len()).expect("consume transition count fits u32"));
+        epsilon_base
+            .push(u32::try_from(epsilon_edges.len()).expect("epsilon transition count fits u32"));
 
-        let mut transitions = Vec::with_capacity(total_transitions);
-        for outgoing in state_transitions {
-            transitions.extend(outgoing);
-        }
+        let spawn_table = SpawnTable::build(&state_transitions, predicates);
+        let has_lookaround_assertion = assertions
+            .iter()
+            .any(|assertion| matches!(assertion, CompiledPositionAssertion::Lookaround(_)));
+        let required_attributes = required_set.into_iter().collect::<Box<[_]>>();
 
         Self {
-            transitions,
+            consume_edges: consume_edges.into_boxed_slice(),
+            consume_base: consume_base.into_boxed_slice(),
+            epsilon_edges: epsilon_edges.into_boxed_slice(),
+            epsilon_base: epsilon_base.into_boxed_slice(),
+            assertions: assertions.into_boxed_slice(),
             pattern_names,
             final_pattern,
-            transition_base,
-            predicate_id,
-            compiled_assertion,
+            required_attributes,
             has_lookaround_assertion,
             spawn_table,
         }
@@ -139,9 +223,7 @@ impl DenseMachine {
     }
 
     pub(crate) fn required_attributes(&self) -> impl Iterator<Item = AttributeKey> + '_ {
-        self.transitions
-            .iter()
-            .flat_map(|(label, _)| label.attrs().iter().map(|attribute| attribute.attr.clone()))
+        self.required_attributes.iter().cloned()
     }
 
     #[inline(always)]
@@ -154,19 +236,28 @@ impl DenseMachine {
     }
 
     #[inline(always)]
-    pub(crate) fn transitions(&self, state: usize) -> &[(TransitionLabel, usize)] {
-        let Some(&start) = self.transition_base.get(state) else {
-            return &[];
-        };
-        let Some(&end) = self.transition_base.get(state + 1) else {
-            return &[];
-        };
-        &self.transitions[start..end]
+    pub(crate) fn consume_edges(&self, state: usize) -> &[DenseConsumeEdge] {
+        let start = self.consume_base[state] as usize;
+        let end = self.consume_base[state + 1] as usize;
+        &self.consume_edges[start..end]
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_consume_edges(&self, state: usize) -> bool {
+        self.consume_base[state] != self.consume_base[state + 1]
+    }
+
+    #[inline(always)]
+    pub(crate) fn epsilon_edges(&self, state: usize) -> &[DenseEpsilonEdge] {
+        let start = self.epsilon_base[state] as usize;
+        let end = self.epsilon_base[state + 1] as usize;
+        &self.epsilon_edges[start..end]
     }
 
     #[inline(always)]
     pub(crate) fn final_pattern(&self, state: usize) -> Option<PatternIndex> {
-        self.final_pattern.get(state).copied().flatten()
+        let raw = *self.final_pattern.get(state)?;
+        (raw != NO_PATTERN).then_some(PatternIndex(raw))
     }
 
     /// Upper bound of the valid range of [`PatternIndex`] values, exclusive.
@@ -185,13 +276,8 @@ impl DenseMachine {
         &self.pattern_names[pattern.get()]
     }
 
-    pub(crate) fn assertion(
-        &self,
-        state: usize,
-        transition_index: usize,
-    ) -> &CompiledPositionAssertion {
-        self.compiled_assertion[self.transition_base[state] + transition_index]
-            .as_ref()
-            .expect("assertion transition has a compiled assertion")
+    #[inline(always)]
+    pub(crate) fn assertion_by_index(&self, index: usize) -> &CompiledPositionAssertion {
+        &self.assertions[index]
     }
 }

@@ -44,8 +44,7 @@ mod tests {
         assert!(
             predicate_scratch_capacity() > 0
                 || warmed.visited > 0
-                || warmed.closure_seeds > 0
-                || warmed.token_marks > 0
+                || warmed.closure_work > 0
                 || warmed.frontier > 0
                 || warmed.frontier_next > 0
                 || warmed.spawn_candidates > 0
@@ -58,8 +57,7 @@ mod tests {
             exec_scratch_capacities(),
             ExecScratchCapacities {
                 visited: 0,
-                closure_seeds: 0,
-                token_marks: 0,
+                closure_work: 0,
                 frontier: 0,
                 frontier_next: 0,
                 spawn_candidates: 0,

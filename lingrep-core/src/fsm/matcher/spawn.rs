@@ -4,7 +4,7 @@
 //! [`inject_spawns`] for how the executor uses it at each token position.
 
 use super::dense::DenseMachine;
-use super::exec::{self, ExecScratch};
+use super::exec::{self, ActiveState, ExecScratch};
 use super::predicate::{
     CompiledPositionAssertion, PredicateCatalog, PredicateId, PredicateSession,
     SpawnPredicateDescriptor,
@@ -60,9 +60,14 @@ pub(crate) struct ActiveSpawnTable {
     predicate_entry_indexes: Vec<usize>,
     #[cfg(feature = "bench-instrumentation")]
     shape_count: usize,
-    /// Union of every entry's alternative masks; conditions outside it can
-    /// never gate a spawn and are not evaluated at runtime.
+    #[cfg(test)]
     referenced_conditions: u64,
+    /// Subset of referenced pre-consume assertions whose checks are O(1) point
+    /// predicates (`^`, `$`, `PreviousToken`). General `Lookaround` assertions
+    /// stay out of this mask and are evaluated lazily only after a group's
+    /// token predicate matches, avoiding full-sentence assertion sweeps on
+    /// positions or sentences that cannot spawn.
+    eager_conditions: u64,
     /// Compile-time candidate index. `None` for a table with fewer than two
     /// groups, which uses the per-group scan.
     dispatch: Option<SpawnDispatch>,
@@ -276,6 +281,20 @@ impl SpawnTable {
             .iter()
             .flat_map(|entry| entry.condition_alts.iter())
             .fold(0u64, |union, &alternative| union | alternative);
+        let eager_conditions =
+            conditions
+                .iter()
+                .enumerate()
+                .fold(0u64, |mask, (bit, condition)| {
+                    let bit_mask = 1u64 << bit;
+                    if referenced_conditions & bit_mask != 0
+                        && !matches!(condition, CompiledPositionAssertion::Lookaround(_))
+                    {
+                        mask | bit_mask
+                    } else {
+                        mask
+                    }
+                });
 
         let dispatch = SpawnDispatch::build(
             &predicate_groups
@@ -291,7 +310,9 @@ impl SpawnTable {
             predicate_entry_indexes,
             #[cfg(feature = "bench-instrumentation")]
             shape_count,
+            #[cfg(test)]
             referenced_conditions,
+            eager_conditions,
             dispatch,
         })
     }
@@ -406,8 +427,57 @@ impl SpawnTable {
     }
 }
 
-/// Admit one spawn group at `index`: check readiness, evaluate the group's
-/// predicate once, and materialize every entry whose conditions hold.
+struct ConditionState {
+    evaluated: u64,
+    holds: u64,
+}
+
+impl ConditionState {
+    #[inline(always)]
+    fn failed(&self) -> u64 {
+        self.evaluated & !self.holds
+    }
+
+    #[inline(always)]
+    fn entry_holds<F>(
+        &mut self,
+        table: &ActiveSpawnTable,
+        entry: &SpawnEntry,
+        index: usize,
+        assertion_holds: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&CompiledPositionAssertion, usize) -> bool,
+    {
+        for &alternative in &entry.condition_alts {
+            if alternative & self.failed() != 0 {
+                continue;
+            }
+            let mut pending = alternative & !self.evaluated;
+            let mut ok = true;
+            while pending != 0 {
+                let bit = pending.trailing_zeros() as usize;
+                let bit_mask = 1u64 << bit;
+                pending &= pending - 1;
+                self.evaluated |= bit_mask;
+                if assertion_holds(&table.conditions[bit], index) {
+                    self.holds |= bit_mask;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Admit one spawn group at `index`: check readiness against eager conditions,
+/// evaluate the group's predicate once, and lazily evaluate lookaround
+/// conditions only when the token predicate matches.
 ///
 /// Shared by the dispatched and undispatched paths so the two cannot drift.
 ///
@@ -417,23 +487,29 @@ impl SpawnTable {
 /// inline keeps the shared helper out of the hot call path.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn inject_group<S: TokenSequence + ?Sized>(
+fn inject_group<S: TokenSequence + ?Sized, F>(
     table: &ActiveSpawnTable,
     predicates: &PredicateSession<'_>,
     tokens: &S,
     index: usize,
-    frontier: &mut Vec<StateInfo>,
-    holds: u64,
-    spawn: StateInfo,
+    frontier: &mut Vec<ActiveState>,
+    conditions: &mut ConditionState,
+    assertion_holds: &mut F,
+    start_token: u32,
     group: &SpawnPredicateGroup,
-) {
+) where
+    F: FnMut(&CompiledPositionAssertion, usize) -> bool,
+{
     let group_entries = &table.predicate_entry_indexes[group.entry_start..group.entry_end];
-    if !group_entries.iter().any(|&entry| {
-        table.entries[entry]
-            .condition_alts
-            .iter()
-            .any(|&alternative| alternative & !holds == 0)
-    }) {
+    let failed = conditions.failed();
+    if failed != 0
+        && !group_entries.iter().any(|&entry| {
+            table.entries[entry]
+                .condition_alts
+                .iter()
+                .any(|&alternative| alternative & failed == 0)
+        })
+    {
         return;
     }
     #[cfg(feature = "bench-instrumentation")]
@@ -445,23 +521,19 @@ fn inject_group<S: TokenSequence + ?Sized>(
     if predicates.matches_at_spawn(group.predicate, tokens, index) {
         for &entry in group_entries {
             let entry = &table.entries[entry];
-            if entry
-                .condition_alts
-                .iter()
-                .any(|&alternative| alternative & !holds == 0)
-            {
+            if conditions.entry_holds(table, entry, index, assertion_holds) {
                 // Pushed without a membership test. Every spawn entry carries
                 // `start_token == index`, while a carried frontier entry always
                 // carries `start_token <= index - 1` --- the advancement loop
                 // sets `start_token = index` only out of state 0 --- so a
                 // spawn can never duplicate a carried state. Two entries sharing
                 // one `state` can duplicate each other, which is bounded by the
-                // table's entry count and invisible in output: successors land in
-                // a deduplicating `next_states` and matches in a `MatchSink` keyed
-                // on `(pattern, start, end)`.
-                frontier.push(StateInfo {
-                    state: entry.state,
-                    ..spawn
+                // table's entry count and invisible in output: successors are
+                // deduplicated per `start_token` in epsilon closure and matches
+                // in a `MatchSink` keyed on `(pattern, start, end)`.
+                frontier.push(ActiveState {
+                    state: entry.state as u32,
+                    start_token,
                 });
             }
         }
@@ -483,30 +555,19 @@ pub(crate) fn inject_spawns<S: TokenSequence + ?Sized, F>(
     predicates: &PredicateSession<'_>,
     tokens: &S,
     index: usize,
-    frontier: &mut Vec<StateInfo>,
+    frontier: &mut Vec<ActiveState>,
     scratch: &mut ExecScratch,
     assertion_holds: &mut F,
 ) where
     F: FnMut(&CompiledPositionAssertion, usize) -> bool,
 {
-    let spawn = StateInfo {
-        state: 0,
-        start_token: index,
-        position: index,
-    };
+    let start_token = u32::try_from(index).expect("sentence token count fits u32");
     let table = match &dense.spawn_table {
         SpawnTable::Empty => return,
         SpawnTable::Declined(_) => {
             // Full epsilon closure for machines the bounded table construction
             // declined.
-            exec::epsilon_closure_into(
-                dense,
-                std::iter::once(spawn),
-                Some((tokens, index)),
-                scratch,
-                assertion_holds,
-                frontier,
-            );
+            exec::inject_declined_spawn(dense, index, scratch, assertion_holds, frontier);
             return;
         }
         SpawnTable::Active(table) => table,
@@ -514,16 +575,18 @@ pub(crate) fn inject_spawns<S: TokenSequence + ?Sized, F>(
     #[cfg(feature = "bench-instrumentation")]
     predicates.begin_spawn_position();
     let mut holds = 0u64;
-    for (bit, condition) in table.conditions.iter().enumerate() {
-        if table.referenced_conditions & (1 << bit) == 0 {
-            // No entry's alternatives mention this condition; its paths
-            // all died in consume-less states.
-            continue;
-        }
-        if assertion_holds(condition, index) {
-            holds |= 1 << bit;
+    let mut eager = table.eager_conditions;
+    while eager != 0 {
+        let bit = eager.trailing_zeros() as usize;
+        eager &= eager - 1;
+        if assertion_holds(&table.conditions[bit], index) {
+            holds |= 1u64 << bit;
         }
     }
+    let mut conditions = ConditionState {
+        evaluated: table.eager_conditions,
+        holds,
+    };
 
     // The census measures the pre-dispatch call population; see
     // `PredicateSession::measuring_spawn_candidates`.
@@ -540,7 +603,15 @@ pub(crate) fn inject_spawns<S: TokenSequence + ?Sized, F>(
         None => {
             for group in &table.predicate_groups {
                 inject_group(
-                    table, predicates, tokens, index, frontier, holds, spawn, group,
+                    table,
+                    predicates,
+                    tokens,
+                    index,
+                    frontier,
+                    &mut conditions,
+                    assertion_holds,
+                    start_token,
+                    group,
                 );
             }
         }
@@ -563,8 +634,9 @@ pub(crate) fn inject_spawns<S: TokenSequence + ?Sized, F>(
                         tokens,
                         index,
                         frontier,
-                        holds,
-                        spawn,
+                        &mut conditions,
+                        assertion_holds,
+                        start_token,
                         &table.predicate_groups[group],
                     );
                 }
@@ -939,6 +1011,39 @@ tail := [unidic.pos1=VERB] $.
         assert_eq!(
             first_declining_level, OBSERVED_FIRST_DECLINING_LEVEL,
             "pin the first compiler-path level whose spawn table declines"
+        );
+    }
+
+    #[test]
+    fn lookaround_spawn_conditions_wait_for_predicate_match() {
+        let (dense, predicates) = dense_for("p := preceded_by([text=a] [text=b]) [text=target].");
+        assert!(
+            dense.spawn_table.active_for_test().is_some(),
+            "lookaround spawn table must stay active"
+        );
+        let tokens = vec![token("x", "NOUN"), token("y", "NOUN"), token("z", "NOUN")];
+        let session = PredicateSession::new_unmemoized(&predicates);
+        let mut out = Vec::new();
+        let mut scratch = super::ExecScratch::default();
+        let mut assertion_calls = 0usize;
+        for index in 0..tokens.len() {
+            super::inject_spawns(
+                &dense,
+                &session,
+                &tokens,
+                index,
+                &mut out,
+                &mut scratch,
+                &mut |_, _| {
+                    assertion_calls += 1;
+                    true
+                },
+            );
+        }
+        assert!(out.is_empty());
+        assert_eq!(
+            assertion_calls, 0,
+            "lookaround condition must not run when the guarded token predicate never matches"
         );
     }
 }

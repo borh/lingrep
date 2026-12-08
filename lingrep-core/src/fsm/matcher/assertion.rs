@@ -252,6 +252,11 @@ struct CompiledConsumeGroup {
     predicate: PredicateId,
     start: u32,
     end: u32,
+    /// When the group has many edges and each source state has a single target,
+    /// offset into [`CompiledConsumeIndex::direct_targets`] (stride `states`)
+    /// so [`AssertionSession::consume`] iterates only live bits in
+    /// `frontier & sources`.
+    direct_targets: Option<u32>,
 }
 
 /// Consume edges grouped by predicate, for one walk direction.
@@ -278,10 +283,13 @@ struct CompiledConsumeIndex {
     groups: Box<[CompiledConsumeGroup]>,
     edges: Box<[CompiledConsumeEdge]>,
     sources: Box<[u64]>,
+    direct_targets: Box<[u32]>,
     words: usize,
 }
 
 impl CompiledConsumeIndex {
+    const DIRECT_TARGET_MIN_EDGES: usize = 5;
+
     fn build(states: usize, edges: &[CompiledAssertionEdge], reversed: bool) -> Self {
         // Grouped in order of first appearance, by linear search: an assertion
         // body carries a handful of distinct predicates, and first-appearance
@@ -312,19 +320,37 @@ impl CompiledConsumeIndex {
         let mut groups = Vec::with_capacity(grouped.len());
         let mut flat: Vec<CompiledConsumeEdge> = Vec::new();
         let mut sources = vec![0_u64; grouped.len() * words];
+        let mut direct_targets = Vec::new();
         for (slot, (predicate, group_edges)) in grouped.into_iter().enumerate() {
             let start =
                 u32::try_from(flat.len()).expect("assertion edge count is compiler-bounded");
+            let mut unique_sources = group_edges.len() >= Self::DIRECT_TARGET_MIN_EDGES;
             for edge in &group_edges {
                 let from = edge.from as usize;
-                sources[slot * words + from / u64::BITS as usize] |=
-                    1_u64 << (from % u64::BITS as usize);
+                let word = &mut sources[slot * words + from / u64::BITS as usize];
+                let bit = 1_u64 << (from % u64::BITS as usize);
+                if *word & bit != 0 {
+                    unique_sources = false;
+                }
+                *word |= bit;
             }
+            let direct_offset = if unique_sources {
+                let offset =
+                    u32::try_from(direct_targets.len()).expect("direct target table fits in u32");
+                direct_targets.resize(direct_targets.len() + states, 0);
+                for edge in &group_edges {
+                    direct_targets[offset as usize + edge.from as usize] = edge.to;
+                }
+                Some(offset)
+            } else {
+                None
+            };
             flat.extend(group_edges);
             groups.push(CompiledConsumeGroup {
                 predicate,
                 start,
                 end: u32::try_from(flat.len()).expect("assertion edge count is compiler-bounded"),
+                direct_targets: direct_offset,
             });
         }
 
@@ -332,6 +358,7 @@ impl CompiledConsumeIndex {
             groups: groups.into_boxed_slice(),
             edges: flat.into_boxed_slice(),
             sources: sources.into_boxed_slice(),
+            direct_targets: direct_targets.into_boxed_slice(),
             words,
         }
     }
@@ -369,8 +396,14 @@ struct CompiledClosureIndex {
 
 #[derive(Clone, Debug)]
 struct CompiledEpsilonClosureIndex {
-    offsets: Box<[usize]>,
-    states: Box<[usize]>,
+    /// Bitsets of transitively reachable states per source state,
+    /// `state_count * words` words long.
+    masks: Box<[u64]>,
+    /// Bitset of states that have at least one transitively reachable state.
+    has_outgoing: Box<[u64]>,
+    words: usize,
+    #[cfg(test)]
+    reachable_entries: usize,
 }
 
 impl CompiledEpsilonClosureIndex {
@@ -379,8 +412,8 @@ impl CompiledEpsilonClosureIndex {
 
     /// Maximum retained reachable-state entries per direction.
     ///
-    /// At eight bytes per `usize` on the production platform this caps each
-    /// optional table at 512 KiB. Larger graphs keep the linear-space worklist.
+    /// Caps optional transitive closure tables so larger graphs keep the
+    /// linear-space worklist.
     const MAX_REACHABLE_STATES: usize = 1 << 16;
 
     fn build(index: &CompiledClosureIndex, remaining_entries: &mut usize) -> Option<Self> {
@@ -388,46 +421,53 @@ impl CompiledEpsilonClosureIndex {
             return None;
         }
         let state_count = index.offsets.len() - 1;
-        let mut offsets = Vec::with_capacity(state_count + 1);
-        let mut states = Vec::new();
+        let words = state_count.div_ceil(u64::BITS as usize);
+        let mut masks = vec![0_u64; state_count * words];
+        let mut has_outgoing = vec![0_u64; words];
+        let mut total_reached = 0usize;
         let mut visited = vec![0_u32; state_count];
         let mut work = Vec::new();
-        let mut reached = Vec::new();
-        offsets.push(0);
 
         for start in 0..state_count {
             let generation =
                 u32::try_from(start + 1).expect("assertion state count is bounded below u32::MAX");
             visited[start] = generation;
             work.clear();
-            reached.clear();
             work.extend(index.from(start).iter().map(|edge| edge.to));
+            let mut reached = 0usize;
             while let Some(state) = work.pop() {
                 if visited[state] == generation {
                     continue;
                 }
                 visited[state] = generation;
-                reached.push(state);
+                reached += 1;
+                masks[start * words + state / u64::BITS as usize] |=
+                    1_u64 << (state % u64::BITS as usize);
                 work.extend(index.from(state).iter().map(|edge| edge.to));
             }
-            let next_len = states.len().checked_add(reached.len())?;
+            let next_len = total_reached.checked_add(reached)?;
             if next_len > Self::MAX_REACHABLE_STATES || next_len > *remaining_entries {
                 return None;
             }
-            reached.sort_unstable();
-            states.extend(reached.iter().copied());
-            offsets.push(states.len());
+            total_reached = next_len;
+            if reached > 0 {
+                has_outgoing[start / u64::BITS as usize] |= 1_u64 << (start % u64::BITS as usize);
+            }
         }
 
-        *remaining_entries -= states.len();
+        *remaining_entries -= total_reached;
         Some(Self {
-            offsets: offsets.into_boxed_slice(),
-            states: states.into_boxed_slice(),
+            masks: masks.into_boxed_slice(),
+            has_outgoing: has_outgoing.into_boxed_slice(),
+            words,
+            #[cfg(test)]
+            reachable_entries: total_reached,
         })
     }
 
-    fn from(&self, state: usize) -> &[usize] {
-        &self.states[self.offsets[state]..self.offsets[state + 1]]
+    #[inline(always)]
+    fn mask(&self, state: usize) -> &[u64] {
+        &self.masks[state * self.words..(state + 1) * self.words]
     }
 }
 
@@ -1058,32 +1098,74 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
                     .saturating_add(frontier.len()),
             );
         }
-        let mut work = std::mem::take(&mut self.work);
-        work.clear();
-        frontier.seed(&mut work);
         #[cfg(feature = "bench-instrumentation")]
         self.record_state_visits(frontier);
         if let Some(epsilon) = &index.epsilon_transitive {
-            while let Some(from) = work.pop() {
-                for to in epsilon.from(from) {
-                    #[cfg(feature = "bench-instrumentation")]
-                    {
-                        self.metrics
-                            .edge_inspections
-                            .set(self.metrics.edge_inspections.get().saturating_add(1));
-                        self.metrics.epsilon_edge_inspections.set(
+            const INLINE_WORDS: usize = 4;
+            if epsilon.words <= INLINE_WORDS {
+                let mut snapshot = [0_u64; INLINE_WORDS];
+                snapshot[..epsilon.words].copy_from_slice(&frontier.words);
+                for w in 0..epsilon.words {
+                    let mut bits = snapshot[w] & epsilon.has_outgoing[w];
+                    while bits != 0 {
+                        let from = w * (u64::BITS as usize) + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let mask = epsilon.mask(from);
+                        #[cfg(feature = "bench-instrumentation")]
+                        {
+                            let added: u64 =
+                                mask.iter().map(|word| u64::from(word.count_ones())).sum();
                             self.metrics
-                                .epsilon_edge_inspections
-                                .get()
-                                .saturating_add(1),
-                        );
+                                .edge_inspections
+                                .set(self.metrics.edge_inspections.get().saturating_add(added));
+                            self.metrics.epsilon_edge_inspections.set(
+                                self.metrics
+                                    .epsilon_edge_inspections
+                                    .get()
+                                    .saturating_add(added),
+                            );
+                        }
+                        for (dst, &src) in frontier.words.iter_mut().zip(mask) {
+                            *dst |= src;
+                        }
                     }
-                    frontier.insert(*to);
+                }
+                return;
+            }
+            let mut work = std::mem::take(&mut self.work);
+            work.clear();
+            for (w, (&live, &out)) in frontier.words.iter().zip(&epsilon.has_outgoing).enumerate() {
+                let mut bits = live & out;
+                while bits != 0 {
+                    work.push(w * (u64::BITS as usize) + bits.trailing_zeros() as usize);
+                    bits &= bits - 1;
+                }
+            }
+            for &from in &work {
+                let mask = epsilon.mask(from);
+                #[cfg(feature = "bench-instrumentation")]
+                {
+                    let added: u64 = mask.iter().map(|word| u64::from(word.count_ones())).sum();
+                    self.metrics
+                        .edge_inspections
+                        .set(self.metrics.edge_inspections.get().saturating_add(added));
+                    self.metrics.epsilon_edge_inspections.set(
+                        self.metrics
+                            .epsilon_edge_inspections
+                            .get()
+                            .saturating_add(added),
+                    );
+                }
+                for (dst, &src) in frontier.words.iter_mut().zip(mask) {
+                    *dst |= src;
                 }
             }
             self.work = work;
             return;
         }
+        let mut work = std::mem::take(&mut self.work);
+        work.clear();
+        frontier.seed(&mut work);
         while let Some(from) = work.pop() {
             for edge in index.from(from) {
                 #[cfg(feature = "bench-instrumentation")]
@@ -1158,7 +1240,8 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
         let mut next = std::mem::take(&mut self.next_frontier);
         next.reset(automaton.states);
         for (slot, group) in index.groups.iter().enumerate() {
-            if !frontier.intersects(index.sources(slot)) {
+            let sources = index.sources(slot);
+            if !frontier.intersects(sources) {
                 continue;
             }
             if !self.predicates.matches_at_assertion_consume(
@@ -1168,16 +1251,36 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
             ) {
                 continue;
             }
-            for edge in index.edges(group) {
-                #[cfg(feature = "bench-instrumentation")]
-                self.metrics.consume_edge_inspections.set(
-                    self.metrics
-                        .consume_edge_inspections
-                        .get()
-                        .saturating_add(1),
-                );
-                if frontier.contains(edge.from as usize) {
-                    next.insert(edge.to as usize);
+            if let Some(base) = group.direct_targets {
+                let targets =
+                    &index.direct_targets[base as usize..base as usize + automaton.states];
+                for (w, (&live, &src)) in frontier.words.iter().zip(sources).enumerate() {
+                    let mut bits = live & src;
+                    while bits != 0 {
+                        let from = w * (u64::BITS as usize) + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        #[cfg(feature = "bench-instrumentation")]
+                        self.metrics.consume_edge_inspections.set(
+                            self.metrics
+                                .consume_edge_inspections
+                                .get()
+                                .saturating_add(1),
+                        );
+                        next.insert(targets[from] as usize);
+                    }
+                }
+            } else {
+                for edge in index.edges(group) {
+                    #[cfg(feature = "bench-instrumentation")]
+                    self.metrics.consume_edge_inspections.set(
+                        self.metrics
+                            .consume_edge_inspections
+                            .get()
+                            .saturating_add(1),
+                    );
+                    if frontier.contains(edge.from as usize) {
+                        next.insert(edge.to as usize);
+                    }
                 }
             }
         }
@@ -1796,7 +1899,7 @@ mod tests {
             })
             .flat_map(|automaton| [&automaton.forward_closure, &automaton.reverse_closure])
             .filter_map(|closure| closure.epsilon_transitive.as_ref())
-            .map(|closure| closure.states.len())
+            .map(|closure| closure.reachable_entries)
             .sum::<usize>();
         assert!(retained_entries <= CompiledEpsilonClosureIndex::MAX_CATALOG_REACHABLE_ENTRIES);
         assert!(catalog.programs.iter().any(|program| {

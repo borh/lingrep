@@ -184,39 +184,60 @@ impl<const N: usize> Sorted<N> {
     }
 }
 
-pub struct WindowTally {
+struct WindowGroupPlan {
+    patterns: Vec<Pattern>,
+    attributes: Vec<AttributeKey>,
+}
+
+enum GroupCounter {
+    Unigram {
+        counts: Vec<u64>,
+        absent: u64,
+    },
+    Windows {
+        sentence: Vec<u32>,
+        windows: Runs<MAX_WIDTH>,
+    },
+}
+
+struct WindowGroupTally {
     patterns: Vec<Pattern>,
     attributes: Vec<AttributeKey>,
     width: usize,
     symbols: FxHashMap<Box<[u8]>, u32>,
     key: Vec<u8>,
-    sentence: Vec<u32>,
-    windows: Runs<MAX_WIDTH>,
+    counter: GroupCounter,
+}
+
+pub struct WindowTally {
+    groups: Vec<WindowGroupTally>,
     budget: Arc<TempBudget>,
     merge_fan_in: usize,
 }
 
 pub struct WindowPlan {
-    patterns: Vec<Pattern>,
-    attributes: Vec<AttributeKey>,
+    groups: Vec<WindowGroupPlan>,
 }
 
 impl WindowPlan {
     /// `None` unless every definition keys each of its positions, in order,
-    /// by one attribute list shared by the whole catalog.
+    /// by one repeated attribute list (definitions with distinct attribute
+    /// lists form separate groups).
     pub fn new(windows: &[TokenWindow], pattern_ordinals: &BTreeMap<String, u64>) -> Option<Self> {
-        let first = windows.first()?;
-        let attributes = first
-            .key
-            .iter()
-            .take_while(|field| field.position == 0)
-            .map(|field| field.attribute.clone())
-            .collect::<Vec<_>>();
-        if attributes.is_empty() {
+        if windows.is_empty() {
             return None;
         }
-        let mut patterns = Vec::with_capacity(windows.len());
+        let mut groups: Vec<WindowGroupPlan> = Vec::new();
         for window in windows {
+            let attributes = window
+                .key
+                .iter()
+                .take_while(|field| field.position == 0)
+                .map(|field| field.attribute.clone())
+                .collect::<Vec<_>>();
+            if attributes.is_empty() {
+                return None;
+            }
             let positional = window.key.len() == window.width * attributes.len()
                 && window.key.iter().enumerate().all(|(index, field)| {
                     field.position == index / attributes.len()
@@ -228,86 +249,152 @@ impl WindowPlan {
             let (true, Some(ordinal), 1..=MAX_WIDTH) = (positional, ordinal, window.width) else {
                 return None;
             };
-            patterns.push(Pattern {
+            let pattern = Pattern {
                 ordinal,
                 width: window.width,
                 names: window.key.iter().map(|field| field.name.clone()).collect(),
-            });
+            };
+            if let Some(group) = groups.iter_mut().find(|g| g.attributes == attributes) {
+                group.patterns.push(pattern);
+            } else {
+                groups.push(WindowGroupPlan {
+                    patterns: vec![pattern],
+                    attributes,
+                });
+            }
         }
-        Some(Self {
-            patterns,
-            attributes,
-        })
+        Some(Self { groups })
     }
 
     pub fn tally(self, budget: Arc<TempBudget>, merge_fan_in: usize) -> WindowTally {
-        let Self {
-            patterns,
-            attributes,
-        } = self;
-        let width = patterns
-            .iter()
-            .map(|pattern| pattern.width)
-            .max()
-            .unwrap_or(0);
+        let groups = self
+            .groups
+            .into_iter()
+            .map(|group| {
+                let width = group
+                    .patterns
+                    .iter()
+                    .map(|pattern| pattern.width)
+                    .max()
+                    .unwrap_or(0);
+                let counter = if width == 1 {
+                    GroupCounter::Unigram {
+                        counts: Vec::new(),
+                        absent: 0,
+                    }
+                } else {
+                    GroupCounter::Windows {
+                        sentence: Vec::new(),
+                        windows: Runs::new(&budget, merge_fan_in),
+                    }
+                };
+                WindowGroupTally {
+                    patterns: group.patterns,
+                    attributes: group.attributes,
+                    width,
+                    symbols: FxHashMap::default(),
+                    key: Vec::new(),
+                    counter,
+                }
+            })
+            .collect();
         WindowTally {
-            patterns,
-            attributes,
-            width,
-            symbols: FxHashMap::default(),
-            key: Vec::new(),
-            sentence: Vec::new(),
-            windows: Runs::new(&budget, merge_fan_in),
+            groups,
             budget,
             merge_fan_in,
         }
     }
 }
 
-impl WindowTally {
-    /// Adds one sentence and returns its window count over every definition.
-    pub fn push<S: TokenSequence + ?Sized>(
+#[inline]
+fn intern_token<S: TokenSequence + ?Sized>(
+    attributes: &[AttributeKey],
+    symbols: &mut FxHashMap<Box<[u8]>, u32>,
+    key: &mut Vec<u8>,
+    sentence: &S,
+    token: usize,
+) -> io::Result<u32> {
+    let key_bytes: &[u8] = if attributes.len() == 1 {
+        let Some(value) = sentence.scalar_key(token, &attributes[0]) else {
+            return Ok(ABSENT);
+        };
+        value.as_bytes()
+    } else {
+        key.clear();
+        for attribute in attributes {
+            match sentence.scalar_key(token, attribute) {
+                Some(value) => {
+                    key.extend_from_slice(value.as_bytes());
+                    key.push(VALUE_END);
+                }
+                None => return Ok(ABSENT),
+            }
+        }
+        key.as_slice()
+    };
+    if let Some(&symbol) = symbols.get(key_bytes) {
+        Ok(symbol)
+    } else {
+        let symbol = u32::try_from(symbols.len())
+            .ok()
+            .and_then(|count| count.checked_add(FIRST_SYMBOL))
+            .ok_or_else(|| io::Error::other("window symbol count exceeds u32"))?;
+        symbols.insert(key_bytes.into(), symbol);
+        Ok(symbol)
+    }
+}
+
+impl WindowGroupTally {
+    fn push<S: TokenSequence + ?Sized>(
         &mut self,
         pool: &rayon::ThreadPool,
         sentence: &S,
     ) -> io::Result<usize> {
-        self.sentence.clear();
-        for token in 0..sentence.len() {
-            self.key.clear();
-            let mut complete = true;
-            for attribute in &self.attributes {
-                match sentence.scalar_key(token, attribute) {
-                    Some(value) => {
-                        self.key.extend_from_slice(value.as_bytes());
-                        self.key.push(VALUE_END);
+        match &mut self.counter {
+            GroupCounter::Unigram { counts, absent } => {
+                for token in 0..sentence.len() {
+                    let symbol = intern_token(
+                        &self.attributes,
+                        &mut self.symbols,
+                        &mut self.key,
+                        sentence,
+                        token,
+                    )?;
+                    if symbol == ABSENT {
+                        *absent += 1;
+                    } else {
+                        let slot = (symbol - FIRST_SYMBOL) as usize;
+                        if slot == counts.len() {
+                            counts.push(1);
+                        } else {
+                            counts[slot] += 1;
+                        }
                     }
-                    None => complete = false,
                 }
             }
-            let symbol = if !complete {
-                ABSENT
-            } else if let Some(symbol) = self.symbols.get(self.key.as_slice()) {
-                *symbol
-            } else {
-                let symbol = u32::try_from(self.symbols.len())
-                    .ok()
-                    .and_then(|count| count.checked_add(FIRST_SYMBOL))
-                    .ok_or_else(|| io::Error::other("window symbol count exceeds u32"))?;
-                self.symbols.insert(self.key.as_slice().into(), symbol);
-                symbol
-            };
-            self.sentence.push(symbol);
-        }
-        for start in 0..self.sentence.len() {
-            let mut record = [PAD; MAX_WIDTH];
-            for (slot, symbol) in record
-                .iter_mut()
-                .zip(&self.sentence[start..])
-                .take(self.width)
-            {
-                *slot = *symbol;
+            GroupCounter::Windows {
+                sentence: buf,
+                windows,
+            } => {
+                buf.clear();
+                for token in 0..sentence.len() {
+                    let symbol = intern_token(
+                        &self.attributes,
+                        &mut self.symbols,
+                        &mut self.key,
+                        sentence,
+                        token,
+                    )?;
+                    buf.push(symbol);
+                }
+                for start in 0..buf.len() {
+                    let mut record = [PAD; MAX_WIDTH];
+                    for (slot, symbol) in record.iter_mut().zip(&buf[start..]).take(self.width) {
+                        *slot = *symbol;
+                    }
+                    windows.push(pool, record)?;
+                }
             }
-            self.windows.push(pool, record)?;
         }
         Ok(self
             .patterns
@@ -316,11 +403,15 @@ impl WindowTally {
             .sum())
     }
 
-    pub fn finalize(
+    fn finalize_into(
         self,
         pool: &rayon::ThreadPool,
         top: Option<u64>,
-    ) -> io::Result<FinalizedWindows> {
+        max_retained: usize,
+        total_patterns: usize,
+        ordered: &mut Runs<ORDER_WORDS>,
+        unkeyed: &mut u64,
+    ) -> io::Result<FinalizedGroup> {
         let mut by_value = self.symbols.into_iter().collect::<Vec<_>>();
         pool.install(|| {
             by_value.par_sort_unstable_by(|(left, _), (right, _)| {
@@ -344,87 +435,162 @@ impl WindowTally {
             }
         }
 
-        let mut ordered = Runs::<ORDER_WORDS>::new(&self.budget, self.merge_fan_in);
-        let max_retained = ScaleKnob::WindowRunRecords.or(RUN_RECORDS) / 4;
         let mut top_rows = top
             .and_then(|limit| usize::try_from(limit).ok())
-            .filter(|limit| limit.saturating_mul(self.patterns.len()) <= max_retained)
+            .filter(|limit| limit.saturating_mul(total_patterns) <= max_retained)
             .map(|limit| {
                 let heaps = (0..self.patterns.len())
                     .map(|_| BinaryHeap::new())
                     .collect::<Vec<_>>();
                 (limit, heaps)
             });
-        let mut unkeyed = 0_u64;
-        let mut windows = self.windows.into_sorted(pool)?;
-        let mut current = [PAD; MAX_WIDTH];
-        let mut counts = [0_u64; MAX_WIDTH + 1];
-        let mut flush = |window: &[u32; MAX_WIDTH],
-                         counts: &mut [u64; MAX_WIDTH + 1],
-                         from: usize|
-         -> io::Result<()> {
-            for (index, pattern) in self.patterns.iter().enumerate() {
-                let count = counts[pattern.width];
-                if pattern.width <= from || count == 0 {
-                    continue;
-                }
-                let tokens = &window[..pattern.width];
-                if tokens.contains(&ABSENT) {
-                    unkeyed += count;
-                    continue;
-                }
-                let inverted = !count;
-                let mut record = [0_u32; ORDER_WORDS];
-                record[0] = pattern.ordinal;
-                record[1] = (inverted >> 32) as u32;
-                record[2] = inverted as u32;
-                for (slot, symbol) in record[3..].iter_mut().zip(tokens) {
-                    *slot = ranks[*symbol as usize];
-                }
-                if let Some((limit, heaps)) = &mut top_rows {
-                    let heap = &mut heaps[index];
-                    if heap.len() < *limit {
-                        heap.push(record);
-                    } else if let Some(mut worst) = heap.peek_mut()
-                        && record < *worst
-                    {
-                        *worst = record;
+
+        match self.counter {
+            GroupCounter::Unigram { counts, absent } => {
+                *unkeyed += absent.saturating_mul(self.patterns.len() as u64);
+                for (slot, count) in counts.into_iter().enumerate() {
+                    if count == 0 {
+                        continue;
                     }
-                } else {
-                    ordered.push(pool, record)?;
+                    let symbol = FIRST_SYMBOL + slot as u32;
+                    let rank = ranks[symbol as usize];
+                    let inverted = !count;
+                    for (index, pattern) in self.patterns.iter().enumerate() {
+                        let mut record = [0_u32; ORDER_WORDS];
+                        record[0] = pattern.ordinal;
+                        record[1] = (inverted >> 32) as u32;
+                        record[2] = inverted as u32;
+                        record[3] = rank;
+                        if let Some((limit, heaps)) = &mut top_rows {
+                            let heap = &mut heaps[index];
+                            if heap.len() < *limit {
+                                heap.push(record);
+                            } else if let Some(mut worst) = heap.peek_mut()
+                                && record < *worst
+                            {
+                                *worst = record;
+                            }
+                        } else {
+                            ordered.push(pool, record)?;
+                        }
+                    }
                 }
             }
-            counts[from + 1..].fill(0);
-            Ok(())
-        };
-        while let Some(window) = windows.next()? {
-            let shared = window
-                .iter()
-                .zip(&current)
-                .take_while(|(left, right)| left == right)
-                .count();
-            if shared < MAX_WIDTH {
-                flush(&current, &mut counts, shared)?;
-                current = window;
-            }
-            for (width, symbol) in window.iter().enumerate() {
-                if *symbol != PAD {
-                    counts[width + 1] += 1;
+            GroupCounter::Windows { windows, .. } => {
+                let mut windows = windows.into_sorted(pool)?;
+                let mut current = [PAD; MAX_WIDTH];
+                let mut counts = [0_u64; MAX_WIDTH + 1];
+                let mut flush = |window: &[u32; MAX_WIDTH],
+                                 counts: &mut [u64; MAX_WIDTH + 1],
+                                 from: usize|
+                 -> io::Result<()> {
+                    for (index, pattern) in self.patterns.iter().enumerate() {
+                        let count = counts[pattern.width];
+                        if pattern.width <= from || count == 0 {
+                            continue;
+                        }
+                        let tokens = &window[..pattern.width];
+                        if tokens.contains(&ABSENT) {
+                            *unkeyed += count;
+                            continue;
+                        }
+                        let inverted = !count;
+                        let mut record = [0_u32; ORDER_WORDS];
+                        record[0] = pattern.ordinal;
+                        record[1] = (inverted >> 32) as u32;
+                        record[2] = inverted as u32;
+                        for (slot, symbol) in record[3..].iter_mut().zip(tokens) {
+                            *slot = ranks[*symbol as usize];
+                        }
+                        if let Some((limit, heaps)) = &mut top_rows {
+                            let heap = &mut heaps[index];
+                            if heap.len() < *limit {
+                                heap.push(record);
+                            } else if let Some(mut worst) = heap.peek_mut()
+                                && record < *worst
+                            {
+                                *worst = record;
+                            }
+                        } else {
+                            ordered.push(pool, record)?;
+                        }
+                    }
+                    counts[from + 1..].fill(0);
+                    Ok(())
+                };
+                while let Some(window) = windows.next()? {
+                    let shared = window
+                        .iter()
+                        .zip(&current)
+                        .take_while(|(left, right)| left == right)
+                        .count();
+                    if shared < MAX_WIDTH {
+                        flush(&current, &mut counts, shared)?;
+                        current = window;
+                    }
+                    for (width, symbol) in window.iter().enumerate() {
+                        if *symbol != PAD {
+                            counts[width + 1] += 1;
+                        }
+                    }
                 }
+                flush(&current, &mut counts, 0)?;
+                drop(windows);
             }
         }
-        flush(&current, &mut counts, 0)?;
-        drop(windows);
         if let Some((_, heaps)) = top_rows {
             for record in heaps.into_iter().flatten() {
                 ordered.push(pool, record)?;
             }
         }
-
-        Ok(FinalizedWindows {
+        Ok(FinalizedGroup {
             patterns: self.patterns,
             attributes: self.attributes.len(),
             values,
+        })
+    }
+}
+
+impl WindowTally {
+    /// Adds one sentence and returns its window count over every definition.
+    pub fn push<S: TokenSequence + ?Sized>(
+        &mut self,
+        pool: &rayon::ThreadPool,
+        sentence: &S,
+    ) -> io::Result<usize> {
+        let mut total = 0usize;
+        for group in &mut self.groups {
+            total += group.push(pool, sentence)?;
+        }
+        Ok(total)
+    }
+
+    pub fn finalize(
+        self,
+        pool: &rayon::ThreadPool,
+        top: Option<u64>,
+    ) -> io::Result<FinalizedWindows> {
+        let mut ordered = Runs::<ORDER_WORDS>::new(&self.budget, self.merge_fan_in);
+        let max_retained = ScaleKnob::WindowRunRecords.or(RUN_RECORDS) / 4;
+        let total_patterns = self
+            .groups
+            .iter()
+            .map(|group| group.patterns.len())
+            .sum::<usize>();
+        let mut unkeyed = 0_u64;
+        let mut finalized_groups = Vec::with_capacity(self.groups.len());
+        for group in self.groups {
+            finalized_groups.push(group.finalize_into(
+                pool,
+                top,
+                max_retained,
+                total_patterns,
+                &mut ordered,
+                &mut unkeyed,
+            )?);
+        }
+        Ok(FinalizedWindows {
+            groups: finalized_groups,
             ordered: ordered.into_sorted(pool)?,
             unkeyed,
             budget: self.budget,
@@ -432,10 +598,14 @@ impl WindowTally {
     }
 }
 
-pub struct FinalizedWindows {
+struct FinalizedGroup {
     patterns: Vec<Pattern>,
     attributes: usize,
     values: Vec<Box<str>>,
+}
+
+pub struct FinalizedWindows {
+    groups: Vec<FinalizedGroup>,
     ordered: Sorted<ORDER_WORDS>,
     unkeyed: u64,
     budget: Arc<TempBudget>,
@@ -458,18 +628,24 @@ impl SummaryRows for FinalizedWindows {
         top: Option<u64>,
         mut visitor: impl FnMut(SummaryRow) -> Result<(), E>,
     ) -> Result<u64, VisitError<E>> {
-        let mut current = None;
+        let mut current: Option<(usize, usize)> = None;
         let mut rank = 0_u64;
         let mut emitted = 0_u64;
         while let Some(record) = self.ordered.next()? {
-            if current.map(|pattern: &Pattern| pattern.ordinal) != Some(record[0]) {
-                current = self
-                    .patterns
-                    .iter()
-                    .find(|pattern| pattern.ordinal == record[0]);
+            let current_ordinal = current.map(|(gi, pi)| self.groups[gi].patterns[pi].ordinal);
+            if current_ordinal != Some(record[0]) {
+                current = self.groups.iter().enumerate().find_map(|(gi, group)| {
+                    group
+                        .patterns
+                        .iter()
+                        .position(|pattern| pattern.ordinal == record[0])
+                        .map(|pi| (gi, pi))
+                });
                 rank = 0;
             }
-            let pattern = current.ok_or_else(|| io::Error::other("unknown window pattern"))?;
+            let (gi, pi) = current.ok_or_else(|| io::Error::other("unknown window pattern"))?;
+            let group = &self.groups[gi];
+            let pattern = &group.patterns[pi];
             rank += 1;
             if top.is_some_and(|limit| rank > limit) {
                 continue;
@@ -477,10 +653,10 @@ impl SummaryRows for FinalizedWindows {
             let mut fields = Vec::with_capacity(pattern.names.len());
             for (symbol, names) in record[3..]
                 .iter()
-                .zip(pattern.names.chunks(self.attributes))
+                .zip(pattern.names.chunks(group.attributes))
             {
-                let first = *symbol as usize * self.attributes;
-                for (name, value) in names.iter().zip(&self.values[first..]) {
+                let first = *symbol as usize * group.attributes;
+                for (name, value) in names.iter().zip(&group.values[first..]) {
                     fields.push(ProjectedKeyField {
                         name: name.clone(),
                         value: String::from(&**value),
@@ -585,5 +761,94 @@ mod tests {
             drop(sorted);
             assert_eq!(budget.used_bytes(), 0);
         }
+    }
+
+    #[test]
+    fn multi_group_window_plan_tallies_heterogeneous_unigrams_and_absent_values() {
+        use lingrep_core::fsm::WindowKeyField;
+        use lingrep_core::token_match::{
+            AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
+        };
+
+        let upos = AttributeKey::new("upos").unwrap();
+        let pos1 = AttributeKey::new("unidic.pos1").unwrap();
+        let pos2 = AttributeKey::new("unidic.pos2").unwrap();
+        let windows = vec![
+            TokenWindow {
+                name: "pos_distribution".into(),
+                width: 1,
+                key: vec![WindowKeyField {
+                    name: "upos".into(),
+                    position: 0,
+                    attribute: upos.clone(),
+                }],
+            },
+            TokenWindow {
+                name: "unidic_pos_distribution".into(),
+                width: 1,
+                key: vec![
+                    WindowKeyField {
+                        name: "unidic.pos1".into(),
+                        position: 0,
+                        attribute: pos1.clone(),
+                    },
+                    WindowKeyField {
+                        name: "unidic.pos2".into(),
+                        position: 0,
+                        attribute: pos2.clone(),
+                    },
+                ],
+            },
+        ];
+        let ordinals = BTreeMap::from([
+            ("pos_distribution".to_string(), 0),
+            ("unidic_pos_distribution".to_string(), 1),
+        ]);
+        let plan = WindowPlan::new(&windows, &ordinals).expect("heterogeneous unigrams form plan");
+        assert_eq!(plan.groups.len(), 2);
+
+        let schema = TokenSchema::new([
+            SchemaAttribute::new("upos", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("unidic.pos1", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("unidic.pos2", AttributeKind::Scalar).unwrap(),
+        ])
+        .unwrap();
+        let projection = schema.bind_projection([upos, pos1, pos2]).unwrap();
+        let sentence = BoundTokenSentence::from_projected_values(
+            &projection,
+            3,
+            vec![
+                Some("NOUN".into()),
+                Some("名詞".into()),
+                Some("普通名詞".into()),
+                Some("VERB".into()),
+                Some("動詞".into()),
+                None,
+                Some("NOUN".into()),
+                Some("名詞".into()),
+                Some("普通名詞".into()),
+            ],
+        )
+        .unwrap();
+
+        let pool = pool();
+        let mut tally = plan.tally(Arc::new(TempBudget::new(u64::MAX)), 4);
+        assert_eq!(tally.push(&pool, &sentence).unwrap(), 6);
+        let mut finalized = tally.finalize(&pool, None).unwrap();
+        assert_eq!(finalized.records_unkeyed(), 1);
+        let mut rows = Vec::new();
+        finalized
+            .visit(None, |row| -> Result<(), std::convert::Infallible> {
+                rows.push((row.partition, row.rank, row.group, row.count));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, SummaryPartition::pattern(0));
+        assert_eq!(rows[0].3, 2);
+        assert_eq!(rows[1].0, SummaryPartition::pattern(0));
+        assert_eq!(rows[1].3, 1);
+        assert_eq!(rows[2].0, SummaryPartition::pattern(1));
+        assert_eq!(rows[2].3, 2);
     }
 }

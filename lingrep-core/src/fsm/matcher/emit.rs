@@ -55,15 +55,19 @@ impl<'a> MatchSink<'a> {
 
 /// Deduplicates accepted spans before applying the overlap filter.
 struct BufferedSpans<'a> {
-    dedup: HashSet<DenseSpan, FastBuild>,
+    /// Lazily allocated only when a sentence emits more than `INLINE_DEDUP_LIMIT`
+    /// spans; short sentences scan `out` linearly with zero hash-table allocation.
+    dedup: Option<HashSet<DenseSpan, FastBuild>>,
     out: Vec<DenseSpan>,
     output: &'a OutputBudget,
 }
 
 impl<'a> BufferedSpans<'a> {
+    const INLINE_DEDUP_LIMIT: usize = 16;
+
     fn new(output: &'a OutputBudget) -> Self {
         Self {
-            dedup: HashSet::default(),
+            dedup: None,
             out: Vec::new(),
             output,
         }
@@ -84,12 +88,28 @@ impl<'a> BufferedSpans<'a> {
             start,
             end,
         };
-        if self.dedup.contains(&span) {
+        if let Some(dedup) = &mut self.dedup {
+            if dedup.contains(&span) {
+                return Ok(());
+            }
+            self.output.reserve_vec(&mut self.out, 1)?;
+            dedup.insert(span);
+            self.out.push(span);
+            return Ok(());
+        }
+        if self.out.contains(&span) {
             return Ok(());
         }
         self.output.reserve_vec(&mut self.out, 1)?;
-        self.dedup.insert(span);
         self.out.push(span);
+        if self.out.len() == Self::INLINE_DEDUP_LIMIT {
+            let mut dedup = HashSet::with_capacity_and_hasher(
+                Self::INLINE_DEDUP_LIMIT * 2,
+                FastBuild::default(),
+            );
+            dedup.extend(self.out.iter().copied());
+            self.dedup = Some(dedup);
+        }
         Ok(())
     }
 
@@ -200,27 +220,35 @@ pub(crate) fn filter_spans(
     // expressions remain useful inside sequences, but a top-level epsilon
     // path must not escape as a zero-width match.
     spans.retain(|span| span.start < span.end);
+    if spans.len() <= 1 {
+        return Ok(spans);
+    }
     spans.sort_unstable();
     output.reserve_buffer::<DenseSpan>(spans.len())?;
-    let mut filtered = spans
-        .chunk_by(|left, right| left.pattern == right.pattern)
-        .flat_map(|definition| {
-            let mut earlier = EarlierStarts::default();
-            definition
-                .chunk_by(|left, right| left.start == right.start)
-                .filter_map(<[DenseSpan]>::last)
-                .filter(move |longest| {
-                    let kept = !earlier.extends_past(longest.end);
-                    if kept {
-                        earlier.publish(longest.end);
-                    }
-                    kept
-                })
-                .copied()
-        })
-        .collect::<Vec<_>>();
-    filtered.sort_unstable_by_key(|span| (span.start, span.pattern));
-    Ok(filtered)
+    let mut write = 0usize;
+    let mut read = 0usize;
+    while read < spans.len() {
+        let pattern = spans[read].pattern;
+        let mut earlier = EarlierStarts::default();
+        while read < spans.len() && spans[read].pattern == pattern {
+            let start = spans[read].start;
+            let mut longest = spans[read];
+            read += 1;
+            while read < spans.len() && spans[read].pattern == pattern && spans[read].start == start
+            {
+                longest = spans[read];
+                read += 1;
+            }
+            if !earlier.extends_past(longest.end) {
+                earlier.publish(longest.end);
+                spans[write] = longest;
+                write += 1;
+            }
+        }
+    }
+    spans.truncate(write);
+    spans.sort_unstable_by_key(|span| (span.start, span.pattern));
+    Ok(spans)
 }
 
 fn retain_spans(mut spans: Vec<DenseSpan>) -> Vec<DenseSpan> {
