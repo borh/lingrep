@@ -167,27 +167,49 @@ pub fn report_catalog_drift_with_vectors(
                     relations,
                     enhanced_relations,
                     node_constraints,
-                    span_paths,
+                    annotation_constraints,
                 } => {
-                    let mut canonical_paths = span_paths
+                    use super::model::{ParsedAnnotationConstraint, ParsedSpanOperand};
+                    let operand = |n: &ParsedSpanOperand| {
+                        (
+                            Some(n.capture.clone()),
+                            n.position,
+                            n.label.clone(),
+                            n.incoming_label.clone(),
+                            n.properties.clone(),
+                        )
+                    };
+                    let mut canonical_paths = annotation_constraints
                         .iter()
-                        .map(|path| {
-                            (
-                                path.selection.clone(),
-                                path.document_link.clone(),
-                                path.operands
-                                    .iter()
-                                    .map(|n| {
-                                        (
-                                            Some(n.capture.clone()),
-                                            n.position,
-                                            n.label.clone(),
-                                            n.incoming_label.clone(),
-                                            n.properties.clone(),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>(),
-                            )
+                        .map(|constraint| match constraint {
+                            ParsedAnnotationConstraint::SpanPath { kind, nodes } => {
+                                CanonicalAnnotationConstraint::SpanPath {
+                                    kind: kind.clone(),
+                                    nodes: nodes.iter().map(operand).collect(),
+                                }
+                            }
+                            ParsedAnnotationConstraint::Alternate {
+                                capture: (name, _),
+                                properties,
+                            } => CanonicalAnnotationConstraint::Alternate {
+                                capture: name.clone(),
+                                properties: properties.clone(),
+                            },
+                            ParsedAnnotationConstraint::Relation { anchor, filter } => {
+                                CanonicalAnnotationConstraint::Relation {
+                                    anchor: operand(anchor),
+                                    filter: filter.clone(),
+                                }
+                            }
+                            ParsedAnnotationConstraint::SharedEntity {
+                                anchor,
+                                membership,
+                                endpoint_name,
+                            } => CanonicalAnnotationConstraint::SharedEntity {
+                                anchor: operand(anchor),
+                                membership: *membership,
+                                endpoint_name: endpoint_name.clone(),
+                            },
                         })
                         .collect::<Vec<_>>();
                     if *visibility == DefinitionVisibility::Pattern {
@@ -205,16 +227,16 @@ pub fn report_catalog_drift_with_vectors(
                                     ])
                                 })?;
                         canonical_paths.extend(annotated.into_iter().map(|path| {
-                            (
-                                super::model::SpanSelection::Span(path.kind),
-                                None,
-                                path.operands
+                            CanonicalAnnotationConstraint::SpanPath {
+                                kind: path.kind,
+                                nodes: path
+                                    .operands
                                     .into_iter()
                                     .map(|(name, position, label)| {
                                         (name, position, label, None, Vec::new())
                                     })
                                     .collect(),
-                            )
+                            }
                         }));
                     }
                     canonical_paths.sort();
@@ -447,17 +469,16 @@ enum CanonicalExpr {
 
 /// A layer and its operands, governor first. Native `where span(...)` clauses
 /// and the `within_span` and `span_dependency` annotations share this form.
-type CanonicalSpanPath = (
-    super::model::SpanSelection,
-    Option<super::model::DocumentLinkFilter>,
-    Vec<(
+type CanonicalAnnotationConstraint = super::model::AnnotationConstraint<
+    (
         Option<CompactString>,
         super::model::SpanPosition,
         Option<String>,
         Option<String>,
-        Vec<super::model::AnnotationTest>,
-    )>,
-);
+        Vec<super::model::SpanPropertyTest>,
+    ),
+    CompactString,
+>;
 
 type CanonicalMeasure = (
     super::model::Reducer,
@@ -498,7 +519,7 @@ enum CanonicalDefinitionBody {
         enhanced_relations: Box<[CanonicalEnhancedRelation]>,
         node_constraints: Box<[(CompactString, CompactString, super::model::NodeComparison)]>,
         measures: BTreeMap<CompactString, CanonicalMeasure>,
-        paths: Vec<CanonicalSpanPath>,
+        paths: Vec<CanonicalAnnotationConstraint>,
         interpretation: Option<CanonicalInterpretation>,
     },
     Lexicon {

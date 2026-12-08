@@ -1,6 +1,10 @@
 import io
 import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+import adapter
 from adapter import align, cabocha_sentence, knp_records, knp_sentence, kytea_sentence
 
 
@@ -37,6 +41,24 @@ class AdapterTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             align("猫犬猫", ["猫", "猫"])
+
+    def test_knp_original_alignment_maps_normalization_and_edits(self):
+        from source_alignment import original_word_spans
+
+        self.assertEqual(
+            original_word_spans(
+                " ｶﾞﾗｽの窓。\r\n天気きです", ["ガラス", "の", "窓", "。", "天気", "です"]
+            ),
+            [(1, 5), (5, 6), (6, 7), (7, 8), (10, 12), (13, 15)],
+        )
+        self.assertEqual(
+            original_word_spans("窓を空ける", ["窓", "を", "開ける"]),
+            [(0, 1), (1, 2), (2, 5)],
+        )
+        self.assertEqual(
+            original_word_spans("猫寝る", ["猫", "が", "寝る"]), [(0, 1), None, (1, 3)]
+        )
+        self.assertEqual(original_word_spans("猫猫窓", ["猫", "窓"]), [None, (2, 3)])
 
     def test_kytea_escapes_and_missing_tag_slots(self):
         words, spans = kytea_sentence(
@@ -95,6 +117,46 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual([word["text"] for word in words], ["　", " "])
         self.assertEqual(
             align("　 ", [word["text"] for word in words]), [[0, 3], [3, 4]]
+        )
+
+    def test_live_knp_sends_stable_sentence_ids_for_inputs(self):
+        text = "猫が寝る。"
+        morph = f"{text} {text} {text} 名詞 6 普通名詞 1 * 0 * 0 NIL\n"
+        juman = SimpleNamespace(
+            stdin=io.BytesIO(), stdout=io.BytesIO((morph + "EOS\n").encode() * 3)
+        )
+        knp = SimpleNamespace(
+            stdin=io.BytesIO(),
+            stdout=io.BytesIO(("* -1D\n+ -1D\n" + morph + "EOS\n").encode() * 3),
+        )
+        handshake = Mock(limits={"max_record_bytes": 1 << 20}, projection=())
+
+        def send_batch(_stdin, _stdout, _limits, _segmentation, write_batch):
+            write_batch(
+                [{"input_id": 42, "text": text}, {"input_id": 45, "text": text}],
+                Mock(),
+            )
+
+        args = SimpleNamespace(
+            provider="knp",
+            pos_reading=False,
+            binary="knp",
+            knprc="knprc",
+            jumanpp="jumanpp",
+            model="model",
+        )
+        with (
+            patch.object(adapter.RunHandshake, "read", return_value=handshake),
+            patch.object(
+                adapter, "analyzer", side_effect=[nullcontext(juman), nullcontext(knp)]
+            ),
+            patch.object(adapter, "serve_batches", side_effect=send_batch),
+        ):
+            adapter.run(args)
+        requests = knp.stdin.getvalue().decode().split("EOS\n")
+        self.assertEqual(
+            requests[1:3],
+            ["# S-ID:lingrep-42-1\n" + morph, "# S-ID:lingrep-45-1\n" + morph],
         )
 
     def test_knp_distinguishes_unannotated_phrase_headers_from_typed_links(self):

@@ -3257,6 +3257,45 @@ async fn select_question_kwic(driver: &WebDriver) -> WebDriverResult<()> {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn escape_closes_the_condition_picker_and_the_phone_question_actions() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(served.base.trim_end_matches("frequencies")).await?;
+        driver.find(By::Id("scope-toggle")).await?.click().await?;
+        wait_for(&driver, "return !document.querySelector('#metadata-picker').hidden", "the open condition picker").await?;
+        driver.execute("document.querySelector('#metadata-picker select, #metadata-picker input, #metadata-picker button').focus()", Vec::new()).await?;
+        driver.action_chain().send_keys(Key::Escape).perform().await?;
+        observed(
+            &driver,
+            "return [document.querySelector('#metadata-picker').hidden, document.querySelector('#scope-toggle').getAttribute('aria-expanded'), document.activeElement.id]",
+            json!([true, "false", "scope-toggle"]),
+            "Escape closes the picker and returns focus to its toggle",
+        )
+        .await?;
+        crate::resize(&driver, 390, 700).await?;
+        two_frames(&driver).await?;
+        driver.find(By::Css("#question-actions > summary")).await?.click().await?;
+        driver.find(By::Id("save-question")).await?.focus().await?;
+        driver.action_chain().send_keys(Key::Escape).perform().await?;
+        observed(
+            &driver,
+            "return [document.querySelector('#question-actions').open, document.activeElement === document.querySelector('#question-actions > summary')]",
+            json!([false, true]),
+            "Escape closes the phone question actions and returns focus to their summary",
+        )
+        .await?;
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn question_actions_fit_and_keep_save_available_at_narrow_widths() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
@@ -3798,6 +3837,302 @@ async fn the_question_page_searches_only_when_asked() -> WebDriverResult<()> {
             .await?;
         wait_for(&driver, "return !document.querySelector('#edit-pattern-error').hidden", "the compile failure").await?;
         observed(&driver, "return document.querySelector('#retry').hidden", json!(true), "no rerun of the broken source").await?;
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+const LINKED_RELEASE: &str = "c373bb085971c6a88d8aa1c164788c53ebf304ab501a6f5188c3077ac5482916";
+
+async fn serve_linked_works() -> Served {
+    let sentences = [["猫", "が", "鳴く"], ["犬", "と", "猫"]];
+    let metadata = vec![
+        vec![
+            ("doi".to_owned(), scalar("10.5281/zenodo.23469644")),
+            ("identifier".to_owned(), scalar("000013_000879")),
+            ("release".to_owned(), scalar(LINKED_RELEASE)),
+            ("title".to_owned(), scalar("十本の針")),
+            (
+                "url".to_owned(),
+                scalar("https://soranoha.org/works/000013_000879/"),
+            ),
+        ]
+        .into_boxed_slice(),
+        vec![
+            ("doi".to_owned(), scalar("doi:10.1000/x")),
+            ("title".to_owned(), scalar("Web work")),
+            ("url".to_owned(), scalar("https://example.org/works/b#s2")),
+        ]
+        .into_boxed_slice(),
+    ];
+    let artifact = support::build_artifact_with_metadata(
+        sentences
+            .iter()
+            .enumerate()
+            .map(|(document, words)| {
+                let tokens = words
+                    .iter()
+                    .map(|word| TokenInfo::default().with_orth(*word))
+                    .collect();
+                ("doc.md", document as u64, false, vec![tokens])
+            })
+            .collect(),
+        Vec::new(),
+        metadata,
+    );
+    let write = |artifact: &std::path::Path, destination: &std::path::Path| {
+        let documents = (0..sentences.len() as u64)
+            .map(|document| DocumentTotals {
+                document_id: document,
+                sentences: 1,
+                tokens: 3,
+            })
+            .collect::<Vec<_>>();
+        let mut writer = CountTableWriter::create(
+            destination,
+            table_key(artifact, ENTRY_CATALOG),
+            vec!["noun".into()],
+            vec![GroupSchema {
+                kind: GroupKind::Surface,
+                names: Vec::new(),
+            }],
+            &["猫"],
+            &documents,
+        )
+        .unwrap();
+        writer.begin_entry(0, 0, &[0]).unwrap();
+        for document in 0..sentences.len() {
+            writer
+                .add_sentence(document as u32, document as u64, 1)
+                .unwrap();
+        }
+        writer
+            .finish(&CancellationFlag::new())
+            .unwrap()
+            .publish()
+            .unwrap();
+    };
+    serve_artifact(artifact, ENTRY_CATALOG, write, &[]).await
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn the_inspector_shows_an_opened_matchs_source_links_in_the_page_language()
+-> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
+        let opened = |index: usize, previous: &str| {
+            format!(
+                "const rows = [...document.querySelectorAll('.kwic-row')], links = document.querySelector('#token-source-links'); \
+                 const sentence = document.querySelector('#token-ribbon').textContent; \
+                 return rows[{index}].getAttribute('aria-expanded') === 'true' && !document.querySelector('#token-lab').hidden \
+                   && sentence !== '' && sentence !== '{previous}' && !links.hidden \
+                   && {{sentence, links: [...links.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])}}"
+            )
+        };
+        let mut shown = Vec::new();
+        for index in 0..2 {
+            let previous = shown.last().map_or(String::new(), |row: &Value| row["sentence"].as_str().unwrap().to_owned());
+            driver.find_all(By::Css(".kwic-row")).await?[index].click().await?;
+            shown.push(wait_for(&driver, &opened(index, &previous), "the opened match's links").await?);
+        }
+        let open = shown[1]["sentence"].clone();
+        shown.sort_by_key(|row| row["sentence"].to_string());
+        let fragment = "#:~:text=%E7%8C%AB,-%E3%81%8C%E9%B3%B4%E3%81%8F";
+        let soranoha = |reader: &str, doi: &str| {
+            json!({"sentence": "猫が鳴く", "links": [
+                [reader, format!("https://soranoha.org/works/000013_000879/read{fragment}")],
+                [doi, "https://doi.org/10.5281/zenodo.23469644"],
+            ]})
+        };
+        let generic = |new_tab: &str| {
+            json!({"sentence": "犬と猫", "links": [
+                [format!("example.org{new_tab}"), "https://example.org/works/b#s2"],
+                [format!("DOI{new_tab}"), "https://doi.org/10.1000/x"],
+            ]})
+        };
+        assert_eq!(
+            shown,
+            vec![
+                generic(" (opens in a new tab)"),
+                soranoha("View match on Soranoha (opens in a new tab)", "DOI (release) (opens in a new tab)"),
+            ]
+        );
+        let relabelled = if open == "猫が鳴く" {
+            soranoha("Soranohaで用例を見る（新しいタブで開く）", "公開版DOI（新しいタブで開く）")
+        } else {
+            generic("（新しいタブで開く）")
+        };
+        driver.find(By::Id("language")).await?.click().await?;
+        observed(
+            &driver,
+            "const links = document.querySelector('#token-source-links'); \
+             return {sentence: document.querySelector('#token-ribbon').textContent, links: [...links.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])}",
+            relabelled,
+            "the links relabelled in Japanese with unchanged addresses",
+        )
+        .await?;
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn the_document_reader_links_a_works_files_and_drops_the_match_fragment_after_changing_document()
+-> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
+        driver
+            .execute(
+                "[...document.querySelectorAll('.kwic-row')].find((row) => row.textContent.includes('鳴く')).click()",
+                Vec::new(),
+            )
+            .await?;
+        wait_for(&driver, "return !document.querySelector('#token-source-links').hidden", "the opened match's links").await?;
+        driver.find(By::Id("document")).await?.click().await?;
+        let reader = |title: &str| {
+            format!(
+                "const links = (selector) => [...document.querySelectorAll(selector)].map((a) => a.getAttribute('href')); \
+                 return document.querySelector('#inspect-title').textContent === '{title}' \
+                   && document.querySelector('#document-body .reading-metadata') \
+                   && {{source: links('#inspector-source-links a'), files: links('#inspector-source-files a'), \
+                       metadata: links('.provenance-values a')}}"
+            )
+        };
+        let fragment = "#:~:text=%E7%8C%AB,-%E3%81%8C%E9%B3%B4%E3%81%8F";
+        let release = format!("https://soranoha.org/releases/{LINKED_RELEASE}/works/000013_000879");
+        let soranoha = |fragment: &str| {
+            json!({
+                "source": [format!("https://soranoha.org/works/000013_000879/read{fragment}"), "https://doi.org/10.5281/zenodo.23469644"],
+                "files": [format!("{release}/plaintext{fragment}"), format!("{release}/tei")],
+                "metadata": ["https://doi.org/10.5281/zenodo.23469644", "https://soranoha.org/works/000013_000879/"],
+            })
+        };
+        assert_eq!(wait_for(&driver, &reader("十本の針"), "the inspected match's document").await?, soranoha(fragment));
+        observed(
+            &driver,
+            "return {card: [...document.querySelector('#token-lab').children].filter((child) => child.checkVisibility()).map((child) => child.tagName), \
+                     identifiers: [...document.querySelectorAll('#document-body .reading-identifiers dt')].map((dt) => dt.textContent), \
+                     debug: [...document.querySelectorAll('#document-body [data-reading-debug]')].map((link) => [link.textContent, link.tabIndex, link.getAttribute('aria-label')])}",
+            json!({"card": ["HEADER"], "identifiers": ["release"], "debug": [["1", 0, "Debug sentence 1"]]}),
+            "the match card collapsed to its header, the release hash under Identifiers, and the sentence number as the debug link",
+        )
+        .await?;
+        driver.find(By::Css("[data-reader-document='1'][href]")).await?.click().await?;
+        assert_eq!(
+            wait_for(&driver, &reader("Web work"), "the next document").await?,
+            json!({
+                "source": ["https://example.org/works/b#s2", "https://doi.org/10.1000/x"],
+                "files": [],
+                "metadata": ["https://doi.org/10.1000/x", "https://example.org/works/b#s2"],
+            })
+        );
+        driver.find(By::Css("[data-reader-document='-1'][href]")).await?.click().await?;
+        assert_eq!(wait_for(&driver, &reader("十本の針"), "the previous document").await?, soranoha(""));
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn the_document_reader_follows_a_language_switch_after_loading() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
+        driver.find_all(By::Css(".kwic-row")).await?[0].click().await?;
+        wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "the opened match").await?;
+        driver.find(By::Id("document")).await?.click().await?;
+        let labels = "const text = (key) => document.querySelector(`#document-body [data-i18n='${key}']`)?.textContent; \
+                      return [text('reading.metadata'), text('reading.paragraph'), text('reading.document')]";
+        wait_for(&driver, &format!("{labels}.every(Boolean) && true"), "the loaded document").await?;
+        observed(&driver, labels, json!(["Document metadata", "Paragraph", "Document"]), "the reader in English").await?;
+        let translated = |expected: [&str; 3]| {
+            format!(
+                "const shown = (() => {{ {labels} }})(); return shown.join('|') === {:?} && shown",
+                expected.join("|")
+            )
+        };
+        driver.find(By::Id("language")).await?.click().await?;
+        wait_for(&driver, &translated(["文書のメタデータ", "段落", "文書"]), "the reader in Japanese after the switch").await?;
+        observed(
+            &driver,
+            "return document.querySelector('#document-body [data-reading-debug]')?.getAttribute('aria-label')",
+            json!("文1をデバッグ"),
+            "the debug link's name in Japanese",
+        )
+        .await?;
+        observed(
+            &driver,
+            "return [document.title, document.querySelector('#close-inspector').textContent, \
+                     document.querySelector(\"#document-body [data-i18n='reading.selected']\").textContent]",
+            json!(["問い · lingrep", "検索結果に戻る", "一致箇所に戻る"]),
+            "the Japanese page title, and distinct labels for returning to the results and to the match",
+        )
+        .await?;
+        driver.find(By::Id("language")).await?.click().await?;
+        wait_for(&driver, &translated(["Document metadata", "Paragraph", "Document"]), "the reader in English after switching back").await?;
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn the_skip_links_move_focus_and_a_pasted_question_link_runs_without_an_error()
+-> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        let question = limited_question(&served.base, ENTRY_CATALOG, true);
+        driver.goto(&question).await?;
+        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
+        let address: String = driver.execute("return location.href", Vec::new()).await?.convert()?;
+        for (index, target) in [(0, "question-sentence"), (1, "results")] {
+            driver
+                .execute(&format!("document.querySelectorAll('a.skip')[{index}].focus()"), Vec::new())
+                .await?;
+            driver.action_chain().send_keys(Key::Enter).perform().await?;
+            observed(
+                &driver,
+                &format!(
+                    "return [document.activeElement.id, location.href === {address:?}, document.querySelector('#error').hidden]"
+                ),
+                json!([target, true, true]),
+                "focus on the skip target with the question address kept and no error",
+            )
+            .await?;
+        }
+        driver
+            .execute("window.__beforePaste = true; location.hash = new URL(arguments[0]).hash", vec![json!(question)])
+            .await?;
+        wait_for(
+            &driver,
+            "return !window.__beforePaste && document.querySelectorAll('.kwic-row').length === 2 && document.querySelector('#error').hidden",
+            "the pasted question link loaded and run",
+        )
+        .await?;
         assert_no_page_errors(&driver).await
     }
     .await;

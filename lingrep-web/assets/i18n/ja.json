@@ -140,7 +140,7 @@
   "compare.empty": "どちらの範囲にも項目がありません。",
   "compare.edit": "条件式として編集",
   "compare.in_scope": "{scope}：{text}",
-  "reading.debug_sentence": "この文をデバッグ",
+  "reading.debug_sentence": "文{number}をデバッグ",
   "reading.section": "セクション",
   "reading.metadata": "文書のメタデータ",
   "reading.metadata_omitted": "一部のメタデータは表示上限を超えています。",

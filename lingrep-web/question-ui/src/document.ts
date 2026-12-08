@@ -228,6 +228,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
     pickerState='open';$('#metadata-picker').hidden=false;$('#scope-toggle').setAttribute('aria-expanded','true');$('#scope-toggle').removeAttribute('aria-busy');
   }
   $('#scope-toggle').addEventListener('click',()=>{if(pickerState==='closed')void openPicker();else closePicker();});
+  $('#metadata-picker').addEventListener('keydown',event=>{if(event.key!=='Escape')return;event.preventDefault();event.stopPropagation();closePicker();$('#scope-toggle').focus();});
   $('#metadata-close').addEventListener('click',()=>{closePicker();$('#scope-toggle').focus();});
   $<HTMLSelectElement>('#metadata-field').addEventListener('change',()=>{key=$<HTMLSelectElement>('#metadata-field').value;after='';previous=[];$<HTMLInputElement>('#metadata-query').value='';loadValues();});
   let valueTimer: ReturnType<typeof setTimeout> | undefined;

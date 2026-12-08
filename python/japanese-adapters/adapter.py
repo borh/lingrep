@@ -479,7 +479,7 @@ def run(args):
             juman = stack.enter_context(analyzer([args.jumanpp, "--model", args.model]))
         process = stack.enter_context(analyzer(command))
 
-        def analyze(text):
+        def analyze(text, input_id):
             if any(char in text for char in ("\n", "\r", "\0")):
                 raise ValueError(
                     "line-oriented analyzers cannot accept embedded CR, LF or NUL"
@@ -489,7 +489,7 @@ def run(args):
                 morphemes = eos_response(juman, limit)
                 if not morphemes:
                     return [], []
-                send(process, [*morphemes, "EOS"])
+                send(process, [f"# S-ID:lingrep-{input_id}-1", *morphemes, "EOS"])
                 words, spans, _ = knp_sentence(eos_response(process, limit))
                 return words, spans
             send(process, [text])
@@ -502,7 +502,7 @@ def run(args):
 
         probe = "猫が寝る。"
         with sentence_timeout():
-            words, _ = analyze(probe)
+            words, _ = analyze(probe, "probe")
         align(probe, (word["text"] for word in words))
         handshake.write_ready(
             stdout,
@@ -518,7 +518,7 @@ def run(args):
             for document in documents:
                 text = document["text"]
                 with sentence_timeout():
-                    words, spans = analyze(text)
+                    words, spans = analyze(text, document["input_id"])
                 sentence = {
                     "source_range": [0, len(text.encode())],
                     "surface_ranges": align(text, (word["text"] for word in words)),
@@ -719,13 +719,44 @@ def rhoknp_frame(lines):
     )
 
 
+def imported_knp_records(source):
+    for lines in knp_records(source):
+        yield (lines, *knp_sentence(lines, import_misc=True))
+
+
+def aligned_knp_records(records, original_text):
+    from source_alignment import MAX_CODEPOINTS, original_word_spans
+
+    byte_limit = 4 * MAX_CODEPOINTS
+    with open(original_text, "rb") as original:
+        data = original.read(byte_limit + 1)
+    if len(data) > byte_limit:
+        raise ValueError(f"original text alignment exceeds {byte_limit} UTF-8 bytes")
+    text = data.decode("utf-8")
+    if len(text) > MAX_CODEPOINTS:
+        raise ValueError(f"original text alignment exceeds {MAX_CODEPOINTS} code points")
+    document = []
+    size = 0
+    for record in records:
+        size += sum(len(line.encode("utf-8")) + 1 for line in record[0])
+        if size > (64 << 20):
+            raise ValueError("original text alignment supports one KNP document up to 64 MiB")
+        document.append(record)
+    words = [word for _, sentence, _, _ in document for word in sentence]
+    spans = original_word_spans(text, [word["text"] for word in words])
+    for word, span in zip(words, spans, strict=True):
+        if span is not None:
+            start, end = span
+            word.setdefault("misc", []).append(("LingrepOriginalSpan", f"{start}:{end}"))
+    yield from document
+
+
 def import_document_relations(source, document_type):
     from relation_import import document_relations
 
     records, frames = [], []
     size = 0
-    for lines in knp_records(source):
-        words, spans, sent_id = knp_sentence(lines, import_misc=True)
+    for lines, words, spans, sent_id in source:
         if not words:
             raise ValueError("semantic relations require words in each KNP sentence")
         frame = rhoknp_frame(lines)
@@ -776,11 +807,13 @@ def import_knp(args):
             if args.input == "-"
             else stack.enter_context(open(args.input, "rb"))
         )
+        records = imported_knp_records(source)
+        if args.original_text is not None:
+            records = aligned_knp_records(records, args.original_text)
         if args.semantic_relations:
-            import_document_relations(source, Document)
+            import_document_relations(records, Document)
             return
-        for lines in knp_records(source):
-            words, spans, sent_id = knp_sentence(lines, import_misc=True)
+        for lines, words, spans, sent_id in records:
             if args.semantic_spans and words:
                 sentence = Sentence.from_knp(rhoknp_frame(lines))
                 spans.extend(annotation_spans(sentence, words, sent_id, spans))
@@ -823,6 +856,9 @@ def main():
                         )
     converter = modes.add_parser("import-knp")
     converter.add_argument("input", help="UTF-8 KNP tabular file, or - for stdin")
+    converter.add_argument(
+        "--original-text", type=Path, help="UTF-8 original text of the analyzed document"
+    )
     converter.add_argument(
         "--semantic-spans",
         action="store_true",

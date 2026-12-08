@@ -60,26 +60,32 @@ pub(crate) fn analyze_program(
                 "one definition may use only one capture identity for span equality",
             ));
         }
-        for path in &definition.span_constraints {
-            for operand in &path.nodes {
-                let Some((width, source)) = operand
-                    .capture
-                    .and_then(|id| capture_widths.get(&id))
-                    .zip(operand.source)
-                else {
-                    continue;
-                };
-                let message = if path.selection == super::model::SpanSelection::Alternate
-                    && (width.min != 1 || width.max != Some(1))
-                {
-                    "an alternate reading requires a capture of exactly one token"
-                } else if operand.position == super::model::SpanPosition::Head
-                    && (width.min > 1 || width.max == Some(0))
-                {
-                    "a span head requires a capture that can cover one token"
-                } else {
-                    continue;
-                };
+        use super::model::{BoundAnnotationConstraint, SpanPosition};
+        for constraint in &definition.annotation_constraints {
+            let alternate = match constraint {
+                BoundAnnotationConstraint::Alternate {
+                    capture: (capture, source),
+                    ..
+                } => capture_widths
+                    .get(capture)
+                    .filter(|width| width.min != 1 || width.max != Some(1))
+                    .map(|_| {
+                        (
+                            *source,
+                            "an alternate reading requires a capture of exactly one token",
+                        )
+                    }),
+                _ => None,
+            };
+            let invalid_heads = constraint.span_operands().iter().filter_map(|operand| {
+                let width = capture_widths.get(&operand.capture?)?;
+                (operand.position == SpanPosition::Head && (width.min > 1 || width.max == Some(0)))
+                    .then_some((
+                        operand.source?,
+                        "a span head requires a capture that can cover one token",
+                    ))
+            });
+            for (source, message) in invalid_heads.chain(alternate) {
                 diagnostics.push(diagnostic(
                     sources,
                     source,
@@ -323,7 +329,7 @@ pub(crate) fn analyze_program(
             || contains_intersection(&definition.expr)
             || definition.expr.contains_any_order()
             || !definition.measures.is_empty()
-            || !definition.span_constraints.is_empty()
+            || !definition.annotation_constraints.is_empty()
             || !definition.relations.is_empty()
             || !definition.enhanced_relations.is_empty()
             || !definition.node_constraints.is_empty()

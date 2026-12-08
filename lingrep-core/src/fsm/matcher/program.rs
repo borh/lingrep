@@ -14,9 +14,9 @@ use super::resource::{MAX_RELATION_DEPTH, MatchBudget, MatchResourceError, Outpu
 use crate::corpus::conllu::{EnhancedGraph, EnhancedHead, EnhancedNodeId};
 use crate::fsm::compiler::model::ExprTree as _;
 use crate::fsm::compiler::model::{
-    CaptureId, DependencyLayer, ExecutionDefinition, ExecutionEnhancedEndpoint, ExecutionExpr,
-    ExecutionGraphBindingDecl, RelationExtent, RelationLabel, RelationLabels, RelationPolarity,
-    RelationTarget, TokenPredicate,
+    BoundAnnotationConstraint, CaptureId, DependencyLayer, ExecutionDefinition,
+    ExecutionEnhancedEndpoint, ExecutionExpr, ExecutionGraphBindingDecl, RelationExtent,
+    RelationLabel, RelationLabels, RelationPolarity, RelationTarget, TokenPredicate,
 };
 use crate::fsm::compiler::model::{DependentRequirement, NodeComparison, NodeConstraint};
 use crate::fsm::{AttrValueType, Capture, GraphBinding, GraphNodeAttribute, PositionAssertion};
@@ -466,7 +466,7 @@ impl Program {
         !self.relations.is_empty()
             || !self.enhanced_relations.is_empty()
             || !self.node_constraints.is_empty()
-            || !self.definition.span_constraints.is_empty()
+            || !self.definition.annotation_constraints.is_empty()
     }
 
     fn span_constraints_hold(
@@ -476,18 +476,21 @@ impl Program {
         spans: &[crate::token_match::SentenceSpan],
     ) -> bool {
         self.definition
-            .span_constraints
+            .annotation_constraints
             .iter()
-            .filter(|path| path.document_link.is_none() && path.selection.kind().is_some())
-            .all(|path| {
+            .filter_map(|constraint| match constraint {
+                BoundAnnotationConstraint::SpanPath { kind, nodes } => Some((kind, nodes)),
+                _ => None,
+            })
+            .all(|(kind, nodes)| {
                 spans.iter().any(|leaf| {
                     let mut current = Some(leaf);
-                    path.nodes.iter().all(|operand| {
+                    nodes.iter().all(|operand| {
                         let Some(span) = current else {
                             return false;
                         };
                         current = span.governor.and_then(|id| spans.get(id));
-                        span_matches(path, operand, candidate, start, span)
+                        span_matches(kind, operand, candidate, start, span)
                     })
                 })
             })
@@ -500,14 +503,16 @@ impl Program {
         misc: &AttributeKey,
         budget: &mut MatchBudget<'_>,
     ) -> Result<bool, MatchResourceError> {
-        use crate::fsm::compiler::model::{SpanSelection, alternate_reading_matches};
-        for clause in &self.definition.span_constraints {
-            if clause.selection != SpanSelection::Alternate {
-                continue;
-            }
-            let operand = &clause.nodes[0];
-            let Some((token, end)) = operand.capture.and_then(|id| candidate.slots[id.index()])
+        use crate::fsm::compiler::model::alternate_reading_matches;
+        for clause in &self.definition.annotation_constraints {
+            let BoundAnnotationConstraint::Alternate {
+                capture: (capture, _),
+                properties,
+            } = clause
             else {
+                continue;
+            };
+            let Some((token, end)) = candidate.slots[capture.index()] else {
                 return Ok(false);
             };
             if end != token + 1 {
@@ -519,7 +524,7 @@ impl Program {
             let mut found = false;
             for entry in entries {
                 budget.work(&self.definition.name, 1 + entry.len())?;
-                if alternate_reading_matches(entry, &operand.properties) {
+                if alternate_reading_matches(entry, properties) {
                     found = true;
                     break;
                 }
@@ -576,10 +581,14 @@ impl Program {
         let spans = tokens.spans();
         let constraint_count = self
             .definition
-            .span_constraints
+            .annotation_constraints
             .iter()
-            .filter(|path| path.document_link.is_none() && path.selection.kind().is_some())
-            .map(|path| path.nodes.len().saturating_sub(1).max(1))
+            .filter_map(|constraint| match constraint {
+                BoundAnnotationConstraint::SpanPath { nodes, .. } => {
+                    Some(nodes.len().saturating_sub(1).max(1))
+                }
+                _ => None,
+            })
             .sum::<usize>();
         if constraint_count > 0 && spans.is_empty() {
             return Ok(Vec::new());
@@ -587,9 +596,9 @@ impl Program {
         let links = tokens.document_links();
         let alternate_projection = self
             .definition
-            .span_constraints
+            .annotation_constraints
             .iter()
-            .any(|clause| clause.selection == crate::fsm::compiler::model::SpanSelection::Alternate)
+            .any(BoundAnnotationConstraint::is_alternate)
             .then(|| AttributeKey::new("conllu.misc").expect("canonical MISC key"));
         let span_probes = spans.len().saturating_mul(constraint_count);
         let mut matches = Vec::new();
@@ -1155,9 +1164,9 @@ impl Program {
         collect_attributes(&self.definition.expr, &mut attributes);
         if self
             .definition
-            .span_constraints
+            .annotation_constraints
             .iter()
-            .any(|clause| clause.selection == crate::fsm::compiler::model::SpanSelection::Alternate)
+            .any(BoundAnnotationConstraint::is_alternate)
         {
             attributes.push(AttributeKey::new("conllu.misc").expect("canonical MISC key"));
         }
@@ -1382,7 +1391,7 @@ impl Program {
 }
 
 fn span_matches(
-    path: &crate::fsm::compiler::model::SpanConstraint,
+    kind: &str,
     operand: &crate::fsm::compiler::model::SpanOperand,
     candidate: &Candidate,
     start: usize,
@@ -1393,7 +1402,7 @@ fn span_matches(
         Some(id) => candidate.slots[id.index()],
         None => Some((start, candidate.position)),
     };
-    path.selection.kind() == Some(span.kind.as_str())
+    kind == span.kind.as_str()
         && operand.metadata_matches(span)
         && range.is_some_and(|(a, b)| match operand.position {
             SpanPosition::Inside => a < b && span.start <= a && b <= span.end,

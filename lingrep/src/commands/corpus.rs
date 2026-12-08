@@ -354,14 +354,18 @@ pub(crate) fn ensure_artifact(
         )?;
 
         let analyzed = match session.as_mut() {
-            Some(session) => analyze_window(
+            Some(session) => match analyze_window(
                 &window,
                 active_physical.as_ref(),
                 session,
                 &analyzer_projection,
                 config,
                 sentence_limit,
-            )?,
+            ) {
+                Ok(analyzed) => analyzed,
+                Err(_) if terminal.cancellation().is_cancelled() => return Ok(None),
+                Err(error) => return Err(error),
+            },
             None => Vec::new(),
         };
         let mut analyzed = analyzed.into_iter();
@@ -434,8 +438,13 @@ pub(crate) fn ensure_artifact(
     let discovery = events
         .into_discovery_report()
         .ok_or_else(|| CliError::Corpus("prepared discovery did not reach clean EOF".into()))?;
-    if let Some(session) = session.as_mut() {
-        session.finish().map_err(CliError::from)?;
+    if let Some(session) = session.as_mut()
+        && let Err(error) = session.finish()
+    {
+        if terminal.cancellation().is_cancelled() {
+            return Ok(None);
+        }
+        return Err(error.into());
     }
     let alignment = labels.map(StandoffLabels::finish).transpose()?;
     let artifact = builder.finish_guarded_with_expected(

@@ -8,7 +8,8 @@ use crate::corpus::document_relations::{
     StoredRelation,
 };
 use crate::fsm::compiler::model::{
-    DocumentLinkFilter, DocumentLinkLayer, ExecutionDefinition, SpanConstraint,
+    BoundAnnotationConstraint, DocumentRelationFilter, ENTITY_MENTION_SPAN_KIND,
+    ExecutionDefinition, RelationAnchor, SpanOperand,
 };
 use crate::token_match::SentenceSpan;
 
@@ -21,10 +22,11 @@ pub(super) fn extend_assignments(
     links: Option<&SentenceRelationLinks>,
     mut assignments: Vec<GraphAssignment>,
 ) -> Result<Vec<GraphAssignment>, MatchResourceError> {
-    for path in &definition.span_constraints {
-        let Some(filter) = &path.document_link else {
-            continue;
-        };
+    for constraint in definition
+        .annotation_constraints
+        .iter()
+        .filter(|c| c.uses_document_links())
+    {
         let Some(links) = links else {
             return Ok(Vec::new());
         };
@@ -32,13 +34,14 @@ pub(super) fn extend_assignments(
             break;
         }
 
-        let named = filter.endpoint_name.is_some() || filter.edge_name.is_some();
+        let named = constraint.document_bindings().next().is_some();
         let mut witnesses = BTreeSet::new();
-        match filter.layer {
-            DocumentLinkLayer::Relation(_) => {
+        match constraint {
+            BoundAnnotationConstraint::Relation { anchor, filter } => {
                 for row in &links.edges {
                     budget.step(&definition.name)?;
-                    if !matches_anchor(path, filter, row, links.sentence, candidate, start, spans) {
+                    if !matches_anchor(anchor, filter, row, links.sentence, candidate, start, spans)
+                    {
                         continue;
                     }
                     if !named {
@@ -51,17 +54,21 @@ pub(super) fn extend_assignments(
                     }
                 }
             }
-            DocumentLinkLayer::Entity(membership) => {
+            BoundAnnotationConstraint::SharedEntity {
+                anchor,
+                membership,
+                endpoint_name,
+            } => {
                 for peer in &links.peers {
                     budget.step(&definition.name)?;
-                    if peer.membership != membership
+                    if peer.membership != *membership
                         || !spans.get(peer.anchor_span as usize).is_some_and(|span| {
-                            span_matches(path, &path.nodes[0], candidate, start, span)
+                            span_matches(ENTITY_MENTION_SPAN_KIND, anchor, candidate, start, span)
                         })
                     {
                         continue;
                     }
-                    let Some(name) = &filter.endpoint_name else {
+                    let Some(name) = endpoint_name else {
                         witnesses.insert(Vec::new());
                         break;
                     };
@@ -78,6 +85,7 @@ pub(super) fn extend_assignments(
                     witnesses.insert(bindings);
                 }
             }
+            _ => continue,
         }
         if witnesses.is_empty() {
             return Ok(Vec::new());
@@ -107,8 +115,8 @@ pub(super) fn extend_assignments(
 }
 
 fn matches_anchor(
-    path: &SpanConstraint,
-    filter: &DocumentLinkFilter,
+    anchor: &SpanOperand,
+    filter: &DocumentRelationFilter,
     row: &StoredRelation,
     sentence: u64,
     candidate: &Candidate,
@@ -116,26 +124,12 @@ fn matches_anchor(
     spans: &[SentenceSpan],
 ) -> bool {
     let edge = &row.annotation;
-    if DocumentLinkLayer::Relation(edge.layer) != filter.layer
+    if edge.layer != filter.layer
         || filter
             .label
             .as_ref()
             .is_some_and(|label| label != &edge.label)
-        || !filter.properties.iter().all(|test| {
-            let actual = match test.key.as_str() {
-                "argument_type" => edge.argument_type.as_deref(),
-                "mode" => edge.mode.as_deref(),
-                "tag" => edge.tag.as_deref(),
-                "optional" => edge
-                    .optional
-                    .map(|value| if value { "true" } else { "false" }),
-                "explicit" => edge
-                    .explicit
-                    .map(|value| if value { "true" } else { "false" }),
-                _ => None,
-            };
-            actual == Some(test.value.as_str())
-        })
+        || !filter.properties.iter().all(|test| test.matches(edge))
         || matches!(
             edge.target,
             RelationTarget::Unresolved { .. } | RelationTarget::ExcludedSpan { .. }
@@ -143,22 +137,22 @@ fn matches_anchor(
     {
         return false;
     }
-    let id = if filter.anchor_is_source && row.source_sentence == sentence {
-        edge.source_span
-    } else if !filter.anchor_is_source
-        && row.target_sentence == Some(sentence)
-        && let RelationTarget::Span { span, .. } = edge.target
-    {
-        span
-    } else {
-        return false;
+    let id = match filter.anchor_end {
+        RelationAnchor::Source if row.source_sentence == sentence => edge.source_span,
+        RelationAnchor::Target if row.target_sentence == Some(sentence) => {
+            let RelationTarget::Span { span, .. } = edge.target else {
+                return false;
+            };
+            span
+        }
+        _ => return false,
     };
     spans
         .get(id as usize)
-        .is_some_and(|span| span_matches(path, &path.nodes[0], candidate, start, span))
+        .is_some_and(|span| span_matches(filter.layer.span_kind(), anchor, candidate, start, span))
 }
 
-fn witness(filter: &DocumentLinkFilter, row: &StoredRelation) -> Option<Vec<GraphBinding>> {
+fn witness(filter: &DocumentRelationFilter, row: &StoredRelation) -> Option<Vec<GraphBinding>> {
     let annotation = &row.annotation;
     let source = DocumentEndpoint::Span {
         sentence_ordinal: row.source_sentence,
@@ -176,10 +170,9 @@ fn witness(filter: &DocumentLinkFilter, row: &StoredRelation) -> Option<Vec<Grap
     };
     let mut bindings = Vec::new();
     if let Some(name) = &filter.endpoint_name {
-        let endpoint = if filter.anchor_is_source {
-            &target
-        } else {
-            &source
+        let endpoint = match filter.anchor_end {
+            RelationAnchor::Source => &target,
+            RelationAnchor::Target => &source,
         };
         bindings.push(GraphBinding::Document {
             name: name.clone(),

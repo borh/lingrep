@@ -446,17 +446,8 @@ pub(super) async fn project_occurrences_with_provenance(
                     .collect::<Vec<_>>()
             );
         }
-        let mut document = serde_json::Map::new();
-        if let Some(metadata) = origin
-            .and_then(|p| p.rich.metadata_json.as_deref())
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        {
-            for key in ["title", "author"] {
-                if let Some(value) = metadata.get(key) {
-                    document.insert(key.into(), value.clone());
-                }
-            }
-        }
+        let document =
+            projected_document_metadata(origin.and_then(|p| p.rich.metadata_json.as_deref()));
         if !document.is_empty() {
             row["source_metadata"] = json!({"document":document});
         }
@@ -476,8 +467,37 @@ pub(super) async fn project_occurrences_with_provenance(
     Ok((output, origins_by_sentence))
 }
 
+fn projected_document_metadata(metadata_json: Option<&str>) -> serde_json::Map<String, Value> {
+    let mut document = serde_json::Map::new();
+    if let Some(metadata) = metadata_json.and_then(|text| serde_json::from_str::<Value>(text).ok())
+    {
+        for key in ["title", "author", "identifier", "release", "url", "doi"] {
+            if let Some(value) = metadata.get(key) {
+                document.insert(key.into(), value.clone());
+            }
+        }
+    }
+    document
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projected_document_metadata_keeps_only_title_author_and_source_link_keys() {
+        let raw = r#"{"title":"坊っちゃん","author":"夏目 漱石","identifier":"000752_000148","release":"c373bb085971c6a88d8aa1c164788c53ebf304ab501a6f5188c3077ac5482916","url":"https://soranoha.org/works/000752_000148/","doi":"10.5281/zenodo.23469644","body_character_count":50000}"#;
+        let doc = super::projected_document_metadata(Some(raw));
+        assert_eq!(
+            serde_json::Value::Object(doc),
+            serde_json::json!({
+                "title": "坊っちゃん",
+                "author": "夏目 漱石",
+                "identifier": "000752_000148",
+                "release": "c373bb085971c6a88d8aa1c164788c53ebf304ab501a6f5188c3077ac5482916",
+                "url": "https://soranoha.org/works/000752_000148/",
+                "doi": "10.5281/zenodo.23469644",
+            })
+        );
+    }
     #[test]
     fn work_location_uses_authored_structure_and_falls_back_to_a_work_sentence() {
         use std::collections::BTreeMap;

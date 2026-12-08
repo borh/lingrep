@@ -15,6 +15,8 @@ pub enum CorpusError {
     ProvenancePageCapacity { limit: usize },
     #[error("section label result exceeds the shared limit of {limit} labels")]
     SectionLabelCapacity { limit: usize },
+    #[error("sentence exceeds the limit of {limit} admitted {kind} rows")]
+    DocumentLinkCapacity { kind: &'static str, limit: usize },
     #[error(
         "prepared sentence requires at least {minimum} raw block bytes, exceeding the {limit}-byte limit"
     )]
@@ -150,6 +152,7 @@ impl CorpusError {
             | Self::TempCapacity(_)
             | Self::ProvenancePageCapacity { .. }
             | Self::SectionLabelCapacity { .. }
+            | Self::DocumentLinkCapacity { .. }
             | Self::TokenBlockCapacity { .. }
             | Self::UnsortedOrdinals
             | Self::UnsupportedSchema { .. }
@@ -178,6 +181,7 @@ impl CorpusError {
             Self::TempCapacity(_) => "temp_capacity",
             Self::ProvenancePageCapacity { .. } => "provenance_page_capacity",
             Self::SectionLabelCapacity { .. } => "section_label_capacity",
+            Self::DocumentLinkCapacity { .. } => "document_link_capacity",
             Self::TokenBlockCapacity { .. } => "token_block_capacity",
             Self::Truncated { .. } => "truncated",
             Self::UnsortedOrdinals => "unsorted_ordinals",

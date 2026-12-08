@@ -1,4 +1,5 @@
 use super::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticLocation, DiagnosticSeverity};
+use crate::corpus::document_relations::{DocumentRelation, MembershipKind, RelationLayer};
 use crate::fsm::{AttrValueType, KeyProjection, PositionAssertion, SymbolicAttrValue};
 use crate::token_match::AttributeKey;
 use compact_str::CompactString;
@@ -559,7 +560,7 @@ pub(crate) enum ParsedDefinitionBody {
         relations: Box<[ParsedRelation]>,
         enhanced_relations: Box<[ParsedEnhancedRelation]>,
         node_constraints: Box<[ParsedNodeConstraint]>,
-        span_paths: Box<[ParsedSpanPath]>,
+        annotation_constraints: Box<[ParsedAnnotationConstraint]>,
     },
     Lexicon {
         by: Box<[AttributeKey]>,
@@ -1350,7 +1351,7 @@ pub(crate) enum BoundDefinitionBody {
         relations: Box<[BoundRelation]>,
         enhanced_relations: Box<[BoundEnhancedRelation]>,
         node_constraints: Box<[ParsedNodeConstraint]>,
-        span_paths: Box<[ParsedSpanPath]>,
+        annotation_constraints: Box<[ParsedAnnotationConstraint]>,
     },
     Lexicon {
         by: Box<[AttributeKey]>,
@@ -1389,9 +1390,12 @@ impl BoundDefinition {
         }
     }
 
-    pub(crate) fn span_paths(&self) -> &[ParsedSpanPath] {
+    pub(crate) fn annotation_constraints(&self) -> &[ParsedAnnotationConstraint] {
         match &self.body {
-            BoundDefinitionBody::Pattern { span_paths, .. } => span_paths,
+            BoundDefinitionBody::Pattern {
+                annotation_constraints,
+                ..
+            } => annotation_constraints,
             BoundDefinitionBody::Lexicon { .. } => &[],
         }
     }
@@ -1559,57 +1563,90 @@ pub(crate) enum ExecutionRoute {
     WholeDefinition,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct AnnotationTest {
-    pub(crate) key: String,
-    pub(crate) value: String,
-}
-
-impl AnnotationTest {
-    pub(crate) fn owned_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(self.key.len())
-            .saturating_add(self.value.len())
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RelationAnchor {
+    Source,
+    Target,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SpanSelection {
-    Span(String),
-    Alternate,
-}
-
-impl SpanSelection {
-    pub(crate) fn kind(&self) -> Option<&str> {
-        match self {
-            Self::Span(kind) => Some(kind),
-            Self::Alternate => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DocumentLinkLayer {
-    Relation(crate::corpus::document_relations::RelationLayer),
-    Entity(crate::corpus::document_relations::MembershipKind),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DocumentLinkFilter {
-    pub(crate) layer: DocumentLinkLayer,
+pub(crate) struct DocumentRelationFilter {
+    pub(crate) layer: RelationLayer,
     pub(crate) label: Option<String>,
-    pub(crate) anchor_is_source: bool,
+    pub(crate) anchor_end: RelationAnchor,
     pub(crate) endpoint_name: Option<CompactString>,
     pub(crate) edge_name: Option<CompactString>,
-    pub(crate) properties: Vec<AnnotationTest>,
+    pub(crate) properties: Vec<RelationPropertyTest>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ParsedSpanPath {
-    pub(crate) selection: SpanSelection,
-    pub(crate) document_link: Option<DocumentLinkFilter>,
-    pub(crate) operands: Vec<ParsedSpanOperand>,
+pub(crate) const ENTITY_MENTION_SPAN_KIND: &str = "knp.base_phrase";
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AnnotationConstraint<Operand, Capture> {
+    SpanPath {
+        kind: String,
+        /// Governor first when parsed, dependent first when bound.
+        nodes: Box<[Operand]>,
+    },
+    Alternate {
+        capture: Capture,
+        properties: Vec<ReadingPropertyTest>,
+    },
+    Relation {
+        anchor: Operand,
+        filter: DocumentRelationFilter,
+    },
+    SharedEntity {
+        anchor: Operand,
+        membership: MembershipKind,
+        endpoint_name: Option<CompactString>,
+    },
 }
+
+impl<Operand, Capture> AnnotationConstraint<Operand, Capture> {
+    pub(crate) fn span_kind(&self) -> Option<&str> {
+        match self {
+            Self::SpanPath { kind, .. } => Some(kind),
+            Self::Relation { filter, .. } => Some(filter.layer.span_kind()),
+            Self::SharedEntity { .. } => Some(ENTITY_MENTION_SPAN_KIND),
+            Self::Alternate { .. } => None,
+        }
+    }
+
+    pub(crate) fn uses_document_links(&self) -> bool {
+        matches!(self, Self::Relation { .. } | Self::SharedEntity { .. })
+    }
+
+    pub(crate) fn is_alternate(&self) -> bool {
+        matches!(self, Self::Alternate { .. })
+    }
+
+    pub(crate) fn span_operands(&self) -> &[Operand] {
+        match self {
+            Self::SpanPath { nodes, .. } => nodes,
+            Self::Relation { anchor, .. } | Self::SharedEntity { anchor, .. } => {
+                std::slice::from_ref(anchor)
+            }
+            Self::Alternate { .. } => &[],
+        }
+    }
+
+    pub(crate) fn document_bindings(&self) -> impl Iterator<Item = &CompactString> {
+        let names = match self {
+            Self::Relation { filter, .. } => {
+                [filter.endpoint_name.as_ref(), filter.edge_name.as_ref()]
+            }
+            Self::SharedEntity { endpoint_name, .. } => [endpoint_name.as_ref(), None],
+            _ => [None, None],
+        };
+        names.into_iter().flatten()
+    }
+}
+
+pub(crate) type ParsedAnnotationConstraint =
+    AnnotationConstraint<ParsedSpanOperand, (CompactString, SourceSpan)>;
+pub(crate) type BoundAnnotationConstraint =
+    AnnotationConstraint<SpanOperand, (CaptureId, SourceSpan)>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedSpanOperand {
@@ -1618,7 +1655,7 @@ pub(crate) struct ParsedSpanOperand {
     pub(crate) position: SpanPosition,
     pub(crate) label: Option<String>,
     pub(crate) incoming_label: Option<String>,
-    pub(crate) properties: Vec<AnnotationTest>,
+    pub(crate) properties: Vec<SpanPropertyTest>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
@@ -1630,14 +1667,6 @@ pub(crate) enum SpanPosition {
     Head,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SpanConstraint {
-    pub(crate) selection: SpanSelection,
-    pub(crate) document_link: Option<DocumentLinkFilter>,
-    /// Ordered from dependent to governor so evaluation follows stored links.
-    pub(crate) nodes: Box<[SpanOperand]>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SpanOperand {
     pub(crate) source: Option<SourceSpan>,
@@ -1645,7 +1674,7 @@ pub(crate) struct SpanOperand {
     pub(crate) position: SpanPosition,
     pub(crate) label: Option<String>,
     pub(crate) incoming_label: Option<String>,
-    pub(crate) properties: Vec<AnnotationTest>,
+    pub(crate) properties: Vec<SpanPropertyTest>,
 }
 
 impl SpanOperand {
@@ -1659,23 +1688,121 @@ impl SpanOperand {
                     .and_then(|a| a.dependency_type.as_ref())
                     == Some(label)
             })
-            && self.properties.iter().all(|test| {
-                span.annotations
-                    .as_ref()
-                    .is_some_and(|a| match test.key.as_str() {
-                        "feature" => a.features.contains(&test.value),
-                        "memo" => a.memo.as_ref() == Some(&test.value),
-                        "head_source" => a.head_source.as_ref() == Some(&test.value),
-                        "case_frame" => a.case_frame.as_ref() == Some(&test.value),
-                        "unfilled_case" => a.unfilled_cases.contains(&test.value),
-                        "dependency_type" => a.dependency_type.as_ref() == Some(&test.value),
-                        _ => false,
-                    })
-            })
+            && (self.properties.is_empty()
+                || span.annotations.as_ref().is_some_and(|annotations| {
+                    self.properties.iter().all(|test| test.matches(annotations))
+                }))
     }
 }
 
-pub(crate) fn alternate_reading_matches(entry: &str, properties: &[AnnotationTest]) -> bool {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SpanPropertyTest {
+    Feature(String),
+    Memo(String),
+    HeadSource(String),
+    CaseFrame(String),
+    UnfilledCase(String),
+    DependencyType(String),
+}
+
+impl SpanPropertyTest {
+    fn matches(&self, annotations: &crate::token_match::SpanAnnotations) -> bool {
+        match self {
+            Self::Feature(value) => annotations.features.contains(value),
+            Self::Memo(value) => annotations.memo.as_ref() == Some(value),
+            Self::HeadSource(value) => annotations.head_source.as_ref() == Some(value),
+            Self::CaseFrame(value) => annotations.case_frame.as_ref() == Some(value),
+            Self::UnfilledCase(value) => annotations.unfilled_cases.contains(value),
+            Self::DependencyType(value) => annotations.dependency_type.as_ref() == Some(value),
+        }
+    }
+
+    pub(crate) fn string_bytes(&self) -> usize {
+        match self {
+            Self::Feature(value)
+            | Self::Memo(value)
+            | Self::HeadSource(value)
+            | Self::CaseFrame(value)
+            | Self::UnfilledCase(value)
+            | Self::DependencyType(value) => value.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RelationPropertyTest {
+    ArgumentType(String),
+    Mode(String),
+    Tag(String),
+    Optional(bool),
+    Explicit(bool),
+}
+
+impl RelationPropertyTest {
+    pub(crate) fn matches(&self, annotation: &DocumentRelation) -> bool {
+        match self {
+            Self::ArgumentType(value) => annotation.argument_type.as_ref() == Some(value),
+            Self::Mode(value) => annotation.mode.as_ref() == Some(value),
+            Self::Tag(value) => annotation.tag.as_ref() == Some(value),
+            Self::Optional(value) => annotation.optional == Some(*value),
+            Self::Explicit(value) => annotation.explicit == Some(*value),
+        }
+    }
+
+    pub(crate) fn string_bytes(&self) -> usize {
+        match self {
+            Self::ArgumentType(value) | Self::Mode(value) | Self::Tag(value) => value.len(),
+            Self::Optional(_) | Self::Explicit(_) => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReadingField {
+    Lemma,
+    Reading,
+    PosId,
+    SubposId,
+    ConjugationTypeId,
+    ConjugationFormId,
+    Semantics,
+}
+
+impl ReadingField {
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        [
+            Self::Lemma,
+            Self::Reading,
+            Self::PosId,
+            Self::SubposId,
+            Self::ConjugationTypeId,
+            Self::ConjugationFormId,
+            Self::Semantics,
+        ]
+        .into_iter()
+        .find(|field| field.key() == key)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Lemma => "lemma",
+            Self::Reading => "juman.reading",
+            Self::PosId => "juman.posid",
+            Self::SubposId => "juman.subposid",
+            Self::ConjugationTypeId => "juman.ctypeid",
+            Self::ConjugationFormId => "juman.cformid",
+            Self::Semantics => "juman.semantics",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ReadingPropertyTest {
+    pub(crate) field: ReadingField,
+    pub(crate) value: String,
+}
+
+pub(crate) fn alternate_reading_matches(entry: &str, properties: &[ReadingPropertyTest]) -> bool {
     let Some(payload) = entry.strip_prefix("knp.alternate=") else {
         return false;
     };
@@ -1685,7 +1812,7 @@ pub(crate) fn alternate_reading_matches(entry: &str, properties: &[AnnotationTes
     };
     properties
         .iter()
-        .all(|test| reading.get(&test.key) == Some(&test.value))
+        .all(|test| reading.get(test.field.key()) == Some(&test.value))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1702,7 +1829,7 @@ pub(crate) struct InterpretationRecipe {
 pub(crate) struct ExecutionDefinition {
     pub(crate) measures: Box<[ExecutionMeasure]>,
     pub(crate) interpretation: Option<Box<InterpretationRecipe>>,
-    pub(crate) span_constraints: Box<[SpanConstraint]>,
+    pub(crate) annotation_constraints: Box<[BoundAnnotationConstraint]>,
     pub(crate) name: CompactString,
     pub(crate) expr: ExecutionExpr,
     pub(crate) route: ExecutionRoute,
@@ -1730,7 +1857,7 @@ impl ExecutionDefinition {
         !self.relations.is_empty()
             || !self.enhanced_relations.is_empty()
             || !self.node_constraints.is_empty()
-            || !self.span_constraints.is_empty()
+            || !self.annotation_constraints.is_empty()
             || self.expr.contains_any_order()
     }
 }

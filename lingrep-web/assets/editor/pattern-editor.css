@@ -6,7 +6,7 @@
   --pattern-mirror-text: light-dark(#1f2937, #d1d5db);
   --pattern-status-text: light-dark(#4b5563, #9aa0a6);
   --pattern-tooltip-bg: light-dark(#ffffff, #23252b);
-  --pattern-focus: var(--green, light-dark(#1f6a4a, #8fc9d9));
+  --pattern-focus: var(--green, light-dark(#1f6a4a, #86cfa6));
   --pattern-lint-error: light-dark(#c00, #ff9aa2);
   --pattern-keyword: light-dark(#7c3aed, #c4b5fd);
   --pattern-comment: light-dark(#566377, #94a3b8);

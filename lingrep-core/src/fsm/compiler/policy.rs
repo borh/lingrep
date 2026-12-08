@@ -1726,7 +1726,7 @@ pub(crate) fn synthesize_hidden_emitters(
                 relations: Box::default(),
                 enhanced_relations: Box::default(),
                 node_constraints: Box::default(),
-                span_paths: Box::default(),
+                annotation_constraints: Box::default(),
             },
             metadata: Metadata::default(),
             key: None,

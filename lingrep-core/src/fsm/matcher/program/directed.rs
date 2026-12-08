@@ -59,7 +59,7 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
         if program.relations.is_empty()
             || !program.enhanced_relations.is_empty()
             || !program.node_constraints.is_empty()
-            || !definition.span_constraints.is_empty()
+            || !definition.annotation_constraints.is_empty()
             || !program.measures.is_empty()
             || definition.interpretation.is_some()
         {

@@ -6,9 +6,10 @@ use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
-    BoundExpr, BoundProgram, CaptureDeclId, CaptureId, ExecutionDefinition, ExecutionExpr,
-    ExecutionRoute, RelationLabels, RelationTarget, SourceSpan, SpanConstraint, SpanOperand,
-    SpanPosition,
+    BoundAnnotationConstraint, BoundExpr, BoundProgram, CaptureDeclId, CaptureId,
+    ExecutionDefinition, ExecutionExpr, ExecutionRoute, ParsedAnnotationConstraint,
+    ParsedSpanOperand, RelationLabels, RelationPropertyTest, RelationTarget, SourceSpan,
+    SpanOperand, SpanPosition, SpanPropertyTest,
 };
 
 pub(crate) fn materialize_program(
@@ -75,11 +76,10 @@ pub(crate) fn materialize_program(
         use super::model::{ExecutionGraphBindingDecl, MeasureSource, NamedMeasure};
         let mut names = BTreeSet::new();
         let mut captures = BTreeMap::new();
-        let has_document_bindings = definition.span_paths().iter().any(|path| {
-            path.document_link
-                .as_ref()
-                .is_some_and(|link| link.endpoint_name.is_some() || link.edge_name.is_some())
-        });
+        let has_document_bindings = definition
+            .annotation_constraints()
+            .iter()
+            .any(|constraint| constraint.document_bindings().next().is_some());
         if !definition.measures.is_empty() || has_document_bindings {
             collect_capture_names(&expr, &mut captures);
             names.extend(captures.keys().copied());
@@ -95,16 +95,14 @@ pub(crate) fn materialize_program(
                 _ => None,
             }));
         }
-        for path in definition.span_paths() {
-            if let Some(link) = &path.document_link {
-                for name in [&link.endpoint_name, &link.edge_name].into_iter().flatten() {
-                    if !names.insert(name.as_str()) {
-                        return Err(state.at(
-                            path.operands[0].source,
-                            DiagnosticCode::EnhancedGraphBindingDuplicate,
-                            &format!("duplicate document relation binding `${name}`"),
-                        ));
-                    }
+        for constraint in definition.annotation_constraints() {
+            for name in constraint.document_bindings() {
+                if !names.insert(name.as_str()) {
+                    return Err(state.at(
+                        annotation_source(constraint).unwrap_or(definition.span),
+                        DiagnosticCode::EnhancedGraphBindingDuplicate,
+                        &format!("duplicate document relation binding `${name}`"),
+                    ));
                 }
             }
         }
@@ -172,10 +170,11 @@ pub(crate) fn materialize_program(
         output.push(ExecutionDefinition {
             measures: measures.into_boxed_slice(),
             interpretation: state.interpretation(definition.interpretation.as_ref(), &expr)?,
-            span_constraints: state.span_constraints(
+            annotation_constraints: state.annotation_constraints(
                 &definition.metadata,
-                definition.span_paths(),
+                definition.annotation_constraints(),
                 &expr,
+                definition.span,
             )?,
             name: definition.name.clone(),
             expr,
@@ -201,7 +200,7 @@ pub(super) type AnnotatedSpanOperand = (Option<CompactString>, SpanPosition, Opt
 pub(super) struct AnnotatedSpanPath {
     pub(super) kind: String,
     /// Governor first, the operand order of
-    /// [`ParsedSpanPath`](super::model::ParsedSpanPath).
+    /// [`ParsedAnnotationConstraint`](super::model::ParsedAnnotationConstraint).
     pub(super) operands: Vec<AnnotatedSpanOperand>,
     /// The annotation entry that declared the constraint.
     pub(super) span: SourceSpan,
@@ -355,6 +354,64 @@ struct Materializer<'a> {
     owned_bytes: usize,
     next_capture: u32,
     assertion_occurrences: &'a super::assertion::OccurrenceSites,
+}
+
+fn annotation_source(constraint: &ParsedAnnotationConstraint) -> Option<SourceSpan> {
+    match constraint {
+        ParsedAnnotationConstraint::Alternate {
+            capture: (_, source),
+            ..
+        } => Some(*source),
+        _ => constraint
+            .span_operands()
+            .first()
+            .map(|operand| operand.source),
+    }
+}
+
+fn annotation_owned_bytes(constraint: &ParsedAnnotationConstraint) -> usize {
+    let bytes = match constraint {
+        ParsedAnnotationConstraint::SpanPath { kind, nodes } => kind.len().saturating_add(
+            nodes
+                .len()
+                .saturating_mul(std::mem::size_of::<SpanOperand>()),
+        ),
+        ParsedAnnotationConstraint::Alternate { properties, .. } => {
+            property_bytes(properties, |test| test.value.len())
+        }
+        ParsedAnnotationConstraint::Relation { filter, .. } => filter
+            .label
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(property_bytes(
+                &filter.properties,
+                RelationPropertyTest::string_bytes,
+            )),
+        ParsedAnnotationConstraint::SharedEntity { .. } => 0,
+    };
+    let bytes = constraint.document_bindings().map(CompactString::len).fold(
+        std::mem::size_of::<BoundAnnotationConstraint>().saturating_add(bytes),
+        usize::saturating_add,
+    );
+    constraint
+        .span_operands()
+        .iter()
+        .fold(bytes, |bytes, operand| {
+            bytes
+                .saturating_add(operand.label.as_ref().map_or(0, String::len))
+                .saturating_add(operand.incoming_label.as_ref().map_or(0, String::len))
+                .saturating_add(property_bytes(
+                    &operand.properties,
+                    SpanPropertyTest::string_bytes,
+                ))
+        })
+}
+
+fn property_bytes<T>(properties: &[T], string_bytes: impl Fn(&T) -> usize) -> usize {
+    properties
+        .iter()
+        .map(string_bytes)
+        .fold(std::mem::size_of_val(properties), usize::saturating_add)
 }
 
 #[derive(Default)]
@@ -632,12 +689,13 @@ impl Materializer<'_> {
         })))
     }
 
-    fn span_constraints(
+    fn annotation_constraints(
         &mut self,
         metadata: &super::model::Metadata,
-        paths: &[super::model::ParsedSpanPath],
+        paths: &[ParsedAnnotationConstraint],
         expr: &ExecutionExpr,
-    ) -> Result<Box<[super::model::SpanConstraint]>, CompileError> {
+        definition_span: SourceSpan,
+    ) -> Result<Box<[BoundAnnotationConstraint]>, CompileError> {
         let mut captures = BTreeMap::new();
         collect_capture_names(expr, &mut captures);
         let mut constraints = Vec::new();
@@ -663,70 +721,73 @@ impl Materializer<'_> {
                     })
                 })
                 .collect::<Result<Box<[_]>, CompileError>>()?;
-            constraints.push(SpanConstraint {
-                selection: super::model::SpanSelection::Span(path.kind),
-                document_link: None,
+            constraints.push(BoundAnnotationConstraint::SpanPath {
+                kind: path.kind,
                 nodes,
             });
         }
         for path in paths {
-            use super::model::AnnotationTest;
-            let mut bytes = std::mem::size_of::<SpanConstraint>()
-                .saturating_add(path.selection.kind().map_or(0, str::len));
-            for operand in &path.operands {
-                bytes = bytes
-                    .saturating_add(std::mem::size_of::<SpanOperand>())
-                    .saturating_add(operand.label.as_ref().map_or(0, String::len))
-                    .saturating_add(operand.incoming_label.as_ref().map_or(0, String::len));
-                bytes = operand
-                    .properties
-                    .iter()
-                    .map(AnnotationTest::owned_bytes)
-                    .fold(bytes, usize::saturating_add);
-            }
-            if let Some(link) = &path.document_link {
-                bytes = bytes
-                    .saturating_add(link.label.as_ref().map_or(0, String::len))
-                    .saturating_add(link.endpoint_name.as_ref().map_or(0, CompactString::len))
-                    .saturating_add(link.edge_name.as_ref().map_or(0, CompactString::len));
-                bytes = link
-                    .properties
-                    .iter()
-                    .map(AnnotationTest::owned_bytes)
-                    .fold(bytes, usize::saturating_add);
-            }
-            self.owned_bytes = self.owned_bytes.saturating_add(bytes);
+            self.owned_bytes = self
+                .owned_bytes
+                .saturating_add(annotation_owned_bytes(path));
             if self.owned_bytes > self.limits.max_generated_owned_bytes() {
                 return Err(self.at(
-                    path.operands[0].source,
+                    annotation_source(path).unwrap_or(definition_span),
                     DiagnosticCode::LimitExceeded,
                     "annotation constraints exceed the generated owned byte limit",
                 ));
             }
-            let nodes = path
-                .operands
-                .iter()
-                .rev()
-                .map(|operand| {
-                    Ok(SpanOperand {
-                        capture: Some(self.resolve_relation_operand(
-                            expr,
-                            &captures,
-                            &operand.capture,
-                            operand.source,
-                        )?),
-                        position: operand.position,
-                        label: operand.label.clone(),
-                        source: Some(operand.source),
-                        incoming_label: operand.incoming_label.clone(),
-                        properties: operand.properties.clone(),
-                    })
+            let bind_span = |operand: &ParsedSpanOperand| -> Result<SpanOperand, CompileError> {
+                Ok(SpanOperand {
+                    capture: Some(self.resolve_relation_operand(
+                        expr,
+                        &captures,
+                        &operand.capture,
+                        operand.source,
+                    )?),
+                    position: operand.position,
+                    label: operand.label.clone(),
+                    source: Some(operand.source),
+                    incoming_label: operand.incoming_label.clone(),
+                    properties: operand.properties.clone(),
                 })
-                .collect::<Result<Box<[_]>, CompileError>>()?;
-            constraints.push(SpanConstraint {
-                selection: path.selection.clone(),
-                document_link: path.document_link.clone(),
-                nodes,
+            };
+            constraints.push(match path {
+                ParsedAnnotationConstraint::SpanPath { kind, nodes } => {
+                    BoundAnnotationConstraint::SpanPath {
+                        kind: kind.clone(),
+                        nodes: nodes
+                            .iter()
+                            .rev()
+                            .map(bind_span)
+                            .collect::<Result<Box<[_]>, _>>()?,
+                    }
+                }
+                ParsedAnnotationConstraint::Alternate {
+                    capture: (name, source),
+                    properties,
+                } => BoundAnnotationConstraint::Alternate {
+                    capture: (
+                        self.resolve_relation_operand(expr, &captures, name, *source)?,
+                        *source,
+                    ),
+                    properties: properties.clone(),
+                },
+                ParsedAnnotationConstraint::Relation { anchor, filter } => {
+                    BoundAnnotationConstraint::Relation {
+                        anchor: bind_span(anchor)?,
+                        filter: filter.clone(),
+                    }
+                }
+                ParsedAnnotationConstraint::SharedEntity {
+                    anchor,
+                    membership,
+                    endpoint_name,
+                } => BoundAnnotationConstraint::SharedEntity {
+                    anchor: bind_span(anchor)?,
+                    membership: *membership,
+                    endpoint_name: endpoint_name.clone(),
+                },
             });
         }
         Ok(constraints.into_boxed_slice())

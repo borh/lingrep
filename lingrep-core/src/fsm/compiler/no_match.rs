@@ -251,7 +251,7 @@ impl<'p> Nodes<'p> {
         self.has_where |= !definition.relations().is_empty()
             || !definition.enhanced_relations().is_empty()
             || !definition.node_constraints().is_empty()
-            || !definition.span_paths().is_empty();
+            || !definition.annotation_constraints().is_empty();
         let spans = self
             .program
             .token_spans

@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Count tokens by labels from a user file in `ling mine` with `--class-key`
   and `--class-labels`, keyed by one attribute or a tuple of attributes.
   [Class labels](docs/cli-usage-guide.md#replace-tokens-with-class-labels)
+- Open a match's source document from the lingrep-web match inspector and
+  document reader. A document's http(s) `url` and its `doi` metadata values
+  are shown as links, in a Source row and in the reader's Document metadata.
+  For a Soranoha work, the Source row opens its reader at the match, and the
+  Document metadata links its release's plaintext, at the match, and TEI file.
 
 ## [0.11.0] - 2026-11-30
 

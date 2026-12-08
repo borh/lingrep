@@ -140,7 +140,7 @@
   "compare.empty": "No entry occurs in either scope.",
   "compare.edit": "Edit as clauses",
   "compare.in_scope": "{scope}: {text}",
-  "reading.debug_sentence": "Debug sentence",
+  "reading.debug_sentence": "Debug sentence {number}",
   "reading.section": "Section",
   "reading.metadata": "Document metadata",
   "reading.metadata_omitted": "Some metadata exceeds the display limits.",

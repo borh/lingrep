@@ -326,7 +326,7 @@ pub(super) fn bind(
                 relations,
                 enhanced_relations,
                 node_constraints,
-                span_paths,
+                annotation_constraints,
             } => {
                 let (expr, relations, enhanced_relations, measures, used_sets, used_tests, spans) =
                     bind_definition(
@@ -357,7 +357,7 @@ pub(super) fn bind(
                         relations,
                         enhanced_relations,
                         node_constraints,
-                        span_paths,
+                        annotation_constraints,
                     },
                     measures,
                     used_sets,
@@ -2194,7 +2194,7 @@ mod tests {
                 relations: Box::default(),
                 enhanced_relations: Box::default(),
                 node_constraints: Box::default(),
-                span_paths: Box::default(),
+                annotation_constraints: Box::default(),
             },
             metadata: metadata(),
             key: None,
@@ -2220,7 +2220,7 @@ mod tests {
                 relations: Box::default(),
                 enhanced_relations: Box::default(),
                 node_constraints: Box::default(),
-                span_paths: Box::default(),
+                annotation_constraints: Box::default(),
             },
             ..definition(name, token(), source, start)
         }
@@ -2400,7 +2400,7 @@ mod tests {
                 relations: Box::default(),
                 enhanced_relations: Box::default(),
                 node_constraints: Box::default(),
-                span_paths: Box::default(),
+                annotation_constraints: Box::default(),
             },
             metadata: shared_metadata.clone(),
             key: None,
@@ -2625,7 +2625,7 @@ mod set_sharing_tests {
                 relations: Box::default(),
                 enhanced_relations: Box::default(),
                 node_constraints: Box::default(),
-                span_paths: Box::default(),
+                annotation_constraints: Box::default(),
             },
             metadata: metadata(),
             key: None,

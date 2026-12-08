@@ -351,6 +351,8 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
         void openPicker();
     else
         closePicker(); });
+    $('#metadata-picker').addEventListener('keydown', event => { if (event.key !== 'Escape')
+        return; event.preventDefault(); event.stopPropagation(); closePicker(); $('#scope-toggle').focus(); });
     $('#metadata-close').addEventListener('click', () => { closePicker(); $('#scope-toggle').focus(); });
     $('#metadata-field').addEventListener('change', () => { key = $('#metadata-field').value; after = ''; previous = []; $('#metadata-query').value = ''; loadValues(); });
     let valueTimer;

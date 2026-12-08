@@ -1334,13 +1334,13 @@ impl ProvenanceView {
         crate::document_relations::outgoing(&self.pool, sentence).await
     }
 
-    /// Reads links incident to a corpus sentence, under the caller's result limit.
+    /// Reads the entity peers of a corpus sentence under the caller's result limit.
     pub async fn entity_peers(
         &self,
         sentence: u64,
         limit: usize,
     ) -> Result<Vec<lingrep_core::corpus::document_relations::EntityPeer>, CorpusError> {
-        crate::document_relations::entity_peers(&self.pool, sentence, limit).await
+        crate::document_relations::entity_peers(&self.pool, sentence, limit, |_| Ok(true)).await
     }
 
     pub async fn adjacent_relations(
@@ -1348,7 +1348,35 @@ impl ProvenanceView {
         sentence: u64,
         limit: usize,
     ) -> Result<Vec<crate::StoredRelation>, CorpusError> {
-        crate::document_relations::adjacent(&self.pool, sentence, limit).await
+        crate::document_relations::adjacent(&self.pool, sentence, limit, |_| Ok(true)).await
+    }
+
+    pub(crate) async fn scoped_document_links(
+        &self,
+        sentence: u64,
+        requirements: lingrep_core::corpus::document_relations::DocumentLinkRequirements,
+        admits: impl Fn(u64) -> Result<bool, CorpusError>,
+    ) -> Result<lingrep_core::corpus::document_relations::SentenceRelationLinks, CorpusError> {
+        use crate::document_relations::{adjacent, entity_peers};
+        use lingrep_core::corpus::document_relations::SentenceRelationLinks;
+
+        const MAX_ADMITTED_LINKS_PER_KIND: usize = 4096;
+        let mut links = SentenceRelationLinks {
+            sentence,
+            edges: Box::default(),
+            peers: Box::default(),
+        };
+        if requirements.relations {
+            links.edges = adjacent(&self.pool, sentence, MAX_ADMITTED_LINKS_PER_KIND, &admits)
+                .await?
+                .into_boxed_slice();
+        }
+        if requirements.entity_memberships {
+            links.peers = entity_peers(&self.pool, sentence, MAX_ADMITTED_LINKS_PER_KIND, admits)
+                .await?
+                .into_boxed_slice();
+        }
+        Ok(links)
     }
 
     async fn text_block(&self, sentence: u64) -> Result<(u64, TextBlock), CorpusError> {

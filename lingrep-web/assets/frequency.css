@@ -1,6 +1,6 @@
 .fq, .fq-pop {
-  --fq-accent: light-dark(#1f6a4a, #8fc9d9);
-  --fq-accent-wash: light-dark(#e5efe9, #213441);
+  --fq-accent: light-dark(#1f6a4a, #86cfa6);
+  --fq-accent-wash: light-dark(#e5efe9, #1f3329);
   --fq-accent-mid: light-dark(#5e957a, #4f8191);
   --fq-accent-faint: light-dark(#c5dace, #2d4653);
   --fq-on-accent: light-dark(#ffffff, #10181e);
@@ -15,8 +15,7 @@
 }
 .fq {
   max-width: 72rem;
-  margin: 0 auto;
-  padding: 1.5rem 1rem 3rem;
+  padding-bottom: 3rem;
   font-family: var(--font-cjk);
 }
 .fq :focus-visible, .fq-pop :focus-visible {
@@ -58,6 +57,7 @@
 .fq .blank > .role .n { flex: none; color: var(--text); font-variant-numeric: tabular-nums; }
 .fq .blank > .role .n:empty { display: none; }
 
+.fq > h1 { margin: 0 0 var(--space-2); font-size: var(--font-size-h2); font-family: var(--font-sans); }
 .fq .blank select, .fq .blank input, .fq .blank .pick {
   font: 600 var(--fq-size)/1.3 var(--font-cjk);
   color: var(--fq-accent);

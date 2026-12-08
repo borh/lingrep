@@ -111,6 +111,7 @@ td, th, code, pre, dd, .pattern-selector, .surface-tail { overflow-wrap: anywher
    error-styled — the run published results. */
 .omission-notice { color: var(--text-muted); font-size: var(--text-md); margin: 0.25rem 0 0; }
 .alert-error { background: var(--alert-error-bg); border: 1px solid var(--alert-error-border); color: var(--alert-error-text); }
+.alert-note { background: var(--surface-muted); border: 1px solid var(--border-light); border-inline-start-color: var(--link-color); color: var(--text); }
 .overlap-warning { overflow-wrap: anywhere; border-inline-start-width: 0.25rem; }
 .overlap-warning h3 { margin-block: 0 var(--space-2); font-size: var(--font-size-h3); }
 .overlap-marker { color: var(--alert-error-text); }
@@ -140,7 +141,8 @@ td, th, code, pre, dd, .pattern-selector, .surface-tail { overflow-wrap: anywher
 .reading-sentence { display: grid; grid-template-columns: 2rem minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1) var(--space-2); margin: 0; }
 .reading-sentence-selected { background: var(--selected-bg); }
 .reading-sentence-number { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: var(--text-sm); }
-.reading-debug { font-size: var(--text-sm); margin-inline-start: var(--space-2); }
+a.reading-sentence-number { text-decoration: none; }
+a.reading-sentence-number:hover, a.reading-sentence-number:focus-visible { color: var(--link-color); text-decoration: underline; }
 .reading-sentence-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
 .reading-reconstructed { display: inline-block; white-space: normal; margin-inline-start: var(--space-1); }
 .reading-paragraph-label { margin-block: var(--space-2) var(--space-1); border-top: 1px solid var(--border-light); padding-top: var(--space-1); }
@@ -1627,6 +1629,7 @@ button.sample-bar { display: grid; align-items: center; min-inline-size: 0; padd
   max-inline-size: 52rem;
   line-height: 1.65;
 }
+.pattern-help :is(p, li, dd) { max-inline-size: 60ch; text-wrap: pretty; }
 .pattern-help h2 {
   margin-block: var(--space-5) var(--space-2);
   padding-block-end: var(--space-1);

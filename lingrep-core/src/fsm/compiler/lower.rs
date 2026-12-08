@@ -58,7 +58,12 @@ struct WhereClause {
     relations: Box<[ParsedRelation]>,
     enhanced_relations: Box<[super::model::ParsedEnhancedRelation]>,
     node_constraints: Box<[super::model::ParsedNodeConstraint]>,
-    span_paths: Box<[super::model::ParsedSpanPath]>,
+    annotation_constraints: Box<[super::model::ParsedAnnotationConstraint]>,
+}
+
+enum AnnotationPropertyError {
+    Unknown,
+    ExpectedBoolean,
 }
 
 /// Lowers one complete lingrep patterns document as written: a pattern with
@@ -2213,7 +2218,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 relations: clause.relations,
                 enhanced_relations: clause.enhanced_relations,
                 node_constraints: clause.node_constraints,
-                span_paths: clause.span_paths,
+                annotation_constraints: clause.annotation_constraints,
             },
             metadata,
             key,
@@ -2375,8 +2380,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     fn lower_span_path(
         &self,
         node: Node<'_>,
-    ) -> Result<super::model::ParsedSpanPath, CompileError> {
-        use super::model::ParsedSpanPath;
+    ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
+        use super::model::ParsedAnnotationConstraint;
         if node.has_error() {
             self.check_recovery_subtree(node)?;
         }
@@ -2400,18 +2405,17 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 _ => {}
             }
         }
-        Ok(ParsedSpanPath {
-            selection: super::model::SpanSelection::Span(kind),
-            operands,
-            document_link: None,
+        Ok(ParsedAnnotationConstraint::SpanPath {
+            kind,
+            nodes: operands.into_boxed_slice(),
         })
     }
 
-    fn lower_annotation_tests(
+    fn lower_annotation_tests<T>(
         &self,
         node: Node<'_>,
-        allowed: &[&str],
-    ) -> Result<Vec<super::model::AnnotationTest>, CompileError> {
+        property: impl Fn(&str, String) -> Result<T, AnnotationPropertyError>,
+    ) -> Result<Vec<T>, CompileError> {
         let mut cursor = node.walk();
         node.children_by_field_name("property", &mut cursor)
             .map(|test| {
@@ -2423,13 +2427,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "span_layer_name",
                 )?;
                 let key = self.lower_span_kind(key_node)?;
-                if !allowed.contains(&key.as_str()) {
-                    return Err(self.error(
-                        key_node,
-                        DiagnosticCode::Syntax,
-                        "unknown annotation property in this constraint",
-                    ));
-                }
                 let value = test.child_by_field_name("value").ok_or_else(|| {
                     self.error(
                         test,
@@ -2442,16 +2439,18 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 } else {
                     self.text(value)?.to_owned()
                 };
-                if matches!(key.as_str(), "explicit" | "optional")
-                    && !matches!(value.as_str(), "true" | "false")
-                {
-                    return Err(self.error(
+                property(&key, value).map_err(|error| match error {
+                    AnnotationPropertyError::Unknown => self.error(
+                        key_node,
+                        DiagnosticCode::Syntax,
+                        "unknown annotation property in this constraint",
+                    ),
+                    AnnotationPropertyError::ExpectedBoolean => self.error(
                         test,
                         DiagnosticCode::Syntax,
                         format!("{key} requires true or false"),
-                    ));
-                }
-                Ok(super::model::AnnotationTest { key, value })
+                    ),
+                })
             })
             .collect()
     }
@@ -2459,8 +2458,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     fn lower_alternate_reading(
         &self,
         node: Node<'_>,
-    ) -> Result<super::model::ParsedSpanPath, CompileError> {
-        use super::model::{ParsedSpanOperand, ParsedSpanPath, SpanPosition, SpanSelection};
+    ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
+        use super::model::{ParsedAnnotationConstraint, ReadingField, ReadingPropertyTest};
         let capture = required_field(
             self.source,
             &self.source_label,
@@ -2479,29 +2478,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "expected an alternate reading selector",
                 )
             })?;
-        let properties = self.lower_annotation_tests(
-            selector,
-            &[
-                "lemma",
-                "juman.reading",
-                "juman.posid",
-                "juman.subposid",
-                "juman.ctypeid",
-                "juman.cformid",
-                "juman.semantics",
-            ],
-        )?;
-        Ok(ParsedSpanPath {
-            selection: SpanSelection::Alternate,
-            document_link: None,
-            operands: vec![ParsedSpanOperand {
-                capture: self.capture_name(capture)?,
-                source: self.span_of(capture)?,
-                position: SpanPosition::Whole,
-                label: None,
-                incoming_label: None,
-                properties,
-            }],
+        let properties = self.lower_annotation_tests(selector, |key, value| {
+            ReadingField::from_key(key)
+                .map(|field| ReadingPropertyTest { field, value })
+                .ok_or(AnnotationPropertyError::Unknown)
+        })?;
+        Ok(ParsedAnnotationConstraint::Alternate {
+            capture: (self.capture_name(capture)?, self.span_of(capture)?),
+            properties,
         })
     }
 
@@ -2509,7 +2493,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         &self,
         operand: Node<'_>,
     ) -> Result<super::model::ParsedSpanOperand, CompileError> {
-        use super::model::{ParsedSpanOperand, SpanPosition};
+        use super::model::{ParsedSpanOperand, SpanPosition, SpanPropertyTest};
         let capture = required_field(
             self.source,
             &self.source_label,
@@ -2547,17 +2531,17 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .named_children(&mut cursor)
             .find(|child| child.kind() == "annotation_selector")
             .map(|selector| {
-                self.lower_annotation_tests(
-                    selector,
-                    &[
-                        "feature",
-                        "memo",
-                        "dependency_type",
-                        "head_source",
-                        "case_frame",
-                        "unfilled_case",
-                    ],
-                )
+                self.lower_annotation_tests(selector, |key, value| {
+                    Ok(match key {
+                        "feature" => SpanPropertyTest::Feature(value),
+                        "memo" => SpanPropertyTest::Memo(value),
+                        "dependency_type" => SpanPropertyTest::DependencyType(value),
+                        "head_source" => SpanPropertyTest::HeadSource(value),
+                        "case_frame" => SpanPropertyTest::CaseFrame(value),
+                        "unfilled_case" => SpanPropertyTest::UnfilledCase(value),
+                        _ => return Err(AnnotationPropertyError::Unknown),
+                    })
+                })
             })
             .transpose()?
             .unwrap_or_default();
@@ -2574,8 +2558,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     fn lower_document_link(
         &self,
         node: Node<'_>,
-    ) -> Result<super::model::ParsedSpanPath, CompileError> {
-        use super::model::{DocumentLinkFilter, DocumentLinkLayer, ParsedSpanPath};
+    ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
+        use super::model::{
+            DocumentRelationFilter, ParsedAnnotationConstraint, RelationAnchor,
+            RelationPropertyTest,
+        };
         use crate::corpus::document_relations::RelationLayer;
 
         let get = |field| {
@@ -2598,9 +2585,9 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             }
         };
         let (source, target) = (get("source")?, get("target")?);
-        let (anchor, peer, anchor_is_source) = match (source.kind(), target.kind()) {
-            ("span_operand", _) => (source, target, true),
-            (_, "span_operand") => (target, source, false),
+        let (anchor, peer, anchor_end) = match (source.kind(), target.kind()) {
+            ("span_operand", _) => (source, target, RelationAnchor::Source),
+            (_, "span_operand") => (target, source, RelationAnchor::Target),
             _ => {
                 return Err(self.error(
                     node,
@@ -2618,22 +2605,33 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let label = (label.kind() != "any_relation")
             .then(|| self.metadata_string_text(label))
             .transpose()?;
-        let property_keys: &[_] = match layer {
-            RelationLayer::Pas | RelationLayer::Bridging => &["argument_type", "mode", "optional"],
-            RelationLayer::Coreference => &["mode"],
-            RelationLayer::Discourse => &["tag", "explicit"],
-        };
-        Ok(ParsedSpanPath {
-            selection: super::model::SpanSelection::Span(layer.span_kind().to_owned()),
-            operands: vec![self.lower_span_operand(anchor)?],
-            document_link: Some(DocumentLinkFilter {
-                layer: DocumentLinkLayer::Relation(layer),
+        use RelationLayer::{Bridging, Coreference, Discourse, Pas};
+        let anchor = self.lower_span_operand(anchor)?;
+        let properties = self.lower_annotation_tests(node, |key, value| {
+            let boolean = || {
+                value
+                    .parse::<bool>()
+                    .map_err(|_| AnnotationPropertyError::ExpectedBoolean)
+            };
+            Ok(match (layer, key) {
+                (Pas | Bridging, "argument_type") => RelationPropertyTest::ArgumentType(value),
+                (Pas | Bridging | Coreference, "mode") => RelationPropertyTest::Mode(value),
+                (Pas | Bridging, "optional") => RelationPropertyTest::Optional(boolean()?),
+                (Discourse, "tag") => RelationPropertyTest::Tag(value),
+                (Discourse, "explicit") => RelationPropertyTest::Explicit(boolean()?),
+                _ => return Err(AnnotationPropertyError::Unknown),
+            })
+        })?;
+        Ok(ParsedAnnotationConstraint::Relation {
+            anchor,
+            filter: DocumentRelationFilter {
+                layer,
                 label,
-                anchor_is_source,
+                anchor_end,
                 endpoint_name,
                 edge_name,
-                properties: self.lower_annotation_tests(node, property_keys)?,
-            }),
+                properties,
+            },
         })
     }
 
@@ -2667,8 +2665,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     fn lower_same_entity(
         &self,
         node: Node<'_>,
-    ) -> Result<super::model::ParsedSpanPath, CompileError> {
-        use super::model::{DocumentLinkFilter, DocumentLinkLayer, ParsedSpanPath, SpanSelection};
+    ) -> Result<super::model::ParsedAnnotationConstraint, CompileError> {
+        use super::model::ParsedAnnotationConstraint;
         use crate::corpus::document_relations::MembershipKind;
         let get = |field| {
             node.child_by_field_name(field).ok_or_else(|| {
@@ -2688,17 +2686,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         } else {
             MembershipKind::Identity
         };
-        Ok(ParsedSpanPath {
-            selection: SpanSelection::Span("knp.base_phrase".into()),
-            operands: vec![self.lower_span_operand(get("anchor")?)?],
-            document_link: Some(DocumentLinkFilter {
-                layer: DocumentLinkLayer::Entity(membership),
-                label: None,
-                anchor_is_source: true,
-                endpoint_name: self.lower_document_peer(get("peer")?)?,
-                edge_name: None,
-                properties: Vec::new(),
-            }),
+        Ok(ParsedAnnotationConstraint::SharedEntity {
+            anchor: self.lower_span_operand(get("anchor")?)?,
+            membership,
+            endpoint_name: self.lower_document_peer(get("peer")?)?,
         })
     }
 
@@ -2707,7 +2698,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         let mut relations = Vec::new();
         let mut enhanced_relations = Vec::new();
         let mut node_constraints = Vec::new();
-        let mut span_paths = Vec::new();
+        let mut annotation_constraints = Vec::new();
         let mut cursor = node.walk();
         let constraints: Vec<_> = node
             .children_by_field_name("constraint", &mut cursor)
@@ -2715,19 +2706,19 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         for constraint in constraints {
             self.check_recovery_node(constraint)?;
             if constraint.kind() == "document_relation_constraint" {
-                span_paths.push(self.lower_document_link(constraint)?);
+                annotation_constraints.push(self.lower_document_link(constraint)?);
                 continue;
             }
             if constraint.kind() == "same_entity_constraint" {
-                span_paths.push(self.lower_same_entity(constraint)?);
+                annotation_constraints.push(self.lower_same_entity(constraint)?);
                 continue;
             }
             if constraint.kind() == "alternate_reading_constraint" {
-                span_paths.push(self.lower_alternate_reading(constraint)?);
+                annotation_constraints.push(self.lower_alternate_reading(constraint)?);
                 continue;
             }
             if constraint.kind() == "span_constraint" {
-                span_paths.push(self.lower_span_path(constraint)?);
+                annotation_constraints.push(self.lower_span_path(constraint)?);
                 continue;
             }
             if constraint.kind() == "order_constraint" {
@@ -2808,7 +2799,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             relations: relations.into_boxed_slice(),
             enhanced_relations: enhanced_relations.into_boxed_slice(),
             node_constraints: node_constraints.into_boxed_slice(),
-            span_paths: span_paths.into_boxed_slice(),
+            annotation_constraints: annotation_constraints.into_boxed_slice(),
         })
     }
 

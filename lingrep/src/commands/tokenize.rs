@@ -176,7 +176,7 @@ pub fn run(
         let export = ConlluExport::new(resolved.pretokenized_conllu)
             .with_provenance(resolved.provenance.clone());
         Some(if limit.is_some() {
-            export.with_prefix_budget(config.max_temp_bytes)?
+            export.with_prefix_budget(config.max_temp_bytes)
         } else {
             export
         })

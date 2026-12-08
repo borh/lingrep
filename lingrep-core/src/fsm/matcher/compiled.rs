@@ -202,7 +202,7 @@ pub struct WindowKeyField {
 fn window_captures(definition: &ExecutionDefinition) -> Option<Box<[Option<CompactString>]>> {
     if !(definition.measures.is_empty()
         && definition.interpretation.is_none()
-        && definition.span_constraints.is_empty()
+        && definition.annotation_constraints.is_empty()
         && definition.relations.is_empty()
         && definition.enhanced_relations.is_empty()
         && definition.node_constraints.is_empty()
@@ -468,30 +468,26 @@ impl CompiledCatalog {
             .iter()
             .map(|definition| Some((definition.name.clone(), window_captures(definition)?)))
             .collect();
+        use crate::corpus::document_relations::DocumentLinkRequirements;
+        use crate::fsm::compiler::model::BoundAnnotationConstraint;
+        let mut document_links = DocumentLinkRequirements::default();
         let mut span_constraint_kinds: BTreeMap<String, Vec<CompactString>> = BTreeMap::new();
         for definition in &parts.execution {
-            for constraint in &definition.span_constraints {
-                let Some(kind) = constraint.selection.kind() else {
+            for constraint in &definition.annotation_constraints {
+                match constraint {
+                    BoundAnnotationConstraint::Relation { .. } => document_links.relations = true,
+                    BoundAnnotationConstraint::SharedEntity { .. } => {
+                        document_links.entity_memberships = true
+                    }
+                    _ => {}
+                }
+                let Some(kind) = constraint.span_kind() else {
                     continue;
                 };
                 let names = span_constraint_kinds.entry(kind.to_owned()).or_default();
                 if names.last() != Some(&definition.name) {
                     names.push(definition.name.clone());
                 }
-            }
-        }
-        use crate::corpus::document_relations::DocumentLinkRequirements;
-        use crate::fsm::compiler::model::DocumentLinkLayer;
-        let mut document_links = DocumentLinkRequirements::default();
-        for link in parts
-            .execution
-            .iter()
-            .flat_map(|definition| &definition.span_constraints)
-            .filter_map(|constraint| constraint.document_link.as_ref())
-        {
-            match link.layer {
-                DocumentLinkLayer::Relation(_) => document_links.relations = true,
-                DocumentLinkLayer::Entity(_) => document_links.entity_memberships = true,
             }
         }
         let mut capture_plans = vec![None; dense.pattern_count()].into_boxed_slice();

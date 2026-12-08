@@ -48,9 +48,9 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     spans: &[crate::token_match::SentenceSpan],
 ) -> Vec<Match> {
     if definition
-        .span_constraints
+        .annotation_constraints
         .iter()
-        .any(|constraint| constraint.document_link.is_some())
+        .any(super::model::BoundAnnotationConstraint::uses_document_links)
     {
         return Vec::new();
     }
@@ -99,10 +99,24 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
             })
         });
         paths.retain(|path| {
-            definition.span_constraints.iter().all(|constraint| {
-                use super::model::{SpanPosition, SpanSelection, alternate_reading_matches};
+            definition.annotation_constraints.iter().all(|constraint| {
+                use super::model::{BoundAnnotationConstraint, SpanPosition, alternate_reading_matches};
+                if let BoundAnnotationConstraint::Alternate { capture: (capture, _), properties } = constraint {
+                    use crate::token_match::{AttributeKey, AttributeValueRef};
+                    let key = AttributeKey::new("conllu.misc").expect("canonical MISC key");
+                    return path.slots.get(capture).is_some_and(|&(a, b)| {
+                        b == a + 1 && matches!(
+                            tokens[a].value_key(&key),
+                            Some(AttributeValueRef::StringSet(entries))
+                                if entries.iter().any(|entry| alternate_reading_matches(entry, properties))
+                        )
+                    });
+                }
+                let BoundAnnotationConstraint::SpanPath { kind, nodes } = constraint else {
+                    return false;
+                };
                 let mut governors: Option<BTreeSet<usize>> = None;
-                for operand in constraint.nodes.iter().rev() {
+                for operand in nodes.iter().rev() {
                     let range = match operand.capture {
                         Some(id) => path.slots.get(&id).copied(),
                         None => Some((start, path.position)),
@@ -110,20 +124,11 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
                     let Some((a, b)) = range else {
                         return false;
                     };
-                    if constraint.selection == SpanSelection::Alternate {
-                        use crate::token_match::{AttributeKey, AttributeValueRef};
-                        let key = AttributeKey::new("conllu.misc").expect("canonical MISC key");
-                        return b == a + 1 && matches!(
-                            tokens[a].value_key(&key),
-                            Some(AttributeValueRef::StringSet(entries))
-                                if entries.iter().any(|entry| alternate_reading_matches(entry, &operand.properties))
-                        );
-                    }
                     let witnesses = spans
                         .iter()
                         .enumerate()
                         .filter(|(_, span)| {
-                            constraint.selection.kind() == Some(span.kind.as_str())
+                            kind == &span.kind
                                 && operand.metadata_matches(span)
                                 && governors.as_ref().is_none_or(|ids| {
                                     span.governor.is_some_and(|id| ids.contains(&id))
@@ -231,7 +236,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     let constrained = !definition.relations.is_empty()
         || !definition.enhanced_relations.is_empty()
         || !definition.node_constraints.is_empty()
-        || !definition.span_constraints.is_empty();
+        || !definition.annotation_constraints.is_empty();
     if constrained || execution_has_any_order(&definition.expr) {
         return matches;
     }
@@ -810,7 +815,7 @@ pub(crate) fn oracle_matches<T: TokenInfoTrait>(
         if !definition.relations().is_empty()
             || !definition.enhanced_relations().is_empty()
             || !definition.node_constraints().is_empty()
-            || !definition.span_paths().is_empty()
+            || !definition.annotation_constraints().is_empty()
             || ["within_span", "span_dependency"]
                 .iter()
                 .any(|key| definition.metadata.contains_key(*key))
@@ -1713,7 +1718,7 @@ mod tests {
                     relations: Box::default(),
                     enhanced_relations: Box::default(),
                     node_constraints: Box::default(),
-                    span_paths: Box::default(),
+                    annotation_constraints: Box::default(),
                 },
                 metadata: Arc::new(HashMap::new()),
                 key: None,
@@ -1788,7 +1793,7 @@ mod tests {
                     relations: Box::default(),
                     enhanced_relations: Box::default(),
                     node_constraints: Box::default(),
-                    span_paths: Box::default(),
+                    annotation_constraints: Box::default(),
                 },
                 metadata: Arc::new(HashMap::new()),
                 key: None,
@@ -1928,7 +1933,7 @@ mod tests {
                 relations: Box::default(),
                 enhanced_relations: Box::default(),
                 node_constraints: Box::default(),
-                span_paths: Box::default(),
+                annotation_constraints: Box::default(),
             },
             metadata: Arc::new(HashMap::new()),
             key: None,
@@ -2157,7 +2162,7 @@ mod tests {
                     relations: Box::default(),
                     enhanced_relations: Box::default(),
                     node_constraints: Box::default(),
-                    span_paths: Box::default(),
+                    annotation_constraints: Box::default(),
                 },
                 metadata: Arc::new(HashMap::new()),
                 key: None,

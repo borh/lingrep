@@ -4701,3 +4701,206 @@ fn native_shared_entities_find_transitive_peers_and_respect_scope() {
         2
     );
 }
+
+#[test]
+fn document_link_capacity_counts_only_admitted_peers() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("mentions.conllu");
+    let output = directory.path().join("mentions.lingcorpus");
+    let patterns = directory.path().join("mentions.lx");
+    let mut corpus = String::new();
+    for ordinal in 0..4098 {
+        let id = if ordinal == 0 {
+            "anchor".into()
+        } else {
+            format!("peer{ordinal}")
+        };
+        let edges = if ordinal == 0 {
+            "[]"
+        } else {
+            r#"[{"layer":"coreference","label":"=","source_span":0,"target":{"kind":"span","sentence":"anchor","span":0}}]"#
+        };
+        corpus.push_str(&format!(
+            concat!(
+                "# sent_id = {}\n",
+                r#"# lingrep_spans = [{{"kind":"knp.base_phrase","start":0,"end":1,"head":0}}]"#,
+                "\n",
+                r#"# lingrep_relations = {{"version":1,"edges":{},"entities":[{{"entity":1,"span":0,"membership":"identity"}}]}}"#,
+                "\n1\t{}\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+            ),
+            id, edges, id,
+        ));
+    }
+    std::fs::write(&input, corpus).unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&output)
+        .arg(&input)
+        .assert()
+        .success();
+
+    for (clause, kind) in [
+        ("same_entity($a.head, (?<peer> []))", "entity peer"),
+        (
+            r#"relation(coreference, (?<peer> []) -["="]-> $a.head)"#,
+            "relation",
+        ),
+    ] {
+        std::fs::write(
+            &patterns,
+            format!("link := (?<a> [text=anchor]) where {clause}.\n"),
+        )
+        .unwrap();
+        let query = |prepared, scoped| {
+            let mut cmd = lingrep();
+            cmd.args(["--json", "matches", "--patterns"]).arg(&patterns);
+            if scoped {
+                cmd.args(["--where", "@sentence.sent_id in {anchor, peer1}"]);
+            }
+            if prepared {
+                cmd.arg("--corpus").arg(&output);
+            } else {
+                cmd.arg(&input);
+            }
+            cmd
+        };
+        let direct = query(false, true).assert().success();
+        let prepared = query(true, true).assert().success();
+        let matches = match_events(direct.get_output());
+        assert_eq!(matches, match_events(prepared.get_output()));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            matches[0]["data"]["graph_bindings"][0]["value"]["endpoint"],
+            serde_json::json!({"kind": "span", "sentence_ordinal": 1, "span_id": 0})
+        );
+        let failure = query(true, false).assert().failure();
+        let diagnostic = parse_jsonl(&failure.get_output().stderr);
+        let message = diagnostic[0]["data"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("exceeds the limit of 4096 admitted {kind}")));
+        assert!(!message.contains("invalid provenance.sqlite"));
+    }
+}
+
+#[test]
+fn limited_conllu_export_of_a_small_prefix_needs_no_temporary_storage() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("plain.conllu");
+    let output = directory.path().join("plain.lingcorpus");
+    std::fs::write(
+        &input,
+        concat!(
+            "# sent_id = a\n1\ta\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+            "# sent_id = b\n1\tb\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+        ),
+    )
+    .unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&output)
+        .arg(&input)
+        .assert()
+        .success();
+    let export = |prepared| {
+        let mut cmd = lingrep();
+        cmd.args([
+            "tokenize",
+            "--output-format",
+            "conllu",
+            "--limit",
+            "1",
+            "--max-temp-bytes",
+            "1",
+        ]);
+        if prepared {
+            cmd.arg("--corpus").arg(&output);
+        } else {
+            cmd.arg(&input);
+        }
+        cmd.assert().success().get_output().stdout.clone()
+    };
+    let expected =
+        b"# sent_id = a\n# text = a\n# lingrep_export = prefix 1\n1\ta\t_\t_\t_\t_\t_\t_\t_\t_\n\n";
+    assert_eq!(export(false), expected);
+    assert_eq!(export(true), expected);
+}
+
+#[test]
+fn conllu_match_evidence_reports_original_and_analyzed_offsets() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("aligned.conllu");
+    let artifact = directory.path().join("aligned.lingcorpus");
+    let patterns = directory.path().join("offsets.lx");
+    let source = concat!(
+        "# sent_id = aligned\n",
+        "1\tガラス\t_\t_\t_\t_\t_\t_\t_\tSpaceAfter=No|LingrepOriginalSpan=0:4\n",
+        "2\tの\t_\t_\t_\t_\t_\t_\t_\tSpaceAfter=No|LingrepOriginalSpan=4:5\n",
+        "3\t窓\t_\t_\t_\t_\t_\t_\t_\tSpaceAfter=No|LingrepOriginalSpan=5:6\n",
+        "4\tを\t_\t_\t_\t_\t_\t_\t_\tSpaceAfter=No|LingrepOriginalSpan=6:7\n",
+        "5\t開ける\t_\t_\t_\t_\t_\t_\t_\tLingrepOriginalSpan=7:10\n\n",
+        "# sent_id = no-alignment\n1\t窓\t_\t_\t_\t_\t_\t_\t_\t_\n\n",
+    );
+    std::fs::write(&input, source).unwrap();
+    std::fs::write(
+        &patterns,
+        "window := [text=窓]. opening := [text=窓] [text=を] [text=開ける].",
+    )
+    .unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&input)
+        .assert()
+        .success();
+    let query = |prepared| {
+        let mut cmd = lingrep();
+        cmd.args(["--json", "matches", "--evidence", "--patterns"])
+            .arg(&patterns);
+        if prepared {
+            cmd.arg("--corpus").arg(&artifact);
+        } else {
+            cmd.arg(&input);
+        }
+        match_events(cmd.assert().success().get_output())
+    };
+    let matches = query(false);
+    assert_eq!(matches, query(true));
+    let aligned = |pattern| {
+        &matches
+            .iter()
+            .find(|entry| {
+                entry["data"]["pattern"] == pattern && entry["data"]["corpus_sentence_ordinal"] == 0
+            })
+            .unwrap()["data"]
+    };
+    assert_eq!(
+        aligned("window")["char_span"],
+        serde_json::json!({"start": 4, "end": 5})
+    );
+    assert_eq!(
+        aligned("window")["evidence"]["original_char_span"],
+        serde_json::json!({"start": 5, "end": 6})
+    );
+    assert_eq!(
+        aligned("opening")["evidence"]["original_char_span"],
+        serde_json::json!({"start": 5, "end": 10})
+    );
+    let unaligned = &matches
+        .iter()
+        .find(|entry| entry["data"]["corpus_sentence_ordinal"] == 1)
+        .unwrap()["data"];
+    assert_eq!(
+        unaligned["char_span"],
+        serde_json::json!({"start": 0, "end": 1})
+    );
+    assert!(unaligned["evidence"].get("original_char_span").is_none());
+    let exported = lingrep()
+        .args(["tokenize", "--output-format", "conllu", "--corpus"])
+        .arg(&artifact)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    std::fs::write(&input, exported).unwrap();
+    assert_eq!(matches, query(false));
+}

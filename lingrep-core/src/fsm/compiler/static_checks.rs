@@ -603,7 +603,7 @@ impl<'p> Builder<'p> {
         if !definition.relations().is_empty()
             || !definition.enhanced_relations().is_empty()
             || !definition.node_constraints().is_empty()
-            || !definition.span_paths().is_empty()
+            || !definition.annotation_constraints().is_empty()
         {
             return Err("a `where` clause");
         }

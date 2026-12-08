@@ -4,7 +4,7 @@ use crate::sentence_walk::{OrdinalError, OrdinalWalk, Packed, admits, pack, reta
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use lingrep_core::corpus::document_relations::{DocumentLinkRequirements, SentenceRelationLinks};
+use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
 
 use std::{
     collections::HashMap,
@@ -1646,56 +1646,44 @@ impl PreparedSentenceSource {
         }
         if let Some((requirements, lookup)) = &self.document_links {
             let sentence = ordinals[0];
-            let (edges, peers) = match lookup {
-                PreparedProvenanceLookup::Blocking(reader) => {
-                    reader.block_on(document_links(reader.view(), sentence, *requirements))
-                }
-                PreparedProvenanceLookup::Shared { view, runtime } => {
-                    runtime.block_on(document_links(view, sentence, *requirements))
-                }
-            }
-            .map_err(|error| ExecutionError::Source {
-                ordinal: sentence,
-                message: error.to_string(),
-            })?;
+            let cancelled = || {
+                self.cancel
+                    .as_ref()
+                    .is_some_and(CancellationFlag::is_cancelled)
+            };
             let admits_peer = |peer| {
+                if cancelled() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 admits(
                     peer,
                     self.excluded_sentences.as_deref(),
                     &self.admission,
                     |ordinal| self.locations.sentence(ordinal),
                 )
-                .map_err(|error| ExecutionError::Source {
+            };
+            let links = match lookup {
+                PreparedProvenanceLookup::Blocking(reader) => reader.block_on(
+                    reader
+                        .view()
+                        .scoped_document_links(sentence, *requirements, admits_peer),
+                ),
+                PreparedProvenanceLookup::Shared { view, runtime } => runtime
+                    .block_on(view.scoped_document_links(sentence, *requirements, admits_peer)),
+            };
+            let links = match links {
+                Err(CorpusError::Io(error))
+                    if error.kind() == std::io::ErrorKind::Interrupted && cancelled() =>
+                {
+                    return Ok(None);
+                }
+                result => result.map_err(|error| ExecutionError::Source {
                     ordinal: sentence,
                     message: error.to_string(),
-                })
+                })?,
             };
-            let mut admitted_edges = Vec::with_capacity(edges.len());
-            for edge in edges {
-                let peer = if edge.source_sentence == sentence {
-                    edge.target_sentence
-                } else {
-                    Some(edge.source_sentence)
-                };
-                if let Some(peer) = peer
-                    && !admits_peer(peer)?
-                {
-                    continue;
-                }
-                admitted_edges.push(edge);
-            }
-            let mut admitted_peers = Vec::with_capacity(peers.len());
-            for peer in peers {
-                if admits_peer(peer.sentence)? {
-                    admitted_peers.push(peer);
-                }
-            }
             if let Some(words) = decoded.pop() {
-                decoded.push(words.with_document_links(SentenceRelationLinks {
-                    sentence,
-                    edges: admitted_edges.into_boxed_slice(),
-                    peers: admitted_peers.into_boxed_slice(),
-                }));
+                decoded.push(words.with_document_links(links));
             }
         }
         let mut charges = decoded
@@ -2945,30 +2933,6 @@ mod proofs {
             assert!(entry.first_sentence < end && end <= corpus_sentence_count);
         }
     }
-}
-
-async fn document_links(
-    view: &crate::ProvenanceView,
-    sentence: u64,
-    requirements: DocumentLinkRequirements,
-) -> Result<
-    (
-        Vec<crate::StoredRelation>,
-        Vec<lingrep_core::corpus::document_relations::EntityPeer>,
-    ),
-    CorpusError,
-> {
-    let edges = if requirements.relations {
-        view.adjacent_relations(sentence, 4096).await?
-    } else {
-        Vec::new()
-    };
-    let peers = if requirements.entity_memberships {
-        view.entity_peers(sentence, 4096).await?
-    } else {
-        Vec::new()
-    };
-    Ok((edges, peers))
 }
 
 #[cfg(test)]

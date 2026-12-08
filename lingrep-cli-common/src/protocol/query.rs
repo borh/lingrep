@@ -888,6 +888,9 @@ pub struct MatchEvidence {
     pub spans: Vec<EvidenceSpan>,
     /// The whole sentence's token spellings, joined with the same spacing as `surface`.
     pub sentence: String,
+    /// Half-open code-point range in the original document supplied for alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_char_span: Option<CharSpan>,
     /// Words in the span, captures, or graph bindings, in sentence order.
     /// Graph-bound words are included regardless of `--context`. Enhanced
     /// empty nodes appear only in `graph_bindings`.

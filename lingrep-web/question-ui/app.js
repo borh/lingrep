@@ -5,7 +5,7 @@ import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, qu
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
 import { boundOutside, dependencyView, evidenceWords, hasDependencies, annotatedBunsetsu, bunsetsuStarts, dependencyUnits, focusLayout, verticalArcs, headLabel, valueName, tokenDetails as detailsOf } from './dependency.js';
-import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
+import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c));
 const words = (tokens) => textOf(tokens ?? []);
 const lineText = (row) => textOf([...(row.left_context ?? []), ...row.tokens, ...(row.right_context ?? [])]);
@@ -13,12 +13,12 @@ const count = (value) => Number(value ?? 0).toLocaleString(locale === 'ja' ? 'ja
 let locale = storedLocale(globalThis.localStorage, navigator.language);
 const en = Object.fromEntries([...document.querySelectorAll('[data-t]')].map(element => [element.dataset.t, element.textContent]));
 const ja = {
-    readingOptions: '表示の設定', questionActions: '問いの操作', questionNav: '問い', sampleNav: 'サンプルデバッガー', neighborsNav: '類似語', remix: '問いを複製', saveQuestion: '問いを保存', openQuestion: '開く', searchFor: '', among: 'の', update: '検索する', done: '完了', exclude: '選んだ値を除外', previousValues: '前の値', nextValues: '次の値', clearConditions: '条件を消去', textClause: '条件式を直接編集', kwicLines: 'KWIC の表示行数', contextLabel: '前後の文脈', contextTokens: 'トークンずつ', closeAnalysis: '用例を閉じる', tokenHelp: 'トークンを選ぶと、属性を確認できます。', remixTest: '条件を追加', showLatest: '新しい結果を表示', prototypeOptions: '検索の設定', searchNav: '検索', incumbentNav: '分析ツール', frequencyNav: '頻度', compareNav: '比較', helpNav: 'ヘルプ', stopReplay: '再生を停止', find: '', in: '', patternSource: 'パターンのソース', toSearch: 'で検索', draft: 'Ctrl+Enter または「検索する」で検索します。', formatSource: 'パターンを整形', run: '検索する', where: '文書の条件', edited: '編集済み · 検索して適用', ready: '検索できます。', stop: '検索を停止', retry: 'もう一度検索', during: '新しい検索の実行中は', keep: '完了した結果を表示', live: '途中の結果を表示', compare: '前回と今回を並べる', replay: '検索の経過を再生', replayNote: '検索の経過を再生しています。', boundary: '検索結果について', boundaryBody: '選択したコーパスとコンパイル済みのパターンに基づく検索結果です。用例はページごとに表示します。検索中の件数は途中経過です。原文は検索条件で絞り込まずに表示します。', return: '一致箇所に戻る', paragraph: '段落を読む', document: '文書を読む',
+    readingOptions: '表示の設定', questionActions: '問いの操作', questionNav: '問い', sampleNav: 'サンプルデバッガー', neighborsNav: '類似語', remix: '問いを複製', saveQuestion: '問いを保存', openQuestion: '開く', searchFor: '', among: 'の', update: '検索する', done: '完了', exclude: '選んだ値を除外', previousValues: '前の値', nextValues: '次の値', clearConditions: '条件を消去', textClause: '条件式を直接編集', kwicLines: 'KWIC の表示行数', contextLabel: '前後の文脈', contextTokens: 'トークンずつ', closeAnalysis: '用例を閉じる', tokenHelp: 'トークンを選ぶと、属性を確認できます。', remixTest: '条件を追加', showLatest: '新しい結果を表示', prototypeOptions: '検索の設定', searchNav: '検索', incumbentNav: '分析ツール', frequencyNav: '頻度', compareNav: '比較', helpNav: 'ヘルプ', stopReplay: '再生を停止', find: '', in: '', patternSource: 'パターンのソース', toSearch: 'で検索', draft: 'Ctrl+Enter または「検索する」で検索します。', formatSource: 'パターンを整形', run: '検索する', where: '文書の条件', edited: '編集済み · 検索して適用', ready: '検索できます。', stop: '検索を停止', retry: 'もう一度検索', live: '途中の結果を表示', compare: '前回と今回を並べる', replay: '検索の経過を再生', replayNote: '検索の経過を再生しています。', boundary: '検索結果について', paragraph: '段落を読む', document: '文書を読む',
     current: '今回の結果', previous: '前回の完了した結果', completed: '検索完了', partial: '検索中 · 件数は途中経過', cancelled: '停止済み · 件数は途中経過', failed: '検索に失敗', retained: '表示中の用例', noLines: 'このパターンの用例はまだありません。', download: 'JSONL で保存', source: '検索時のパターン', copy: 'CLI コマンドをコピー', copied: 'コピーしました', savedQuery: '検索時の query.lx を保存', runNumber: '検索', scope: '文書の条件', all: 'すべての文書', soFar: '件が見つかりました', running: '検索しています', notTotal: '検索中の件数は途中経過です。', stopped: '検索を停止しました。途中の件数はコーパス全体の件数ではありません。', failedKeep: '検索に失敗しました。前回の検索結果を表示しています。', errorRetry: 'パターンや条件を確認して、もう一度検索してください。', draftRunning: '新しいパターンを編集中です。実行中の検索には影響しません。', keeping: '新しい検索の間、前回の完了した結果を表示しています。', loadingRead: '原文を読み込んでいます…', readError: '原文を読み込めませんでした。もう一度開いてください。', tokenContext: 'トークンによる前後の文脈', real: '検索', replayed: '記録した検索の再生', unknownProgress: '進捗の割合は不明', dependencies: '係り受け', viewBunsetsu: '文節', viewWords: '語', viewVertical: '全文（縦）', evidenceCaption: 'この用例が結び付ける語', evidenceWord: '語番号', evidenceRoles: '役割', evidenceText: '表層形', evidenceLemma: '辞書形', evidencePos: '品詞', evidenceHead: '係り先', evidenceRel: '関係', root: '文の中心', frequencyReturn: '頻度に戻る', occurrenceMissing: '頻度表の出現をこの検索で開けませんでした。',
 };
 const extra = { readingOptions: 'Reading options', questionActions: 'Question actions', stopReplay: 'Stop replay', current: 'Current results', previous: 'Previous results', completed: 'Complete', partial: 'Searching · counts are partial', cancelled: 'Stopped · counts are partial', failed: 'Run failed', retained: 'Displayed matches', noLines: 'No lines for this pattern yet.', download: 'Download JSONL', source: 'Pattern used for this run', copy: 'Copy CLI command', copied: 'Copied', savedQuery: 'Download the catalog as query.lx', runNumber: 'Run', scope: 'Document condition', all: 'All documents', soFar: 'matches found', running: 'Searching', notTotal: 'Counts are partial until the run finishes.', stopped: 'Run stopped. Counts are partial.', failedKeep: 'Run failed. Previous results are retained.', errorRetry: 'Check the pattern or condition and search again.', draftRunning: 'Editing the next pattern. The current run is unchanged.', keeping: 'Showing previous results while searching.', loadingRead: 'Loading the original text…', readError: 'Could not load the original text. Open it again to retry.', tokenContext: 'Token context', real: 'Live run', replayed: 'Recorded run replay', unknownProgress: 'Scan percentage unavailable', occurrenceMissing: 'Could not open the frequency table occurrence in this run.' };
 const t = (key) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
-Object.assign(ja, { catalogChanged: 'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。', catalogSearch: '今のパターンで検索', catalogDefault: '既定の問いを開く', skipQuestion: '問いへ移動', skip: '検索結果へ移動', noMatches: 'このパターンに一致する用例はありません。', partialCount: '途中までの件数', chooseDefinition: '検索する定義を 1 つ選んでください。', occurrenceNotFound: 'この検索には、その文で同じ語が同じ役割に入る用例がありません。', occurrenceChanged: '頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。', analysisChanged: 'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。', searchCurrentCorpus: '現在のコーパスで検索', resultLimit: '結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。', current: '用例', previous: '前回の完了した用例', boundaryBody: '検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。', return: '一致箇所に戻る', during: '新しい検索の実行中は', keep: '前回の検索結果を表示' });
+Object.assign(ja, { catalogChanged: 'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。', catalogSearch: '今のパターンで検索', catalogDefault: '既定の問いを開く', skipQuestion: '問いへ移動', skip: '検索結果へ移動', noMatches: 'このパターンに一致する用例はありません。', partialCount: '途中までの件数', chooseDefinition: '検索する定義を 1 つ選んでください。', occurrenceNotFound: 'この検索には、その文で同じ語が同じ役割に入る用例がありません。', occurrenceChanged: '頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。', analysisChanged: 'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。', searchCurrentCorpus: '現在のコーパスで検索', resultLimit: '結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。', current: '用例', previous: '前回の完了した用例', boundaryBody: '検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。', return: '検索結果に戻る', during: '新しい検索の実行中は', keep: '前回の検索結果を表示' });
 Object.assign(extra, { root: 'heads the sentence', noMatches: 'This pattern has no matches.', partialCount: 'Count so far', chooseDefinition: 'Choose one definition to search.', occurrenceNotFound: 'This run has no match in that sentence with the same words in the same roles.', occurrenceChanged: 'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.' });
 extra.current = 'Results';
 extra.resultLimit = 'Too many results to retain. Narrow the pattern or document conditions and search again.';
@@ -46,8 +46,74 @@ for (const element of [...tokenLab.children].slice(1))
     if (element !== dependencyPanel)
         tokenDetails.append(element);
 tokenLab.append(focusedSentence, exampleSteps, dependencyPanel, tokenDetails);
-function localizeExample() { exampleSteps.setAttribute('aria-label', locale === 'ja' ? '用例' : 'Matches'); tokenSummary.textContent = locale === 'ja' ? 'トークンを調べる' : 'Inspect tokens'; $('[data-example-step="-1"]', exampleSteps).textContent = locale === 'ja' ? '前の用例' : 'Previous match'; $('[data-example-step="1"]', exampleSteps).textContent = locale === 'ja' ? '次の用例' : 'Next match'; }
+const sourceRow = (id) => { const row = document.createElement('p'); row.id = id; row.className = 'source-links'; row.setAttribute('role', 'group'); row.setAttribute('aria-labelledby', `${id}-label`); row.hidden = true; return row; };
+const tokenSourceLinks = sourceRow('token-source-links');
+tokenLab.querySelector(':scope>header').after(tokenSourceLinks);
 const readerPanel = $('#inspector');
+const readerSourceLinks = sourceRow('inspector-source-links');
+$('#inspect-title').after(readerSourceLinks);
+const externalIcon = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M7 1.75h3.25V5M10.25 1.75 5.75 6.25M8.75 7.5v2.25a.5.5 0 0 1-.5.5h-6a.5.5 0 0 1-.5-.5v-6a.5.5 0 0 1 .5-.5H4.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const externalLink = (href, labelHTML, title) => `<a href="${escape(href)}" target="_blank" rel="noopener noreferrer"${title ? ` title="${escape(title)}"` : ''}>${labelHTML}${externalIcon}<span class="visually-hidden">${escape(locale === 'ja' ? '（新しいタブで開く）' : ' (opens in a new tab)')}</span></a>`;
+const atMatchTitle = () => locale === 'ja' ? 'この用例を強調して開きます' : 'Opens with this match highlighted';
+function sourceLinkHTML(link) {
+    const ja = locale === 'ja';
+    switch (link.kind) {
+        case 'soranoha-reader': return externalLink(link.href, escape(link.atMatch ? (ja ? 'Soranohaで用例を見る' : 'View match on Soranoha') : (ja ? 'Soranohaで見る' : 'View on Soranoha')), link.atMatch ? atMatchTitle() : undefined);
+        case 'source': return externalLink(link.href, escape(link.text), link.href);
+        case 'doi': return externalLink(link.href, 'DOI', link.text);
+        case 'release-doi': return externalLink(link.href, escape(ja ? '公開版DOI' : 'DOI (release)'), ja ? `${link.text}：この作品を収録した公開版のDOI` : `${link.text}: the DOI of the release that contains this work`);
+    }
+}
+const workFileHTML = (file) => externalLink(file.href, file.kind === 'tei' ? '<abbr title="Text Encoding Initiative XML">TEI</abbr>' : escape(locale === 'ja' ? 'プレーンテキスト' : 'Plaintext'), file.atMatch ? atMatchTitle() : undefined);
+function fillSourceRow(container, label, links) {
+    container.hidden = !links.length;
+    container.innerHTML = `<span class="source-links-label" id="${container.id}-label">${escape(label)}</span>${links.join('')}`;
+}
+function inspectedSourceLinks(row) { return sourceLinks(row, tokenData && inspecting?.row === row ? textAround(tokenData.tokens, row.span.start, row.span.end) : undefined); }
+function renderSourceLinks(container, row) { fillSourceRow(container, locale === 'ja' ? '出典' : 'Source', inspectedSourceLinks(row).source.map(sourceLinkHTML)); }
+const IDENTIFIER = /^(?:[a-z0-9]+:)?[0-9a-f]{32,}$/i;
+function renderReaderMetadata(row) {
+    const panel = $('#document-body').querySelector('.reading-metadata');
+    if (!panel)
+        return;
+    for (const field of panel.querySelectorAll('.provenance-field')) {
+        const key = field.querySelector('dt')?.textContent?.trim() ?? '';
+        for (const item of field.querySelectorAll('.provenance-values>li')) {
+            const value = item.dataset.value ??= item.textContent ?? '', href = metadataValueLink(key, value);
+            if (href)
+                item.innerHTML = externalLink(href, escape(value));
+        }
+    }
+    const identifiers = [...panel.querySelectorAll(':scope>dl>.provenance-field')].filter(field => { const values = [...field.querySelectorAll('.provenance-values>li')]; return values.length > 0 && values.every(item => IDENTIFIER.test(item.textContent?.trim() ?? '')); });
+    let disclosure = panel.querySelector(':scope>.reading-identifiers');
+    if (identifiers.length && !disclosure) {
+        disclosure = document.createElement('details');
+        disclosure.className = 'reading-identifiers';
+        disclosure.append(document.createElement('summary'), document.createElement('dl'));
+        panel.append(disclosure);
+    }
+    if (disclosure) {
+        disclosure.querySelector('dl').append(...identifiers);
+        disclosure.querySelector('summary').textContent = locale === 'ja' ? '識別子' : 'Identifiers';
+    }
+    const { files, filesPinned } = inspectedSourceLinks(row);
+    let group = panel.querySelector('#inspector-source-files');
+    if (!files.length) {
+        group?.remove();
+        return;
+    }
+    if (!group) {
+        group = sourceRow('inspector-source-files');
+        panel.querySelector(':scope>summary')?.after(group) ?? panel.prepend(group);
+    }
+    fillSourceRow(group, filesPinned ? (locale === 'ja' ? 'この公開版のファイル' : 'Files in this release') : (locale === 'ja' ? 'ファイル' : 'Files'), files.map(workFileHTML));
+}
+function localizeExample() { exampleSteps.setAttribute('aria-label', locale === 'ja' ? '用例' : 'Matches'); tokenSummary.textContent = locale === 'ja' ? 'トークンを調べる' : 'Inspect tokens'; $('[data-example-step="-1"]', exampleSteps).textContent = locale === 'ja' ? '前の用例' : 'Previous match'; $('[data-example-step="1"]', exampleSteps).textContent = locale === 'ja' ? '次の用例' : 'Next match'; if (inspecting)
+    renderSourceLinks(tokenSourceLinks, inspecting.row); const activeReader = readerTarget ?? inspecting; if (activeReader) {
+    renderSourceLinks(readerSourceLinks, activeReader.row);
+    if (readerContentKey === `${activeReader.run.id}:${activeReader.row.corpus_sentence_ordinal}`)
+        renderReaderMetadata(activeReader.row);
+} }
 const readerStatus = document.createElement('p');
 readerStatus.className = 'reader-status';
 readerStatus.setAttribute('role', 'status');
@@ -448,6 +514,8 @@ function adaptQuestionActions() {
         actionsSummary.focus({ preventScroll: true });
 }
 adaptQuestionActions();
+questionActions.addEventListener('keydown', event => { if (event.key !== 'Escape' || actionsInline || !questionActions.open)
+    return; event.preventDefault(); event.stopPropagation(); questionActions.open = false; actionsSummary.focus(); });
 new ResizeObserver(adaptQuestionActions).observe($('.site'));
 async function request(path, options) {
     const response = await fetch(serviceURL(path), options);
@@ -459,11 +527,14 @@ async function request(path, options) {
 const post = (path, body = {}, signal) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
 function translate() {
     document.documentElement.lang = locale;
+    document.title = locale === 'ja' ? '問い · lingrep' : 'Question · lingrep';
     void editorLocale?.(locale);
     localizeExample();
     renderDependencies();
     if (tokenData && inspecting)
         selectToken(tokenIndex);
+    if (readerContentKey)
+        void localizeReader($('#document-body')).catch(() => { });
     for (const element of document.querySelectorAll('[data-t]'))
         element.textContent = t(element.dataset.t ?? '');
     $('#language').textContent = locale === 'en' ? '日本語' : 'English';
@@ -820,7 +891,7 @@ function render(force = false) {
     if (current) {
         const prefix = isReplay ? t('replayed') : t('real');
         const keeping = current.phase === 'running' && !isReplay && $('#behavior').value === 'keep' && !!state.completed && state.completed.id !== current.id;
-        $('#status').textContent = current.phase === 'running' ? `${prefix} · ${t('running')} · ${count(current.received)} ${t('soFar')}${keeping ? ' · ' + t('keeping') : ''}` : current.phase === 'complete' ? `${isReplay ? t('replayed') + ' · ' : ''}${t('completed')}` : current.phase === 'cancelled' ? t('stopped') : overflowed(current) && !limitChoices.hidden ? t('chooseDefinition') : state.previous ? t('failedKeep') : t('errorRetry');
+        $('#status').textContent = current.phase === 'running' ? `${prefix} · ${t('running')} · ${current.definitions.length > 1 ? (locale === 'ja' ? `${count(current.definitions.length)} 定義の合計 ${count(current.received)} ${t('soFar')}` : `${count(current.received)} ${t('soFar')} across ${count(current.definitions.length)} definitions`) : `${count(current.received)} ${t('soFar')}`}${keeping ? ' · ' + t('keeping') : ''}` : current.phase === 'complete' ? `${isReplay ? t('replayed') + ' · ' : ''}${t('completed')}` : current.phase === 'cancelled' ? t('stopped') : overflowed(current) && !limitChoices.hidden ? t('chooseDefinition') : state.previous ? t('failedKeep') : t('errorRetry');
         $('#live-counts').innerHTML = Object.entries(current.counts).filter(([name]) => name === (selection.get(current.id) ?? current.definitions[0])).map(([name, total]) => `<span>${escape(name)} <strong>${count(total)}</strong>${current.phase === 'running' ? ` <span>${locale === 'ja' ? '件（途中）' : 'so far'}</span>` : locale === 'ja' ? ' 件' : ''}</span>`).join('');
     }
     else
@@ -1093,7 +1164,7 @@ function renderResultModes(panel, run, grouped) {
     modes.querySelector('.result-layout')?.setAttribute('aria-label', locale === 'ja' ? '結果の表示形式' : 'Results view');
     for (const button of modes.querySelectorAll('[data-layout]')) {
         const works = button.dataset.layout === 'works';
-        setConcordanceText(button, works ? (locale === 'ja' ? '作品別' : 'By work') : 'KWIC');
+        setConcordanceText(button, works ? (locale === 'ja' ? '文書別' : 'By document') : 'KWIC');
         button.setAttribute('aria-pressed', String(works === grouped));
     }
     $('.work-controls', panel).hidden = !grouped;
@@ -1105,7 +1176,7 @@ function renderResultModes(panel, run, grouped) {
         setConcordanceText($('.work-context-label', panel), t('contextLabel'));
         setConcordanceText($('.work-context-unit', panel), t('contextTokens'));
         $('[data-work-overview]', panel).checked = work.overview;
-        setConcordanceText($('.work-overview-label', panel), locale === 'ja' ? '各作品1件' : 'One per work');
+        setConcordanceText($('.work-overview-label', panel), locale === 'ja' ? '各文書1件' : 'One per document');
     }
     const sort = $('.kwic-sort', modes);
     sort.hidden = grouped;
@@ -1348,8 +1419,8 @@ function renderWorkLines(panel, run, list, pattern, work) {
     const works = work.groups.length;
     const range = pageCount === 1 ? count(work.start + 1) : `${count(work.start + 1)}–${count(work.start + pageCount)}`;
     const workTotal = work.total ?? works;
-    const worksShown = locale === 'ja' ? `${count(workTotal)} 作品中 ${count(works)} 作品`
-        : `${count(works)} of ${count(workTotal)} ${workTotal === 1 ? 'work' : 'works'}`;
+    const worksShown = locale === 'ja' ? `${count(workTotal)} 文書中 ${count(works)} 文書`
+        : `${count(works)} of ${count(workTotal)} ${workTotal === 1 ? 'document' : 'documents'}`;
     let summary = locale === 'ja' ? `全 ${count(total)} 件` : `${count(total)} ${total === 1 ? 'match' : 'matches'}`;
     if (pageCount) {
         if (work.overview)
@@ -1614,7 +1685,7 @@ function renderLines(panel, run, _force = false) {
             $('.line-controls span', panel).textContent = locale === 'ja' ? `全 ${count(total)} 件` : `${count(total)} total matches`;
     }
     const matchingDocuments = pageReady ? (view.scopeDocument != null ? (total ? 1 : 0) : sortedMode || view.query ? null : view.documentsTotal) : null;
-    setConcordanceText($('.evidence-sentence', panel), run.phase !== 'complete' && !isReplay ? (locale === 'ja' ? `途中までに ${count(total)} 件。` : `${count(total)} ${total === 1 ? 'match' : 'matches'} so far.`) : locale === 'ja' ? `${count(total)} 件${matchingDocuments == null ? '' : ` · ${count(matchingDocuments)} 文書`}。` : `${count(total)} ${total === 1 ? 'match' : 'matches'}${matchingDocuments == null ? '' : ` in ${count(matchingDocuments)} ${matchingDocuments === 1 ? 'document' : 'documents'}`}.`);
+    setConcordanceText($('.evidence-sentence', panel), run.phase !== 'complete' && !isReplay ? (run.definitions.length > 1 ? (locale === 'ja' ? `${pattern}：途中までに ${count(total)} 件。` : `${pattern}: ${count(total)} ${total === 1 ? 'match' : 'matches'} so far.`) : (locale === 'ja' ? `途中までに ${count(total)} 件。` : `${count(total)} ${total === 1 ? 'match' : 'matches'} so far.`)) : locale === 'ja' ? `${count(total)} 件${matchingDocuments == null ? '' : ` · ${count(matchingDocuments)} 文書`}。` : `${count(total)} ${total === 1 ? 'match' : 'matches'}${matchingDocuments == null ? '' : ` in ${count(matchingDocuments)} ${matchingDocuments === 1 ? 'document' : 'documents'}`}.`);
     const scope = $('.document-scope', panel);
     scope.hidden = view.scopeDocument == null;
     if (!scope.hidden) {
@@ -1950,6 +2021,7 @@ async function inspect(run, row, button) {
         tokenIndex = row.span.start;
         const [before, hit, after] = textAround(data.tokens, row.span.start, row.span.end);
         focusedSentence.innerHTML = escape(before) + '<mark>' + escape(hit) + '</mark>' + escape(after);
+        renderSourceLinks(tokenSourceLinks, row);
         const roles = new Map(evidenceWords(row, data.tokens.length).filter(word => word.roles.length).map(word => [word.index, word.roles.join(' ')]));
         $('#token-ribbon').innerHTML = data.tokens.map(token => { const bound = roles.get(token.index); return `<button type="button" data-token="${token.index}" class="${token.index >= row.span.start && token.index < row.span.end ? 'is-hit' : ''}${bound ? ' bound' : ''}"${bound ? ` data-roles="${escape(bound)}"` : ''}>${escape(surfaceOf(token))}</button>`; }).join('');
         const keys = Object.keys(data.tokens[tokenIndex].attributes);
@@ -2257,13 +2329,15 @@ async function openOccurrence(run, target) {
     }
 }
 let readerEpoch = 0;
-function openReader() { const reader = $('#inspector'); tokenLab.after(reader); reader.show(); reader.setAttribute('aria-modal', 'false'); reader.scrollIntoView({ block: 'nearest' }); }
+function openReader() { const reader = $('#inspector'); tokenLab.after(reader); reader.show(); reader.setAttribute('aria-modal', 'false'); tokenLab.classList.add('reading'); tokenLab.scrollIntoView({ block: 'start' }); }
+readerPanel.addEventListener('close', () => tokenLab.classList.remove('reading'));
 async function readDocument(scope, path = null) {
     const epoch = ++readerEpoch;
     const inspection = readerTarget ?? inspecting;
     if (!inspection)
         return;
     const { run, row } = inspection;
+    renderSourceLinks(readerSourceLinks, row);
     const target = $('#document-body'), title = documentTitle(row);
     readerStatus.classList.remove('error');
     readerStatus.textContent = locale === 'ja' ? `${title}を読み込んでいます…` : `Loading ${title}…`;
@@ -2296,6 +2370,7 @@ async function readDocument(scope, path = null) {
         header?.querySelector('h1,h2,h3')?.remove();
         header?.querySelector('.reading-source')?.remove();
         target.replaceChildren(...parsed.body.childNodes);
+        renderReaderMetadata(row);
         readerContentKey = `${run.id}:${row.corpus_sentence_ordinal}`;
         $('#inspect-title').textContent = title;
         $('#inspect-origin').textContent = row.pattern;
@@ -2329,18 +2404,31 @@ async function readDocument(scope, path = null) {
     }
 }
 async function localizeReader(root) {
-    const response = await fetch(serviceURL(`assets/i18n/${locale}.json`));
-    const dict = await response.json();
-    for (const node of root.querySelectorAll('[data-i18n]')) {
-        const template = dict[node.dataset.i18n ?? ''];
+    let dict, requested;
+    do {
+        requested = locale;
+        const response = await fetch(serviceURL(`assets/i18n/${requested}.json`));
+        dict = await response.json();
+    } while (requested !== locale);
+    const text = (node, key) => {
+        const template = dict[key ?? ''];
         if (!template)
-            continue;
+            return null;
         let args = {};
         try {
             args = JSON.parse(node.dataset.i18nArgs ?? '{}');
         }
         catch { }
-        node.textContent = template.replace(/\{(\w+)\}/g, (slot, key) => args[key] ?? slot);
+        return template.replace(/\{(\w+)\}/g, (slot, name) => args[name] ?? slot);
+    };
+    for (const node of root.querySelectorAll('[data-i18n],[data-i18n-title],[data-i18n-aria-label]')) {
+        const content = text(node, node.dataset.i18n), title = text(node, node.dataset.i18nTitle), label = text(node, node.dataset.i18nAriaLabel);
+        if (content !== null)
+            node.textContent = content;
+        if (title !== null)
+            node.title = title;
+        if (label !== null)
+            node.setAttribute('aria-label', label);
     }
 }
 function downloadSource(run) {
@@ -2897,7 +2985,24 @@ document.addEventListener('click', event => {
         }
     });
 });
-window.addEventListener('popstate', () => void navigateView(location.href, false, 'none'));
+for (const skip of document.querySelectorAll('a.skip'))
+    skip.addEventListener('click', event => {
+        const target = document.getElementById(skip.hash.slice(1));
+        if (!target)
+            return;
+        event.preventDefault();
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'start' });
+    });
+window.addEventListener('popstate', () => {
+    const hash = location.hash.slice(1);
+    if (!hash.includes('='))
+        return;
+    if (new URLSearchParams(hash).has('evidence'))
+        void navigateView(location.href, false, 'none');
+    else
+        location.reload();
+});
 async function init() {
     config = await request('api/questions/config');
     const seed = document.querySelector('#question-seed');

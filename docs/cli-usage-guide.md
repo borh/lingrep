@@ -969,7 +969,8 @@ ling corpus build --analyzer-config cabocha.toml --output parsed.lingcorpus sour
 ```
 
 CaboCha expects a UTF-8 MeCab UniDic directory and the corresponding
-UniDic parser and chunker models. It supplies `lemma`, native `xpos`,
+UniDic parser and chunker models. Install the models and dictionary under
+their distribution terms. It supplies `lemma`, native `xpos`,
 `unidic.*` fields, and native `bunsetsu` span dependencies.
 For KyTea, use `--pos-reading` with a UTF-8 model whose first two tag layers
 are POS and pronunciation. The adapter publishes `xpos` and `kytea.pron`.
@@ -1012,6 +1013,12 @@ emit them in the same CoNLL-U stream. Lingrep queries the `ner` and
 head comes from its head base phrase when that phrase has a marked
 morpheme head. Clause governor links follow the base-phrase dependencies.
 
+Match character offsets count Unicode code points in the sentence reconstructed
+from the analysis. KWJA can change both the spelling and length of that
+sentence. If KWJA normalizes `ｶﾞﾗｽの窓` to `ガラスの窓`, a match on `窓`
+starts at offset 4 in the imported sentence and offset 5 in the original
+text. Supply the original text at import to recover its coordinate range.
+
 ```bash
 uv run --no-project --with rhoknp==1.8.2 python "$adapter" \
   import-knp parsed.knp --semantic-spans > parsed.conllu
@@ -1049,6 +1056,30 @@ annotations from files and prepared corpora. With `--limit N`, it retains
 links between exported sentences and records each excluded target's
 original sentence ID and span ID. An excluded target supplies no witness
 after reimport.
+
+### Recover offsets into the original KWJA document
+
+Pass `--original-text` the UTF-8 text of the single document used to produce
+the KNP file. The importer compares both texts after Unicode compatibility
+normalization and removes whitespace for alignment. It stores the original
+word ranges in CoNLL-U MISC as `LingrepOriginalSpan=START:END`.
+
+```bash
+python "$adapter" import-knp parsed.knp --original-text original.txt > aligned.conllu
+ling --json matches --evidence --pattern 'window := [text=窓].' aligned.conllu
+```
+
+The match's `char_span` addresses the analyzed sentence.
+`evidence.original_char_span` is a half-open range of Unicode code points
+from the start of the original document. The same field is available for
+prepared corpora. In the example above, `窓` has analyzed range `4..5` and
+original range `5..6`.
+
+Lingrep includes the original range only when every matched word has a
+source range. Words introduced entirely by correction and words with
+ambiguous alignments have no source range. Imports with original text
+support up to 65,536 code points and 64 edits after normalization.
+The option also works with `--semantic-spans` and `--semantic-relations`.
 
 ### Use GiNZA bunsetsu spans
 

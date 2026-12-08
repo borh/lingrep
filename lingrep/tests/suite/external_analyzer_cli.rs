@@ -438,48 +438,49 @@ fn signals_cancel_an_external_adapter_without_successful_completion() {
         let python = String::from_utf8(python.stdout).unwrap();
         std::fs::write(root.join("analyzer.toml"), format!("version = 1\nkind = 'protocol'\npython = '{}'\nentrypoint = 'adapter.py'\nlanguage = 'en'\nschema = [{{ key = 'text', kind = 'scalar' }}]\narguments = ['silent']\n", python.trim())).unwrap();
         std::fs::write(root.join("input.txt"), "hello\n").unwrap();
-        let mut child = lingrep_std()
-            .current_dir(root)
-            .args([
-                "tokenize",
-                "--analyzer-config",
-                "analyzer.toml",
-                "--json",
-                "input.txt",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines() {
-                let line = line.unwrap();
-                if line.contains("ADAPTER_WAITING") {
-                    let _ = sender.send(());
+        for command in [
+            &["tokenize"][..],
+            &["corpus", "build", "--output", "cancelled"][..],
+        ] {
+            let mut child = lingrep_std()
+                .current_dir(root)
+                .args(command)
+                .args(["--analyzer-config", "analyzer.toml", "--json", "input.txt"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    let line = line.unwrap();
+                    if line.contains("ADAPTER_WAITING") {
+                        let _ = sender.send(());
+                    }
                 }
-            }
-        });
-        if receiver.recv_timeout(Duration::from_secs(10)).is_err() {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("adapter did not reach the blocked batch");
-        }
-        crate::support::signal_child(&child, signal).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
+            });
+            if receiver.recv_timeout(Duration::from_secs(10)).is_err() {
                 child.kill().unwrap();
                 child.wait().unwrap();
-                panic!("external analyzer ignored cancellation");
+                panic!("adapter did not reach the blocked batch");
             }
-            std::thread::sleep(Duration::from_millis(10));
+            crate::support::signal_child(&child, signal).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("external analyzer ignored cancellation");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let output = child.wait_with_output().unwrap();
+            reader.join().unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{command:?}");
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("\"type\":\"complete\""));
+            assert!(!root.join("cancelled").exists());
         }
-        let output = child.wait_with_output().unwrap();
-        reader.join().unwrap();
-        assert_eq!(output.status.code(), Some(expected));
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("\"type\":\"complete\""));
     }
 }
 

@@ -234,3 +234,88 @@ export function storedLocale(storage, language) {
 export function documentTitle(row) {
     return row.source_metadata?.document?.title ?? row.source_name.replace(/\.(conllu|jsonl|txt|md|xml)$/i, '');
 }
+const DOI = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/\S+)$/i;
+const SORANOHA_ID = /^\d{6}_\d{6}$/;
+const RELEASE_HASH = /^[0-9a-f]{64}$/;
+function encodeFragmentPart(text) {
+    return encodeURIComponent(text).replace(/-/g, '%2D');
+}
+function soranohaTextFragment(before, hit, after) {
+    const cleanHit = hit.split(/[\r\n]/, 1)[0].trim();
+    if (!cleanHit)
+        return '';
+    const prefix = [...(before.split(/[\r\n]/).at(-1) ?? '')].slice(-10).join('').trimStart();
+    const suffix = [...(after.split(/[\r\n]/, 1)[0] ?? '')].slice(0, 10).join('').trimEnd();
+    const parts = [];
+    if (prefix)
+        parts.push(`${encodeFragmentPart(prefix)}-`);
+    parts.push(encodeFragmentPart(cleanHit));
+    if (suffix)
+        parts.push(`-${encodeFragmentPart(suffix)}`);
+    return `#:~:text=${parts.join(',')}`;
+}
+function webUrl(value) {
+    if (typeof value !== 'string')
+        return null;
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+    }
+    catch {
+        return null;
+    }
+}
+function soranohaWorkLinks(doc, row, sentence) {
+    const identifier = typeof doc.identifier === 'string' && SORANOHA_ID.test(doc.identifier) ? doc.identifier : null;
+    const release = typeof doc.release === 'string' && RELEASE_HASH.test(doc.release) ? doc.release : null;
+    if (!identifier || doc.url !== `https://soranoha.org/works/${identifier}/`)
+        return null;
+    const context = sentence ?? row.sentence_text;
+    const fragment = context ? soranohaTextFragment(context[0], context[1] || row.surface, context[2]) : '';
+    const pinnedBase = release
+        ? `https://soranoha.org/releases/${release}/works/${identifier}`
+        : `https://soranoha.org/works/${identifier}`;
+    const atMatch = fragment !== '';
+    return {
+        reader: { kind: 'soranoha-reader', href: `https://soranoha.org/works/${identifier}/read${fragment}`, atMatch },
+        files: [
+            { kind: 'plaintext', href: `${pinnedBase}/plaintext${fragment}`, atMatch },
+            { kind: 'tei', href: `${pinnedBase}/tei`, atMatch: false },
+        ],
+        filesPinned: release !== null,
+    };
+}
+function doiLink(value) {
+    const doi = typeof value === 'string' ? DOI.exec(value.trim())?.[1] : undefined;
+    return doi ? { href: `https://doi.org/${doi.split('/').map(encodeURIComponent).join('/')}`, doi } : null;
+}
+/** The address a document metadata value links to: an http(s) `url` value, or a `doi` value resolved through doi.org; `null` for any other key or value. */
+export function metadataValueLink(key, value) {
+    if (key === 'url')
+        return webUrl(value);
+    if (key === 'doi')
+        return doiLink(value)?.href ?? null;
+    return null;
+}
+/**
+ * For a document whose `url` is `https://soranoha.org/works/<identifier>/`, returns a link to that Soranoha work's reader in `source`, and its
+ * plaintext page and TEI file in `files`; a 64-hex `release` pins the files to that release and sets `filesPinned`. The reader and plaintext
+ * links carry a text fragment that selects the match only when `sentence` or `row.sentence_text` supplies the matched sentence.
+ * For any other document, `source` holds its `url` when that value is an http(s) URL, with the URL's host name as `text`. For every document,
+ * `source` adds a doi.org link when `doi` holds a DOI, bare or prefixed with `doi:` or a doi.org URL, with the DOI as `text`; a Soranoha
+ * work's `doi` identifies the archive release that contains it, so its kind is `release-doi`.
+ */
+export function sourceLinks(row, sentence) {
+    const doc = row.source_metadata?.document;
+    if (!doc)
+        return { source: [], files: [], filesPinned: false };
+    const soranoha = soranohaWorkLinks(doc, row, sentence);
+    const source = soranoha ? [soranoha.reader] : [];
+    const url = soranoha ? null : webUrl(doc.url);
+    if (url)
+        source.push({ kind: 'source', href: url, text: new URL(url).hostname.replace(/^www\./, '') });
+    const doi = doiLink(doc.doi);
+    if (doi)
+        source.push({ kind: soranoha ? 'release-doi' : 'doi', href: doi.href, text: doi.doi });
+    return { source, files: soranoha?.files ?? [], filesPinned: soranoha?.filesPinned ?? false };
+}

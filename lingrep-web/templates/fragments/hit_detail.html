@@ -8,7 +8,7 @@
     <header class="reading-dialog-header"><h2 id="reading-title-{{ pattern_key }}-{{ reference_ordinal }}" data-i18n="reading.title">Read match context</h2><form method="dialog"><button type="submit" class="btn btn-secondary" aria-label="Close reader" data-i18n-aria-label="reading.close"><span aria-hidden="true">×</span></button></form></header>
     <div id="reading-body-{{ pattern_key }}-{{ reference_ordinal }}" class="reading-body" aria-live="polite"><p data-i18n="reading.loading">Loading context…</p></div>
   </dialog>
-  {% if !overlaps.is_empty() %}<section class="alert alert-error overlap-warning" data-overlap-warning>
+  {% if !overlaps.is_empty() %}<section class="alert alert-note overlap-warning" data-overlap-warning>
     <h3 data-i18n="detail.overlaps_title">Overlapping pattern candidates</h3>
     <p data-i18n="hit.overlaps_note">Candidates before overlap resolution. Check definitions for unintended overlap or ambiguity.</p>
     <ul>{% for candidate in overlaps %}<li><button type="button" class="chain-link" data-jump-definition="{{ candidate.name }}"><code>{{ candidate.name }}</code></button> <span>{{ candidate.span.start }}..{{ candidate.span.end }}</span> {% if candidate.published %}<span data-i18n="sample.published">Published</span>{% else %}<span data-i18n="sample.suppressed">Suppressed</span>{% endif %}</li>{% endfor %}</ul>

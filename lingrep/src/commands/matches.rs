@@ -626,7 +626,11 @@ fn matches_attributes(
             args.evidence
                 .then_some(EVIDENCE_ATTRIBUTES.map(attribute_key))
                 .into_iter()
-                .flatten(),
+                .flatten()
+                .chain(
+                    (args.evidence && output == OutputMode::Jsonl)
+                        .then(|| attribute_key("conllu.misc")),
+                ),
         ),
     );
     (base, projected)
@@ -1004,6 +1008,33 @@ fn span_char_range(
     Some(first.join(last).into())
 }
 
+fn original_char_range(
+    sentence: &dyn TokenSequence,
+    span: std::ops::Range<usize>,
+) -> Option<ProtocolCharSpan> {
+    let key = attribute_key("conllu.misc");
+    let mut offsets = span.map(|index| {
+        let AttributeValueRef::StringSet(misc) = sentence.value_key(index, &key)? else {
+            return None;
+        };
+        let mut entries = misc
+            .iter()
+            .filter_map(|entry| entry.strip_prefix("LingrepOriginalSpan="));
+        let (start, end) = entries.next()?.split_once(':')?;
+        let (start, end) = (start.parse::<u64>().ok()?, end.parse::<u64>().ok()?);
+        (entries.next().is_none() && start < end).then_some(ProtocolCharSpan { start, end })
+    });
+    let first = offsets.next()??;
+    let last = offsets.try_fold(first, |previous, current| {
+        let current = current?;
+        (previous.start <= current.start && previous.end <= current.end).then_some(current)
+    })?;
+    Some(ProtocolCharSpan {
+        start: first.start,
+        end: last.end,
+    })
+}
+
 /// The token attributes an evidence word reports, in its field order.
 const EVIDENCE_ATTRIBUTES: [&str; 7] = [
     "text", "lemma", "norm", "upos", "xpos", "dep.head", "dep.rel",
@@ -1096,6 +1127,7 @@ fn match_evidence(
             .collect(),
         sentence: matched_surface(sentence, 0..sentence.len(), location)
             .map_err(ExecutionError::from)?,
+        original_char_span: original_char_range(sentence, record.start..record.end),
         words,
     })
 }

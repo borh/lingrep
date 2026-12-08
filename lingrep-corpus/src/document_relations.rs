@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+
+use futures::TryStreamExt as _;
 use lingrep_core::corpus::document_relations::{
     EntityMembership, EntityPeer, MembershipKind, RelationLayer, RelationTarget, SentenceRelations,
     StoredRelation,
@@ -212,7 +215,6 @@ pub(super) async fn outgoing(
     pool: &SqlitePool,
     sentence: u64,
 ) -> Result<Option<SentenceRelations>, CorpusError> {
-    use futures::TryStreamExt;
     use lingrep_core::corpus::document_relations::MAX_RELATION_COMMENT_BYTES;
 
     let Some(observed) = observation(pool, sentence).await? else {
@@ -266,86 +268,96 @@ pub(super) async fn adjacent(
     pool: &SqlitePool,
     sentence: u64,
     limit: usize,
+    admits: impl Fn(u64) -> Result<bool, CorpusError>,
 ) -> Result<Vec<StoredRelation>, CorpusError> {
     if !has_table(pool, "document_relations").await? {
         return Ok(Vec::new());
     }
-    let sentence = index(sentence)?;
-    let row_limit = index(limit as u64)?
-        .checked_add(1)
-        .ok_or_else(|| format_error("relation row limit overflow"))?;
-    let rows = sqlx::query(
-        "SELECT id,source,target,edge FROM document_relations WHERE source=? OR target=?
-         ORDER BY id LIMIT ?",
+    let mut rows = sqlx::query(
+        "SELECT id,source,target,edge FROM document_relations WHERE source=?1
+         UNION ALL
+         SELECT id,source,target,edge FROM document_relations WHERE target=?1 AND source<>?1
+         ORDER BY id",
     )
-    .bind(sentence)
-    .bind(sentence)
-    .bind(row_limit)
-    .fetch_all(pool)
-    .await
-    .map_err(format_error)?;
-    if rows.len() > limit {
-        return Err(format_error(
-            "sentence relation count exceeds its query limit",
-        ));
+    .bind(index(sentence)?)
+    .fetch(pool);
+    let mut edges = Vec::new();
+    while let Some(row) = rows.try_next().await.map_err(format_error)? {
+        let source_sentence = row_ordinal(row.try_get("source").map_err(format_error)?)?;
+        let target: Option<i64> = row.try_get("target").map_err(format_error)?;
+        let target_sentence = target.map(row_ordinal).transpose()?;
+        let peer = if source_sentence == sentence {
+            target_sentence.unwrap_or(sentence)
+        } else {
+            source_sentence
+        };
+        if !admits(peer)? {
+            continue;
+        }
+        if edges.len() == limit {
+            return Err(CorpusError::DocumentLinkCapacity {
+                kind: "relation",
+                limit,
+            });
+        }
+        let edge: &str = row.try_get("edge").map_err(format_error)?;
+        edges.push(StoredRelation {
+            edge_ordinal: row_ordinal(row.try_get("id").map_err(format_error)?)?,
+            source_sentence,
+            target_sentence,
+            annotation: serde_json::from_str(edge).map_err(format_error)?,
+        });
     }
-    rows.iter()
-        .map(|row| {
-            let id: i64 = row.try_get("id").map_err(format_error)?;
-            let source: i64 = row.try_get("source").map_err(format_error)?;
-            let target: Option<i64> = row.try_get("target").map_err(format_error)?;
-            let edge: &str = row.try_get("edge").map_err(format_error)?;
-            Ok(StoredRelation {
-                edge_ordinal: u64::try_from(id).map_err(format_error)?,
-                source_sentence: u64::try_from(source).map_err(format_error)?,
-                target_sentence: target
-                    .map(u64::try_from)
-                    .transpose()
-                    .map_err(format_error)?,
-                annotation: serde_json::from_str(edge).map_err(format_error)?,
-            })
-        })
-        .collect()
+    Ok(edges)
 }
 
 pub(super) async fn entity_peers(
     pool: &SqlitePool,
     sentence: u64,
     limit: usize,
+    admits: impl Fn(u64) -> Result<bool, CorpusError>,
 ) -> Result<Vec<EntityPeer>, CorpusError> {
     if !has_table(pool, "entity_memberships").await? {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query(
-        "SELECT DISTINCT anchor.span AS anchor, peer.sentence, peer.span,
+    let mut rows = sqlx::query(
+        "SELECT anchor.span AS anchor, peer.sentence, peer.span,
                 anchor.nonidentical OR peer.nonidentical AS nonidentical
          FROM entity_memberships AS anchor
          JOIN entity_memberships AS peer
            ON peer.document=anchor.document AND peer.entity=anchor.entity
          WHERE anchor.sentence=?
-           AND (peer.sentence<>anchor.sentence OR peer.span<>anchor.span)
-         LIMIT ?",
+           AND (peer.sentence<>anchor.sentence OR peer.span<>anchor.span)",
     )
     .bind(index(sentence)?)
-    .bind(index(limit.saturating_add(1) as u64)?)
-    .fetch_all(pool)
-    .await
-    .map_err(format_error)?;
-    if rows.len() > limit {
-        return Err(format_error(
-            "sentence entity peer count exceeds its query limit",
-        ));
+    .fetch(pool);
+    let mut peers = Vec::new();
+    let mut seen = BTreeSet::new();
+    while let Some(row) = rows.try_next().await.map_err(format_error)? {
+        let sentence = row_ordinal(row.try_get("sentence").map_err(format_error)?)?;
+        if !admits(sentence)? {
+            continue;
+        }
+        let anchor_span = row.try_get("anchor").map_err(format_error)?;
+        let span = row.try_get("span").map_err(format_error)?;
+        let membership = membership_kind(row.try_get("nonidentical").map_err(format_error)?);
+        if !seen.insert((anchor_span, sentence, span, membership)) {
+            continue;
+        }
+        if peers.len() == limit {
+            return Err(CorpusError::DocumentLinkCapacity {
+                kind: "entity peer",
+                limit,
+            });
+        }
+        peers.push(EntityPeer {
+            anchor_span,
+            sentence,
+            span,
+            membership,
+        });
     }
-    rows.iter()
-        .map(|row| {
-            Ok(EntityPeer {
-                anchor_span: u32::try_from(row.get::<i64, _>("anchor")).map_err(format_error)?,
-                sentence: u64::try_from(row.get::<i64, _>("sentence")).map_err(format_error)?,
-                span: u32::try_from(row.get::<i64, _>("span")).map_err(format_error)?,
-                membership: membership_kind(row.try_get("nonidentical").map_err(format_error)?),
-            })
-        })
-        .collect()
+    Ok(peers)
 }
 
 fn membership_kind(nonidentical: bool) -> MembershipKind {
@@ -358,6 +370,10 @@ fn membership_kind(nonidentical: bool) -> MembershipKind {
 
 fn index(value: u64) -> Result<i64, CorpusError> {
     i64::try_from(value).map_err(format_error)
+}
+
+fn row_ordinal(value: i64) -> Result<u64, CorpusError> {
+    u64::try_from(value).map_err(format_error)
 }
 
 fn format_error(error: impl std::fmt::Display) -> CorpusError {

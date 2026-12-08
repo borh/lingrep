@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use lingrep_core::corpus::SourceMetadataProjection;
@@ -42,7 +41,8 @@ struct PendingSentence {
     comment_bytes: usize,
     row_count: usize,
     document: u64,
-    relation_offset: Option<usize>,
+    sent_id: Option<String>,
+    relations: Option<SentenceRelations>,
 }
 
 impl ConlluExport {
@@ -64,11 +64,15 @@ impl ConlluExport {
         self
     }
 
-    pub(super) fn with_prefix_budget(mut self, max_bytes: u64) -> Result<Self, CliError> {
+    pub(super) fn with_prefix_budget(mut self, max_temp_bytes: u64) -> Self {
         if self.pretokenized {
-            self.prefix = Some(PrefixExport::new(max_bytes).map_err(CliError::stdout)?);
+            self.prefix = Some(PrefixExport::Memory {
+                sentences: Vec::new(),
+                bytes: 0,
+                max_temp_bytes,
+            });
         }
-        Ok(self)
+        self
     }
 
     pub(super) fn sentence(
@@ -121,13 +125,9 @@ impl ConlluExport {
             }
             self.previous_document = Some(location.document_ordinal);
         }
-        if let Some(id) = metadata_value("sentence", "sent_id") {
+        let sent_id = metadata_value("sentence", "sent_id");
+        if let Some(id) = sent_id {
             comment(&mut output, "sent_id", id).map_err(format_error)?;
-            if let Some(prefix) = &mut self.prefix {
-                prefix
-                    .include(location.document_ordinal, id)
-                    .map_err(execution_output_io)?;
-            }
         } else if !self.pretokenized {
             comment(
                 &mut output,
@@ -179,28 +179,19 @@ impl ConlluExport {
             }
             comment(&mut output, "lingrep_spans", &json).map_err(format_error)?;
         }
-        let prepared_relations = self
-            .provenance
-            .as_ref()
-            .map(|reader| {
-                reader.block_on(
+        let relations = if let Some(relations) = words.relations() {
+            Some(relations.clone())
+        } else if let Some(reader) = &self.provenance {
+            reader
+                .block_on(
                     reader
                         .view()
                         .outgoing_relations(location.corpus_sentence_ordinal),
                 )
-            })
-            .transpose()
-            .map_err(|error| format_error(&error.to_string()))?
-            .flatten();
-        let relation_offset =
-            if let Some(relations) = words.relations().or(prepared_relations.as_ref()) {
-                let offset = output.len();
-                relation_comment(&mut output, relations)
-                    .map_err(|error| format_error(&error.to_string()))?;
-                Some(offset)
-            } else {
-                None
-            };
+                .map_err(|error| format_error(&error.to_string()))?
+        } else {
+            None
+        };
         let comment_bytes = output.len();
         let mut spans = if self.pretokenized {
             Vec::new()
@@ -309,14 +300,13 @@ impl ConlluExport {
             comment_bytes,
             row_count: words.len() + graph.map_or(0, |graph| graph.empty_nodes().len()),
             document: location.document_ordinal,
-            relation_offset,
+            sent_id: sent_id.filter(|_| self.prefix.is_some()).map(str::to_owned),
+            relations,
         }) {
             if let Some(prefix) = &mut self.prefix {
                 prefix.stage(previous).map_err(execution_output_io)?;
             } else {
-                writer
-                    .write_all(&previous.bytes)
-                    .map_err(execution_output_io)?;
+                previous.write(writer, None).map_err(execution_output_io)?;
             }
         }
         Ok(())
@@ -327,54 +317,121 @@ impl ConlluExport {
         writer: &mut impl Write,
         termination: Termination,
     ) -> Result<(), CliError> {
-        if let Some(mut pending) = self.pending {
-            if let Some(prefix) = self.prefix {
-                let (file, _reservation) = prefix.output.into_parts();
-                let mut file = file
-                    .into_inner()
-                    .map_err(|error| CliError::stdout(error.into_error()))?;
-                file.rewind().map_err(CliError::stdout)?;
-                let mut input = BufReader::new(file);
-                for _ in 0..prefix.staged {
-                    let mut sentence =
-                        PendingSentence::read(&mut input).map_err(CliError::stdout)?;
-                    if termination == Termination::ResultLimit {
-                        sentence
-                            .exclude_absent_targets(&prefix.index)
-                            .map_err(CliError::stdout)?;
-                    }
-                    writer
-                        .write_all(&sentence.bytes)
-                        .map_err(CliError::stdout)?;
-                }
-                if termination == Termination::ResultLimit {
-                    pending
-                        .exclude_absent_targets(&prefix.index)
-                        .map_err(CliError::stdout)?;
-                }
+        if let Some(pending) = self.pending {
+            match self.prefix {
+                Some(prefix) => prefix.finish(writer, pending, termination),
+                None => pending.write(writer, Some(termination)),
             }
-            let state = match termination {
-                Termination::Eof => "complete",
-                Termination::ResultLimit => "prefix",
-            };
-            let (comments, rows) = pending.bytes.split_at(pending.comment_bytes);
-            writer.write_all(comments).map_err(CliError::stdout)?;
-            writeln!(writer, "# lingrep_export = {state} {}", pending.row_count)
-                .map_err(CliError::stdout)?;
-            writer.write_all(rows).map_err(CliError::stdout)?;
+            .map_err(CliError::stdout)?;
         }
         writer.flush().map_err(CliError::stdout)
     }
 }
 
-struct PrefixExport {
+const PREFIX_MEMORY_BYTES: usize = 1 << 20;
+
+enum PrefixExport {
+    Memory {
+        sentences: Vec<PendingSentence>,
+        bytes: usize,
+        max_temp_bytes: u64,
+    },
+    Disk(PrefixSpill),
+}
+
+impl PrefixExport {
+    fn stage(&mut self, sentence: PendingSentence) -> io::Result<()> {
+        match self {
+            Self::Memory {
+                sentences,
+                bytes,
+                max_temp_bytes,
+            } => {
+                let total = bytes.saturating_add(sentence.resident_bytes());
+                if total <= PREFIX_MEMORY_BYTES {
+                    *bytes = total;
+                    sentences.push(sentence);
+                } else {
+                    let mut spill = PrefixSpill::new(*max_temp_bytes)?;
+                    for buffered in std::mem::take(sentences) {
+                        spill.stage(buffered)?;
+                    }
+                    spill.stage(sentence)?;
+                    *self = Self::Disk(spill);
+                }
+                Ok(())
+            }
+            Self::Disk(spill) => spill.stage(sentence),
+        }
+    }
+
+    fn finish(
+        self,
+        writer: &mut impl Write,
+        pending: PendingSentence,
+        termination: Termination,
+    ) -> io::Result<()> {
+        match self {
+            Self::Memory { sentences, .. } => {
+                let included = sentences
+                    .iter()
+                    .chain(std::iter::once(&pending))
+                    .filter_map(PendingSentence::address)
+                    .collect::<HashSet<_>>();
+                replay_prefix(
+                    writer,
+                    sentences.into_iter().map(Ok),
+                    pending,
+                    termination,
+                    |id| Ok(included.contains(&id)),
+                )
+            }
+            Self::Disk(mut spill) => {
+                spill.include(&pending)?;
+                let (file, _reservation) = spill.output.into_parts();
+                let mut file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
+                file.rewind()?;
+                let mut input = BufReader::new(file);
+                replay_prefix(
+                    writer,
+                    (0..spill.staged).map(|_| PendingSentence::read(&mut input)),
+                    pending,
+                    termination,
+                    |id| spill.index.path().join(id.to_hex().as_str()).try_exists(),
+                )
+            }
+        }
+    }
+}
+
+fn replay_prefix(
+    writer: &mut impl Write,
+    sentences: impl Iterator<Item = io::Result<PendingSentence>>,
+    last: PendingSentence,
+    termination: Termination,
+    includes: impl Fn(blake3::Hash) -> io::Result<bool>,
+) -> io::Result<()> {
+    for (sentence, marker) in sentences
+        .map(|sentence| (sentence, None))
+        .chain(std::iter::once((Ok(last), Some(termination))))
+    {
+        let mut sentence = sentence?;
+        if termination == Termination::ResultLimit {
+            sentence.exclude_absent_targets(&includes)?;
+        }
+        sentence.write(writer, marker)?;
+    }
+    Ok(())
+}
+
+struct PrefixSpill {
     output: BudgetedWriter<BufWriter<File>>,
     index: tempfile::TempDir,
     index_reservation: TempReservation,
     staged: usize,
 }
 
-impl PrefixExport {
+impl PrefixSpill {
     fn new(limit: u64) -> io::Result<Self> {
         let budget = Arc::new(TempBudget::new(limit));
         Ok(Self {
@@ -385,102 +442,140 @@ impl PrefixExport {
         })
     }
 
-    fn include(&mut self, document: u64, id: &str) -> io::Result<()> {
-        // Reserve a filesystem block for the index entry and its metadata.
-        self.index_reservation.grow(4096)?;
-        let path = prefix_address(&self.index, document, id);
-        File::create(path).map(drop)
+    fn include(&mut self, sentence: &PendingSentence) -> io::Result<()> {
+        if let Some(address) = sentence.address() {
+            // Account for the directory entry and inode of each included ID.
+            self.index_reservation.grow(4096)?;
+            File::create(self.index.path().join(address.to_hex().as_str()))?;
+        }
+        Ok(())
     }
 
     fn stage(&mut self, sentence: PendingSentence) -> io::Result<()> {
+        self.include(&sentence)?;
+        let relations = sentence.relations.as_ref().map(relation_json).transpose()?;
         for field in [
             sentence.bytes.len() as u64,
             sentence.comment_bytes as u64,
             sentence.document,
-            sentence.relation_offset.map_or(u64::MAX, |n| n as u64),
+            relations.as_ref().map_or(0, Vec::len) as u64,
         ] {
             self.output.write_all(&field.to_le_bytes())?;
         }
         self.output.write_all(&sentence.bytes)?;
+        if let Some(json) = relations {
+            self.output.write_all(&json)?;
+        }
         self.staged += 1;
         Ok(())
     }
 }
 
-fn prefix_address(index: &tempfile::TempDir, document: u64, id: &str) -> PathBuf {
+fn prefix_address(document: u64, id: &str) -> blake3::Hash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&document.to_le_bytes());
     hasher.update(id.as_bytes());
-    index.path().join(hasher.finalize().to_hex().as_str())
+    hasher.finalize()
 }
 
 impl PendingSentence {
+    fn address(&self) -> Option<blake3::Hash> {
+        self.sent_id
+            .as_deref()
+            .map(|id| prefix_address(self.document, id))
+    }
+
+    fn resident_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.bytes.capacity())
+            .saturating_add(self.sent_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(
+                self.relations
+                    .as_ref()
+                    .map_or(0, SentenceRelations::resident_bytes),
+            )
+    }
+
     fn read(input: &mut impl Read) -> io::Result<Self> {
         let mut field = || {
             let mut buffer = [0; 8];
             input.read_exact(&mut buffer)?;
             Ok::<_, io::Error>(u64::from_le_bytes(buffer))
         };
-        let len = field()? as usize;
-        let comment_bytes = field()? as usize;
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid CoNLL-U prefix frame");
+        let len = usize::try_from(field()?).map_err(|_| invalid())?;
+        let comment_bytes = usize::try_from(field()?).map_err(|_| invalid())?;
         let document = field()?;
-        let relation_offset = usize::try_from(field()?).ok().filter(|&n| n != usize::MAX);
+        let relation_bytes = usize::try_from(field()?).map_err(|_| invalid())?;
+        if comment_bytes > len || relation_bytes > MAX_RELATION_COMMENT_BYTES {
+            return Err(invalid());
+        }
         let mut bytes = vec![0; len];
         input.read_exact(&mut bytes)?;
+        let relations = if relation_bytes == 0 {
+            None
+        } else {
+            let mut json = vec![0; relation_bytes];
+            input.read_exact(&mut json)?;
+            Some(serde_json::from_slice(&json)?)
+        };
         Ok(Self {
             bytes,
             comment_bytes,
             row_count: 0,
             document,
-            relation_offset,
+            sent_id: None,
+            relations,
         })
     }
 
-    fn exclude_absent_targets(&mut self, index: &tempfile::TempDir) -> io::Result<()> {
-        let Some(offset) = self.relation_offset else {
-            return Ok(());
-        };
-        let json = self.bytes[offset..self.comment_bytes]
-            .strip_prefix(b"# lingrep_relations = ")
-            .and_then(|bytes| {
-                bytes.strip_suffix(
-                    b"
-",
-                )
-            })
-            .expect("staged relation comment");
-        let mut relations: SentenceRelations = serde_json::from_slice(json)?;
-        let mut changed = false;
-        for edge in &mut relations.edges {
-            if let RelationTarget::Span { sentence, span } = &mut edge.target
-                && !prefix_address(index, self.document, sentence).try_exists()?
-            {
-                edge.target = RelationTarget::ExcludedSpan {
-                    sentence: std::mem::take(sentence),
-                    span: *span,
-                };
-                changed = true;
+    fn exclude_absent_targets(
+        &mut self,
+        includes: &impl Fn(blake3::Hash) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        if let Some(relations) = &mut self.relations {
+            for edge in &mut relations.edges {
+                if let RelationTarget::Span { sentence, span } = &mut edge.target
+                    && !includes(prefix_address(self.document, sentence))?
+                {
+                    edge.target = RelationTarget::ExcludedSpan {
+                        sentence: std::mem::take(sentence),
+                        span: *span,
+                    };
+                }
             }
-        }
-        if changed {
-            let rows = self.bytes.split_off(self.comment_bytes);
-            self.bytes.truncate(offset);
-            relation_comment(&mut self.bytes, &relations)?;
-            self.comment_bytes = self.bytes.len();
-            self.bytes.extend_from_slice(&rows);
         }
         Ok(())
     }
+
+    fn write(&self, writer: &mut impl Write, termination: Option<Termination>) -> io::Result<()> {
+        let relation = self.relations.as_ref().map(relation_json).transpose()?;
+        let (comments, rows) = self.bytes.split_at(self.comment_bytes);
+        writer.write_all(comments)?;
+        if let Some(json) = relation {
+            writer.write_all(b"# lingrep_relations = ")?;
+            writer.write_all(&json)?;
+            writer.write_all(b"\n")?;
+        }
+        if let Some(termination) = termination {
+            let state = match termination {
+                Termination::Eof => "complete",
+                Termination::ResultLimit => "prefix",
+            };
+            writeln!(writer, "# lingrep_export = {state} {}", self.row_count)?;
+        }
+        writer.write_all(rows)
+    }
 }
 
-fn relation_comment(output: &mut Vec<u8>, relations: &SentenceRelations) -> io::Result<()> {
-    let json = serde_json::to_string(relations)?;
+fn relation_json(relations: &SentenceRelations) -> io::Result<Vec<u8>> {
+    let json = serde_json::to_vec(relations)?;
     if json.len() > MAX_RELATION_COMMENT_BYTES {
         return Err(io::Error::other(
             "CoNLL-U relation comment exceeds the 1 MiB limit",
         ));
     }
-    comment(output, "lingrep_relations", &json).map_err(io::Error::other)
+    Ok(json)
 }
 
 fn comment(writer: &mut Vec<u8>, name: &str, value: &str) -> Result<(), &'static str> {
@@ -762,5 +857,73 @@ mod tests {
              2\tだ\t_\tAUX\t_\tNumber=Sing\t_\t_\t_\t\
              BunsetuBILabel=I|LUWBILabel=B|LUWPOS=助動詞%2C%3D|norm=|unidic.goshu=\n\n"
         );
+    }
+
+    #[test]
+    fn spilled_prefix_keeps_only_targets_in_the_same_document() {
+        let relations: SentenceRelations = serde_json::from_str(
+            r#"{"version":1,"observed":["pas"],"edges":[
+                {"layer":"pas","label":"ガ","source_span":0,
+                 "target":{"kind":"span","sentence":"present","span":2}},
+                {"layer":"pas","label":"ヲ","source_span":0,
+                 "target":{"kind":"span","sentence":"other","span":3}}]}"#,
+        )
+        .unwrap();
+        let sentence = |document, id: &str, bytes: Vec<u8>, relations| PendingSentence {
+            bytes,
+            comment_bytes: 0,
+            row_count: 1,
+            document,
+            sent_id: Some(id.to_owned()),
+            relations,
+        };
+        let mut prefix = PrefixExport::Memory {
+            sentences: Vec::new(),
+            bytes: 0,
+            max_temp_bytes: 2 * PREFIX_MEMORY_BYTES as u64,
+        };
+        prefix
+            .stage(sentence(0, "present", b"present\n".to_vec(), None))
+            .unwrap();
+        let mut body = vec![b'x'; PREFIX_MEMORY_BYTES];
+        body.push(b'\n');
+        prefix
+            .stage(sentence(0, "source", body, Some(relations)))
+            .unwrap();
+        let mut output = Vec::new();
+        prefix
+            .finish(
+                &mut output,
+                sentence(1, "other", b"other\n".to_vec(), None),
+                Termination::ResultLimit,
+            )
+            .unwrap();
+
+        let output = String::from_utf8(output).unwrap();
+        let comment = output
+            .lines()
+            .find_map(|line| line.strip_prefix("# lingrep_relations = "))
+            .unwrap();
+        let actual: SentenceRelations = serde_json::from_str(comment).unwrap();
+        assert_eq!(
+            actual.observed,
+            [lingrep_core::corpus::document_relations::RelationLayer::Pas]
+        );
+        assert_eq!(
+            actual.edges[0].target,
+            RelationTarget::Span {
+                sentence: "present".into(),
+                span: 2
+            }
+        );
+        assert_eq!(
+            actual.edges[1].target,
+            RelationTarget::ExcludedSpan {
+                sentence: "other".into(),
+                span: 3
+            }
+        );
+        assert!(output.starts_with("present\n"));
+        assert!(output.ends_with("# lingrep_export = prefix 1\nother\n"));
     }
 }
