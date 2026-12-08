@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-08
+
+See the [0.12.0 release notes](docs/release-notes/v0.12.0.md) for an overview and upgrade steps.
+
 ### Upgrade notes
 
 - Rebuild count tables from 0.11.0. Capture resolution has changed, and the
@@ -35,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Replay it with `ling question run` to list matches, summarize counts, or
   compare two document scopes. Questions can pin an analysis and record scope,
   overlap policy, sampling, exclusions, and grouping. The web interface
-  writes `lingrep.question/v2` and both readers accept v1.
+  saves `lingrep.question/v2`. Both the CLI and web interface read v1.
   [Saved questions](docs/cli-usage-guide.md#saved-questions)
 - Save a complete set of published matches with
   `ling question run --save-match-set` and count its groups later with
@@ -58,8 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   positions, or 53 when using lexical values or class labels.
   [Mining sequences](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
 - Count selected sequences in sentence-aligned document windows with
-  `ling mine --sequences --by-window`. The bundle includes token totals
-  for each window.
+  `ling mine --sequences FILE --by-window N`. The bundle includes token
+  totals for each window.
   [Windowed mining](docs/cli-usage-guide.md#count-selected-sequences-by-document-window)
 - Inspect installed UniDic dictionaries and search their entries by surface,
   lemma, reading, or pronunciation. Use `ling tokenize --match-reading`
@@ -90,12 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Find the former Workbench under **Analysis tools**. The document reader
-  opens below the selected match and puts metadata and file links in a
-  disclosure.
+  opens below the selected match. Expand the metadata panel to see the
+  document metadata and file links.
 - Prepared corpus builds overlap source reading, analysis, and writing.
-  JSONL match output can render records on the worker pool while preserving
-  sentence order. Prepared queries use more compact token projections and
-  specialized matcher paths for some lookarounds and span constraints.
+  Prepared queries share token strings within each block. JSONL matching
+  writes records in sentence order and bounds the output buffered by workers.
 
 ### Fixed
 
