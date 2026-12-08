@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.12.0] - 2026-12-08
+## [0.12.1] - 2026-12-08
 
-See the [0.12.0 release notes](docs/release-notes/v0.12.0.md) for an overview and upgrade steps.
+See the [0.12.1 release notes](docs/release-notes/v0.12.1.md) for an overview and upgrade steps.
 
 ### Upgrade notes
 
@@ -102,6 +102,8 @@ See the [0.12.0 release notes](docs/release-notes/v0.12.0.md) for an overview an
 
 ### Fixed
 
+- Require `serde_json` 1.0.157 or later to address `RUSTSEC-2026-0649`
+  and `RUSTSEC-2026-0650`.
 - CoNLL-U exports preserve typed document relations. Limited exports retain
   the original identifiers for targets outside the exported prefix.
 - The Question page sends one search per submitted scope, keeps the
