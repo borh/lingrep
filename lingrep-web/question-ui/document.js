@@ -374,7 +374,7 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
         return; state.lines = Number($('#line-limit').value); validateReadingNumbers(); viewChanged(); changed(); }, validateReadingNumbers);
     renderChips();
     void checkFields();
-    return { state, setLineLimit(visible, hasLines) {
+    return { state, cancelPendingSearch() { clearTimeout(searchTimer); }, setLineLimit(visible, hasLines) {
             const label = $('#kwic-line-limit'), input = $('#line-limit');
             const disabled = !visible || !hasLines;
             if (label.hidden === !visible && input.disabled === disabled)

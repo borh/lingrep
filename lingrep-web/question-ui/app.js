@@ -659,6 +659,7 @@ async function search(event, derivedFrom, occurrence) {
     event?.preventDefault();
     if (restoreController)
         return;
+    controls?.cancelPendingSearch();
     if (changedCatalog !== null)
         settleCatalog();
     const parent = displayedEvidence();
@@ -671,6 +672,7 @@ async function search(event, derivedFrom, occurrence) {
     viewEvidence = null;
     pendingView = null;
     ++navigationEpoch;
+    ++inspectionEpoch;
     const source = $('#source').value;
     if (occurrence)
         searchLimit = { source, pattern: occurrence.pattern, document: occurrence.document };
@@ -700,6 +702,8 @@ async function search(event, derivedFrom, occurrence) {
             if (section?.run.phase === 'running')
                 section.run = { ...section.run, phase: 'cancelled' };
         }
+        if (epoch !== requestEpoch)
+            return;
         const result = await post('api/questions/runs', searchRequest(recipe));
         if (epoch !== requestEpoch) {
             await post(`api/questions/runs/${result.id}/cancel`);

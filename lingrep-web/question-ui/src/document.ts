@@ -244,7 +244,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
   scrubNumber($<HTMLInputElement>('#context-size'),()=>{if(!$<HTMLInputElement>('#context-size').checkValidity()||$<HTMLInputElement>('#context-size').value==='')return;state.context=Number($<HTMLInputElement>('#context-size').value);validateReadingNumbers();viewChanged();changed();},validateReadingNumbers);
   scrubNumber($<HTMLInputElement>('#line-limit'),()=>{if(!$<HTMLInputElement>('#line-limit').checkValidity()||$<HTMLInputElement>('#line-limit').value==='')return;state.lines=Number($<HTMLInputElement>('#line-limit').value);validateReadingNumbers();viewChanged();changed();},validateReadingNumbers);
   renderChips();void checkFields();
-  return {state,setLineLimit(visible:boolean,hasLines:boolean){
+  return {state,cancelPendingSearch(){clearTimeout(searchTimer);},setLineLimit(visible:boolean,hasLines:boolean){
     const label=$('#kwic-line-limit'),input=$<HTMLInputElement>('#line-limit');
     const disabled=!visible||!hasLines;
     if(label.hidden===!visible&&input.disabled===disabled)return;

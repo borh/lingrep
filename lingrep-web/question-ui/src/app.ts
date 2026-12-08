@@ -454,12 +454,13 @@ function restoreReplay(final: CompletedSnapshot): RunSnapshot[] {
 async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:OccurrenceTarget) {
   event?.preventDefault();
   if(restoreController)return;
+  controls?.cancelPendingSearch();
   if(changedCatalog!==null)settleCatalog();
   const parent=displayedEvidence();
   const origin=derivedFrom??(documentSections.size&&parent?{parent:parent.id,view:viewLocation,label:locale==='ja'?'前の検索':'previous run'}:undefined);
   if(origin&&parent&&!documentSections.has(parent.id)){documentSections.set(parent.id,{run:parent,origin:null});saveSections();}
   const epoch = ++requestEpoch;
-  viewEvidence=null;pendingView=null;++navigationEpoch;
+  viewEvidence=null;pendingView=null;++navigationEpoch;++inspectionEpoch;
   const source=$<HTMLTextAreaElement>('#source').value;
   if(occurrence)searchLimit={source,pattern:occurrence.pattern,document:occurrence.document};
   const where=controls?.where()??$<HTMLInputElement>('#where').value;
@@ -482,6 +483,7 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   activeId = null;
   try {
     if(prior){await post(`api/questions/runs/${prior}/cancel`);const section=documentSections.get(prior);if(section?.run.phase==='running')section.run={...section.run,phase:'cancelled'};}
+    if (epoch !== requestEpoch) return;
     const result = await post('api/questions/runs',searchRequest(recipe));
     if (epoch !== requestEpoch) {
       await post(`api/questions/runs/${result.id}/cancel`);
