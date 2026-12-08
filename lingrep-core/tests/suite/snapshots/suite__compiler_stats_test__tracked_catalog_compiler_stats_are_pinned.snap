@@ -46,8 +46,8 @@ patterns/distributions.lx
   catalog  definitions=2 lexicon-members=0 expressions=2 references=0 depth=1 regex-bytes=0 metadata-bytes=68 expansion-work=2 nfa-states=4 transitions=4 source-bytes=167
   document definitions=2 lexicon-members=0 expressions=2 references=0 depth=1 regex-bytes=0 metadata-bytes=68 expansion-work=2 nfa-states=4 transitions=4 source-bytes=167
 patterns/double-wo-dep.lx
-  catalog  definitions=2 lexicon-members=0 expressions=20 references=1 depth=3 regex-bytes=0 metadata-bytes=170 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1101
-  document definitions=2 lexicon-members=0 expressions=20 references=1 depth=3 regex-bytes=0 metadata-bytes=170 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1101
+  catalog  definitions=2 lexicon-members=0 expressions=20 references=1 depth=3 regex-bytes=0 metadata-bytes=190 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1211
+  document definitions=2 lexicon-members=0 expressions=20 references=1 depth=3 regex-bytes=0 metadata-bytes=190 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1211
 patterns/double-wo.lx
   catalog  definitions=25 lexicon-members=0 expressions=98 references=52 depth=8 regex-bytes=0 metadata-bytes=1304 expansion-work=269 nfa-states=294 transitions=388 source-bytes=5825
   document definitions=25 lexicon-members=0 expressions=98 references=52 depth=8 regex-bytes=0 metadata-bytes=1304 expansion-work=269 nfa-states=294 transitions=388 source-bytes=5825

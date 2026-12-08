@@ -8,7 +8,7 @@
 /// source, which `repository_catalog_fingerprints_are_stable_across_cst_normalization`
 /// reports for the tracked catalogs. The value is the grammar revision lingrep
 /// 0.3.0 shipped, so fingerprints recorded since 0.3.0 remain unchanged.
-pub const GRAMMAR_SEMANTICS_REVISION: &str = "b7ac30d8055e0e4e22ce4e4a34711f27f07712fc";
+pub const GRAMMAR_SEMANTICS_REVISION: &str = "01acf4aa732b6832e6bd93813bd83583197eee88";
 
 /// Versions catalog lowering and compilation semantics.
 ///

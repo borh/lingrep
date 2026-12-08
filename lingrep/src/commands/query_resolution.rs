@@ -278,6 +278,7 @@ pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) profile: SourceProfile,
     pub(crate) projection: BoundProjection,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
+    pub(crate) document: Option<u64>,
     pub(crate) exclude_sentences: Option<&'a Path>,
     pub(crate) sentences: SourceSentences<'a>,
     pub(crate) lookaround_divisions: Vec<compact_str::CompactString>,
@@ -297,6 +298,7 @@ impl CorpusSourceSpec<'_> {
             profile,
             projection,
             scope_clause: None,
+            document: None,
             exclude_sentences: None,
             sentences: SourceSentences::All(None),
             lookaround_divisions: Vec::new(),
@@ -311,6 +313,7 @@ impl CorpusSourceSpec<'_> {
     fn needs_prepared_provenance(&self) -> bool {
         self.needs_provenance
             || self.scope_clause.is_some()
+            || self.document.is_some()
             || matches!(self.sentences, SourceSentences::All(Some(_)))
             || !self.lookaround_divisions.is_empty()
     }
@@ -486,17 +489,28 @@ impl OpenedPreparedCorpus {
                 None,
             )?;
         }
-        let (prepared_scope, section_labels) = match spec.scope_clause {
-            Some(clause) => {
-                let (resolution, labels) = resolve_prepared_scope(
-                    provenance
-                        .as_deref()
-                        .expect("scoped query opened provenance"),
-                    clause,
-                )?;
-                (Some(resolution), labels)
-            }
-            None => (None, BTreeSet::new()),
+        let (prepared_scope, section_labels) = if let Some(clause) = spec.scope_clause {
+            let (resolution, labels) = resolve_prepared_scope(
+                provenance
+                    .as_deref()
+                    .expect("scoped query opened provenance"),
+                clause,
+            )?;
+            (Some(resolution), labels)
+        } else {
+            let resolution = spec
+                .document
+                .map(|document| {
+                    super::query_scope::resolve_document(
+                        provenance
+                            .as_deref()
+                            .expect("document selection opened provenance"),
+                        document,
+                        artifact.document_count(),
+                    )
+                })
+                .transpose()?;
+            (resolution, BTreeSet::new())
         };
         let admission = prepared_scope
             .as_ref()
@@ -824,6 +838,7 @@ pub(crate) struct MatchingQuerySpec<'a> {
     pub(crate) compiled: &'a CompileOutput,
     pub(crate) projection: QueryProjection<'a>,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
+    pub(crate) document: Option<u64>,
     pub(crate) exclude_sentences: Option<&'a Path>,
     pub(crate) profile: SourceProfile,
     pub(crate) char_offsets: bool,
@@ -915,6 +930,7 @@ impl MatchingQuerySession {
                 if spec.sentence_visits == SentenceVisits::Candidates
                     && matches!(spec.sampling, QuerySampling::None)
                     && spec.scope_clause.is_none()
+                    && spec.document.is_none()
                     && spec.metadata_projection.is_none() =>
             {
                 SourceSentences::Candidates(filter)
@@ -931,6 +947,7 @@ impl MatchingQuerySession {
                 profile: spec.profile,
                 projection: bound.projection().clone(),
                 scope_clause: spec.scope_clause,
+                document: spec.document,
                 exclude_sentences: spec.exclude_sentences,
                 sentences,
                 lookaround_divisions: division_kinds,

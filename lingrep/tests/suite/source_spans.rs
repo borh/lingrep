@@ -194,3 +194,44 @@ fn char_span_addresses_the_source_by_default_and_the_nfc_text_when_asked() {
         );
     }
 }
+
+#[test]
+fn check_and_matches_report_the_same_schema_conflict_location() {
+    let scratch = tempfile::tempdir().unwrap();
+    let catalog = scratch.path().join("kind.lx");
+    std::fs::write(&catalog, "# binding\np := [lemma has noun].\n").unwrap();
+    let corpus = scratch.path().join("word.conllu");
+    std::fs::write(&corpus, "1\tnoun\tnoun\tNOUN\t_\t_\t0\troot\t_\t_\n").unwrap();
+
+    let check = lingrep_without_dictionary()
+        .args(["--json", "check", "--schema", "conllu", "--patterns"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert_eq!(check.status.code(), Some(1));
+    let check = parse_jsonl(&check.stdout);
+    let location = &check[0]["data"]["binding"]["refusal_location"];
+    assert_eq!(location["line"], 2);
+    assert_eq!(location["source_span"], json!({"start": 15, "end": 31}));
+
+    let matches = lingrep_without_dictionary()
+        .args([
+            "--json",
+            "matches",
+            "--input-format",
+            "conllu",
+            "--patterns",
+        ])
+        .arg(&catalog)
+        .arg(&corpus)
+        .output()
+        .unwrap();
+    assert_eq!(matches.status.code(), Some(2));
+    assert!(matches.stdout.is_empty());
+    let diagnostics = parse_jsonl(&matches.stderr);
+    let error = diagnostics
+        .iter()
+        .find(|event| event["data"]["code"] == "attribute_kind_conflict")
+        .unwrap();
+    assert_eq!(&error["data"]["location"], location);
+}

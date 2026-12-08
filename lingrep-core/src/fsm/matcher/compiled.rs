@@ -149,6 +149,7 @@ struct CatalogStatic {
     near_tests: Box<[crate::fsm::NearTest]>,
     label_declarations: Box<[crate::fsm::LabelDeclaration]>,
     span_constraint_kinds: BTreeMap<String, Vec<CompactString>>,
+    attribute_kind_sites: crate::fsm::compiler::kinds::KindSites,
 }
 
 /// Complete inputs for constructing an immutable [`CompiledCatalog`] in one step.
@@ -164,6 +165,7 @@ pub(crate) struct CompiledCatalogParts {
     pub(crate) vectors: Vec<crate::fsm::CatalogVectors>,
     pub(crate) near_tests: Vec<crate::fsm::NearTest>,
     pub(crate) label_declarations: Vec<crate::fsm::LabelDeclaration>,
+    pub(crate) attribute_kind_sites: crate::fsm::compiler::kinds::KindSites,
 }
 
 /// Immutable compiled lingrep patterns artifact produced by [`super::FsmBuilder`].
@@ -543,6 +545,7 @@ impl CompiledCatalog {
             near_tests: parts.near_tests.into_boxed_slice(),
             label_declarations: parts.label_declarations.into_boxed_slice(),
             span_constraint_kinds,
+            attribute_kind_sites: parts.attribute_kind_sites,
         });
 
         Self {
@@ -573,6 +576,7 @@ impl CompiledCatalog {
             vectors: Vec::new(),
             near_tests: Vec::new(),
             label_declarations: Vec::new(),
+            attribute_kind_sites: Default::default(),
         })
     }
 
@@ -1355,6 +1359,14 @@ impl CompiledCatalog {
     /// no count. See [`PredicateDigest`].
     pub fn predicate_digest(&self) -> PredicateDigest {
         self.predicates.digest()
+    }
+
+    pub(crate) fn attribute_kind_site(
+        &self,
+        key: &AttributeKey,
+        kind: AttributeKind,
+    ) -> Option<&crate::fsm::DiagnosticLocation> {
+        self.shared.attribute_kind_sites.get(&(key.clone(), kind))
     }
 
     pub(crate) fn required_attribute_kinds(

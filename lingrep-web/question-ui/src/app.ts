@@ -10,8 +10,8 @@ import { initQuestion, questionSettings } from './document.js';
 import {boundOutside,dependencyView,evidenceWords,hasDependencies,annotatedBunsetsu,bunsetsuStarts,dependencyUnits,focusLayout,verticalArcs,headLabel,valueName,tokenDetails as detailsOf} from './dependency.js';
 import type {Arc,DependencyView,EvidenceWord,DetailRow} from './dependency.js';
 
-import { element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
-import type { SearchLimit, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunSnapshot, CompletedSnapshot, SearchState, StoredSentence, MatchRecord, Token, DocumentPage, WorkGroup, WorkSamplesPage, WorkResultsPage, DocumentView, SavedQuestion, Question } from './model.js';
+import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
+import type { OverlapOverride, SearchLimit, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunSnapshot, CompletedSnapshot, SearchState, StoredSentence, MatchRecord, Token, DocumentPage, WorkGroup, WorkSamplesPage, WorkResultsPage, DocumentView, SavedQuestion, Question } from './model.js';
 const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]??c));
 const words = (tokens: readonly Token[] | undefined) => textOf(tokens ?? []);
 const lineText = (row: MatchRecord) => textOf([...(row.left_context ?? []), ...row.tokens, ...(row.right_context ?? [])]);
@@ -52,6 +52,7 @@ let analysisExpectation:string|null=null;
 /** The JSON text of the `presentation` entries of an opened v2 question that the page does not read, saved back with the question. */
 let keptPresentation:string|null=null;
 let vectorsExpectation:string|undefined;
+let draftOverlaps:OverlapOverride|undefined;
 let configRefresh:ReturnType<typeof setTimeout>|undefined;
 const tokenCache=new Map<string,StoredSentence>();
 let state: SearchState = { current:null, completed:null, previous:null };
@@ -90,12 +91,16 @@ function draftVectors(source:string):string|undefined{
   if(completed&&!completed.contract_run?.vectors_blake3)return undefined;
   return vectorsExpectation??completed?.contract_run?.vectors_blake3??config.vectors_blake3;
 }
+function runOverlaps(run:RunSnapshot):OverlapOverride|undefined {
+  return run.contract_run?.overlaps??savedRecipe(run.id)?.overlaps;
+}
 function recipeFor(run: RunSnapshot): QueryRecipe {
-  const recipe = savedRecipe(run.id), digest = runVectors(run);
+  const recipe = savedRecipe(run.id), digest = runVectors(run), overlaps=runOverlaps(run);
   return {
     source: run.source, dataset: run.dataset, where: run.where,
     analysis: recipe?.analysis ?? run.contract_run?.analysis_identity ?? config.datasets[run.dataset]?.analysis_identity ?? null,
     ...(digest ? {vectors_blake3: digest} : {}),
+    ...(overlaps ? {overlaps} : {}),
     ...(recipe?.pattern ? {pattern: recipe.pattern} : {}),
     ...(recipe?.document != null ? {document: recipe.document} : {}),
   };
@@ -136,7 +141,7 @@ async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:
   if(!Object.hasOwn(config.datasets,recipe.dataset))throw new Error(`The corpus for this saved question is unavailable: ${recipe.dataset}.`);
   setSource(recipe.source);$<HTMLSelectElement>('#corpus').value=recipe.dataset;
   searchLimit = {source: recipe.source, pattern: recipe.pattern ?? null, document: recipe.document ?? null};
-  analysisExpectation=recipe.analysis;vectorsExpectation=recipe.vectors_blake3;controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:recipe.where}));updateCorpus();
+  analysisExpectation=recipe.analysis;vectorsExpectation=recipe.vectors_blake3;draftOverlaps=recipe.overlaps;controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:recipe.where}));updateCorpus();
   const {id} = await post('api/questions/runs', searchRequest(recipe), signal);
   submittedRecipes.set(id, recipe);
   if(signal.aborted){await post(`api/questions/runs/${id}/cancel`);throw new Error('Saved-question restore stopped. Run saved questions to continue.');}
@@ -356,7 +361,7 @@ function updateCorpus() {
   if(dataset.readiness!=='ready')configRefresh=setTimeout(()=>void refreshConfiguration(),1500);
 }
 let workbenchMinted:{body:string;href:Promise<string>}|null=null,workbenchShown='',workbenchTimer:ReturnType<typeof setTimeout>|undefined;
-const workbenchBody=()=>workbenchLinkRequest($<HTMLTextAreaElement>('#source').value,$<HTMLSelectElement>('#corpus').value);
+const workbenchBody=()=>workbenchLinkRequest($<HTMLTextAreaElement>('#source').value,$<HTMLSelectElement>('#corpus').value,draftOverlaps);
 function mintWorkbenchLink():Promise<string>{
   clearTimeout(workbenchTimer);
   const body=workbenchBody();
@@ -392,7 +397,7 @@ function updateDraft(commit: boolean | Event=true) {
   $('#source-label').textContent=limit?.pattern??(names?.length===1?names[0]:menuDefinitions().length?(locale==='ja'?'すべての定義':'every definition'):(locale==='ja'?'パターンのソース':'pattern source'));
   if(!definitionMenu.hidden)renderDefinitionMenu();
   renderLimits(limit);
-  const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || (limit?.pattern??null)!==(ranLimit?.pattern??null) || (limit?.document??null)!==(ranLimit?.document??null));
+  const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || draftOverlaps!==runOverlaps(state.current) || (limit?.pattern??null)!==(ranLimit?.pattern??null) || (limit?.document??null)!==(ranLimit?.document??null));
   $('#draft-badge').hidden = !dirty;
   if(!config||!controls)return;
   const evidence=displayedEvidence();
@@ -463,6 +468,7 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   const digest=draftVectors(source);
   const recipe: QueryRecipe = {
     source, dataset: $<HTMLSelectElement>('#corpus').value, where, analysis: analysisExpectation,
+    ...(draftOverlaps ? {overlaps: draftOverlaps} : {}),
     ...(digest ? {vectors_blake3: digest} : {}),
     ...(limit?.pattern ? {pattern: limit.pattern} : {}),
     ...(limit?.document != null ? {document: limit.document} : {}),
@@ -613,7 +619,7 @@ function render(force=false) {
       $<HTMLInputElement>('.line-controls input',panel).addEventListener('input',e=>{filters.set(run.id,(e.target as HTMLInputElement).value);viewLocation=concordanceFor(runFor(run.id));renderLines(panel!,runFor(run.id),true);updateDraft();});
       $('[data-copy]',panel).addEventListener('click',async e=>{
         const model=runFor(run.id);
-        const command=cliCommand(model.where,runLimit(model)??null);
+        const command=cliCommand(model.where,runLimit(model)??null,runOverlaps(model));
         try { await navigator.clipboard.writeText(command);(e.target as HTMLElement).textContent=t('copied'); }
         catch {window.prompt(t('copy'),command);}
       });
@@ -1728,7 +1734,7 @@ async function replay() {
 function questionDocument(overrides: Partial<SavedQuestion>={}): SavedQuestion {
   const source=$<HTMLTextAreaElement>('#source').value;
   const digest=draftVectors(source);
-  return {format:'lingrep.question/v1',...(digest?{vectors_blake3:digest}:{}),evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),question:'',sections:JSON.stringify(sectionLinks()),...(documentSections.size&&state.current?{attempt:state.current.id}:{}),source,...limitFields(),corpus:$<HTMLSelectElement>('#corpus').value,analysis:analysisExpectation??config.datasets[$<HTMLSelectElement>('#corpus').value].analysis_identity??'',where:controls.where(),...controls.entries(),...(keptPresentation!==null?{presentation:keptPresentation}:{}),...overrides};
+  return {format:'lingrep.question/v1',...(draftOverlaps?{overlaps:draftOverlaps}:{}),...(digest?{vectors_blake3:digest}:{}),evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),question:'',sections:JSON.stringify(sectionLinks()),...(documentSections.size&&state.current?{attempt:state.current.id}:{}),source,...limitFields(),corpus:$<HTMLSelectElement>('#corpus').value,analysis:analysisExpectation??config.datasets[$<HTMLSelectElement>('#corpus').value].analysis_identity??'',where:controls.where(),...controls.entries(),...(keptPresentation!==null?{presentation:keptPresentation}:{}),...overrides};
 }
 function limitFields():{pattern?:string;document?:number}{const limit=activeLimit();return {...(limit?.pattern?{pattern:limit.pattern}:{}),...(limit?.document!=null?{document:limit.document}:{})};}
 function openQuestion(doc: SavedQuestion) {
@@ -1762,7 +1768,7 @@ $<HTMLButtonElement>('#attribute-remix').addEventListener('click',()=>{
 $('#clear-pattern').addEventListener('click',()=>{conditions=[];selectToken(tokenIndex);});
 $('#use-pattern').addEventListener('click',()=>{
   if(!inspecting||!conditions.length)return;
-  const run=inspecting.run;vectorsExpectation=runVectors(run);analysisExpectation=run.contract_run?.analysis_identity??null;
+  const run=inspecting.run;draftOverlaps=runOverlaps(run);vectorsExpectation=runVectors(run);analysisExpectation=run.contract_run?.analysis_identity??null;
   const origin:SectionOrigin={parent:run.id,view:hitLocation(run,inspecting.row,'example'),label:`${documentTitle(inspecting.row)} · ${inspecting.row.surface}`};
   setSource(patternSource(conditions));$<HTMLSelectElement>('#corpus').value=run.dataset;
   controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:run.where}));updateCorpus();updateDraft();
@@ -1892,6 +1898,8 @@ async function readRun(identifier:string):Promise<RunSnapshot> {
 function questionParams(url:URL,run:RunSnapshot):URLSearchParams {
   const params=new URLSearchParams(url.hash.slice(1));
   resolveCatalog(params,servedCatalog());
+  const overlaps=runOverlaps(run);
+  if(overlaps&&!params.has('overlaps'))params.set('overlaps',overlaps);
   if(!params.has('source'))params.set('source',run.source);
   if(!params.has('corpus'))params.set('corpus',run.dataset);
   if(!Object.hasOwn(config.datasets,params.get('corpus')!))throw new Error('The corpus for this question is not registered.');
@@ -2000,7 +2008,7 @@ async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'
     const target=parseView(params.get('view'));
     const run=[viewEvidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)?.run].find(run=>run?.id===identifier)??await readRun(identifier);
     if(epoch!==navigationEpoch)return;
-    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??runVectors(run);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);controls.restore(question);updateCorpus();}
+    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??runVectors(run);draftOverlaps=overlapOverride(question.get('overlaps')??undefined);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);controls.restore(question);updateCorpus();}
     if(historyMode!=='none')window.history[historyMode==='push'?'pushState':'replaceState'](null,'',url.href);
     await applyView(run,target,true,epoch);
   }catch(error){if(epoch!==navigationEpoch)return;$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
@@ -2047,6 +2055,7 @@ async function init() {
         where: params.get('where') ?? params.get('raw') ?? '',
         analysis: params.get('analysis') || null,
         ...(params.get('vectors_blake3') ? {vectors_blake3: params.get('vectors_blake3')!} : {}),
+        ...(params.has('overlaps') ? {overlaps: overlapOverride(params.get('overlaps')!)} : {}),
         ...addressLimit(params),
       },
     } : link);
@@ -2055,6 +2064,7 @@ async function init() {
     const settings = {
       source: recipe.source, corpus: recipe.dataset, raw: recipe.where, analysis: recipe.analysis ?? '',
       ...(recipe.vectors_blake3 ? {vectors_blake3: recipe.vectors_blake3} : {}),
+      ...(recipe.overlaps ? {overlaps: recipe.overlaps} : {}),
     };
     for (const [key, value] of Object.entries(settings)) {
       if (!params.has(key) && (key !== 'raw' || !params.has('metadata'))) params.set(key, value);
@@ -2063,6 +2073,7 @@ async function init() {
   const corpus=params.get('corpus')??Object.keys(config.datasets)[0];
   if(!corpus||!Object.hasOwn(config.datasets,corpus))throw new Error('The corpus for this question is not registered.');
   $<HTMLSelectElement>('#corpus').value=corpus;analysisExpectation=params.get('analysis')||null;vectorsExpectation=params.get('vectors_blake3')??undefined;
+  draftOverlaps=overlapOverride(params.get('overlaps')??undefined);
   setSource(params.get('source')??config.source);
   controls=initQuestion(config,{changed:updateDraft,viewChanged:()=>render(true),search:()=>search(),getLocale:()=>locale},params);
   if(['keep','live','compare'].includes(params.get('behavior')??''))$<HTMLSelectElement>('#behavior').value=params.get('behavior')!;
@@ -2078,6 +2089,7 @@ async function init() {
       savedManifest = [...savedManifest, {id, origin:null, ...(source !== null ? {recipe: {
         source, dataset: corpus, where, analysis: analysisExpectation,
         ...(vectorsExpectation ? {vectors_blake3: vectorsExpectation} : {}),
+        ...(draftOverlaps ? {overlaps: draftOverlaps} : {}),
         ...(id === (attemptId ?? explicit) ? addressLimit(params) : {}),
       }} : {})}];
     }
@@ -2095,6 +2107,7 @@ async function init() {
     for(const [key,value] of new URLSearchParams({source:current.source,corpus:current.dataset,raw:current.where}))if(!params.has(key)&&(key!=='raw'||!params.has('metadata')))params.set(key,value);
     analysisExpectation=expectedAnalysis(params,current);
     vectorsExpectation=params.get('vectors_blake3')??runVectors(current);
+    draftOverlaps=overlapOverride(params.get('overlaps')??undefined)??runOverlaps(current);
     $<HTMLSelectElement>('#corpus').value=params.get('corpus')!;setSource(params.get('source')!);controls.restore(params);
   }
   state={current:null,previous:null,completed:previous?.phase==='complete'?previous:evidence?.phase==='complete'?evidence:null};

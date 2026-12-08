@@ -358,7 +358,10 @@ fn flow(
         ParsedExpr::Token(_, span) | ParsedExpr::SameAs { span, .. } => {
             Flow::Leaf(source_text(source, *span)?)
         }
-        ParsedExpr::Reference { name, .. } => Flow::Leaf(format!("@{name}")),
+        ParsedExpr::Reference { name, instance, .. } => Flow::Leaf(match instance {
+            Some(instance) => format!("@{name}::{instance}"),
+            None => format!("@{name}"),
+        }),
         ParsedExpr::Assertion(assertion) => Flow::Leaf(match assertion {
             PositionAssertion::SentenceStart => "^ (zero-width)".into(),
             PositionAssertion::SentenceEnd => "$ (zero-width)".into(),

@@ -1,5 +1,11 @@
 export type Locale = 'en' | 'ja';
 export type Behavior = 'keep' | 'live' | 'compare';
+export type OverlapOverride = 'keep' | 'longest';
+export function overlapOverride(value:unknown): OverlapOverride | undefined {
+  if(value===undefined)return undefined;
+  if(value==='keep'||value==='longest')return value;
+  throw new Error('The overlap override must be keep or longest.');
+}
 export interface Question { readonly source: string; readonly dataset: string; readonly where: string; }
 export type AttributeValue = string | readonly string[];
 /** `space_before` is set where the source separates the token from the one before it in its sentence. */
@@ -84,7 +90,7 @@ export interface SnapshotFields extends Question {
   readonly version: number;
   readonly error: string | null;
   readonly error_code: 'analysis_changed' | 'vectors_changed' | 'result_limit' | null;
-  readonly contract_run: { readonly analysis_identity: string; readonly vectors_blake3?:string } | null;
+  readonly contract_run: { readonly analysis_identity: string; readonly vectors_blake3?:string; readonly overlaps?:OverlapOverride } | null;
 }
 export type RunningSnapshot = SnapshotFields & { readonly phase: 'running' };
 export type CompletedSnapshot = SnapshotFields & { readonly phase: 'complete' };
@@ -161,7 +167,7 @@ const snapshotChecks: Readonly<Record<Exclude<keyof RunSnapshot,'rows'>,(value: 
   notices:v=>Array.isArray(v)&&v.every(value=>typeof value==='string'),
   error:v=>v===null||typeof v==='string',error_code:v=>v===null||v==='analysis_changed'||v==='vectors_changed'||v==='result_limit',definitions:v=>Array.isArray(v)&&v.every(x=>typeof x==='string'),
   counts:v=>objectValue(v)&&Object.values(v).every(finiteNumber),
-  contract_run:v=>v===null||objectValue(v)&&typeof v.analysis_identity==='string'&&(v.vectors_blake3===undefined||validVectorDigest(v.vectors_blake3)),
+  contract_run:v=>v===null||objectValue(v)&&typeof v.analysis_identity==='string'&&(v.vectors_blake3===undefined||validVectorDigest(v.vectors_blake3))&&(v.overlaps===undefined||v.overlaps==='keep'||v.overlaps==='longest'),
 };
 /** Every field of a run snapshot except `rows`, which an update carries as `append`. */
 export const SNAPSHOT_FIELDS: readonly string[] = Object.keys(snapshotChecks);
@@ -225,9 +231,10 @@ export function overflowingDefinitions(counts: Readonly<Record<string, number>>)
 
 const shellWord = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 /** Builds a command that applies the scope clause and filters JSONL records by definition and document. */
-export function cliCommand(where: string, limit: SearchLimit | null): string {
+export function cliCommand(where: string, limit: SearchLimit | null, overlaps?: OverlapOverride): string {
   let command = 'ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24';
   if (where) command += ' --where ' + shellWord(where);
+  if (overlaps) command += ' --overlaps ' + overlaps;
   const tests = [
     ...(limit?.pattern ? [`.data.pattern == ${JSON.stringify(limit.pattern)}`] : []),
     ...(limit?.document != null ? [`.data.document_ordinal == ${limit.document}`] : []),

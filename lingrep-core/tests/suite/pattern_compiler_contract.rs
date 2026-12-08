@@ -255,7 +255,7 @@ fn a_catalog_with_a_policy_compiles_whole_for_one_pattern() {
 fn public_pattern_identity_constants_are_pinned() {
     assert_eq!(
         GRAMMAR_SEMANTICS_REVISION,
-        "b7ac30d8055e0e4e22ce4e4a34711f27f07712fc"
+        "01acf4aa732b6832e6bd93813bd83583197eee88"
     );
     assert_eq!(COMPILER_SCHEMA_IDENTITY, "lingrep-core-compiler/v1");
     // Pinned for the same reason as its sibling: these constants are the only
@@ -1045,7 +1045,10 @@ fn count_definition_graph_references(node: tree_sitter::Node<'_>) -> usize {
     if node.kind() == "policy_block" {
         return 0;
     }
-    let mut count = usize::from(node.kind() == "pattern_reference");
+    let mut count = usize::from(matches!(
+        node.kind(),
+        "pattern_reference" | "named_pattern_reference"
+    ));
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         count += count_definition_graph_references(child);
@@ -2524,8 +2527,8 @@ fn basic_head_endpoint_resolves_one_exact_surface_capture() {
             DiagnosticCode::WhereCaptureNotSingleToken,
         ),
         (
-            "fragment f := (?<d> []). pattern p := @f @f where \
-             not basic_head($d) -[enhanced *]-> $d.",
+            "fragment f := (?<d> []). pattern p := @f @f::right where \
+             not basic_head($d) -[enhanced *]-> $right::d.",
             DiagnosticCode::WhereCaptureUndefined,
         ),
         (
@@ -4653,7 +4656,7 @@ fn reserved_words_are_exactly_the_ones_the_reference_lists() {
     }
 }
 
-/// The CST's `pattern_reference` count and the compiler's `reference_edges`
+/// The CST's definition-reference count and the compiler's `reference_edges`
 /// answer the same question, and can finally be compared.
 ///
 /// They could not be before: `metadata_line` was opaque, so a `@name` written
@@ -4684,7 +4687,7 @@ fn the_cst_reference_count_and_the_compilers_agree_for_every_catalog() {
             output.stats.reference_edges(),
             in_cst,
             "{name}: the compiler counted {} reference edges and the CST holds {in_cst} \
-             `pattern_reference` nodes",
+             definition references",
             output.stats.reference_edges()
         );
     }
@@ -6750,5 +6753,395 @@ fn each_unsupported_relation_form_has_its_own_diagnostic() {
             (code, spanned),
             "{relation}"
         );
+    }
+}
+
+#[test]
+fn implicit_fragment_capture_references_report_migration_locations() {
+    let fragment = "fragment F := (?<v> [upos=VERB]).\n";
+    let cases = [
+        ("key", "key: [$v.lemma]\np := @F []."),
+        ("where", "p := @F where $v -[obj]-> (?<o> [])."),
+        ("tags", "tags: {head: {$v: \"lemma\"}}\np := @F []."),
+        (
+            "transform",
+            "transform: [{op: \"join\", scope: \"$v\"}]\np := @F [].",
+        ),
+        (
+            "interpret",
+            "interpret $v as verb {role: \"head\"}\np := @F [].",
+        ),
+    ];
+    for (site, pattern) in cases {
+        let source = format!("{fragment}{pattern}");
+        let error = compile_catalog(
+            PatternSource::named("legacy.lx", &source),
+            CompileLimits::default(),
+        )
+        .err()
+        .expect("implicit included capture");
+        let diagnostic = error
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message.contains("p/F#1/v"))
+            .unwrap_or_else(|| panic!("missing migration diagnostic for {site}: {error}"));
+        assert_eq!(diagnostic.location().source_name(), "legacy.lx");
+        let migrated = source.replace("@F", "@F::item").replace("$v", "$item::v");
+        compile_catalog(
+            PatternSource::named("alias.lx", &migrated),
+            CompileLimits::default(),
+        )
+        .unwrap_or_else(|err| panic!("{site}: {err}"));
+    }
+}
+
+#[test]
+fn named_fragment_same_as_preserves_the_complete_match_and_capture_path() {
+    let source = "fragment F := (?<v> [text=a]).\np := @F::left same_as($left::v).";
+    let catalog = compile_catalog(
+        PatternSource::named("alias.lx", source),
+        CompileLimits::default(),
+    )
+    .expect("named inclusion resolves");
+    let tokens = [
+        TokenInfo::default().with_orth("a"),
+        TokenInfo::default().with_orth("a"),
+    ];
+    let matches = catalog.matcher.try_find_matches(&tokens).unwrap();
+    assert_eq!(
+        matches,
+        [Match {
+            pattern: "p".into(),
+            start: 0,
+            end: 2,
+            captures: vec![lingrep_core::fsm::Capture {
+                name: "v".into(),
+                path: "p/F#1/v".into(),
+                start: 0,
+                end: 1,
+            }]
+            .into_boxed_slice(),
+            graph_bindings: Box::default(),
+            interpretations: Box::default(),
+            lexical: None,
+        }]
+    );
+    let no_match = [
+        TokenInfo::default().with_orth("a"),
+        TokenInfo::default().with_orth("b"),
+    ];
+    assert!(
+        catalog
+            .matcher
+            .try_find_matches(&no_match)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn named_fragment_capture_anchors_basic_and_enhanced_graph_matches() {
+    let input = "1\truns\trun\tVERB\t_\t_\t0\troot\t0:root\t_\n2\thome\thome\tNOUN\t_\t_\t1\tobj\t1:obj\t_\n";
+    let mut reader = lingrep_core::corpus::conllu::Reader::new(
+        std::io::BufReader::new(input.as_bytes()),
+        "scoped-graph",
+    );
+    let sentence = reader.next().unwrap().unwrap();
+    for predicate in ["obj", "enhanced obj as $edge"] {
+        let local = format!(
+            "interpret $v as verb {{role: \"head\"}}\n             p := (?<v> [upos=VERB]) (?<n> [upos=NOUN]) where $v -[{predicate}]-> $n."
+        );
+        let scoped = format!(
+            "fragment F := (?<v> [upos=VERB]).\n             interpret $head::v as verb {{role: \"head\"}}\n             p := @F::head (?<n> [upos=NOUN]) where $head::v -[{predicate}]-> $n."
+        );
+        let run = |source| {
+            let bound = compile_catalog(
+                PatternSource::named("scoped-graph.lx", source),
+                CompileLimits::default(),
+            )
+            .unwrap()
+            .matcher
+            .bind(&lingrep_core::corpus::conllu::token_schema())
+            .unwrap();
+            let input = BoundSentenceInput::new(
+                sentence.project(bound.projection()).unwrap(),
+                EnhancedGraphInput::Observation(sentence.enhanced_graph().clone()),
+            );
+            bound.find_matches_input(&input).unwrap()
+        };
+        let mut expected = run(&local);
+        assert_eq!(expected.len(), 1, "{predicate}");
+        let capture = expected[0]
+            .captures
+            .iter_mut()
+            .find(|c| c.name == "v")
+            .unwrap();
+        capture.path = "p/F#1/v".into();
+        assert_eq!(run(&scoped), expected, "{predicate}");
+    }
+}
+
+#[test]
+fn lexical_capture_scope_rejects_implicit_and_unassigned_instance_references() {
+    use DiagnosticCode::*;
+    for (source, expected) in [
+        (
+            "fragment F := (?<v> []).\np := @F same_as($v).",
+            CaptureOutOfScope,
+        ),
+        (
+            "fragment F := (?<v> []).\np := same_as($left::v) @F::left.",
+            ForwardCaptureReference,
+        ),
+        (
+            "fragment F := (?<v> []).\np := @F::left? same_as($left::v).",
+            CaptureNotDefinitelyAssigned,
+        ),
+        (
+            "fragment F := (?<v> []).\np := @F::left same_as($left::missing).",
+            UndefinedCapture,
+        ),
+        (
+            "fragment F := (?<v> []).\np := any_order((?<a> @F::left), (?<b> same_as($left::v))).",
+            CaptureNotDefinitelyAssigned,
+        ),
+        (
+            "fragment F := (?<v> []).\np := @F::left @F::left.",
+            DuplicateCapture,
+        ),
+        (
+            "fragment F := (?<v> []).\nfragment G := @F::inside.\nkey: [$outer::v.lemma]\np := @G::outer.",
+            AmbiguousCaptureReference,
+        ),
+    ] {
+        let error = compile_catalog(
+            PatternSource::named("scope.lx", source),
+            CompileLimits::default(),
+        )
+        .err()
+        .expect("invalid capture reference");
+        assert!(
+            error.diagnostics.iter().any(|d| d.code() == expected),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn repeated_capture_reads_the_same_span_in_same_as_and_where() {
+    let source =
+        "p := ^ (?<a> [upos=NOUN]){2} (?<d> same_as($a, by=lemma)) $ where $a -[obj]-> $d.";
+    let bound = compile_catalog(
+        PatternSource::named("repeated-capture.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap()
+    .matcher
+    .bind(&lingrep_core::corpus::conllu::token_schema())
+    .unwrap();
+    let sentence = "1\tone\tfirst\tNOUN\t_\t_\t2\tdep\t_\t_\n2\ttwo\tsecond\tNOUN\t_\t_\t0\troot\t_\t_\n3\techo\tsecond\tVERB\t_\t_\t2\tobj\t_\t_\n";
+    let run = |input: &str| bound.find_matches(&conllu_sentence(input, &bound)).unwrap();
+    assert_eq!(
+        run(sentence),
+        [Match {
+            pattern: "p".into(),
+            start: 0,
+            end: 3,
+            captures: vec![
+                lingrep_core::fsm::Capture {
+                    name: "a".into(),
+                    path: "p/a".into(),
+                    start: 1,
+                    end: 2,
+                },
+                lingrep_core::fsm::Capture {
+                    name: "d".into(),
+                    path: "p/d".into(),
+                    start: 2,
+                    end: 3,
+                },
+            ]
+            .into_boxed_slice(),
+            graph_bindings: Box::default(),
+            interpretations: Box::default(),
+            lexical: None,
+        }]
+    );
+    assert!(run(&sentence.replace("echo\tsecond", "echo\tfirst")).is_empty());
+    assert!(run(&sentence.replace("2\tobj", "1\tobj")).is_empty());
+}
+
+#[test]
+fn attribute_kind_diagnostics_identify_the_required_operand() {
+    let source = "p := (?<a> [conllu.feats has Sing]) (?<b> []) where $a.conllu.feats = $b.lemma.";
+    let error = compile_catalog(
+        PatternSource::named("kinds.lx", source),
+        CompileLimits::default(),
+    )
+    .err()
+    .unwrap();
+    let diagnostic = &error.diagnostics[0];
+    assert_eq!(diagnostic.code(), DiagnosticCode::AttributeKindConflict);
+    assert_eq!(
+        &source[diagnostic.location().byte_range()],
+        "$a.conllu.feats"
+    );
+    assert_eq!(
+        &source[diagnostic.related_locations()[0].location().byte_range()],
+        "[conllu.feats has Sing]"
+    );
+
+    let source = "p := (?<a> []) (?<b> []) where $a.conllu.feats = $b.lemma.";
+    let output = compile_catalog(
+        PatternSource::named("kinds.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap();
+    let error = output
+        .matcher
+        .bind(&lingrep_core::corpus::conllu::token_schema())
+        .unwrap_err();
+    assert_eq!(
+        &source[error.location().unwrap().byte_range()],
+        "$a.conllu.feats"
+    );
+
+    let source = "p := (?<a> [] []) (?<b> []) where $a -[dep]-> $b.";
+    let error = compile_catalog(
+        PatternSource::named("kinds.lx", source),
+        CompileLimits::default(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.diagnostics[0].code(),
+        DiagnosticCode::WhereCaptureNotSingleToken
+    );
+    assert_eq!(&source[error.diagnostics[0].location().byte_range()], "$a");
+}
+
+#[test]
+fn span_equality_inside_an_alternative_uses_that_alternatives_capture_width() {
+    let source = "p := ^ ((?<x> a) same_as($x, by=text) | (?<x> b{9})) $.";
+    let matcher = compile_catalog(
+        PatternSource::named("choice.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap()
+    .matcher;
+    let tokens = ["a", "a"].map(|text| token_with_attrs(&[(TokenAttributeIndex::Orth, text)]));
+    assert_eq!(
+        matcher.find_matches(&tokens),
+        [Match {
+            pattern: "p".into(),
+            start: 0,
+            end: 2,
+            captures: Box::new([lingrep_core::fsm::Capture {
+                name: "x".into(),
+                path: "p/x".into(),
+                start: 0,
+                end: 1,
+            }]),
+            graph_bindings: Box::new([]),
+            lexical: None,
+            interpretations: Box::new([]),
+        }]
+    );
+}
+
+#[test]
+fn alternation_branches_share_one_capture_path_and_value() {
+    for (source, path) in [
+        (
+            "key: [$x.lemma]\np := ^ ((?<x> [text=one]) a | b (?<x> [text=two])) (?<d> same_as($x, by=lemma)) $ where $x -[obj]-> $d.",
+            "p/x",
+        ),
+        (
+            "fragment F := (?<x> [text=one]) a | b (?<x> [text=two]).\nkey: [$f::x.lemma]\np := ^ @F::f (?<d> same_as($f::x, by=lemma)) $ where $f::x -[obj]-> $d.",
+            "p/F#1/x",
+        ),
+    ] {
+        let bound = compile_catalog(
+            PatternSource::named("choice.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .bind(&lingrep_core::corpus::conllu::token_schema())
+        .unwrap();
+        for (sentence, capture_start, value) in [
+            (
+                "1\tone\tfirst\tNOUN\t_\t_\t0\troot\t_\t_\n2\ta\ta\tADP\t_\t_\t1\tdep\t_\t_\n3\techo\tfirst\tNOUN\t_\t_\t1\tobj\t_\t_\n",
+                0,
+                "first",
+            ),
+            (
+                "1\tb\tb\tADP\t_\t_\t2\tdep\t_\t_\n2\ttwo\tsecond\tNOUN\t_\t_\t0\troot\t_\t_\n3\techo\tsecond\tNOUN\t_\t_\t2\tobj\t_\t_\n",
+                1,
+                "second",
+            ),
+        ] {
+            let words = conllu_sentence(sentence, &bound);
+            let found = bound.find_matches(&words).unwrap();
+            assert_eq!(
+                found,
+                [Match {
+                    pattern: "p".into(),
+                    start: 0,
+                    end: 3,
+                    captures: vec![
+                        lingrep_core::fsm::Capture {
+                            name: "x".into(),
+                            path: path.into(),
+                            start: capture_start,
+                            end: capture_start + 1
+                        },
+                        lingrep_core::fsm::Capture {
+                            name: "d".into(),
+                            path: "p/d".into(),
+                            start: 2,
+                            end: 3
+                        },
+                    ]
+                    .into_boxed_slice(),
+                    graph_bindings: Box::default(),
+                    interpretations: Box::default(),
+                    lexical: None,
+                }]
+            );
+            let key =
+                lingrep_core::fsm::project_key(bound.catalog_policy(), &found[0], &words).unwrap();
+            assert_eq!(key[0].value, value);
+        }
+    }
+}
+
+#[test]
+fn alternation_capture_names_require_compatible_uses_in_every_branch() {
+    for (source, code) in [
+        (
+            "p := (?<x> a) | (?<x> b) | c.",
+            DiagnosticCode::IncompleteCaptureAlternation,
+        ),
+        (
+            "p := ((?<x> a))? z | (?<x> b).",
+            DiagnosticCode::IncompleteCaptureAlternation,
+        ),
+        (
+            "p := ((?<x> a) | (?<x> b)) (?<x> c).",
+            DiagnosticCode::DuplicateCapture,
+        ),
+        (
+            "p := ((?<x> a) | (?<x> b c)) (?<d> d) where $x -[dep]-> $d.",
+            DiagnosticCode::WhereCaptureNotSingleToken,
+        ),
+    ] {
+        let error = compile_catalog(
+            PatternSource::named("choice.lx", source),
+            CompileLimits::default(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.diagnostics[0].code(), code, "{source}: {error}");
     }
 }

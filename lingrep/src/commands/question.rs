@@ -25,21 +25,26 @@ pub fn run(
         .map_err(|error| CliError::InvalidArgs(format!("{}: {error}", args.file.display())))?;
 
     let asked = question.corpus.as_ref();
-    for (field, set) in [
-        ("catalog.pattern", question.catalog.pattern.is_some()),
-        (
-            "corpus.document",
-            asked.is_some_and(|corpus| corpus.document.is_some()),
-        ),
-        ("vectors_blake3", question.vectors_blake3.is_some()),
-    ] {
-        if set {
-            return Err(CliError::InvalidArgs(format!(
-                "{}: the question sets `{field}`, which `ling question run` cannot apply; \
-                 answering without it would answer a different question",
-                args.file.display()
-            )));
-        }
+    let document = asked.and_then(|corpus| corpus.document);
+    let vectors = question
+        .vectors_blake3
+        .as_deref()
+        .map(|text| {
+            blake3::Hash::from_hex(text).map_err(|_| {
+                CliError::InvalidArgs("`vectors_blake3` must contain 64 hexadecimal digits".into())
+            })
+        })
+        .transpose()?;
+    if document.is_some()
+        && question
+            .scope
+            .as_ref()
+            .is_some_and(|scope| !scope.trim().is_empty())
+    {
+        return Err(CliError::InvalidArgs(
+            "`corpus.document` selects a single document and cannot be combined with `where`"
+                .into(),
+        ));
     }
 
     if question.contrast.is_some() {
@@ -49,6 +54,9 @@ pub fn run(
             ("group_by", question.group_by.is_some()),
             ("sample", question.sample.is_some()),
             ("exclude_sentences", question.exclude_sentences.is_some()),
+            ("catalog.pattern", question.catalog.pattern.is_some()),
+            ("corpus.document", document.is_some()),
+            ("vectors_blake3", vectors.is_some()),
         ] {
             if set {
                 return Err(CliError::InvalidArgs(format!(
@@ -79,14 +87,21 @@ pub fn run(
     reject_answer_options(subcommand, &args.options)?;
 
     // `--corpus` replaces the question's corpus and the analysis it was asked
-    // of. Sentence ordinals count one analysis, so a question that excludes
-    // sentences keeps its recorded analysis whichever corpus is given.
+    // of. A document selection or sentence exclusion uses ordinals from one
+    // analysis, so those questions keep the recorded analysis on override.
     let recorded = asked.and_then(|corpus| corpus.analysis.as_deref());
-    let required = match (&args.corpus, &question.exclude_sentences) {
-        (None, _) => recorded,
-        (Some(_), None) => None,
-        (Some(_), Some(_)) => recorded,
-    };
+    let required =
+        if args.corpus.is_none() || question.exclude_sentences.is_some() || document.is_some() {
+            recorded
+        } else {
+            None
+        };
+    if document.is_some() && required.is_none() {
+        return Err(CliError::InvalidArgs(
+            "`corpus.document` needs `corpus.analysis`, which identifies the document's artifact"
+                .into(),
+        ));
+    }
     if question.exclude_sentences.is_some() && required.is_none() {
         return Err(CliError::InvalidArgs(format!(
             "{}: `exclude_sentences` needs `corpus.analysis`, which says what the ordinals count",
@@ -211,7 +226,7 @@ pub fn run(
         "--corpus".into(),
         artifact.into(),
     ];
-    if let Some(clause) = question.scope {
+    if let Some(clause) = question.scope.filter(|clause| !clause.trim().is_empty()) {
         command.extend(["--where".into(), clause.into()]);
     }
     if let Some(overlaps) = question.overlaps {
@@ -245,7 +260,15 @@ pub fn run(
         command.push("--json".into());
     }
     command.extend(args.options.iter().map(OsString::from));
-    let lowered = lower(command, subcommand)?;
+    let mut lowered = lower(command, subcommand)?;
+    let (catalog, selection) = match &mut lowered.command {
+        Command::Matches(args) => (&mut args.catalog, &mut args.selection),
+        Command::Summarize(args) => (&mut args.catalog, &mut args.selection),
+        _ => return Err(CliError::InvalidArgs("expected a matching command".into())),
+    };
+    catalog.question_pattern = question.catalog.pattern.filter(|name| !name.is_empty());
+    catalog.question_vectors = vectors;
+    selection.document = document;
     let config = lowered.execution_config()?;
     super::dispatch(&lowered, &config, terminal)
 }

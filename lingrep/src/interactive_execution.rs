@@ -992,6 +992,7 @@ mod tests {
                     all: false,
                 },
                 scope_clause: None,
+                document: None,
                 exclude_sentences: None,
                 profile: SourceProfile::Matching(crate::protocol::query::QueryMode::Matches),
                 char_offsets: true,

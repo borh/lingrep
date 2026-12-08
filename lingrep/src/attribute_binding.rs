@@ -32,9 +32,42 @@ const NAMED_REFERRERS: usize = 3;
 /// the dictionary supplying the feature columns, so a tokenizer that reads a
 /// different dictionary is a different schema and the same analyzer.
 pub(crate) fn bind_refusal(error: &SchemaBindError, schema: &str) -> CliError {
-    CliError::InvalidArgs(format!(
-        "the catalog cannot bind to this corpus's token schema ({schema}): {error}"
-    ))
+    let message =
+        format!("the catalog cannot bind to this corpus's token schema ({schema}): {error}");
+    if let Some(location) = binding_location(error) {
+        CliError::CatalogBinding {
+            message: format!(
+                "{}:{}:{}: {message}",
+                location.source_name.as_deref().unwrap_or_default(),
+                location.line.unwrap_or_default(),
+                location.column.unwrap_or_default(),
+            ),
+            location: Box::new(location),
+        }
+    } else {
+        CliError::InvalidArgs(message)
+    }
+}
+
+pub(crate) fn binding_location(
+    error: &SchemaBindError,
+) -> Option<crate::protocol::diagnostic::DiagnosticLocation> {
+    use crate::protocol::diagnostic::DiagnosticLocation;
+    use crate::protocol::query::SourceSpan;
+
+    let location = error.location()?;
+    let range = location.byte_range();
+    Some(DiagnosticLocation {
+        source_name: Some(location.source_name().to_owned()),
+        source_span: Some(SourceSpan {
+            start: range.start as u64,
+            end: range.end as u64,
+        }),
+        line: Some(location.line() as u64),
+        column: Some(location.column() as u64),
+        corpus_sentence_ordinal: None,
+        token_index: None,
+    })
 }
 
 /// One `attribute_unavailable` message per unavailable attribute, in the

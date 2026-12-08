@@ -864,13 +864,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             "capture",
             "capture_reference",
         )?;
-        let name = required_field(
-            self.source,
-            &self.source_label,
-            capture,
-            "name",
-            "identifier",
-        )?;
         let map = required_field(
             self.source,
             &self.source_label,
@@ -923,7 +916,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         };
         if recipe
             .captures
-            .insert(self.text(name)?.into(), role)
+            .insert(self.capture_name(capture)?, role)
             .is_some()
         {
             return Err(self.error(
@@ -1489,14 +1482,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "capture",
                         "capture_reference",
                     )?;
-                    let name = required_field(
-                        self.source,
-                        &self.source_label,
-                        capture,
-                        "name",
-                        "identifier",
-                    )?;
-                    KeyProjection::count(self.text(name)?)
+                    KeyProjection::count(&self.binding_name(capture)?)
                 } else {
                     KeyProjection::lexical_term()
                 };
@@ -1555,13 +1541,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "capture",
                         "capture_reference",
                     )?;
-                    let name_node = required_field(
-                        self.source,
-                        &self.source_label,
-                        capture_node,
-                        "name",
-                        "identifier",
-                    )?;
                     let component = match projection_node.child_by_field_name("component") {
                         None => KeyComponent::Sole,
                         Some(component_node) => {
@@ -1578,7 +1557,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                             })?
                         }
                     };
-                    let name = self.text(name_node)?;
+                    let name = self.capture_name(capture_node)?;
                     if edge_relation_syntax {
                         if component != KeyComponent::Sole {
                             return Err(self.error(
@@ -1714,7 +1693,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     let key_node = child.child_by_field_name("key").ok_or_else(|| {
                         self.error(child, DiagnosticCode::Syntax, "map entry has no key")
                     })?;
-                    let key = self.text(key_node)?.to_owned();
+                    let key = if key_node.kind() == "capture_reference" {
+                        format!("${}", self.capture_name(key_node)?)
+                    } else if key_node.kind() == "qualified_capture_name" {
+                        self.capture_name(key_node)?.into()
+                    } else {
+                        self.text(key_node)?.to_owned()
+                    };
                     let value_node = child.child_by_field_name("value").ok_or_else(|| {
                         self.error(child, DiagnosticCode::Syntax, "map entry has no value")
                     })?;
@@ -2239,7 +2224,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             fn field<'t>(n: Node<'t>, key: &str) -> Node<'t> {
                 n.child_by_field_name(key).expect("measure grammar field")
             }
-            let name = self.text(field(field(item, "name"), "name"))?.into();
+            let name = self.binding_name(field(item, "name"))?;
             let value = field(item, "value");
             let tree = |this: &Self, n: Node<'_>| -> Result<TreeLayer, CompileError> {
                 let source = n
@@ -2259,7 +2244,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     Reducer::Max,
                     MeasureSource::Depth(
                         tree(self, value)?,
-                        self.text(field(field(value, "capture"), "name"))?.into(),
+                        self.capture_name(field(value, "capture"))?,
                     ),
                 )
             } else {
@@ -2314,7 +2299,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                             collection
                         };
                         MeasureSource::Links {
-                            head: self.text(field(field(edge, "head"), "name"))?.into(),
+                            head: self.capture_name(field(edge, "head"))?,
                             labels: self.lower_relation_labels(field(edge, "label"))?,
                             test: self
                                 .lower_token_test(field(edge, "test"), 1)
@@ -2380,13 +2365,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 "capture",
                 "capture_reference",
             )?;
-            let name = required_field(
-                self.source,
-                &self.source_label,
-                capture,
-                "name",
-                "identifier",
-            )?;
             let position = match operand.child_by_field_name("position") {
                 None => SpanPosition::Inside,
                 Some(p) => match self.text(p)? {
@@ -2413,7 +2391,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 })
                 .transpose()?;
             operands.push(ParsedSpanOperand {
-                capture: self.text(name)?.into(),
+                capture: self.capture_name(capture)?,
                 source: self.span_of(capture)?,
                 position,
                 label,
@@ -2476,7 +2454,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     let key = AttributeKey::new(this.text(attribute)?).map_err(|error| {
                         this.error(attribute, DiagnosticCode::Syntax, error.to_string())
                     })?;
-                    Ok::<_, CompileError>((this.lower_node_operand(capture)?, key))
+                    Ok::<_, CompileError>(((this.capture_name(capture)?, this.span_of(side)?), key))
                 };
                 let (left, left_key) = side(self, "left")?;
                 let (right, right_key) = side(self, "right")?;
@@ -2573,16 +2551,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             let label_span = self.span_of(syntax.label)?;
             let edge = syntax
                 .edge
-                .map(|node| {
-                    let name = required_field(
-                        self.source,
-                        &self.source_label,
-                        node,
-                        "name",
-                        "identifier",
-                    )?;
-                    Ok((CompactString::from(self.text(name)?), self.span_of(node)?))
-                })
+                .map(|node| Ok((self.binding_name(node)?, self.span_of(node)?)))
                 .transpose()?;
             return Ok(LoweredRelation::Graph(ParsedEnhancedRelation {
                 extent: if syntax.path.is_some() {
@@ -2702,24 +2671,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         polarity: RelationPolarity,
     ) -> Result<ParsedRelation, CompileError> {
         let head_node = syntax.head.node();
-        let head_name = required_field(
-            self.source,
-            &self.source_label,
-            head_node,
-            "name",
-            "identifier",
-        )?;
-        let head: CompactString = self.text(head_name)?.into();
+        let head: CompactString = self.capture_name(head_node)?;
         let count_binding = syntax
             .count_binding
             .map(|binding| {
-                let name = required_field(
-                    self.source,
-                    &self.source_label,
-                    binding,
-                    "name",
-                    "identifier",
-                )?;
                 if syntax.negated {
                     return Err(self.error(
                         binding,
@@ -2727,7 +2682,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "a named count requires a positive edge",
                     ));
                 }
-                Ok(CompactString::from(self.text(name)?))
+                self.binding_name(binding)
             })
             .transpose()?;
         let target = match syntax.dependent {
@@ -2739,14 +2694,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "count on a basic edge to a capture. Use a dependent token test to count dependents",
                     ));
                 }
-                let dependent_name = required_field(
-                    self.source,
-                    &self.source_label,
-                    dependent_node,
-                    "name",
-                    "identifier",
-                )?;
-                let dependent: CompactString = self.text(dependent_name)?.into();
+                let dependent: CompactString = self.capture_name(dependent_node)?;
                 if head == dependent {
                     return Err(self.error(
                         syntax.node,
@@ -2827,14 +2775,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         use super::model::ParsedEnhancedEndpoint;
         let span = self.span_of(node)?;
         match node.kind() {
-            "capture_reference" => {
-                let name_node =
-                    required_field(self.source, &self.source_label, node, "name", "identifier")?;
-                Ok(ParsedEnhancedEndpoint::Reference {
-                    name: CompactString::from(self.text(name_node)?),
-                    span,
-                })
-            }
+            "capture_reference" => Ok(ParsedEnhancedEndpoint::Reference {
+                name: self.capture_name(node)?,
+                span,
+            }),
             "graph_node_binding" => {
                 let name_node =
                     required_field(self.source, &self.source_label, node, "name", "identifier")?;
@@ -2861,15 +2805,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "dependent",
                     "capture_reference",
                 )?;
-                let name = required_field(
-                    self.source,
-                    &self.source_label,
-                    dependent,
-                    "name",
-                    "identifier",
-                )?;
                 Ok(ParsedEnhancedEndpoint::BasicHead {
-                    dependent: CompactString::from(self.text(name)?),
+                    dependent: self.capture_name(dependent)?,
                     span,
                 })
             }
@@ -2886,17 +2823,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         &self,
         operand: Node<'_>,
     ) -> Result<(CompactString, SourceSpan), CompileError> {
-        let name = required_field(
-            self.source,
-            &self.source_label,
-            operand,
-            "name",
-            "identifier",
-        )?;
-        Ok((
-            CompactString::from(self.text(name)?),
-            self.span_of(operand)?,
-        ))
+        Ok((self.capture_name(operand)?, self.span_of(operand)?))
     }
 
     fn lower_relation_labels(
@@ -3024,13 +2951,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "capture",
                     "capture_reference",
                 )?;
-                let name = required_field(
-                    self.source,
-                    &self.source_label,
-                    capture,
-                    "name",
-                    "identifier",
-                )?;
                 let projection = match node.child_by_field_name("attribute") {
                     None => CaptureProjection(
                         AttributeKey::new("text").expect("form is a canonical attribute key"),
@@ -3047,7 +2967,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     }
                 };
                 Ok(ParsedExpr::SameAs {
-                    name: self.text(name)?.into(),
+                    name: self.capture_name(capture)?,
                     projection,
                     span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
                         self.error(
@@ -3058,7 +2978,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     })?,
                 })
             }
-            "pattern_reference" => {
+            "pattern_reference" | "named_pattern_reference" => {
                 self.enter_expr(node, depth)?;
                 self.stats.reference_edges =
                     self.stats.reference_edges.checked_add(1).ok_or_else(|| {
@@ -3072,6 +2992,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     required_field(self.source, &self.source_label, node, "name", "identifier")?;
                 Ok(ParsedExpr::Reference {
                     name: self.text(identifier)?.into(),
+                    instance: node
+                        .child_by_field_name("instance")
+                        .map(|alias| self.text(alias).map(CompactString::from))
+                        .transpose()?,
                     span: SourceSpan::new(self.source_id, node.byte_range()).map_err(|_| {
                         self.error(
                             node,
@@ -4334,6 +4258,29 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Some(previous.end_byte())
     }
 
+    fn binding_name(&self, node: Node<'_>) -> Result<CompactString, CompileError> {
+        if node.child_by_field_name("instance").is_some() {
+            return Err(self.error(
+                node,
+                DiagnosticCode::InvalidRelationModifier,
+                "a binding declaration needs a local name",
+            ));
+        }
+        self.capture_name(node)
+    }
+
+    fn capture_name(&self, node: Node<'_>) -> Result<CompactString, CompileError> {
+        let name = required_field(self.source, &self.source_label, node, "name", "identifier")?;
+        let name = self.text(name)?;
+        match node.child_by_field_name("instance") {
+            Some(instance) => Ok(CompactString::from(format!(
+                "{}::{name}",
+                self.text(instance)?
+            ))),
+            None => Ok(name.into()),
+        }
+    }
+
     fn text(&self, node: Node<'_>) -> Result<&'src str, CompileError> {
         node.utf8_text(self.source.text.as_bytes())
             .map_err(|error| {
@@ -4393,6 +4340,7 @@ fn is_expression_kind(kind: &str) -> bool {
             | "same_as"
             | "parenthesized_pattern"
             | "pattern_reference"
+            | "named_pattern_reference"
             | "pattern_sequence"
     )
 }

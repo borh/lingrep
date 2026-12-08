@@ -1705,6 +1705,7 @@ pub(crate) fn synthesize_hidden_emitters(
                 visibility: DefinitionVisibility::Pattern,
                 expr: ParsedExpr::Reference {
                     name: fragment.clone(),
+                    instance: None,
                     span,
                 },
                 relations: Box::default(),

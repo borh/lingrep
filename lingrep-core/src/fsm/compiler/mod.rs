@@ -13,6 +13,7 @@ mod drift;
 mod expand;
 mod format;
 mod guard;
+pub(crate) mod kinds;
 mod label_check;
 mod limits;
 mod lower;
@@ -531,6 +532,7 @@ fn compile_program(
     // over it, so nothing downstream of here can change the answer.
     let (mut diagnostics, evaluated) = unused_fragment_warnings(&bound, policy_draft.anchors());
     let analysis = analysis::analyze(&bound, &evaluated);
+    let attribute_kind_sites = kinds::attribute_kind_sites(&bound, &evaluated)?;
     let label_declarations = label_check::label_declarations(&parsed_labels, &bound);
     let label_errors = label_check::literal_errors(&parsed_labels, &label_declarations, &bound);
     if !label_errors.is_empty() {
@@ -580,6 +582,7 @@ fn compile_program(
         vectors: catalog_vectors,
         near_tests,
         label_declarations,
+        attribute_kind_sites,
     });
     check_assertion_spawn_budget(&matcher, &bound)?;
     let stats = CompilerStats {
@@ -898,6 +901,7 @@ impl CompileOutput {
             vectors: Vec::new(),
             near_tests: Vec::new(),
             label_declarations: Vec::new(),
+            attribute_kind_sites: Default::default(),
         });
         check_assertion_spawn_budget(&matcher, &bound)?;
         Ok(Some(matcher))

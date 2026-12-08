@@ -25,7 +25,6 @@ pub(crate) fn materialize_program(
             visits: 0,
             owned_bytes: 0,
             next_capture: 0,
-            captures: BTreeMap::new(),
             assertion_occurrences,
         };
         if !definition.is_ordinary_pattern() {
@@ -43,12 +42,12 @@ pub(crate) fn materialize_program(
         }
         let path = definition.name.clone();
         let expr = state.expand(
-            definition.id,
             definition
                 .expr()
                 .expect("ordinary patterns have expressions"),
             &path,
-            &mut BTreeMap::new(),
+            CaptureScope::Local,
+            &mut InclusionBindings::default(),
         )?;
         let relations = state.resolve_relations(definition.relations(), &expr)?;
         let (enhanced_relations, node_constraints, graph_bindings) = state
@@ -137,11 +136,11 @@ pub(crate) fn materialize_program(
                 MeasureSource::Tree(l, s) => MeasureSource::Tree(l.clone(), *s),
                 MeasureSource::Depth(l, c) => MeasureSource::Depth(
                     l.clone(),
-                    state.resolve_operand("measure", &captures, c, m.span)?,
+                    state.resolve_operand("measure", &expr, &captures, c, m.span)?,
                 ),
                 MeasureSource::Words(t) => MeasureSource::Words(t.clone()),
                 MeasureSource::Links { head, labels, test } => MeasureSource::Links {
-                    head: state.resolve_operand("measure", &captures, head, m.span)?,
+                    head: state.resolve_operand("measure", &expr, &captures, head, m.span)?,
                     labels: labels.clone(),
                     test: test.clone(),
                 },
@@ -325,23 +324,35 @@ fn parse_span_path(path: &str) -> Result<(String, Vec<AnnotatedSpanOperand>), &'
     Ok((kind.to_owned(), operands))
 }
 
+#[derive(Clone, Copy)]
+enum CaptureScope<'a> {
+    Local,
+    Instance(&'a str),
+    Private,
+}
+
 struct Materializer<'a> {
     bound: &'a BoundProgram,
     limits: &'a CompileLimits,
     visits: usize,
     owned_bytes: usize,
     next_capture: u32,
-    captures: BTreeMap<(DefinitionId, CaptureDeclId), CaptureId>,
     assertion_occurrences: &'a BTreeMap<SourceSpan, AssertionOccurrenceId>,
+}
+
+#[derive(Default)]
+struct InclusionBindings {
+    references: BTreeMap<DefinitionId, usize>,
+    captures: BTreeMap<CaptureDeclId, CaptureId>,
 }
 
 impl Materializer<'_> {
     fn expand(
         &mut self,
-        owner: DefinitionId,
         expr: &BoundExpr,
         path: &CompactString,
-        references: &mut BTreeMap<DefinitionId, usize>,
+        scope: CaptureScope<'_>,
+        bindings: &mut InclusionBindings,
     ) -> Result<ExecutionExpr, CompileError> {
         self.visits = self
             .visits
@@ -369,21 +380,21 @@ impl Materializer<'_> {
             BoundExpr::Sequence(expressions) => ExecutionExpr::Sequence(
                 expressions
                     .iter()
-                    .map(|expr| self.expand(owner, expr, path, references))
+                    .map(|expr| self.expand(expr, path, scope, bindings))
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
             ),
             BoundExpr::Alternation(expressions) => ExecutionExpr::Alternation(
                 expressions
                     .iter()
-                    .map(|expr| self.expand(owner, expr, path, references))
+                    .map(|expr| self.expand(expr, path, scope, bindings))
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
             ),
             BoundExpr::Intersection { operands, span } => ExecutionExpr::Intersection {
                 operands: operands
                     .iter()
-                    .map(|expr| self.expand(owner, expr, path, references))
+                    .map(|expr| self.expand(expr, path, scope, bindings))
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
                 span: *span,
@@ -391,13 +402,13 @@ impl Materializer<'_> {
             BoundExpr::AnyOrder { operands, span } => ExecutionExpr::AnyOrder {
                 operands: operands
                     .iter()
-                    .map(|expr| self.expand(owner, expr, path, references))
+                    .map(|expr| self.expand(expr, path, scope, bindings))
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
                 span: *span,
             },
             BoundExpr::Repeat { expr, min, max } => ExecutionExpr::Repeat {
-                expr: Box::new(self.expand(owner, expr, path, references)?),
+                expr: Box::new(self.expand(expr, path, scope, bindings)?),
                 min: *min,
                 max: *max,
             },
@@ -407,15 +418,20 @@ impl Materializer<'_> {
                 expr,
                 span,
             } => {
-                let id = CaptureId::new(self.next_capture);
-                self.next_capture = self.next_capture.checked_add(1).ok_or_else(|| {
-                    self.at(
-                        *span,
-                        DiagnosticCode::LimitExceeded,
-                        "capture identity overflowed",
-                    )
-                })?;
-                self.captures.insert((owner, *declaration), id);
+                let id = if let Some(&id) = bindings.captures.get(declaration) {
+                    id
+                } else {
+                    let id = CaptureId::new(self.next_capture);
+                    self.next_capture = self.next_capture.checked_add(1).ok_or_else(|| {
+                        self.at(
+                            *span,
+                            DiagnosticCode::LimitExceeded,
+                            "capture identity overflowed",
+                        )
+                    })?;
+                    bindings.captures.insert(*declaration, id);
+                    id
+                };
                 let display = CompactString::from(format!("{path}/{name}"));
                 self.owned_bytes = self
                     .owned_bytes
@@ -431,9 +447,25 @@ impl Materializer<'_> {
                 ExecutionExpr::Capture {
                     id,
                     name: name.clone(),
+                    lookup: match scope {
+                        CaptureScope::Local => Some(name.clone()),
+                        CaptureScope::Instance(instance) => {
+                            let qualified = CompactString::from(format!("{instance}::{name}"));
+                            self.owned_bytes = self.owned_bytes.saturating_add(qualified.len());
+                            if self.owned_bytes > self.limits.max_generated_owned_bytes() {
+                                return Err(self.at(
+                                    *span,
+                                    DiagnosticCode::LimitExceeded,
+                                    "lingrep patterns program exceeds the generated-owned-byte limit",
+                                ));
+                            }
+                            Some(qualified)
+                        }
+                        CaptureScope::Private => None,
+                    },
                     path: display,
                     span: *span,
-                    expr: Box::new(self.expand(owner, expr, path, references)?),
+                    expr: Box::new(self.expand(expr, path, scope, bindings)?),
                 }
             }
             BoundExpr::SameAs {
@@ -441,15 +473,20 @@ impl Materializer<'_> {
                 projection,
                 span,
             } => ExecutionExpr::SameAs {
-                capture: *self
+                capture: *bindings
                     .captures
-                    .get(&(owner, *declaration))
+                    .get(declaration)
                     .expect("definite assignment guarantees a materialized capture"),
                 projection: projection.clone(),
                 span: *span,
             },
-            BoundExpr::Definition { id, span } => {
-                let count = references.entry(*id).or_default();
+            BoundExpr::Definition {
+                id,
+                instance,
+                exports,
+                span,
+            } => {
+                let count = bindings.references.entry(*id).or_default();
                 *count = count.checked_add(1).ok_or_else(|| {
                     self.at(
                         *span,
@@ -464,13 +501,22 @@ impl Materializer<'_> {
                     .owned_bytes
                     .checked_add(nested_path.len())
                     .ok_or_else(|| self.limit("generated owned bytes overflowed"))?;
-                let mut nested_references = BTreeMap::new();
-                self.expand(
-                    *id,
+                let mut nested_bindings = InclusionBindings::default();
+                let nested_scope = match (scope, instance.as_deref()) {
+                    (CaptureScope::Local, Some(instance)) => CaptureScope::Instance(instance),
+                    _ => CaptureScope::Private,
+                };
+                let expanded = self.expand(
                     definition.expr().expect("lexicon references are refused"),
                     &nested_path,
-                    &mut nested_references,
-                )?
+                    nested_scope,
+                    &mut nested_bindings,
+                )?;
+                for export in exports {
+                    let capture = nested_bindings.captures[&export.source];
+                    bindings.captures.insert(export.destination, capture);
+                }
+                expanded
             }
         })
     }
@@ -499,7 +545,10 @@ impl Materializer<'_> {
                 self.at(
                     assignment.span,
                     DiagnosticCode::InvalidInterpretation,
-                    &format!("interpret names unknown capture `${capture}`"),
+                    &format!(
+                        "interpret names unknown capture `${capture}`.{}",
+                        super::capture_key::capture_scope_hint(expr, capture)
+                    ),
                 )
             })?;
             let mut bytes = ids
@@ -578,7 +627,9 @@ impl Materializer<'_> {
                     Ok(SpanOperand {
                         source: None,
                         capture: capture
-                            .map(|name| self.resolve_relation_operand(&captures, &name, path.span))
+                            .map(|name| {
+                                self.resolve_relation_operand(expr, &captures, &name, path.span)
+                            })
                             .transpose()?,
                         position,
                         label,
@@ -598,6 +649,7 @@ impl Materializer<'_> {
                 .map(|operand| {
                     Ok(SpanOperand {
                         capture: Some(self.resolve_relation_operand(
+                            expr,
                             &captures,
                             &operand.capture,
                             operand.source,
@@ -630,7 +682,7 @@ impl Materializer<'_> {
         let mut resolved = Vec::with_capacity(relations.len());
         for relation in relations {
             let head =
-                self.resolve_relation_operand(&by_name, &relation.head, relation.head_span)?;
+                self.resolve_relation_operand(expr, &by_name, &relation.head, relation.head_span)?;
             let target = match &relation.target {
                 RelationTarget::Captured {
                     polarity,
@@ -638,7 +690,7 @@ impl Materializer<'_> {
                     span,
                 } => RelationTarget::Captured {
                     polarity: *polarity,
-                    capture: self.resolve_relation_operand(&by_name, capture, *span)?,
+                    capture: self.resolve_relation_operand(expr, &by_name, capture, *span)?,
                     span: *span,
                 },
                 RelationTarget::Anonymous { polarity, span } => RelationTarget::Anonymous {
@@ -813,7 +865,10 @@ impl Materializer<'_> {
                         return Err(self.at(
                             *span,
                             DiagnosticCode::EnhancedGraphBindingUndefined,
-                            &format!("undefined enhanced graph or surface binding `${name}`"),
+                            &format!(
+                                "undefined enhanced graph or surface binding `${name}`.{}",
+                                super::capture_key::capture_scope_hint(expr, name)
+                            ),
                         ));
                     }
                     continue;
@@ -829,7 +884,10 @@ impl Materializer<'_> {
                         return Err(self.at(
                             *span,
                             DiagnosticCode::EnhancedGraphBindingUndefined,
-                            &format!("graph binding `${name}` is referenced before it is declared"),
+                            &format!(
+                                "graph binding `${name}` is referenced before it is declared.{}",
+                                super::capture_key::capture_scope_hint(expr, name)
+                            ),
                         ));
                     }
                     BoundEnhancedEndpoint::Reference { .. }
@@ -845,7 +903,7 @@ impl Materializer<'_> {
                 | BoundEnhancedEndpoint::Binding { name, span, .. } => (name, *span),
                 BoundEnhancedEndpoint::BasicHead { dependent, span } => {
                     return Ok(ExecutionEnhancedEndpoint::BasicHead(
-                        this.resolve_relation_operand(&captures, dependent, *span)?,
+                        this.resolve_relation_operand(expr, &captures, dependent, *span)?,
                     ));
                 }
             };
@@ -871,7 +929,10 @@ impl Materializer<'_> {
                     this.at(
                         span,
                         DiagnosticCode::EnhancedGraphBindingUndefined,
-                        &format!("undefined enhanced graph or surface binding `${name}`"),
+                        &format!(
+                            "undefined enhanced graph or surface binding `${name}`.{}",
+                            super::capture_key::capture_scope_hint(expr, name)
+                        ),
                     )
                 })
         };
@@ -1022,16 +1083,18 @@ impl Materializer<'_> {
 
     fn resolve_relation_operand(
         &self,
+        expr: &ExecutionExpr,
         by_name: &BTreeMap<&str, Vec<CaptureId>>,
         name: &str,
         span: SourceSpan,
     ) -> Result<CaptureId, CompileError> {
-        self.resolve_operand("where", by_name, name, span)
+        self.resolve_operand("where", expr, by_name, name, span)
     }
 
     fn resolve_operand(
         &self,
         clause: &str,
+        expr: &ExecutionExpr,
         by_name: &BTreeMap<&str, Vec<CaptureId>>,
         name: &str,
         span: SourceSpan,
@@ -1051,7 +1114,8 @@ impl Materializer<'_> {
                 DiagnosticCode::WhereCaptureUndefined,
                 &format!(
                     "`{clause}` operand `${name}` names no capture in this \
-                     definition's expression"
+                     definition's scope.{}",
+                    super::capture_key::capture_scope_hint(expr, name)
                 ),
             )),
         }
@@ -1093,8 +1157,16 @@ fn collect_capture_names<'expr>(
     by_name: &mut BTreeMap<&'expr str, Vec<CaptureId>>,
 ) {
     for node in expr.descendants() {
-        if let ExecutionExpr::Capture { id, name, .. } = node {
-            by_name.entry(name.as_str()).or_default().push(*id);
+        if let ExecutionExpr::Capture {
+            id,
+            lookup: Some(name),
+            ..
+        } = node
+        {
+            let captures = by_name.entry(name.as_str()).or_default();
+            if !captures.contains(id) {
+                captures.push(*id);
+            }
         }
     }
 }

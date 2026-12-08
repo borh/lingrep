@@ -552,10 +552,10 @@ it is now.
 
 A question without `corpus` can be asked of any corpus: give one with
 `--corpus`, by name or path. `--corpus` also replaces the corpus and the
-analysis a question records. A question with `exclude_sentences` is the
-exception, because its ordinals count one analysis: the corpus given must
-have that analysis, and when the name was recorded with it, the error gives
-the `--corpus NAME@ANALYSIS` value that reads that artifact. The question
+analysis a question records. A question with `exclude_sentences` or
+`corpus.document` requires the analysis its ordinals refer to. When the
+name was recorded with that analysis, the error gives the
+`--corpus NAME@ANALYSIS` value that reads the artifact. The question
 interface opens a question without `corpus` against the corpus selected on
 the page.
 
@@ -583,12 +583,14 @@ record is empty. It cannot also set `group_by`, `sample` or
 `exclude_sentences`, because a count table counts every sentence, and it
 has no `--summarize` or TSV answer.
 
-The question interface saves this format and opens it. Three further
-fields record limits that only the interface applies: `catalog.pattern`
-asks for one pattern of the source, `corpus.document` asks one document by
-its ordinal, and `vectors_blake3` is the digest of the word-vector table
-that answered `near` tests. `ling question run` rejects a question that
-sets any of them. The interface rejects a question that sets `overlaps`.
+The CLI and question interface both apply `catalog.pattern` to select a
+published definition, and `corpus.document` to select one document from the
+pinned `corpus.analysis`. Document selection cannot be combined with
+`where`. For a question that pins `vectors_blake3`, set
+`LINGREP_VECTORS_PATH` to the original word-vector file or bundle before
+running the CLI. A missing or different table stops the run. Both runners
+also apply the saved `overlaps` override. Pattern, document, and vector
+selections are available for matching and summary questions.
 
 A `lingrep.question/v1` file saved by an earlier question interface is
 accepted. A v2 file with a field this release does not define is rejected,

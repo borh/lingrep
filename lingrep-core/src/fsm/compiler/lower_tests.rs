@@ -724,6 +724,7 @@ fn preserves_references_parentheses_named_groups_and_unicode_names() {
             expr: Box::new(ParsedExpr::Group(Box::new(ParsedExpr::Alternation(vec![
                 ParsedExpr::Reference {
                     name: "参照".into(),
+                    instance: None,
                     span: SourceSpan::new(
                         SourceId::new(0),
                         reference_start..reference_start + "@参照".len(),

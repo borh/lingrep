@@ -8,7 +8,7 @@ use super::model::{
     ExecutionRoute, RelationLabel, RelationLabels, RelationPolarity, RelationStem, RelationTarget,
     SourceRegistry, SourceSpan,
 };
-use super::width::{Width, execution_width};
+use super::width::{Width, execution_width, visit_execution_widths};
 
 const MAX_BACKREFERENCED_WIDTH: usize = 8;
 
@@ -19,7 +19,20 @@ pub(crate) fn analyze_program(
     for definition in definitions {
         checked_width(&definition.expr, sources)?;
         let mut capture_widths = BTreeMap::new();
-        collect_capture_widths(&definition.expr, &definition.expr, &mut capture_widths)?;
+        let mut same_as_widths = BTreeMap::new();
+        visit_execution_widths(&definition.expr, &mut |node, width| match node {
+            ExecutionExpr::Capture { id, .. } => {
+                capture_widths
+                    .entry(*id)
+                    .and_modify(|prior: &mut Width| *prior = prior.or(width))
+                    .or_insert(width);
+            }
+            ExecutionExpr::SameAs { .. } => {
+                same_as_widths.insert(std::ptr::from_ref(node), width);
+            }
+            _ => {}
+        })
+        .map_err(|_| width_overflow())?;
         let mut referenced = BTreeSet::new();
         let mut diagnostics = Vec::new();
         inspect_intersection_operands(&definition.expr, false, sources, &mut diagnostics);
@@ -32,7 +45,7 @@ pub(crate) fn analyze_program(
         inspect_same_as(
             &definition.expr,
             false,
-            &capture_widths,
+            &same_as_widths,
             &mut referenced,
             sources,
             &mut diagnostics,
@@ -491,7 +504,9 @@ fn branch_guards(expr: &ExecutionExpr) -> BTreeMap<CaptureId, Vec<BranchGuard>> 
             }
             // Nested captures inherit their parent's alternation guards.
             ExecutionExpr::Capture { id, .. } => {
-                out.insert(*id, guards.clone());
+                out.entry(*id)
+                    .and_modify(|common| common.retain(|guard| guards.contains(guard)))
+                    .or_insert_with(|| guards.clone());
             }
             _ => {}
         }
@@ -568,19 +583,6 @@ fn first_empty_intersection(
     })
 }
 
-fn collect_capture_widths(
-    expr: &ExecutionExpr,
-    root: &ExecutionExpr,
-    widths: &mut BTreeMap<CaptureId, Width>,
-) -> Result<(), CompileError> {
-    for node in expr.descendants() {
-        if let ExecutionExpr::Capture { id, expr, .. } = node {
-            widths.insert(*id, measured(expr, root)?);
-        }
-    }
-    Ok(())
-}
-
 fn inspect_any_order_operands(
     expr: &ExecutionExpr,
     root: &ExecutionExpr,
@@ -638,7 +640,7 @@ fn first_capture_span(expr: &ExecutionExpr) -> Option<SourceSpan> {
 fn inspect_same_as(
     expr: &ExecutionExpr,
     beneath_unbounded: bool,
-    widths: &BTreeMap<CaptureId, Width>,
+    widths: &BTreeMap<*const ExecutionExpr, Width>,
     referenced: &mut BTreeSet<CaptureId>,
     sources: &SourceRegistry,
     diagnostics: &mut Vec<Diagnostic>,
@@ -651,7 +653,7 @@ fn inspect_same_as(
             continue;
         };
         referenced.insert(*capture);
-        let width = widths[capture];
+        let width = widths[&std::ptr::from_ref(node)];
         let failure = if width.min == 0 {
             Some((
                 DiagnosticCode::BackreferencedCaptureNullable,

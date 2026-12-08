@@ -84,32 +84,6 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
     assert_success(&saved_by_the_question_ui);
     assert_eq!(match_records(&saved_by_the_question_ui.stdout), expected);
 
-    for (field, limited) in [
-        (
-            "catalog.pattern",
-            serde_json::json!({"catalog": {"source": SOURCE, "pattern": "animal"}}),
-        ),
-        (
-            "corpus.document",
-            serde_json::json!({"corpus": {"name": "animals", "document": 0}}),
-        ),
-        (
-            "vectors_blake3",
-            serde_json::json!({"vectors_blake3": "a".repeat(64)}),
-        ),
-    ] {
-        let mut document = question.clone();
-        document
-            .as_object_mut()
-            .unwrap()
-            .extend(limited.as_object().unwrap().clone());
-        let rejected = ask(document);
-        assert!(!rejected.status.success());
-        assert!(match_records(&rejected.stdout).is_empty());
-        let stderr = String::from_utf8_lossy(&rejected.stderr);
-        assert!(stderr.contains(field), "{stderr}");
-    }
-
     // After the source changes, the question still reads the artifact
     // recorded for its analysis, and the name is neither rebuilt nor rebound.
     let record = store.join("animals.jsonl");
@@ -720,4 +694,116 @@ fn an_excluded_sentence_outside_the_corpus_is_reported_as_the_question_field() {
     assert!(stderr.contains("`exclude_sentences`"), "{stderr}");
     assert!(stderr.contains("999"), "{stderr}");
     assert!(!stderr.contains("--exclude-sentences"), "{stderr}");
+}
+
+#[test]
+fn web_question_replays_pattern_document_and_vector_selections() {
+    let scratch = tempfile::tempdir().unwrap();
+    let corpus = scratch.path().join("source.conllu");
+    let artifact = scratch.path().join("source.lingcorpus");
+    let vectors = scratch.path().join("vectors.vec");
+    let saved = scratch.path().join("question.json");
+    fs::write(&corpus,
+        "# newdoc id = first\n1\twalk\twalk\tVERB\t_\t_\t0\troot\t_\t_\n\n# newdoc id = second\n1\tstroll\tstroll\tVERB\t_\t_\t0\troot\t_\t_\n"
+    ).unwrap();
+    fs::write(&vectors, "2 2\nwalk 1 0\nstroll 1 0\n").unwrap();
+    let build = lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&corpus)
+        .output()
+        .unwrap();
+    assert_success(&build);
+    let analysis = lingrep_corpus::CorpusArtifact::open(&artifact)
+        .unwrap()
+        .analysis_identity()
+        .as_bytes()
+        .to_owned();
+    let analysis = lingrep_corpus::format_identity(&analysis);
+    let digest = lingrep_corpus::word_vectors::VectorTable::open(&vectors)
+        .unwrap()
+        .digest()
+        .to_hex()
+        .to_string();
+    let source = "fragment verb := (?<verb> [lemma near walk >= 0.9]).\nkey: [$hit::verb.lemma]\np := @verb::hit.\nother := [].";
+    let question = serde_json::json!({
+        "format": "lingrep.question/v2",
+        "catalog": {"source": source, "pattern": "p"},
+        "corpus": {"name": "source", "analysis": analysis, "document": 1},
+        "vectors_blake3": digest
+    });
+    fs::write(&saved, question.to_string()).unwrap();
+    let run = |table: Option<&std::path::Path>| {
+        let mut command = lingrep();
+        command.env_remove("LINGREP_VECTORS_PATH");
+        if let Some(path) = table {
+            command.env("LINGREP_VECTORS_PATH", path);
+        }
+        command
+            .args(["--json", "question", "run"])
+            .arg(&saved)
+            .arg("--corpus")
+            .arg(&artifact)
+            .output()
+            .unwrap()
+    };
+    let result = run(Some(&vectors));
+    assert_success(&result);
+    let records = match_records(&result.stdout);
+    let [only] = records.as_slice() else {
+        panic!("{records:?}")
+    };
+    let event: serde_json::Value = serde_json::from_str(only).unwrap();
+    assert_eq!(event["data"]["pattern"], "p");
+    assert_eq!(event["data"]["document_ordinal"], 1);
+    assert_eq!(event["data"]["surface"], "stroll");
+    assert_eq!(
+        event["data"]["captures"][0]["hygienic_path"],
+        "p/verb#1/verb"
+    );
+    assert_eq!(event["data"]["key"][0]["value"], "stroll");
+
+    let patterns = scratch.path().join("patterns.lx");
+    fs::write(&patterns, source).unwrap();
+    let direct = lingrep()
+        .args(["--json", "matches", "--patterns"])
+        .arg(&patterns)
+        .arg("--corpus")
+        .arg(&artifact)
+        .arg("--vectors")
+        .arg(&vectors)
+        .output()
+        .unwrap();
+    assert_success(&direct);
+    let mut direct_record = match_records(&direct.stdout)
+        .iter()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["data"]["pattern"] == "p" && event["data"]["document_ordinal"] == 1)
+        .unwrap();
+    direct_record["data"]["sequence"] = serde_json::json!(0);
+    assert_eq!(event, direct_record);
+
+    let changed = scratch.path().join("different.vec");
+    fs::write(&changed, "2 2\nwalk 1 0\nstroll 0 1\n").unwrap();
+    for table in [None, Some(changed.as_path())] {
+        let rejected = run(table);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("vectors_blake3"));
+    }
+
+    let legacy = serde_json::json!({
+        "format": "lingrep.question/v1",
+        "source": source,
+        "pattern": "p",
+        "corpus": "source",
+        "analysis": analysis,
+        "where": "",
+        "document": 1,
+        "vectors_blake3": digest,
+    });
+    fs::write(&saved, legacy.to_string()).unwrap();
+    let replay = run(Some(&vectors));
+    assert_success(&replay);
+    assert_eq!(match_records(&replay.stdout), records);
 }

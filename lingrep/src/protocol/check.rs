@@ -162,6 +162,8 @@ pub struct BindingData {
     /// the check then fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_location: Option<crate::protocol::diagnostic::DiagnosticLocation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

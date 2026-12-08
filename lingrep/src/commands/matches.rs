@@ -683,6 +683,7 @@ pub fn run(
                 all: args.publish_all_attributes,
             },
             scope_clause: scope_clause.as_ref(),
+            document: args.selection.document,
             exclude_sentences: args.exclude_sentences.as_deref(),
             profile: if plan.limit.is_none()
                 && (config.segmentation != lingrep_core::analysis::SegmentationMode::Analyzer

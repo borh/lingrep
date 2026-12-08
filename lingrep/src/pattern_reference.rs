@@ -25,6 +25,7 @@ PATTERN EXPRESSIONS
   [TOKEN_TEST]                     one token satisfying the predicate
   []                               any one token
   @name                            a pattern or fragment reference
+  @name::instance                  name one inclusion for capture references
   EXPR EXPR                        sequence
   EXPR | EXPR                     alternation
   EXPR & EXPR                     intersection on the same span
@@ -34,6 +35,7 @@ PATTERN EXPRESSIONS
   EXPR{N}  EXPR{N,}  EXPR{N,M}    bounded repetition
   ^  $                             sentence start and sentence end
   (?<name> EXPR)                  named capture
+  $name / $instance::name        local capture / direct capture of a named inclusion
   same_as($name)                  repeat the captured token span by `text`
   same_as($name, by=ATTR)         repeat it by another attribute
   preceded_by(EXPR)               require a match ending here

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use lingrep_core::fsm::catalog_fingerprint;
 use lingrep_core::fsm::{
-    CompileLimits, CompileOutput, CompiledCatalog, PatternSource, catalog_fingerprint_with_vectors,
-    compile_catalog, compile_catalog_with_vectors, normalize_inline_pattern,
+    CompileLimits, CompileOutput, CompiledCatalog, PatternSource, WordVectors,
+    catalog_fingerprint_with_vectors, compile_catalog_selection, normalize_inline_pattern,
 };
 use lingrep_corpus::word_vectors::VectorTable;
 use tree_sitter::{Node, Parser};
@@ -22,6 +22,11 @@ pub(crate) enum CatalogInput {
     Inline(String),
     /// A complete catalog's text, which may publish several patterns.
     Catalog(String),
+    Question {
+        text: String,
+        pattern: Option<String>,
+        vectors: Option<blake3::Hash>,
+    },
 }
 
 pub(crate) struct CatalogSource {
@@ -67,10 +72,28 @@ pub(crate) fn load_and_compile_with_vectors(
     let table = vectors_path(vectors)
         .map(|path| VectorTable::open(&path))
         .transpose()?;
-    compile(
+    let selection = if let CatalogInput::Question {
+        pattern, vectors, ..
+    } = input
+    {
+        if let Some(expected) = vectors {
+            let actual = table.as_ref().map(VectorTable::digest);
+            if actual != Some(*expected) {
+                let actual = actual.map_or_else(|| "no table".to_owned(), |hash| hash.to_string());
+                return Err(CliError::InvalidArgs(format!(
+                    "`vectors_blake3` pins {expected}, but LINGREP_VECTORS_PATH resolved {actual}"
+                )));
+            }
+        }
+        pattern.as_deref()
+    } else {
+        None
+    };
+    compile_selected(
         source,
         table.as_ref(),
         matches!(input, CatalogInput::File(_)),
+        selection,
     )
 }
 
@@ -88,13 +111,21 @@ pub(crate) fn compile(
     table: Option<&VectorTable>,
     authored_file: bool,
 ) -> Result<LoadedCatalog, CliError> {
-    let pattern_source = PatternSource::named(&source.name, &source.text);
-    let output = match table {
-        Some(table) => {
-            compile_catalog_with_vectors(pattern_source, CompileLimits::default(), table)
-        }
-        None => compile_catalog(pattern_source, CompileLimits::default()),
-    }
+    compile_selected(source, table, authored_file, None)
+}
+
+fn compile_selected(
+    source: CatalogSource,
+    table: Option<&VectorTable>,
+    authored_file: bool,
+    selection: Option<&str>,
+) -> Result<LoadedCatalog, CliError> {
+    let output = compile_catalog_selection(
+        PatternSource::named(&source.name, &source.text),
+        CompileLimits::default(),
+        selection,
+        table.map(|table| table as &dyn WordVectors),
+    )
     .map_err(|error| CliError::CatalogCompile {
         error,
         source_text: source.text.clone(),
@@ -138,7 +169,7 @@ pub(crate) fn load(input: &CatalogInput) -> Result<CatalogSource, CliError> {
                 text,
             })
         }
-        CatalogInput::Catalog(text) => Ok(CatalogSource {
+        CatalogInput::Catalog(text) | CatalogInput::Question { text, .. } => Ok(CatalogSource {
             name: "inline.lx".into(),
             text: text.clone(),
         }),

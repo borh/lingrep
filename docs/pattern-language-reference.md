@@ -228,6 +228,30 @@ Parentheses affect precedence only. A named group `(?<name> …)` is an observab
 capture with a half-open span. A quantifier repeats its complete operand,
 including a group or a referenced definition.
 
+A bare capture reference such as `$v` reads a capture declared in its own
+definition. To read a capture declared directly in an included definition,
+name that inclusion with `@F::left` and refer to `$left::v`. Each instance
+name identifies one written inclusion and must be unique within the
+definition. A nested inclusion's captures stay private to its immediate
+caller. The same scope applies to `where`, `measure`, `interpret`, `key:`,
+`tags:` and `transform:` scope. For example, `$left::v.unidic.lemma`
+projects the named instance's capture. Match records retain their
+expansion paths such as `p/F#1/v`.
+
+Alternatives can share a capture name when each branch binds it. For
+example, `(?<x> 猫) が 来る | 来る (?<x> 猫)` exposes one `$x`.
+The span comes from the branch that matched. After the alternation, its
+allowed widths include the widths from every branch. A dependency endpoint
+therefore requires every declaration of the shared capture to cover exactly
+one token. A name declared once may still be absent in another branch.
+
+If a capture completes more than once on the successful path, its binding
+is the last span it captured. An iteration that skips it leaves the previous
+span available. The binding is absent if the capture never completes.
+`same_as` reads the current span at that point in the expression.
+`where`, the match record, and publication policy read the final span.
+In a key projection, `first` and `last` select a token within that span.
+
 `same_as($name)` consumes a span equal to the capture's; the capture must be
 1–8 tokens and definitely assigned, and one definition may reference one capture.
 `by` is any token attribute name (default `text`).
@@ -571,9 +595,9 @@ repeated alternation can bind both captures on separate iterations.
 Apply `where` before longest-match selection and policy, as described
 under [match publication](#which-matches-a-definition-publishes).
 Basic dependency clauses require `dep.head` and `dep.rel` at binding
-and consult only basic edges. A fragment's captures may supply
-operands to the emitting pattern. Declare the clause on that pattern.
-Optional captured edges are unsupported.
+and consult only basic edges. Declare the clause on the emitting pattern.
+Name each included instance whose captures the clause reads. Optional
+captured edges are unsupported.
 [`ud-dependency.lx`](../patterns/ud-dependency.lx)
 
 ### Basic dependency paths
@@ -741,8 +765,9 @@ rareru := (?<possible> られる) | (?<affected> られる).
 ```
 
 One token produces one match with two readings. Each reading retains
-the distinct joint assignment, including repeated role occurrences
-and their half-open token spans. Missing roles contribute no
+the distinct joint assignment, including a role occurrence for every successful
+completion of its capture on that reading. Each occurrence has a half-open
+token span. Missing roles contribute no
 occurrence or classification. Labels are strings, booleans, or signed
 integers. The emitting definition declares the roles, including for
 captures inside references.

@@ -8,7 +8,7 @@ export class ServiceError extends Error {
 }
 export const expiredSearch = (error) => error instanceof ServiceError && (error.status === 404 || error.status === 410);
 /** Builds an Analysis tools permalink request with compound derivation disabled. */
-export const workbenchLinkRequest = (source, corpus) => new URLSearchParams({ pattern: source, corpus, derive_compounds: 'false' }).toString();
+export const workbenchLinkRequest = (source, corpus, overlaps) => new URLSearchParams({ pattern: source, corpus, derive_compounds: 'false', ...(overlaps ? { overlaps } : {}) }).toString();
 /** Returns null unless `payload.path` starts with `?`. */
 export const workbenchHref = (payload, base = document.baseURI) => {
     const path = payload?.path;

@@ -93,6 +93,7 @@ struct Submission {
     #[serde(default)]
     expected_analysis_identity: Option<String>,
     expected_vectors_blake3: Option<String>,
+    overlaps: Option<String>,
     /// Publishes only this pattern of `source`.
     #[serde(default)]
     pattern: Option<String>,
@@ -118,6 +119,10 @@ async fn submit(
         .map(blake3::Hash::from_hex)
         .transpose()
         .map_err(|_| invalid("The saved word-vector digest must contain 64 hexadecimal digits."))?;
+    let overlaps = crate::snapshot::overlaps_of_form(body.overlaps.as_deref());
+    if crate::snapshot::overlaps_value(overlaps) != body.overlaps.as_deref() {
+        return Err(invalid("The overlap override must be keep or longest."));
+    }
     let slot = store.corpora.resolve(Some(&body.dataset)).ok_or_else(|| {
         invalid("This corpus is not available on this server. Choose another corpus.")
     })?;
@@ -139,6 +144,7 @@ async fn submit(
                 retained: Some(30),
                 run_options: crate::snapshot::RunOptions {
                     document_reach: true,
+                    overlaps,
                     ..Default::default()
                 },
                 search_scope: scope,
@@ -454,6 +460,11 @@ async fn project_run_with_cache(
         .or_else(|| current_ready.as_ref().map(|ready| &ready.identity))
         .map(|identity| {
             let mut data = json!({"analysis_identity":identity.as_str()});
+            if let Some(overlaps) =
+                snapshot.and_then(|s| crate::snapshot::overlaps_value(s.run_options.overlaps))
+            {
+                data["overlaps"] = json!(overlaps);
+            }
             if let Some(vectors) = snapshot.and_then(|s| s.vectors_binding.as_ref()) {
                 data["vectors_blake3"] = json!(vectors.digest.to_hex().as_str());
             }

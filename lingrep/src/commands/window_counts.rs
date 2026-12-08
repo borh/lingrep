@@ -70,6 +70,7 @@ pub(super) fn run(
                 all: false,
             },
             scope_clause: None,
+            document: args.selection.document,
             exclude_sentences: args.exclude_sentences.as_deref(),
             profile: SourceProfile::Matching(QueryMode::Summarize),
             char_offsets: false,

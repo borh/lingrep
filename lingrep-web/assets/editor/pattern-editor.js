@@ -423,6 +423,7 @@ export const PATTERN_NAVIGATION_QUERY = `
 ((metadata_entry key: (_) @_group_key value: (metadata_list (metadata_string) @literal_group))
  (#eq? @_group_key "groups"))
 (pattern_reference (identifier) @reference) @reference.site
+(named_pattern_reference name: (identifier) @reference) @reference.site
 (set_reference (identifier) @reference) @reference.site
 (test_reference (identifier) @reference) @reference.site
 `;

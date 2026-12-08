@@ -85,6 +85,12 @@ pub enum CliError {
     #[error("Invalid arguments: {0}")]
     InvalidArgs(String),
 
+    #[error("Invalid arguments: {message}")]
+    CatalogBinding {
+        message: String,
+        location: Box<DiagnosticLocation>,
+    },
+
     #[cfg(feature = "web")]
     #[error("{0}")]
     Serve(#[from] lingrep_web::serve::ServeError),
@@ -232,6 +238,11 @@ impl CliError {
         use RetryPolicy::{AfterChange, Safe, Unsafe};
         use lingrep_corpus::{CountTableError, ReadingSidecarError};
         match self {
+            Self::CatalogBinding { location, .. } => {
+                let mut class = ErrorClassification::usage("attribute_kind_conflict", Catalog);
+                class.location = Some((**location).clone());
+                class
+            }
             Self::InvalidArgs(_) => {
                 ErrorClassification::usage("invalid_invocation", DiagnosticStage::Invocation)
             }

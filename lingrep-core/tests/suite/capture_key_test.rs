@@ -178,18 +178,6 @@ fn a_key_naming_no_capture_is_an_error() {
     assert_code(&error, DiagnosticCode::AmbiguousCaptureReference);
 }
 
-/// P3 measured this: a quantified capture compiles silently and keeps only the
-/// last iteration, leaving no trace in match output. Keying on one would key on
-/// an arbitrary occurrence and look like it worked.
-#[test]
-fn keying_on_a_quantified_capture_is_an_error() {
-    let error = compile_err(
-        "key: [$noun.lemma]\npattern np := ((?<noun> [text=実験]) [text=と]){1,3} [text=行っ].\n",
-        "a quantified capture keeps only its last iteration",
-    );
-    assert_code(&error, DiagnosticCode::AmbiguousCaptureReference);
-}
-
 #[test]
 fn keying_on_a_capture_that_can_span_several_tokens_is_an_error() {
     let error = compile_err(
@@ -371,27 +359,6 @@ fn a_zero_width_capture_is_refused_under_every_component() {
             "a zero-width capture has no token to project",
         );
         assert_code(&error, DiagnosticCode::MultiTokenCaptureProjection);
-    }
-}
-
-/// The ambiguity checks are about *which* capture is read, so they hold however
-/// it is projected. A quantified capture keeps only its last iteration whether
-/// the key asks for one token or all of them.
-#[test]
-fn a_quantified_capture_stays_an_error_under_every_component() {
-    for declared in [
-        "[$c.lemma]",
-        "[$c.first.lemma]",
-        "[$c.last.lemma]",
-        "[$c.span.lemma]",
-    ] {
-        let error = compile_err(
-            &format!(
-                "key: {declared}\npattern p := ((?<c> [text=実験]) [text=と]){{1,3}} [text=行っ].\n"
-            ),
-            "a quantified capture keeps only its last iteration",
-        );
-        assert_code(&error, DiagnosticCode::AmbiguousCaptureReference);
     }
 }
 
@@ -616,20 +583,8 @@ fn binding_failures_precede_independent_whole_match_width_errors() {
 }
 
 // ---------------------------------------------------------------------------
-// Tagging is held to the same multiplicity rules as keying.
-//
-// An ambiguous capture is a compile error under keying and tagging, never a
-// silent first- or all-wins choice. Only `key:` was checked, so a
-// `tags:` projection over a repeated or multi-token capture did exactly what
-// that forbids: it read the first token of the last iteration and published a
-// plausible value. Form (b), capture *presence*, is exempt below and says why.
-//
-// A tag projection stays single-token. `key:`'s `{first|last|span}` spelling is
-// not extended here: the measurement that justified components
-// was about keys, and a second copy of the vocabulary would have to be kept in
-// step with `substitute`'s unreconciled `component:` for no witnessed demand.
-// ---------------------------------------------------------------------------
-
+// Tag projections require a single-token binding. Presence tags can also
+// report captures with wider spans.
 const QUANTIFIED: &str = "pattern p := ((?<c> [text=実験]) [text=と]){1,3} [text=行っ].\n";
 const WIDE: &str = "pattern p := (?<c> [text=実験]{1,3}) [text=を].\n";
 
@@ -649,23 +604,6 @@ fn a_tag_naming_no_capture_is_an_error() {
     );
 }
 
-/// The gap this section closes. A quantified capture keeps only its last
-/// iteration, so the tag carried a value off one arbitrary occurrence and no
-/// output revealed which.
-#[test]
-fn tagging_a_quantified_capture_is_an_error() {
-    assert_code(
-        &tagged_err(
-            "{voice: {$c: \"lemma\"}}",
-            QUANTIFIED,
-            "a quantified capture keeps only its last iteration",
-        ),
-        DiagnosticCode::AmbiguousCaptureReference,
-    );
-}
-
-/// The other half of the gap: projection read `tokens[found.start]`
-/// unconditionally, so a three-token capture silently tagged on its first.
 #[test]
 fn tagging_a_capture_that_can_span_several_tokens_is_an_error() {
     assert_code(
@@ -1269,5 +1207,149 @@ fn ineligible_key_fields_have_no_edit_and_leave_eligible_siblings_editable() {
             expected,
             "{source}"
         );
+    }
+}
+
+#[test]
+fn qualified_and_local_projections_read_the_intended_occurrences() {
+    let output = compile(
+        "fragment F := (?<v> []).\n\
+         key: [$v.lemma, $left::v.lemma, $right::v.lemma]\n\
+         tags: {presence: {left::v: \"present\"}, projected: {$right::v: \"lemma\"}}\n\
+         transform: [{op: \"join\", scope: \"$right::v\"}]\n\
+         p := @F::left (?<v> []) @F::right.",
+    )
+    .unwrap();
+    let tokens = [
+        token("a", "first"),
+        token("b", "second"),
+        token("c", "third"),
+    ];
+    let matches = output.matcher.find_matches(&tokens);
+    let policy = output.matcher.catalog_policy();
+    let anchors = output.matcher.anchor_positions(&tokens);
+    let mut stats = lingrep_core::fsm::PolicyStats::default();
+    let mut program = lingrep_core::fsm::ProgramStats::for_program(policy.program());
+    let records = lingrep_core::fsm::apply_policy_records(
+        policy,
+        &matches,
+        &tokens,
+        &anchors,
+        &mut stats,
+        &mut program,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        records[0].key.as_deref(),
+        Some(
+            &[
+                field("$v.lemma", "second"),
+                field("$left::v.lemma", "first"),
+                field("$right::v.lemma", "third"),
+            ][..]
+        )
+    );
+    assert_eq!(
+        records[0].tags,
+        [
+            ("presence".into(), "present".to_owned()),
+            ("projected".into(), "third".to_owned()),
+        ]
+    );
+    assert_eq!(records[0].unit.as_deref(), Some("c"));
+}
+
+#[test]
+fn repeated_capture_projections_follow_the_last_successful_binding() {
+    use lingrep_core::fsm::{Capture, Match, PolicyStats, ProgramStats, apply_policy_records};
+
+    for (fragment, body, name, path, words, expected_position) in [
+        ("", "(?<c> []){2}", "c", "p/c", ["one", "two"], Some(1)),
+        (
+            "",
+            "((?<c> [text=one]) | [text=two]){2}",
+            "c",
+            "p/c",
+            ["one", "two"],
+            Some(0),
+        ),
+        (
+            "",
+            "((?<c> [text=one]) | [text=two]){2}",
+            "c",
+            "p/c",
+            ["two", "two"],
+            None,
+        ),
+        (
+            "fragment F := (?<c> []).\n",
+            "@F::item{2}",
+            "item::c",
+            "p/F#1/c",
+            ["one", "two"],
+            Some(1),
+        ),
+    ] {
+        let source = format!(
+            "{fragment}key: [${name}.lemma, ${name}.first.lemma, ${name}.last.lemma, ${name}.span.lemma]\n\
+             tags: {{reading: {{${name}: \"lemma\"}}}}\n\
+             transform: [{{op: \"join\", scope: \"${name}\"}}]\n\
+             p := ^ {body} $."
+        );
+        let output = compile(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        let tokens = words.map(|word| token(word, word));
+        let matches = output.matcher.try_find_matches(&tokens).unwrap();
+        assert_eq!(
+            matches,
+            [Match {
+                pattern: "p".into(),
+                start: 0,
+                end: 2,
+                captures: expected_position
+                    .iter()
+                    .map(|&start| Capture {
+                        name: "c".into(),
+                        path: path.into(),
+                        start,
+                        end: start + 1,
+                    })
+                    .collect(),
+                graph_bindings: Box::default(),
+                interpretations: Box::default(),
+                lexical: None,
+            }],
+            "{source}"
+        );
+        let policy = output.matcher.catalog_policy();
+        let records = apply_policy_records(
+            policy,
+            &matches,
+            &tokens,
+            &output.matcher.anchor_positions(&tokens),
+            &mut PolicyStats::default(),
+            &mut ProgramStats::for_program(policy.program()),
+            None,
+        )
+        .unwrap();
+        let [record] = records.as_slice() else {
+            panic!("expected one record: {records:?}")
+        };
+        let value = expected_position.map(|position| words[position]);
+        let fields = value.map(|value| {
+            ["lemma", "first.lemma", "last.lemma", "span.lemma"]
+                .map(|projection| field(&format!("${name}.{projection}"), value))
+        });
+        assert_eq!(
+            record.key.as_deref(),
+            fields.as_ref().map(<[_; 4]>::as_slice),
+            "{source}"
+        );
+        let tags: Vec<_> = value
+            .into_iter()
+            .map(|value| ("reading".into(), value.to_owned()))
+            .collect();
+        assert_eq!(record.tags, tags, "{source}");
+        assert_eq!(record.unit.as_deref(), value, "{source}");
     }
 }

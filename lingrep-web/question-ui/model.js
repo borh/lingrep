@@ -1,3 +1,10 @@
+export function overlapOverride(value) {
+    if (value === undefined)
+        return undefined;
+    if (value === 'keep' || value === 'longest')
+        return value;
+    throw new Error('The overlap override must be keep or longest.');
+}
 /** The token's exact source text where the corpus carries `surface`, else its `text`. */
 export const surfaceOf = (token) => { const surface = token.attributes.surface; return typeof surface === 'string' ? surface : token.attributes.text; };
 /** The tokens as one text: their surfaces, with a space before each token after the first that the source separates from the one before it. */
@@ -97,7 +104,7 @@ const snapshotChecks = {
     notices: v => Array.isArray(v) && v.every(value => typeof value === 'string'),
     error: v => v === null || typeof v === 'string', error_code: v => v === null || v === 'analysis_changed' || v === 'vectors_changed' || v === 'result_limit', definitions: v => Array.isArray(v) && v.every(x => typeof x === 'string'),
     counts: v => objectValue(v) && Object.values(v).every(finiteNumber),
-    contract_run: v => v === null || objectValue(v) && typeof v.analysis_identity === 'string' && (v.vectors_blake3 === undefined || validVectorDigest(v.vectors_blake3)),
+    contract_run: v => v === null || objectValue(v) && typeof v.analysis_identity === 'string' && (v.vectors_blake3 === undefined || validVectorDigest(v.vectors_blake3)) && (v.overlaps === undefined || v.overlaps === 'keep' || v.overlaps === 'longest'),
 };
 /** Every field of a run snapshot except `rows`, which an update carries as `append`. */
 export const SNAPSHOT_FIELDS = Object.keys(snapshotChecks);
@@ -167,10 +174,12 @@ export function overflowingDefinitions(counts) {
 }
 const shellWord = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 /** Builds a command that applies the scope clause and filters JSONL records by definition and document. */
-export function cliCommand(where, limit) {
+export function cliCommand(where, limit, overlaps) {
     let command = 'ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24';
     if (where)
         command += ' --where ' + shellWord(where);
+    if (overlaps)
+        command += ' --overlaps ' + overlaps;
     const tests = [
         ...(limit?.pattern ? [`.data.pattern == ${JSON.stringify(limit.pattern)}`] : []),
         ...(limit?.document != null ? [`.data.document_ordinal == ${limit.document}`] : []),

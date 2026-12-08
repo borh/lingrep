@@ -256,6 +256,19 @@ pub(crate) enum AttrValueType {
     NotRegex(regex::Regex),
 }
 
+impl AttrValueType {
+    pub(crate) fn required_kind(&self) -> Option<crate::token_match::AttributeKind> {
+        use crate::token_match::AttributeKind;
+        match self {
+            Self::Single(_) | Self::OneOf(_) | Self::NotIn(_) => Some(AttributeKind::Scalar),
+            Self::SetHas(_) | Self::SetHasAny(_) | Self::SetNotHas(_) | Self::SetNotHasAny(_) => {
+                Some(AttributeKind::StringSet)
+            }
+            Self::Contains(_) | Self::NotContains(_) | Self::Regex(_) | Self::NotRegex(_) => None,
+        }
+    }
+}
+
 // Manual PartialEq implementation that compares regex patterns as strings
 impl PartialEq for AttrValueType {
     fn eq(&self, other: &Self) -> bool {

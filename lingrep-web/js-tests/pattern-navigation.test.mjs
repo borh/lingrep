@@ -136,6 +136,16 @@ SECOND := @FIRST @FIRST.
 THIRD := @SECOND | @FIRST.
 `;
 
+test("a named inclusion links its definition name", async () => {
+  const { index, source, tree } = await navigateSource(
+    "fragment F := (?<v> []).\np := @F::left same_as($left::v).",
+  );
+  assert.equal(tree.rootNode.hasError, false);
+  const [site] = index.references.get("F");
+  assert.equal(source.slice(site.hitFrom, site.to), "@F");
+  assert.equal(index.references.has("left"), false);
+});
+
 test("navigation survives a document that does not compile", async () => {
   const { index } = await navigateSource(DOES_NOT_COMPILE);
 

@@ -1818,6 +1818,10 @@ pub struct CatalogArgs {
     /// `pattern`.
     #[arg(skip)]
     pub catalog_text: Option<String>,
+    #[arg(skip)]
+    pub(crate) question_pattern: Option<String>,
+    #[arg(skip)]
+    pub(crate) question_vectors: Option<blake3::Hash>,
 }
 
 impl CatalogArgs {
@@ -1825,7 +1829,11 @@ impl CatalogArgs {
         &self,
     ) -> Result<crate::catalog_input::CatalogInput, crate::error::CliError> {
         if let Some(text) = &self.catalog_text {
-            return Ok(crate::catalog_input::CatalogInput::Catalog(text.clone()));
+            return Ok(crate::catalog_input::CatalogInput::Question {
+                text: text.clone(),
+                pattern: self.question_pattern.clone(),
+                vectors: self.question_vectors,
+            });
         }
         match (&self.patterns, &self.pattern) {
             (Some(path), None) => Ok(crate::catalog_input::CatalogInput::File(path.clone())),
@@ -1969,6 +1977,8 @@ pub struct ScopeArgs {
     /// `@document.subject_area = 社会学 & (@document.year >= 2010 | @document.keywords contains 農学)`.
     #[arg(long = "where", value_name = "CLAUSE", help_heading = "Selection")]
     pub clause: Option<String>,
+    #[arg(skip)]
+    pub(crate) document: Option<u64>,
 }
 
 /// Sentence subsampling for commands that report over a corpus.

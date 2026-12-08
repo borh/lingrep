@@ -856,10 +856,6 @@ pub(crate) enum RelationTarget<T> {
 
 /// One authored `where` constraint — `$head -[labels]-> $dependent` — before
 /// its capture names and set references are resolved.
-///
-/// Operand names are resolved against the *materialized* expression, not the
-/// authored one, so a capture that arrives through a fragment inclusion is a
-/// legal operand exactly when it is a legal capture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedRelation {
     pub(crate) head: CompactString,
@@ -1096,6 +1092,7 @@ pub(crate) enum ParsedExpr {
     },
     Reference {
         name: CompactString,
+        instance: Option<CompactString>,
         span: SourceSpan,
     },
 }
@@ -1242,6 +1239,12 @@ impl CaptureDeclId {
     pub(crate) const fn new(value: u32) -> Self {
         Self(value)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CaptureExport {
+    pub(crate) source: CaptureDeclId,
+    pub(crate) destination: CaptureDeclId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1412,6 +1415,8 @@ pub(crate) enum BoundExpr {
     },
     Definition {
         id: DefinitionId,
+        instance: Option<CompactString>,
+        exports: Box<[CaptureExport]>,
         span: SourceSpan,
     },
 }
@@ -1452,6 +1457,7 @@ pub(crate) enum ExecutionExpr {
     Capture {
         id: CaptureId,
         name: CompactString,
+        lookup: Option<CompactString>,
         path: CompactString,
         span: SourceSpan,
         expr: Box<ExecutionExpr>,

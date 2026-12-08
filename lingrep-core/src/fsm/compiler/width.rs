@@ -1,5 +1,7 @@
 //! How many tokens an expression can consume.
 
+use std::collections::BTreeMap;
+
 use super::model::ExprTree as _;
 use super::model::{
     BoundDefinition, BoundExpr, CaptureDeclId, CaptureId, ExecutionExpr, ParsedExpr,
@@ -47,7 +49,7 @@ impl Width {
         })
     }
 
-    fn or(self, other: Self) -> Self {
+    pub(crate) fn or(self, other: Self) -> Self {
         Self {
             min: self.min.min(other.min),
             max: self.max.zip(other.max).map(|(left, right)| left.max(right)),
@@ -79,7 +81,7 @@ impl Width {
 }
 
 /// One expression node, as [`width`] reads it.
-enum Shape<'e, E> {
+enum Shape<'e, E: Shaped> {
     Fixed(Width),
     Sequence(&'e [E]),
     Alternation(&'e [E]),
@@ -91,52 +93,114 @@ enum Shape<'e, E> {
         min: usize,
         max: Option<usize>,
     },
-    /// A capture or group, as wide as its body.
+    /// A group, as wide as its body.
     Group(&'e E),
-    /// A `same_as` or a definition reference, whose width the caller supplies.
+    Capture(E::Capture, &'e E),
+    SameAs(E::Capture),
+    /// A definition reference, whose width the caller supplies.
     Reference,
 }
 
 trait Shaped: Sized {
+    type Capture: Copy + Ord;
+
     fn shape(&self) -> Shape<'_, Self>;
 }
 
-/// The width of `expr`, with `reference` measuring each [`Shape::Reference`].
-fn width<E: Shaped>(
-    expr: &E,
-    reference: &mut impl FnMut(&E) -> Result<Width, Overflow>,
-) -> Result<Width, Overflow> {
-    match expr.shape() {
-        Shape::Fixed(fixed) => Ok(fixed),
-        Shape::Sequence(parts) => parts.iter().try_fold(Width::ZERO, |total, part| {
-            total.then(width(part, reference)?)
-        }),
-        Shape::Alternation(parts) => Ok(parts
+type CaptureWidths<I> = BTreeMap<I, Width>;
+
+struct VisibleWidths<I>(Vec<CaptureWidths<I>>);
+
+impl<I: Copy + Ord> VisibleWidths<I> {
+    fn new() -> Self {
+        Self(vec![BTreeMap::new()])
+    }
+
+    fn get(&self, id: I) -> Width {
+        self.0
             .iter()
-            .map(|part| width(part, reference))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .reduce(Width::or)
-            .unwrap_or(Width::ZERO)),
-        Shape::Intersection(parts) => parts.iter().try_fold(Width::UNKNOWN, |total, part| {
-            Ok(total.and(width(part, reference)?))
-        }),
-        Shape::AnyOrder(parts) => {
-            let nodes = parts.iter().try_fold(Width::ZERO, |total, part| {
-                total.then(width(part, reference)?)
-            })?;
-            Ok(Width {
-                min: nodes.min,
-                max: None,
-            })
-        }
-        Shape::Repeat { body, min, max } => width(body, reference)?.repeat(min, max),
-        Shape::Group(body) => width(body, reference),
-        Shape::Reference => reference(expr),
+            .rev()
+            .find_map(|scope| scope.get(&id).copied())
+            .unwrap_or(Width::UNKNOWN)
+    }
+
+    fn current(&mut self) -> &mut CaptureWidths<I> {
+        self.0
+            .last_mut()
+            .expect("the root width scope is always present")
     }
 }
 
+fn width<E: Shaped>(
+    expr: &E,
+    visible: &mut VisibleWidths<E::Capture>,
+    reference: &mut impl FnMut(&E, &mut CaptureWidths<E::Capture>) -> Result<Width, Overflow>,
+    observe: &mut impl FnMut(&E, Width),
+) -> Result<Width, Overflow> {
+    let measured = match expr.shape() {
+        Shape::Fixed(fixed) => fixed,
+        Shape::Sequence(parts) => parts.iter().try_fold(Width::ZERO, |total, part| {
+            total.then(width(part, visible, reference, observe)?)
+        })?,
+        Shape::Alternation(parts) | Shape::AnyOrder(parts) => {
+            let any_order = matches!(expr.shape(), Shape::AnyOrder(_));
+            let mut combined = None;
+            let mut outgoing = BTreeMap::new();
+            for part in parts {
+                visible.0.push(BTreeMap::new());
+                let part_width = width(part, visible, reference, observe)?;
+                for (id, width) in visible.0.pop().expect("an operand has a width scope") {
+                    outgoing
+                        .entry(id)
+                        .and_modify(|prior: &mut Width| *prior = prior.or(width))
+                        .or_insert(width);
+                }
+                combined = Some(match combined {
+                    None => part_width,
+                    Some(prior) if any_order => Width::then(prior, part_width)?,
+                    Some(prior) => Width::or(prior, part_width),
+                });
+            }
+            visible.current().extend(outgoing);
+            let total = combined.unwrap_or(Width::ZERO);
+            if any_order {
+                Width {
+                    min: total.min,
+                    max: None,
+                }
+            } else {
+                total
+            }
+        }
+        Shape::Intersection(parts) => parts.iter().try_fold(Width::UNKNOWN, |total, part| {
+            Ok(total.and(width(part, visible, reference, observe)?))
+        })?,
+        Shape::Repeat { body, min, max } => {
+            if min == 0 {
+                visible.0.push(BTreeMap::new());
+            }
+            let body = width(body, visible, reference, observe)?;
+            if min == 0 {
+                visible.0.pop();
+            }
+            body.repeat(min, max)?
+        }
+        Shape::Group(body) => width(body, visible, reference, observe)?,
+        Shape::Capture(id, body) => {
+            let body = width(body, visible, reference, observe)?;
+            visible.current().insert(id, body);
+            body
+        }
+        Shape::SameAs(id) => visible.get(id),
+        Shape::Reference => reference(expr, visible.current())?,
+    };
+    observe(expr, measured);
+    Ok(measured)
+}
+
 impl Shaped for ParsedExpr {
+    type Capture = ();
+
     fn shape(&self) -> Shape<'_, Self> {
         match self {
             Self::Token(..) => Shape::Fixed(Width::ONE),
@@ -157,6 +221,8 @@ impl Shaped for ParsedExpr {
 }
 
 impl Shaped for BoundExpr {
+    type Capture = CaptureDeclId;
+
     fn shape(&self) -> Shape<'_, Self> {
         match self {
             Self::Token(_) => Shape::Fixed(Width::ONE),
@@ -170,13 +236,18 @@ impl Shaped for BoundExpr {
                 min: *min,
                 max: *max,
             },
-            Self::Capture { expr, .. } => Shape::Group(expr),
-            Self::SameAs { .. } | Self::Definition { .. } => Shape::Reference,
+            Self::Capture {
+                declaration, expr, ..
+            } => Shape::Capture(*declaration, expr),
+            Self::SameAs { declaration, .. } => Shape::SameAs(*declaration),
+            Self::Definition { .. } => Shape::Reference,
         }
     }
 }
 
 impl Shaped for ExecutionExpr {
+    type Capture = CaptureId;
+
     fn shape(&self) -> Shape<'_, Self> {
         match self {
             Self::Token(_) => Shape::Fixed(Width::ONE),
@@ -190,8 +261,8 @@ impl Shaped for ExecutionExpr {
                 min: *min,
                 max: *max,
             },
-            Self::Capture { expr, .. } => Shape::Group(expr),
-            Self::SameAs { .. } => Shape::Reference,
+            Self::Capture { id, expr, .. } => Shape::Capture(*id, expr),
+            Self::SameAs { capture, .. } => Shape::SameAs(*capture),
         }
     }
 }
@@ -199,7 +270,12 @@ impl Shaped for ExecutionExpr {
 /// The width of a parsed expression, measuring `same_as` and references as
 /// unknown.
 pub(crate) fn parsed_width(expr: &ParsedExpr) -> Result<Width, Overflow> {
-    width(expr, &mut |_| Ok(Width::UNKNOWN))
+    width(
+        expr,
+        &mut VisibleWidths::new(),
+        &mut |_, _| Ok(Width::UNKNOWN),
+        &mut |_, _| {},
+    )
 }
 
 /// The width of `expr` inside definition body `root`, which holds every
@@ -208,19 +284,29 @@ pub(crate) fn execution_width(
     expr: &ExecutionExpr,
     root: &ExecutionExpr,
 ) -> Result<Width, Overflow> {
-    width(expr, &mut |reference| match reference {
-        ExecutionExpr::SameAs { capture, .. } => execution_capture(root, *capture)
-            .map_or(Ok(Width::UNKNOWN), |body| execution_width(body, root)),
-        _ => Ok(Width::UNKNOWN),
-    })
+    let local = std::ptr::eq(expr, root)
+        || !expr
+            .descendants()
+            .any(|node| matches!(node, ExecutionExpr::SameAs { .. }));
+    let mut measured = Width::UNKNOWN;
+    let result = visit_execution_widths(if local { expr } else { root }, &mut |node, width| {
+        if std::ptr::eq(expr, node) {
+            measured = width;
+        }
+    })?;
+    if local { Ok(result) } else { Ok(measured) }
 }
 
-/// The body of capture `id` in `expr`.
-fn execution_capture(expr: &ExecutionExpr, id: CaptureId) -> Option<&ExecutionExpr> {
-    expr.descendants().find_map(|node| match node {
-        ExecutionExpr::Capture { id: held, expr, .. } if *held == id => Some(&**expr),
-        _ => None,
-    })
+pub(super) fn visit_execution_widths(
+    root: &ExecutionExpr,
+    observe: &mut impl FnMut(&ExecutionExpr, Width),
+) -> Result<Width, Overflow> {
+    width(
+        root,
+        &mut VisibleWidths::new(),
+        &mut |_, _| Ok(Width::UNKNOWN),
+        observe,
+    )
 }
 
 /// Each definition's width, indexed like `definitions`.
@@ -229,7 +315,8 @@ fn execution_capture(expr: &ExecutionExpr, id: CaptureId) -> Option<&ExecutionEx
 /// upper bound, because each member spans as many tokens as the analyzer
 /// segments it into.
 pub(crate) fn definition_widths(definitions: &[BoundDefinition]) -> Vec<Result<Width, Overflow>> {
-    let mut slots = vec![Slot::Unvisited; definitions.len()];
+    let mut slots = Vec::new();
+    slots.resize_with(definitions.len(), || Slot::Unvisited);
     (0..definitions.len())
         .map(|index| definition_width(index, definitions, &mut slots))
         .collect()
@@ -241,15 +328,15 @@ pub(crate) fn bound_width(
     body: &BoundExpr,
     definitions: &[BoundDefinition],
 ) -> Result<Width, Overflow> {
-    let mut slots = vec![Slot::Unvisited; definitions.len()];
-    measure(body, body, definitions, &mut slots)
+    let mut slots = Vec::new();
+    slots.resize_with(definitions.len(), || Slot::Unvisited);
+    measure(body, &mut VisibleWidths::new(), definitions, &mut slots)
 }
 
-#[derive(Clone, Copy)]
 enum Slot {
     Unvisited,
     InProgress,
-    Done(Result<Width, Overflow>),
+    Done(Result<Width, Overflow>, CaptureWidths<CaptureDeclId>),
 }
 
 fn definition_width(
@@ -258,65 +345,47 @@ fn definition_width(
     slots: &mut [Slot],
 ) -> Result<Width, Overflow> {
     match slots[index] {
-        Slot::Done(width) => return width,
+        Slot::Done(width, _) => return width,
         // Binding rejects reference cycles.
         Slot::InProgress => return Ok(Width::UNKNOWN),
         Slot::Unvisited => {}
     }
     slots[index] = Slot::InProgress;
+    let mut visible = VisibleWidths::new();
     let measured = definitions[index]
         .expr()
         .map_or(Ok(Width::LEXICON), |expr| {
-            measure(expr, expr, definitions, slots)
+            measure(expr, &mut visible, definitions, slots)
         });
-    slots[index] = Slot::Done(measured);
+    slots[index] = Slot::Done(measured, visible.0.pop().expect("definition width scope"));
     measured
 }
 
-/// The width of `expr` inside definition body `root`.
 fn measure(
     expr: &BoundExpr,
-    root: &BoundExpr,
+    visible: &mut VisibleWidths<CaptureDeclId>,
     definitions: &[BoundDefinition],
     slots: &mut [Slot],
 ) -> Result<Width, Overflow> {
-    width(expr, &mut |reference| match reference {
-        BoundExpr::SameAs { declaration, .. } => bound_capture(root, *declaration)
-            .map_or(Ok(Width::UNKNOWN), |body| {
-                measure(body, root, definitions, slots)
-            }),
-        BoundExpr::Definition { id, .. } => definition_width(id.index(), definitions, slots),
-        _ => Ok(Width::UNKNOWN),
-    })
-}
-
-/// The body of the capture of `declaration` in `expr`.
-fn bound_capture(expr: &BoundExpr, declaration: CaptureDeclId) -> Option<&BoundExpr> {
-    match expr {
-        BoundExpr::Capture {
-            declaration: held,
-            expr,
-            ..
-        } if *held == declaration => Some(expr),
-        BoundExpr::Capture { expr, .. } | BoundExpr::Repeat { expr, .. } => {
-            bound_capture(expr, declaration)
-        }
-        BoundExpr::Sequence(parts)
-        | BoundExpr::Alternation(parts)
-        | BoundExpr::Intersection {
-            operands: parts, ..
-        }
-        | BoundExpr::AnyOrder {
-            operands: parts, ..
-        } => parts
-            .iter()
-            .find_map(|part| bound_capture(part, declaration)),
-        BoundExpr::Token(_)
-        | BoundExpr::Assertion(_)
-        | BoundExpr::Lookaround(_)
-        | BoundExpr::SameAs { .. }
-        | BoundExpr::Definition { .. } => None,
-    }
+    width(
+        expr,
+        visible,
+        &mut |reference, assigned| match reference {
+            BoundExpr::Definition { id, exports, .. } => {
+                let width = definition_width(id.index(), definitions, slots)?;
+                if let Slot::Done(_, captures) = &slots[id.index()] {
+                    for export in exports {
+                        if let Some(&width) = captures.get(&export.source) {
+                            assigned.insert(export.destination, width);
+                        }
+                    }
+                }
+                Ok(width)
+            }
+            _ => Ok(Width::UNKNOWN),
+        },
+        &mut |_, _| {},
+    )
 }
 
 #[cfg(test)]

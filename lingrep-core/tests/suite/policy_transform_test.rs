@@ -718,7 +718,7 @@ fn a_malformed_or_undefined_scope_is_refused() {
         ),
         (
             "transform: [{op: \"join\", scope: \"$nope\"}]\npattern p := ^ (?<vb> []) $.\n",
-            "not a capture in this pattern",
+            "not a capture in this scope",
         ),
     ] {
         let Err(error) = compile_catalog(

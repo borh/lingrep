@@ -10,10 +10,10 @@ use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode, RelatedDiagnos
 use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
-    BoundDefinition, BoundDefinitionBody, BoundExpr, BoundProgram, DefinitionId,
-    DefinitionVisibility, LookaroundExpr, NearQuery, NearResolution, ParsedAttr, ParsedAttrValue,
-    ParsedDefinition, ParsedDefinitionBody, ParsedExpr, ParsedProgram, ParsedTest, SourceId,
-    SourceRegistry, SourceSpan,
+    BoundDefinition, BoundDefinitionBody, BoundExpr, BoundProgram, CaptureDeclId, CaptureExport,
+    DefinitionId, DefinitionVisibility, LookaroundExpr, NearQuery, NearResolution, ParsedAttr,
+    ParsedAttrValue, ParsedDefinition, ParsedDefinitionBody, ParsedExpr, ParsedProgram, ParsedTest,
+    SourceId, SourceRegistry, SourceSpan,
 };
 use super::token_test::{ResolvedTest, to_dnf};
 use crate::fsm::{AttrValue, AttrValueType};
@@ -261,7 +261,8 @@ pub(super) fn bind(
     let mut global_capture_names = BTreeSet::new();
     for definition in &definitions {
         if let Some(expr) = definition.expr() {
-            collect_capture_names(expr, &mut global_capture_names);
+            global_capture_names
+                .extend(capture_declarations(expr).map(|(_, name, _)| name.clone()));
         }
     }
     // Indexed by `DefinitionId`, alongside `definition_spans`: the definitions
@@ -275,6 +276,34 @@ pub(super) fn bind(
         .iter()
         .map(ParsedDefinition::visibility)
         .collect::<Vec<_>>();
+    let mut exports_by_definition = BTreeMap::new();
+    for expr in definitions.iter().filter_map(ParsedDefinition::expr) {
+        for node in expr.descendants() {
+            if let ParsedExpr::Reference {
+                name,
+                instance: Some(_),
+                ..
+            } = node
+            {
+                let target = symbols[name];
+                exports_by_definition.entry(target).or_insert_with(|| {
+                    definitions[target.index()].expr().map_or_else(
+                        DirectCaptures::default,
+                        |expr| DirectCaptures {
+                            declared: capture_declarations(expr).fold(
+                                BTreeMap::new(),
+                                |mut names, (id, name, _)| {
+                                    names.entry(name.clone()).or_insert(id);
+                                    names
+                                },
+                            ),
+                            definite: definitely_assigned_captures(expr),
+                        },
+                    )
+                });
+            }
+        }
+    }
     let mut bound_definitions = Vec::with_capacity(definitions.len());
     let mut binding_diagnostics = Vec::new();
     let mut set_uses: BTreeMap<DefinitionId, BTreeSet<CompactString>> = BTreeMap::new();
@@ -313,6 +342,7 @@ pub(super) fn bind(
                         &visibilities,
                         &sources,
                         &global_capture_names,
+                        &exports_by_definition,
                         definition.span,
                         limits,
                         &test_budget,
@@ -500,7 +530,7 @@ fn inspect_node(
                 ));
             }
         }
-        ParsedExpr::Reference { name, span } => {
+        ParsedExpr::Reference { name, span, .. } => {
             preflight.enter_reference(*span)?;
             if let Some(id) = ctx.symbols.get(name) {
                 if ctx.definitions[id.index()].expr().is_some() {
@@ -658,6 +688,7 @@ fn bind_definition(
     visibilities: &[Option<DefinitionVisibility>],
     sources: &SourceRegistry,
     global_capture_names: &BTreeSet<CompactString>,
+    exports_by_definition: &BTreeMap<DefinitionId, DirectCaptures>,
     definition_span: SourceSpan,
     limits: &CompileLimits,
     test_budget: &TestNodeBudget,
@@ -677,7 +708,65 @@ fn bind_definition(
         measures,
     } = clauses;
     let mut declarations = BTreeMap::new();
-    collect_capture_declarations(&expr, sources, &mut declarations, diagnostics);
+    let mut next_capture =
+        collect_capture_declarations(&expr, sources, &mut declarations, diagnostics);
+    let wanted = expr.descendants().filter_map(|node| {
+        let ParsedExpr::SameAs { name, .. } = node else {
+            return None;
+        };
+        name.split_once("::")
+    });
+    let mut by_instance = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (instance, capture) in wanted {
+        by_instance.entry(instance).or_default().insert(capture);
+    }
+    let mut instances = BTreeMap::new();
+    let mut exports = BTreeMap::new();
+    for node in expr.descendants() {
+        let ParsedExpr::Reference {
+            name,
+            instance: Some(instance),
+            span,
+        } = node
+        else {
+            continue;
+        };
+        if let Some(first) = instances.insert(instance.clone(), *span) {
+            diagnostics.push(pending_diagnostic(
+                sources,
+                *span,
+                DiagnosticCode::DuplicateCapture,
+                instance.clone(),
+                format!("duplicate inclusion instance `{instance}`"),
+                Some((first, "first inclusion is here")),
+            ));
+            continue;
+        }
+        let Some(wanted) = by_instance.get(instance.as_str()) else {
+            continue;
+        };
+        let available = &exports_by_definition[&symbols[name]];
+        let mut assigned = Vec::new();
+        for &capture in wanted {
+            let Some(&source) = available.declared.get(capture) else {
+                continue;
+            };
+            let qualified = CompactString::from(format!("{instance}::{capture}"));
+            let decl = CaptureDeclId::new(
+                u32::try_from(next_capture).expect("capture count is expression-bounded"),
+            );
+            next_capture += 1;
+            declarations.insert(qualified, (decl, *span));
+            if available.definite.contains(capture) {
+                assigned.push(CaptureExport {
+                    source,
+                    destination: decl,
+                });
+            }
+        }
+        exports.insert(instance.clone(), assigned.into_boxed_slice());
+    }
+
     let ctx = BindCtx {
         symbols,
         set_members,
@@ -685,6 +774,7 @@ fn bind_definition(
         test_bodies,
         visibilities,
         declarations: &declarations,
+        exports: &exports,
         sources,
         global_capture_names,
         definition_span,
@@ -751,11 +841,56 @@ struct Uses {
     token_spans: Vec<SourceSpan>,
 }
 
-fn collect_capture_names(expr: &ParsedExpr, names: &mut BTreeSet<CompactString>) {
-    names.extend(expr.descendants().filter_map(|node| match node {
-        ParsedExpr::NamedGroup { name, .. } => Some(name.clone()),
-        _ => None,
-    }));
+fn capture_declarations(
+    expr: &ParsedExpr,
+) -> impl Iterator<Item = (CaptureDeclId, &CompactString, SourceSpan)> {
+    expr.descendants()
+        .filter_map(|node| match node {
+            ParsedExpr::NamedGroup { name, span, .. } => Some((name, *span)),
+            _ => None,
+        })
+        .enumerate()
+        .map(|(index, (name, span))| {
+            let id = CaptureDeclId::new(
+                u32::try_from(index).expect("capture count is expression-bounded"),
+            );
+            (id, name, span)
+        })
+}
+
+#[derive(Default)]
+struct DirectCaptures {
+    declared: BTreeMap<CompactString, CaptureDeclId>,
+    definite: BTreeSet<CompactString>,
+}
+
+fn definitely_assigned_captures(expr: &ParsedExpr) -> BTreeSet<CompactString> {
+    match expr {
+        ParsedExpr::NamedGroup { name, expr, .. } => {
+            let mut names = definitely_assigned_captures(expr);
+            names.insert(name.clone());
+            names
+        }
+        ParsedExpr::Group(expr) | ParsedExpr::Repeat { expr, min: 1.., .. } => {
+            definitely_assigned_captures(expr)
+        }
+        ParsedExpr::Sequence(parts)
+        | ParsedExpr::AnyOrder {
+            operands: parts, ..
+        } => parts
+            .iter()
+            .flat_map(definitely_assigned_captures)
+            .collect(),
+        ParsedExpr::Alternation(parts) => {
+            let mut parts = parts.iter().map(definitely_assigned_captures);
+            let mut common = parts.next().unwrap_or_default();
+            for branch in parts {
+                common.retain(|name| branch.contains(name));
+            }
+            common
+        }
+        _ => BTreeSet::new(),
+    }
 }
 
 fn collect_capture_declarations(
@@ -763,27 +898,99 @@ fn collect_capture_declarations(
     sources: &SourceRegistry,
     declarations: &mut BTreeMap<CompactString, (super::model::CaptureDeclId, SourceSpan)>,
     diagnostics: &mut Vec<PendingDiagnostic>,
-) {
-    for node in expr.descendants() {
-        let ParsedExpr::NamedGroup { name, span, .. } = node else {
-            continue;
-        };
-        let next = super::model::CaptureDeclId::new(
-            u32::try_from(declarations.len()).expect("capture count is expression-bounded"),
-        );
-        if let Some((_, first)) = declarations.get(name) {
-            diagnostics.push(pending_diagnostic(
-                sources,
-                *span,
-                DiagnosticCode::DuplicateCapture,
-                name.clone(),
-                format!("duplicate capture {name}"),
-                Some((*first, "first capture declaration is here")),
-            ));
-        } else {
-            declarations.insert(name.clone(), (next, *span));
+) -> usize {
+    let mut count = 0;
+    let mut shared = BTreeSet::new();
+    for (id, name, span) in capture_declarations(expr) {
+        count += 1;
+        match declarations.entry(name.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((id, span));
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {
+                shared.insert(name.as_str());
+            }
         }
     }
+    if !shared.is_empty() {
+        capture_branches(expr, &shared, sources, diagnostics);
+    }
+    count
+}
+
+#[derive(Clone, Copy)]
+struct BranchCapture {
+    span: SourceSpan,
+    definite: bool,
+}
+
+fn capture_branches<'a>(
+    expr: &'a ParsedExpr,
+    shared: &BTreeSet<&str>,
+    sources: &SourceRegistry,
+    diagnostics: &mut Vec<PendingDiagnostic>,
+) -> BTreeMap<&'a str, BranchCapture> {
+    if let ParsedExpr::Alternation(branches) = expr {
+        let mut mentions = BTreeMap::<&str, (BranchCapture, usize, usize)>::new();
+        for branch in branches {
+            for (name, capture) in capture_branches(branch, shared, sources, diagnostics) {
+                let (_, present, definite) = mentions.entry(name).or_insert((capture, 0, 0));
+                *present += 1;
+                *definite += usize::from(capture.definite);
+            }
+        }
+        return mentions.into_iter().map(|(name, (mut capture, present, definite))| {
+            capture.definite = definite == branches.len();
+            if present > 1 && !capture.definite {
+                diagnostics.push(pending_diagnostic(
+                    sources,
+                    capture.span,
+                    DiagnosticCode::IncompleteCaptureAlternation,
+                    name.into(),
+                    format!("every alternative must bind capture `{name}` when branches share its name"),
+                    None,
+                ));
+            }
+            (name, capture)
+        }).collect();
+    }
+    use std::collections::btree_map::Entry;
+
+    let mut captures: BTreeMap<&str, BranchCapture> = BTreeMap::new();
+    if let ParsedExpr::NamedGroup { name, span, .. } = expr
+        && shared.contains(name.as_str())
+    {
+        captures.insert(
+            name,
+            BranchCapture {
+                span: *span,
+                definite: true,
+            },
+        );
+    }
+    for child in expr.children() {
+        for (name, capture) in capture_branches(child, shared, sources, diagnostics) {
+            match captures.entry(name) {
+                Entry::Vacant(entry) => {
+                    entry.insert(capture);
+                }
+                Entry::Occupied(entry) => diagnostics.push(pending_diagnostic(
+                    sources,
+                    capture.span,
+                    DiagnosticCode::DuplicateCapture,
+                    name.into(),
+                    format!("duplicate capture {name} on one branch"),
+                    Some((entry.get().span, "first capture declaration is here")),
+                )),
+            }
+        }
+    }
+    if matches!(expr, ParsedExpr::Repeat { min: 0, .. }) {
+        for capture in captures.values_mut() {
+            capture.definite = false;
+        }
+    }
+    captures
 }
 
 /// The read-only tables `bind_expr` needs at every recursion site.
@@ -804,6 +1011,7 @@ struct BindCtx<'a> {
     /// is a projection rather than the definitions themselves.
     visibilities: &'a [Option<DefinitionVisibility>],
     declarations: &'a BTreeMap<CompactString, (super::model::CaptureDeclId, SourceSpan)>,
+    exports: &'a BTreeMap<CompactString, Box<[CaptureExport]>>,
     sources: &'a SourceRegistry,
     global_capture_names: &'a BTreeSet<CompactString>,
     /// The span of the definition being bound.
@@ -1411,13 +1619,24 @@ fn bind_expr(
                 span,
             }
         }
-        ParsedExpr::Reference { name, span } => BoundExpr::Definition {
-            id: *ctx
-                .symbols
-                .get(&name)
-                .expect("references were checked before bound allocation"),
+        ParsedExpr::Reference {
+            name,
+            instance,
             span,
-        },
+        } => {
+            let exports = instance
+                .as_ref()
+                .and_then(|name| ctx.exports.get(name))
+                .cloned()
+                .unwrap_or_default();
+            assigned.extend(exports.iter().map(|export| export.destination));
+            BoundExpr::Definition {
+                id: ctx.symbols[&name],
+                instance,
+                exports,
+                span,
+            }
+        }
     }
 }
 
@@ -1920,6 +2139,7 @@ mod tests {
     fn reference_at(name: &str, source: u32, start: usize) -> ParsedExpr {
         ParsedExpr::Reference {
             name: name.into(),
+            instance: None,
             span: span(source, start, start + 1 + name.len()),
         }
     }
@@ -2021,6 +2241,8 @@ mod tests {
                 root.expr().expect("pattern"),
                 &BoundExpr::Definition {
                     id: DefinitionId::new(expected_target),
+                    instance: None,
+                    exports: Box::default(),
                     span: span(0, 0, 5),
                 }
             );
@@ -2156,10 +2378,14 @@ mod tests {
                 vec![
                     BoundExpr::Definition {
                         id: DefinitionId::new(1),
+                        instance: None,
+                        exports: Box::default(),
                         span: span(0, 0, 7),
                     },
                     BoundExpr::Definition {
                         id: DefinitionId::new(1),
+                        instance: None,
+                        exports: Box::default(),
                         span: span(0, 0, 7),
                     },
                 ]

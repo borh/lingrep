@@ -23,7 +23,9 @@ pub enum DiagnosticCode {
     InvalidQuantifier,
     InvalidCaptureProjection,
     DuplicateCapture,
+    IncompleteCaptureAlternation,
     UndefinedCapture,
+    AttributeKindConflict,
     ForwardCaptureReference,
     CaptureOutOfScope,
     CaptureNotDefinitelyAssigned,
@@ -163,11 +165,8 @@ pub enum DiagnosticCode {
     /// unknown name would otherwise publish records with no unit while the
     /// catalog claims one. The registry is empty, so every `render:` lands here.
     UnknownRenderer,
-    /// A `key:` reference that cannot be resolved to exactly one capture
-    /// occurrence — naming no capture, naming one that expands more than once,
-    /// or naming one under a quantifier. Fatal: a quantified capture retains
-    /// only its last iteration, so a key projected off one would be plausible
-    /// and undetectable in any output.
+    /// A capture reference in publication policy resolves to zero or multiple
+    /// capture declarations in the definition's scope.
     AmbiguousCaptureReference,
     /// An attribute is projected from a capture that can cover multiple tokens.
     MultiTokenCaptureProjection,
@@ -347,7 +346,9 @@ impl DiagnosticCode {
             Self::InvalidQuantifier => "InvalidQuantifier",
             Self::InvalidCaptureProjection => "InvalidCaptureProjection",
             Self::DuplicateCapture => "DuplicateCapture",
+            Self::IncompleteCaptureAlternation => "IncompleteCaptureAlternation",
             Self::UndefinedCapture => "UndefinedCapture",
+            Self::AttributeKindConflict => "AttributeKindConflict",
             Self::ForwardCaptureReference => "ForwardCaptureReference",
             Self::CaptureOutOfScope => "CaptureOutOfScope",
             Self::CaptureNotDefinitelyAssigned => "CaptureNotDefinitelyAssigned",

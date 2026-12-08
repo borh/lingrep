@@ -217,7 +217,7 @@ impl SkipRewrite {
                 }
             }
             ParsedExpr::SameAs { span, .. } => return Err(Unsupported::SameAs { span }),
-            ParsedExpr::Reference { name, span } => {
+            ParsedExpr::Reference { name, span, .. } => {
                 return Err(Unsupported::Reference { name, span });
             }
         })

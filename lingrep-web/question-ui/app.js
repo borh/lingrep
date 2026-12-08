@@ -5,7 +5,7 @@ import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, qu
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
 import { boundOutside, dependencyView, evidenceWords, hasDependencies, annotatedBunsetsu, bunsetsuStarts, dependencyUnits, focusLayout, verticalArcs, headLabel, valueName, tokenDetails as detailsOf } from './dependency.js';
-import { element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
+import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c));
 const words = (tokens) => textOf(tokens ?? []);
 const lineText = (row) => textOf([...(row.left_context ?? []), ...row.tokens, ...(row.right_context ?? [])]);
@@ -63,6 +63,7 @@ let analysisExpectation = null;
 /** The JSON text of the `presentation` entries of an opened v2 question that the page does not read, saved back with the question. */
 let keptPresentation = null;
 let vectorsExpectation;
+let draftOverlaps;
 let configRefresh;
 const tokenCache = new Map();
 let state = { current: null, completed: null, previous: null };
@@ -102,12 +103,16 @@ function draftVectors(source) {
         return undefined;
     return vectorsExpectation ?? completed?.contract_run?.vectors_blake3 ?? config.vectors_blake3;
 }
+function runOverlaps(run) {
+    return run.contract_run?.overlaps ?? savedRecipe(run.id)?.overlaps;
+}
 function recipeFor(run) {
-    const recipe = savedRecipe(run.id), digest = runVectors(run);
+    const recipe = savedRecipe(run.id), digest = runVectors(run), overlaps = runOverlaps(run);
     return {
         source: run.source, dataset: run.dataset, where: run.where,
         analysis: recipe?.analysis ?? run.contract_run?.analysis_identity ?? config.datasets[run.dataset]?.analysis_identity ?? null,
         ...(digest ? { vectors_blake3: digest } : {}),
+        ...(overlaps ? { overlaps } : {}),
         ...(recipe?.pattern ? { pattern: recipe.pattern } : {}),
         ...(recipe?.document != null ? { document: recipe.document } : {}),
     };
@@ -185,6 +190,7 @@ async function executeSavedSection(link, signal) {
     searchLimit = { source: recipe.source, pattern: recipe.pattern ?? null, document: recipe.document ?? null };
     analysisExpectation = recipe.analysis;
     vectorsExpectation = recipe.vectors_blake3;
+    draftOverlaps = recipe.overlaps;
     controls.restore(new URLSearchParams({ ...controls.entries(), metadata: '{}', raw: recipe.where }));
     updateCorpus();
     const { id } = await post('api/questions/runs', searchRequest(recipe), signal);
@@ -510,7 +516,7 @@ function updateCorpus() {
         configRefresh = setTimeout(() => void refreshConfiguration(), 1500);
 }
 let workbenchMinted = null, workbenchShown = '', workbenchTimer;
-const workbenchBody = () => workbenchLinkRequest($('#source').value, $('#corpus').value);
+const workbenchBody = () => workbenchLinkRequest($('#source').value, $('#corpus').value, draftOverlaps);
 function mintWorkbenchLink() {
     clearTimeout(workbenchTimer);
     const body = workbenchBody();
@@ -558,7 +564,7 @@ function updateDraft(commit = true) {
     if (!definitionMenu.hidden)
         renderDefinitionMenu();
     renderLimits(limit);
-    const dirty = state.current && (source !== state.current.source || (controls?.where() ?? $('#where').value) !== state.current.where || $('#corpus').value !== state.current.dataset || (limit?.pattern ?? null) !== (ranLimit?.pattern ?? null) || (limit?.document ?? null) !== (ranLimit?.document ?? null));
+    const dirty = state.current && (source !== state.current.source || (controls?.where() ?? $('#where').value) !== state.current.where || $('#corpus').value !== state.current.dataset || draftOverlaps !== runOverlaps(state.current) || (limit?.pattern ?? null) !== (ranLimit?.pattern ?? null) || (limit?.document ?? null) !== (ranLimit?.document ?? null));
     $('#draft-badge').hidden = !dirty;
     if (!config || !controls)
         return;
@@ -675,6 +681,7 @@ async function search(event, derivedFrom, occurrence) {
     const digest = draftVectors(source);
     const recipe = {
         source, dataset: $('#corpus').value, where, analysis: analysisExpectation,
+        ...(draftOverlaps ? { overlaps: draftOverlaps } : {}),
         ...(digest ? { vectors_blake3: digest } : {}),
         ...(limit?.pattern ? { pattern: limit.pattern } : {}),
         ...(limit?.document != null ? { document: limit.document } : {}),
@@ -878,7 +885,7 @@ function render(force = false) {
             $('.line-controls input', panel).addEventListener('input', e => { filters.set(run.id, e.target.value); viewLocation = concordanceFor(runFor(run.id)); renderLines(panel, runFor(run.id), true); updateDraft(); });
             $('[data-copy]', panel).addEventListener('click', async (e) => {
                 const model = runFor(run.id);
-                const command = cliCommand(model.where, runLimit(model) ?? null);
+                const command = cliCommand(model.where, runLimit(model) ?? null, runOverlaps(model));
                 try {
                     await navigator.clipboard.writeText(command);
                     e.target.textContent = t('copied');
@@ -2362,7 +2369,7 @@ async function replay() {
 function questionDocument(overrides = {}) {
     const source = $('#source').value;
     const digest = draftVectors(source);
-    return { format: 'lingrep.question/v1', ...(digest ? { vectors_blake3: digest } : {}), evidence: displayedEvidence()?.id ?? '', view: JSON.stringify(viewLocation), question: '', sections: JSON.stringify(sectionLinks()), ...(documentSections.size && state.current ? { attempt: state.current.id } : {}), source, ...limitFields(), corpus: $('#corpus').value, analysis: analysisExpectation ?? config.datasets[$('#corpus').value].analysis_identity ?? '', where: controls.where(), ...controls.entries(), ...(keptPresentation !== null ? { presentation: keptPresentation } : {}), ...overrides };
+    return { format: 'lingrep.question/v1', ...(draftOverlaps ? { overlaps: draftOverlaps } : {}), ...(digest ? { vectors_blake3: digest } : {}), evidence: displayedEvidence()?.id ?? '', view: JSON.stringify(viewLocation), question: '', sections: JSON.stringify(sectionLinks()), ...(documentSections.size && state.current ? { attempt: state.current.id } : {}), source, ...limitFields(), corpus: $('#corpus').value, analysis: analysisExpectation ?? config.datasets[$('#corpus').value].analysis_identity ?? '', where: controls.where(), ...controls.entries(), ...(keptPresentation !== null ? { presentation: keptPresentation } : {}), ...overrides };
 }
 function limitFields() { const limit = activeLimit(); return { ...(limit?.pattern ? { pattern: limit.pattern } : {}), ...(limit?.document != null ? { document: limit.document } : {}) }; }
 function openQuestion(doc) {
@@ -2420,6 +2427,7 @@ $('#use-pattern').addEventListener('click', () => {
     if (!inspecting || !conditions.length)
         return;
     const run = inspecting.run;
+    draftOverlaps = runOverlaps(run);
     vectorsExpectation = runVectors(run);
     analysisExpectation = run.contract_run?.analysis_identity ?? null;
     const origin = { parent: run.id, view: hitLocation(run, inspecting.row, 'example'), label: `${documentTitle(inspecting.row)} · ${inspecting.row.surface}` };
@@ -2646,6 +2654,9 @@ async function readRun(identifier) {
 function questionParams(url, run) {
     const params = new URLSearchParams(url.hash.slice(1));
     resolveCatalog(params, servedCatalog());
+    const overlaps = runOverlaps(run);
+    if (overlaps && !params.has('overlaps'))
+        params.set('overlaps', overlaps);
     if (!params.has('source'))
         params.set('source', run.source);
     if (!params.has('corpus'))
@@ -2835,6 +2846,7 @@ async function navigateView(href, preserveDraft = false, historyMode = 'push') {
             analysisExpectation = run.contract_run?.analysis_identity ?? null;
             const question = questionParams(url, run);
             vectorsExpectation = question.get('vectors_blake3') ?? runVectors(run);
+            draftOverlaps = overlapOverride(question.get('overlaps') ?? undefined);
             setSource(question.get('source') ?? run.source);
             $('#corpus').value = question.get('corpus') ?? run.dataset;
             restoreLimit(question);
@@ -2909,6 +2921,7 @@ async function init() {
                 where: params.get('where') ?? params.get('raw') ?? '',
                 analysis: params.get('analysis') || null,
                 ...(params.get('vectors_blake3') ? { vectors_blake3: params.get('vectors_blake3') } : {}),
+                ...(params.has('overlaps') ? { overlaps: overlapOverride(params.get('overlaps')) } : {}),
                 ...addressLimit(params),
             },
         } : link);
@@ -2917,6 +2930,7 @@ async function init() {
         const settings = {
             source: recipe.source, corpus: recipe.dataset, raw: recipe.where, analysis: recipe.analysis ?? '',
             ...(recipe.vectors_blake3 ? { vectors_blake3: recipe.vectors_blake3 } : {}),
+            ...(recipe.overlaps ? { overlaps: recipe.overlaps } : {}),
         };
         for (const [key, value] of Object.entries(settings)) {
             if (!params.has(key) && (key !== 'raw' || !params.has('metadata')))
@@ -2929,6 +2943,7 @@ async function init() {
     $('#corpus').value = corpus;
     analysisExpectation = params.get('analysis') || null;
     vectorsExpectation = params.get('vectors_blake3') ?? undefined;
+    draftOverlaps = overlapOverride(params.get('overlaps') ?? undefined);
     setSource(params.get('source') ?? config.source);
     controls = initQuestion(config, { changed: updateDraft, viewChanged: () => render(true), search: () => search(), getLocale: () => locale }, params);
     if (['keep', 'live', 'compare'].includes(params.get('behavior') ?? ''))
@@ -2951,6 +2966,7 @@ async function init() {
                 savedManifest = [...savedManifest, { id, origin: null, ...(source !== null ? { recipe: {
                                 source, dataset: corpus, where, analysis: analysisExpectation,
                                 ...(vectorsExpectation ? { vectors_blake3: vectorsExpectation } : {}),
+                                ...(draftOverlaps ? { overlaps: draftOverlaps } : {}),
                                 ...(id === (attemptId ?? explicit) ? addressLimit(params) : {}),
                             } } : {}) }];
             }
@@ -2972,6 +2988,7 @@ async function init() {
                 params.set(key, value);
         analysisExpectation = expectedAnalysis(params, current);
         vectorsExpectation = params.get('vectors_blake3') ?? runVectors(current);
+        draftOverlaps = overlapOverride(params.get('overlaps') ?? undefined) ?? runOverlaps(current);
         $('#corpus').value = params.get('corpus');
         setSource(params.get('source'));
         controls.restore(params);

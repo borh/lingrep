@@ -358,18 +358,22 @@ classify by ending"#;
 
 #[test]
 fn interpreted_optional_and_greedy_captures_keep_prioritized_ordinary_records() {
+    const PART: &str = "interpret $piece as part {selected: true}";
     let inputs = [
-        "pattern p := (?<piece> []?) [].",
-        "pattern p := []? (?<piece> []?) [].",
-        "pattern p := ((?<piece> []{1,2}) | [])+.",
-        "fragment H := (?<piece> []).\npattern p := @H @H.",
-        "test gap := text=y.\nskip: @gap\npattern p := (?<piece> [text=x]) [text=x].",
+        (PART, "pattern p := (?<piece> []?) []."),
+        (PART, "pattern p := []? (?<piece> []?) []."),
+        (PART, "pattern p := ((?<piece> []{1,2}) | [])+."),
+        (
+            "interpret $left::piece as part {selected: true}\ninterpret $right::piece as part {selected: true}",
+            "fragment H := (?<piece> []).\npattern p := @H::left @H::right.",
+        ),
+        (
+            PART,
+            "test gap := text=y.\nskip: @gap\npattern p := (?<piece> [text=x]) [text=x].",
+        ),
     ];
-    for source in inputs {
-        let interpreted = source.replace(
-            "pattern p :=",
-            "interpret $piece as part {selected: true}\npattern p :=",
-        );
+    for (annotation, source) in inputs {
+        let interpreted = source.replace("pattern p :=", &format!("{annotation}\npattern p :="));
         let plain = compile_many(&[source]);
         let analytical = compile_many(&[&interpreted]);
         for mask in 0..16 {
@@ -395,26 +399,35 @@ fn interpreted_optional_and_greedy_captures_keep_prioritized_ordinary_records() 
 fn interpreted_assignments_equal_finite_role_products_under_helper_and_branch_reordering() {
     use lingrep_core::fsm::{AnalyticalValue, Interpretation, RoleOccurrence};
     use std::collections::{BTreeMap, BTreeSet};
-    let projections = r#"
-        interpret $x as slot {kind: "x", value: 1}
-        interpret $any as slot {kind: "any", value: 0}
-        classify by slot"#;
     let bodies = [
         (
             "fragment F := ((?<x> [text=x]) | (?<any> []) | []).",
-            "pattern p := @F{2}.",
+            "pattern p := @F::pair{2}.",
+            &["pair"][..],
         ),
         (
             "fragment F := ([] | (?<any> []) | (?<x> [text=x])).",
-            "pattern p := @F{2}.",
+            "pattern p := @F::pair{2}.",
+            &["pair"][..],
         ),
         (
-            "fragment F := ((?<x> [text=x]) | (?<any> []) | []).\nfragment G := @F.",
-            "pattern p := @G @G.",
+            "fragment X := [text=x].\nfragment F := ((?<x> @X) | (?<any> []) | []).",
+            "pattern p := @F::first @F::second.",
+            &["first", "second"][..],
         ),
     ];
-    for (helper, pattern) in bodies {
-        let analytical = compile_many(&[helper, projections, pattern]);
+    for (helper, pattern, instances) in bodies {
+        let mut projections = String::new();
+        for instance in instances {
+            projections.push_str(&format!(
+                r#"
+                interpret ${instance}::x as slot {{kind: "x", value: 1}}
+                interpret ${instance}::any as slot {{kind: "any", value: 0}}
+            "#
+            ));
+        }
+        projections.push_str("classify by slot");
+        let analytical = compile_many(&[helper, &projections, pattern]);
         for first in ["x", "y"] {
             for second in ["x", "y"] {
                 let words =

@@ -38,10 +38,18 @@ pub enum SchemaBindError {
         key: AttributeKey,
         expected: AttributeKind,
         actual: AttributeKind,
+        location: Option<Box<super::DiagnosticLocation>>,
     },
 }
 
 impl SchemaBindError {
+    pub fn location(&self) -> Option<&super::DiagnosticLocation> {
+        match self {
+            Self::KindMismatch { location, .. } => location.as_deref(),
+            Self::MissingKeys(_) => None,
+        }
+    }
+
     /// Returns every required symbolic key absent from the target schema.
     #[must_use]
     pub fn missing_keys(&self) -> &[CompactString] {
@@ -64,6 +72,7 @@ impl fmt::Display for SchemaBindError {
                 key,
                 expected,
                 actual,
+                ..
             } => write!(
                 formatter,
                 "lingrep patterns key `{key}` requires {} values but the token schema declares {}",
@@ -179,6 +188,10 @@ impl CompiledCatalog {
             };
             if actual != expected {
                 return Err(SchemaBindError::KindMismatch {
+                    location: self
+                        .attribute_kind_site(&key, expected)
+                        .cloned()
+                        .map(Box::new),
                     key,
                     expected,
                     actual,

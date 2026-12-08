@@ -115,7 +115,7 @@ fn an_nfd_literal_matches_as_its_nfc_form_and_the_run_names_it() {
 }
 
 #[test]
-fn check_reports_the_normalized_literal_and_only_a_non_nfc_catalog_changes_fingerprint() {
+fn check_reports_normalization_and_fingerprints_the_authored_spellings() {
     let directory = TempDir::new().unwrap();
     let nfc = write(
         directory.path(),
@@ -131,14 +131,13 @@ fn check_reports_the_normalized_literal_and_only_a_non_nfc_catalog_changes_finge
     );
     let nfc = check(&nfc);
     let nfd = check(&nfd);
-    // The fingerprints ling 0.8.1 reports for these two catalogs.
     assert_eq!(
         nfc["catalog_fingerprint"],
-        "a9ec0624de41524315cfe069bbf95907d16ad2d53c527abd14d582d39c71edef"
+        "72f81ca66d5dc92ea78b0ad3177d949a8f275a1d2221f04c69bc870b162104fe"
     );
-    assert_ne!(
+    assert_eq!(
         nfd["catalog_fingerprint"],
-        "fa4ef7d64463b604b4ab19d1f461a1388149607ab2a436bac8dbf39a38e3c3a6"
+        "0ae6272bca847da19d133862225ed83c020a1103e473d2108b06971f72f5b5fd"
     );
     assert_ne!(nfd["catalog_fingerprint"], nfc["catalog_fingerprint"]);
     assert_eq!(nfc["warnings"], serde_json::json!([]));

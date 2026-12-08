@@ -1,21 +1,9 @@
 //! Validating captures referenced by policy projections.
 //!
-//! Extraction (in `policy`) checks only a declaration's shape: a `$` reference
-//! and a real attribute name. Whether the capture it names actually exists,
-//! resolves to exactly one occurrence, and covers the tokens the site can read
-//! needs the *materialized* capture structure, which exists only after binding.
-//! That is why this runs as its own pass rather than inside extraction.
-//!
-//! Two sites project off a capture and so come through here: `key:` fields and
-//! `tags:` form (c). Both reject ambiguous captures rather than choosing an
-//! arbitrary occurrence. The sites differ in one respect, [`WidthRule`]: `key:` has a
-//! component spelling that says which reading of a wide capture is meant, and
-//! `tags:` does not.
-//!
-//! Every check here is an **error**, not a warning, and each for the same
-//! reason: the failure it catches is invisible at runtime. A value silently
-//! projected off the wrong occurrence, or an arbitrary token of a wide span,
-//! would look exactly like one projected off the right one.
+//! Keys, projected tags, and scoped transforms resolve a capture in the
+//! definition's lexical scope and check the width their operation requires.
+//! This runs after materialization, which supplies each declaration's path
+//! and expression. At runtime publication reads the retained span.
 
 use super::diagnostic::DiagnosticSeverity;
 use compact_str::CompactString;
@@ -174,7 +162,7 @@ pub(crate) fn key_projection_errors(
                 }
                 continue;
             }
-            check(
+            if let Some(path) = check(
                 &mut diagnostics,
                 sources,
                 definition,
@@ -182,15 +170,16 @@ pub(crate) fn key_projection_errors(
                 &format!("`key:` on `{}`", definition.name),
                 name,
                 WidthRule::Component(*component),
-            );
+            ) && binds_by_path(&definition.expr, name)
+            {
+                field.bind_capture_path(path);
+            }
         }
-        for step in &entry.transform {
-            // A scope names the span an operation rewrites, so the width rule
-            // is the loosest one: any capture with a token in it will do.
+        for step in &mut entry.transform {
             let Some(name) = step.scope.as_deref() else {
                 continue;
             };
-            check(
+            if let Some(path) = check(
                 &mut diagnostics,
                 sources,
                 definition,
@@ -198,28 +187,93 @@ pub(crate) fn key_projection_errors(
                 &format!("`transform:` scope on `{}`", definition.name),
                 name,
                 WidthRule::Scope,
-            );
+            ) && binds_by_path(&definition.expr, name)
+            {
+                step.scope = Some(path);
+            }
         }
-        for (tag, source) in &entry.tags {
-            // Only form (c) reads a capture's *tokens*. Form (b) asks whether a
-            // capture participated and carries the value the author wrote for
-            // it, which is one value however many times the capture ran or how
-            // wide it is; form (a) names no capture at all.
-            let TagSource::Projection { capture, .. } = source else {
-                continue;
-            };
-            check(
-                &mut diagnostics,
-                sources,
-                definition,
-                "tags",
-                &format!("`tags:` field `{tag}` on `{}`", definition.name),
-                capture,
-                WidthRule::SingleToken,
-            );
+        for (tag, source) in &mut entry.tags {
+            match source {
+                TagSource::Projection { capture, .. } => {
+                    if let Some(path) = check(
+                        &mut diagnostics,
+                        sources,
+                        definition,
+                        "tags",
+                        &format!("`tags:` field `{tag}` on `{}`", definition.name),
+                        capture,
+                        WidthRule::SingleToken,
+                    ) && binds_by_path(&definition.expr, capture)
+                    {
+                        *capture = path;
+                    }
+                }
+                TagSource::CapturePresence(values) => {
+                    for (capture, _) in values {
+                        if let Some(path) =
+                            definition.expr.descendants().find_map(|node| match node {
+                                ExecutionExpr::Capture {
+                                    lookup: Some(name),
+                                    path,
+                                    ..
+                                } if name == capture => Some(path.clone()),
+                                _ => None,
+                            })
+                        {
+                            if binds_by_path(&definition.expr, capture) {
+                                *capture = path;
+                            }
+                        } else {
+                            let hint = capture_scope_hint(&definition.expr, capture);
+                            if !hint.is_empty() || capture.contains("::") {
+                                diagnostics.push(error(
+                                    sources,
+                                    definition,
+                                    "tags",
+                                    DiagnosticCode::CaptureOutOfScope,
+                                    format!(
+                                        "`tags:` field `{tag}` cannot resolve `${capture}`.{hint}"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                TagSource::Static(_) => {}
+            }
         }
     }
     diagnostics
+}
+
+fn binds_by_path(expr: &ExecutionExpr, name: &str) -> bool {
+    name.contains("::")
+        || expr.descendants().any(|node| {
+            matches!(node, ExecutionExpr::Capture { lookup, name: capture, .. }
+            if capture == name && lookup.as_deref() != Some(name))
+        })
+}
+
+pub(super) fn capture_scope_hint(expr: &ExecutionExpr, name: &str) -> String {
+    let candidates: Vec<_> = expr
+        .descendants()
+        .filter_map(|node| match node {
+            ExecutionExpr::Capture {
+                name: capture,
+                path,
+                ..
+            } if capture == name => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    if candidates.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Included captures are private ({}). Name the inclusion with `@Definition::instance` and refer to `$instance::{name}`.",
+            candidates.join(", ")
+        )
+    }
 }
 
 /// Checks one `$capture` reference written at `site`, under metadata `key`.
@@ -238,41 +292,47 @@ fn check(
     site: &str,
     name: &str,
     rule: WidthRule,
-) {
-    let mut occurrences = Vec::new();
-    collect(
-        &definition.expr,
-        &definition.expr,
-        name,
-        false,
-        &mut occurrences,
-    );
+) -> Option<CompactString> {
+    let mut by_id = std::collections::BTreeMap::new();
+    for node in definition.expr.descendants() {
+        if let ExecutionExpr::Capture {
+            id,
+            lookup: Some(capture),
+            path,
+            expr,
+            ..
+        } = node
+            && capture == name
+        {
+            let width = max_width(expr, &definition.expr);
+            by_id
+                .entry(*id)
+                .and_modify(|occurrence: &mut Occurrence| {
+                    occurrence.max_width = occurrence
+                        .max_width
+                        .zip(width)
+                        .map(|(left, right)| left.max(right));
+                })
+                .or_insert_with(|| Occurrence {
+                    path: path.clone(),
+                    max_width: width,
+                });
+        }
+    }
+    let mut occurrences: Vec<_> = by_id.into_values().collect();
     match occurrences.as_slice() {
-        // (iii) the name resolves to no capture at all.
         [] => diagnostics.push(error(
             sources,
             definition,
             key,
             DiagnosticCode::AmbiguousCaptureReference,
-            format!("{site} references `${name}`, which is not a capture in this pattern"),
+            format!(
+                "{site} references `${name}`, which is not a capture in this scope.{}",
+                capture_scope_hint(&definition.expr, name)
+            ),
         )),
         [occurrence] => {
-            // (ii) a single occurrence, but repeated. P3 measured that a
-            // quantified capture compiles silently and retains only its last
-            // iteration, so nothing in the output reveals which one was read.
-            if occurrence.quantified {
-                diagnostics.push(error(
-                    sources,
-                    definition,
-                    key,
-                    DiagnosticCode::AmbiguousCaptureReference,
-                    format!(
-                        "{site} references `${name}`, which sits under a quantifier — only the \
-                         last iteration is retained, so the value would silently come from one \
-                         arbitrary occurrence"
-                    ),
-                ));
-            } else if let Some(refusal) = width_refusal(rule, occurrence) {
+            if let Some(refusal) = width_refusal(rule, occurrence) {
                 diagnostics.push(error(
                     sources,
                     definition,
@@ -290,8 +350,6 @@ fn check(
                 ));
             }
         }
-        // (i) one authored name, several expanded occurrences — the
-        // double-fragment-reference form, unique only by path.
         many => diagnostics.push(error(
             sources,
             definition,
@@ -307,6 +365,11 @@ fn check(
                     .join(", ")
             ),
         )),
+    }
+    if occurrences.len() == 1 {
+        occurrences.pop().map(|occurrence| occurrence.path)
+    } else {
+        None
     }
 }
 
@@ -354,38 +417,8 @@ fn width_refusal(rule: WidthRule, occurrence: &Occurrence) -> Option<&'static st
 
 struct Occurrence {
     path: CompactString,
-    /// Whether any enclosing repeat can run other than exactly once.
-    quantified: bool,
     /// `None` when unbounded.
     max_width: Option<usize>,
-}
-
-fn collect(
-    expr: &ExecutionExpr,
-    root: &ExecutionExpr,
-    name: &str,
-    repeated: bool,
-    found: &mut Vec<Occurrence>,
-) {
-    let nodes = expr.descendants_with(repeated, |node, repeated| {
-        *repeated
-            || matches!(node, ExecutionExpr::Repeat { min, max, .. } if *min != 1 || *max != Some(1))
-    });
-    for (node, repeated) in nodes {
-        match node {
-            ExecutionExpr::Capture {
-                name: capture,
-                path,
-                expr,
-                ..
-            } if capture == name => found.push(Occurrence {
-                path: path.clone(),
-                quantified: repeated,
-                max_width: max_width(expr, root),
-            }),
-            _ => {}
-        }
-    }
 }
 
 /// The most tokens `expr` inside definition body `root` can consume, or

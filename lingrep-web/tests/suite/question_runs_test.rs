@@ -140,6 +140,44 @@ async fn updates(app: &Router, id: &str) -> Vec<Value> {
     collect_updates(response).await
 }
 
+#[tokio::test]
+async fn submitted_overlap_overrides_control_publication() {
+    let (_fixture, store, _) = fixture(4);
+    let app = lingrep_web::app_router(store);
+    let source = "wide := [text=cat] [text=is].\nnarrow := [text=is].";
+    let resolved =
+        format!("{source}\npolicy\n  resolve patterns rank: [longest, start, end, pattern].\nend");
+    for (source, overlaps, narrow_count) in [
+        (resolved.as_str(), None, 0),
+        (resolved.as_str(), Some("keep"), 42),
+        (source, Some("longest"), 0),
+    ] {
+        let mut recipe = json!({"source":source,"dataset":"default"});
+        if let Some(overlaps) = overlaps {
+            recipe["overlaps"] = json!(overlaps);
+        }
+        let result = json_response(
+            request(&app, Method::POST, "/api/questions/runs", Some(recipe)).await,
+            StatusCode::OK,
+        )
+        .await;
+        let id = result["id"].as_str().unwrap();
+        let _ = updates(&app, id).await;
+        let result = run_snapshot(&app, id).await;
+        assert_eq!(result["phase"], "complete", "{result}");
+        assert_eq!(result["counts"], json!({"wide":42,"narrow":narrow_count}));
+        assert_eq!(result["contract_run"]["overlaps"], json!(overlaps));
+    }
+    let invalid = request(
+        &app,
+        Method::POST,
+        "/api/questions/runs",
+        Some(json!({"source":source,"dataset":"default","overlaps":"unknown"})),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
 async fn collect_updates(response: axum::response::Response) -> Vec<Value> {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(

@@ -441,6 +441,7 @@ fn relation_owned_attributes_refuse_the_wrong_schema_kind() {
                 key: AttributeKey::new(key).unwrap(),
                 expected,
                 actual,
+                location: None,
             }
         );
     }

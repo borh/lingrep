@@ -1,11 +1,12 @@
-import {validVectorDigest} from './model.js';
-import type {Question} from './model.js';
+import {overlapOverride,validVectorDigest} from './model.js';
+import type {OverlapOverride,Question} from './model.js';
 import {parseView} from './location.js';
 import type {ViewLocation} from './location.js';
 export interface SectionOrigin { readonly parent:string; readonly view:ViewLocation; readonly label:string; }
 export interface QueryRecipe extends Question {
   readonly analysis: string | null;
   readonly vectors_blake3?: string;
+  readonly overlaps?: OverlapOverride;
   readonly pattern?: string;
   readonly document?: number;
 }
@@ -37,6 +38,7 @@ export function parseSections(text:string|null):readonly SectionLink[]{
       const item=value.recipe;
       if(!item||typeof item!=='object'||!('source' in item)||typeof item.source!=='string'||!('dataset' in item)||typeof item.dataset!=='string'||!('where' in item)||typeof item.where!=='string'||!('analysis' in item)||(item.analysis!==null&&typeof item.analysis!=='string'))throw new Error('A linked run contains an invalid saved question.');
       if('vectors_blake3' in item&&!validVectorDigest(item.vectors_blake3))throw new Error('A linked run contains an invalid word-vector digest.');
+      const overlaps=overlapOverride('overlaps' in item?item.overlaps:undefined);
       const pattern = 'pattern' in item ? item.pattern : undefined;
       const document = 'document' in item ? item.document : undefined;
       if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)
@@ -46,6 +48,7 @@ export function parseSections(text:string|null):readonly SectionLink[]{
       recipe = {
         source: item.source, dataset: item.dataset, where: item.where, analysis: item.analysis,
         ...('vectors_blake3' in item ? {vectors_blake3: item.vectors_blake3 as string} : {}),
+        ...(overlaps ? {overlaps} : {}),
         ...(pattern === undefined ? {} : {pattern}),
         ...(document === undefined ? {} : {document}),
       };

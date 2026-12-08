@@ -259,6 +259,7 @@ impl Program {
         let mut captures = Vec::new();
         collect_captures(&definition.expr, &mut captures);
         captures.sort_by_key(|capture| capture.id);
+        captures.dedup_by_key(|capture| capture.id);
         let relations: Box<[RuntimeRelation]> = definition
             .relations
             .iter()

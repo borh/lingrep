@@ -427,6 +427,7 @@ pub struct KeyProjection {
     /// The attribute to read off them.
     pub attribute: AttributeKey,
     canonical_name: CompactString,
+    capture_path: Option<CompactString>,
     deep_feature: bool,
 }
 
@@ -438,6 +439,7 @@ impl KeyProjection {
             target: KeyTarget::Match,
             attribute,
             canonical_name,
+            capture_path: None,
             deep_feature: false,
         }
     }
@@ -460,6 +462,7 @@ impl KeyProjection {
             target: KeyTarget::Capture { name, component },
             attribute,
             canonical_name,
+            capture_path: None,
             deep_feature: false,
         }
     }
@@ -474,8 +477,13 @@ impl KeyProjection {
             },
             attribute: AttributeKey::new("dep.rel").expect("dep.rel is canonical"),
             canonical_name: format!("${name}.rel").into(),
+            capture_path: None,
             deep_feature: false,
         }
+    }
+
+    pub(crate) fn bind_capture_path(&mut self, path: CompactString) {
+        self.capture_path = Some(path);
     }
 
     pub(crate) fn retarget_graph_node(&mut self, name: CompactString) {
@@ -507,6 +515,7 @@ impl KeyProjection {
             target: KeyTarget::Count { name: name.into() },
             attribute: AttributeKey::new("graph.count").expect("qualified attribute"),
             canonical_name: format!("${name}").into(),
+            capture_path: None,
             deep_feature: false,
         }
     }
@@ -517,6 +526,7 @@ impl KeyProjection {
             target: KeyTarget::LexicalTerm,
             attribute: AttributeKey::new("text").expect("form is canonical"),
             canonical_name: CompactString::const_new("term"),
+            capture_path: None,
             deep_feature: false,
         }
     }
@@ -528,6 +538,7 @@ impl KeyProjection {
             target: KeyTarget::LexicalSegments,
             attribute,
             canonical_name,
+            capture_path: None,
             deep_feature: false,
         }
     }
@@ -1294,7 +1305,12 @@ fn project_key_fields<S: TokenSequence + ?Sized>(
         let (start, end, component) = match &field.target {
             KeyTarget::Match => (match_span.start, match_span.end, KeyComponent::Sole),
             KeyTarget::Capture { name, component } => {
-                let capture = captures.iter().find(|capture| capture.name == *name)?;
+                let capture = captures.iter().find(|capture| {
+                    field
+                        .capture_path
+                        .as_ref()
+                        .map_or_else(|| capture.name == *name, |path| capture.path == *path)
+                })?;
                 (capture.start, capture.end, *component)
             }
             KeyTarget::GraphNode { .. }
@@ -1700,7 +1716,7 @@ pub(crate) fn apply_transforms<S: TokenSequence + ?Sized>(
                 let Some(index) = record
                     .components
                     .iter()
-                    .position(|capture| capture.name == *name)
+                    .position(|capture| capture_operand(capture, name))
                 else {
                     // The capture is in an alternation branch this match did
                     // not take, so the step has no span. Skipping is the only
@@ -1812,6 +1828,10 @@ pub(crate) fn unit_surface() -> &'static AttributeKey {
     &FORM
 }
 
+fn capture_operand(capture: &Capture, name: &str) -> bool {
+    capture.path == name || capture.name == name
+}
+
 /// One tag's value, or `None` when its source is absent.
 ///
 /// An absent source yields an absent tag rather than an empty one. Tags are
@@ -1832,14 +1852,18 @@ fn project_tag<S: TokenSequence + ?Sized>(
             // really an authoring mistake — under a map-valued metadata key,
             // "declaration order" is not even stable across builds. Both
             // non-answers get the same disposition: no tag.
-            let mut present = mapping
-                .iter()
-                .filter(|(capture, _)| components.iter().any(|found| found.name == *capture));
+            let mut present = mapping.iter().filter(|(capture, _)| {
+                components
+                    .iter()
+                    .any(|found| capture_operand(found, capture))
+            });
             let (_, value) = present.next()?;
             present.next().is_none().then(|| value.clone())
         }
         TagSource::Projection { capture, attr } => {
-            let found = components.iter().find(|found| found.name == *capture)?;
+            let found = components
+                .iter()
+                .find(|found| capture_operand(found, capture))?;
             Some(tokens.scalar_key(found.start, attr)?.to_string())
         }
     }

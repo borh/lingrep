@@ -1847,7 +1847,7 @@ expression: repository_catalog_fingerprints()
                     ),
                     (
                         "key",
-                        "$n1.dep.rel,$n2.dep.rel",
+                        "$skeleton::n1.dep.rel,$skeleton::n2.dep.rel",
                     ),
                     (
                         "role",

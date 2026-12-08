@@ -167,6 +167,12 @@
   "@" @operator
   (identifier) @variable.member)
 
+(named_pattern_reference
+  "@" @operator
+  name: (identifier) @variable.member
+  "::" @operator
+  instance: (identifier) @variable.member)
+
 (set_reference
   "@" @operator
   (identifier) @variable.member)
@@ -217,6 +223,7 @@
 (span_operand position: (identifier) @property)
 (span_operand label: (identifier) @string)
 
+(capture_reference instance: (identifier) @variable.member "::" @operator)
 (capture_reference "$" @operator name: (identifier) @variable.member)
 (graph_node_binding
   "(?<" @punctuation.special

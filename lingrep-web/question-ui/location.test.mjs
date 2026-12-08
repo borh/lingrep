@@ -229,7 +229,7 @@ test('a lingrep.question/v2 file this reader cannot answer in full is rejected b
   assert.throws(()=>savedQuestion({...v2,sample:{rate:0.1}}),/`sample`/);
   assert.throws(()=>savedQuestion({...v2,catalog:{...v2.catalog,path:'a.lx'}}),/`catalog\.path`/);
   assert.throws(()=>savedQuestion({...v2,corpus:{...v2.corpus,revision:2}}),/`corpus\.revision`/);
-  assert.throws(()=>savedQuestion({...v2,overlaps:'longest'}),/`overlaps`/);
+  assert.throws(()=>savedQuestion({...v2,overlaps:'unknown'}),/overlap/);
   assert.throws(()=>savedQuestion({...v2,presentation:{...v2.presentation,pattern:'noun'}}),/`presentation\.pattern`/);
   assert.throws(()=>savedQuestion({...v2,corpus:{...v2.corpus,document:-1}}),/question document/);
   assert.throws(()=>savedQuestion({...v2,catalog:{pattern:'near'}}),/question document/);
@@ -252,4 +252,26 @@ test('presentation entries the page does not read are saved back unchanged',()=>
   assert.deepEqual(questionFile(opened),saved);
   const portable={format:'lingrep.question/v2',catalog:{source:'a := [upos=NOUN].'},presentation:{question:''}};
   assert.deepEqual(questionFile(savedQuestion(portable)),portable);
+});
+
+
+test('saved overlap overrides survive file, address and linked-run restoration',async()=>{
+  const {seedParams}=await import('./location.js');
+  const {searchRequest,parseSections}=await import('./sections.js');
+  const v2=fixture('./question-v2.json');
+  for(const overlaps of ['keep','longest']){
+    const file={...v2,overlaps};
+    const opened=savedQuestion(file);
+    assert.deepEqual(questionFile(opened),file);
+    assert.equal(seedParams(null,locationHash(opened,null,defaultView())).get('overlaps'),overlaps);
+    const [link]=parseSections(JSON.stringify([{id:'one',origin:null,recipe:{
+      source:opened.source,dataset:opened.corpus,where:opened.where,analysis:opened.analysis,overlaps,
+    }}]));
+    assert.equal(searchRequest(link.recipe).overlaps,overlaps);
+  }
+  assert.throws(()=>seedParams(null,'#overlaps=unknown'),/overlap/);
+
+  const legacy=questionFile(savedQuestion({...fixture('./question-v1.json'),overlaps:'keep'}));
+  assert.equal(legacy.overlaps,undefined);
+  assert.equal(legacy.presentation.overlaps,'keep');
 });

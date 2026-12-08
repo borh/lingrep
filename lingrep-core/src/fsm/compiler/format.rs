@@ -323,6 +323,9 @@ fn needs_space(
     if matches!(current, "=" | "!=" | "~" | "!~") || matches!(previous, "=" | "!=" | "~" | "!~") {
         return false;
     }
+    if current == "::" || previous == "::" {
+        return false;
+    }
     if current == ":" {
         return false;
     }
@@ -513,6 +516,14 @@ mod tests {
         assert_eq!(
             formatted("key:[$head.span.norm,$collocate.norm]\np:=x."),
             "key: [$head.span.norm, $collocate.norm]\np := x.\n"
+        );
+    }
+
+    #[test]
+    fn named_inclusions_and_qualified_captures_format_without_internal_spaces() {
+        assert_eq!(
+            formatted("fragment F := (?<v> []).\nkey:[$left :: v.unidic.lemma]\np := @F :: left."),
+            "fragment F := (?<v> []).\nkey: [$left::v.unidic.lemma]\np := @F::left.\n"
         );
     }
 

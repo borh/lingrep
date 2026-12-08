@@ -52,6 +52,37 @@ pub(crate) fn resolve_prepared_scope(
     })
 }
 
+pub(crate) fn resolve_document(
+    reader: &BlockingProvenance,
+    document: u64,
+    document_count: u64,
+) -> Result<ScopeResolution, CliError> {
+    use lingrep_core::execution::SentenceAdmission;
+    use lingrep_core::scope::ScopeUniverse;
+
+    let mut pages = reader.view().document_metadata_pages();
+    while let Some(page) = reader.block_on(pages.next_page())? {
+        if let Some(row) = page.iter().find(|row| row.document_id.get() == document) {
+            return Ok(ScopeResolution {
+                admission: SentenceAdmission::Documents(std::iter::once(document).collect()),
+                documents: ScopeUniverse {
+                    admitted: 1,
+                    excluded_by_predicate: document_count - 1,
+                    ..ScopeUniverse::default()
+                },
+                sentences: ScopeUniverse {
+                    admitted: row.sentence_count,
+                    excluded_by_predicate: reader.view().sentence_count() - row.sentence_count,
+                    ..ScopeUniverse::default()
+                },
+            });
+        }
+    }
+    Err(CliError::InvalidArgs(format!(
+        "no `corpus.document` {document} in the selected analysis"
+    )))
+}
+
 /// Builds the scope report a completion record carries.
 ///
 /// The `basis` is the load-bearing field. A prepared run's universe is

@@ -231,7 +231,7 @@ fn over_sudachi_a_folded_text_literal_finds_the_written_spelling() {
 }
 
 #[test]
-fn check_names_the_fold_and_keeps_every_catalog_fingerprint() {
+fn check_names_the_fold_and_fingerprints_the_authored_spellings() {
     let directory = TempDir::new().unwrap();
     let check = |source: &str| {
         let catalog = write(directory.path(), "g.lx", source);
@@ -242,17 +242,15 @@ fn check_names_the_fold_and_keeps_every_catalog_fingerprint() {
             .unwrap();
         events(&output, "check").remove(0)
     };
-    // The fingerprints ling 0.8.2 reports for these catalogs. A stored count
-    // for the folded one is invalidated by `MATCHER_SEMANTICS_IDENTITY`.
     for (source, fingerprint, warning) in [
         (
             "g := [text=ＮＨＫ].\n",
-            "e02f900339e3236fb05956285abd7d97e35f25208cbfb14ea5d9495f0a5e72da",
+            "2877baab0c73227f84c474d7966bb4ec13289159cb7259e9e4399ed89fca538f",
             Some("FoldedLiteral"),
         ),
         (
             "g := [text=NHK].\n",
-            "b1f8e56d1f8a97b60a40a8a435d5affdfd0c4101b9aa9046bd3073457731d6c2",
+            "9faa18aa77753477792dfdcc1dae8e1f6d5d6ca70c86921b3004b80bf120137a",
             None,
         ),
     ] {

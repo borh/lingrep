@@ -49,6 +49,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     let mut descriptors = Vec::new();
     collect_execution_captures(&definition.expr, &mut descriptors);
     descriptors.sort_by_key(|capture| capture.id);
+    descriptors.dedup_by_key(|capture| capture.id);
 
     let mut matches = Vec::new();
     for start in 0..tokens.len() {
@@ -1869,6 +1870,8 @@ mod tests {
                 visibility: DefinitionVisibility::Pattern,
                 expr: BoundExpr::Definition {
                     id: DefinitionId::new(0),
+                    instance: None,
+                    exports: Box::default(),
                     span: fixture_span(),
                 },
                 relations: Box::default(),
@@ -2086,6 +2089,8 @@ mod tests {
                 (_, 0) => token_expr(left),
                 (_, _) => BoundExpr::Definition {
                     id: DefinitionId::new(u32::try_from(id - 1).expect("four definitions fit u32")),
+                    instance: None,
+                    exports: Box::default(),
                     span: fixture_span(),
                 },
             };

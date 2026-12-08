@@ -51,6 +51,8 @@ def verify_parity(ling, corpus, run, run_url, http, output):
     ]
     if run["where"]:
         command.extend(["--where", run["where"]])
+    if overlaps := run["contract_run"].get("overlaps"):
+        command.extend(["--overlaps", overlaps])
 
     cli_export = output / "cli-matches.jsonl"
     with cli_export.open("wb") as stream:

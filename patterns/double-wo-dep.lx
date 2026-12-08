@@ -26,8 +26,8 @@ fragment double_wo_dep_skeleton :=
 
 role: "research"
 category: "重複を格調査"
-key: [$n1.dep.rel, $n2.dep.rel]
+key: [$skeleton::n1.dep.rel, $skeleton::n2.dep.rel]
 pattern double_wo_dep :=
-  @double_wo_dep_skeleton
-  where $n1 -[case]-> $w1, $n2 -[case]-> $w2,
-        $v -[@WO_PHRASE_ROLE]-> $n1, $v -[@WO_PHRASE_ROLE]-> $n2.
+  @double_wo_dep_skeleton::skeleton
+  where $skeleton::n1 -[case]-> $skeleton::w1, $skeleton::n2 -[case]-> $skeleton::w2,
+        $skeleton::v -[@WO_PHRASE_ROLE]-> $skeleton::n1, $skeleton::v -[@WO_PHRASE_ROLE]-> $skeleton::n2.

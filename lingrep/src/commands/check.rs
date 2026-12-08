@@ -240,11 +240,13 @@ fn assess_binding(
                 })
                 .collect(),
             refusal: None,
+            refusal_location: None,
         },
         Err(error) => BindingData {
             schema: name.to_owned(),
             unavailable: Vec::new(),
             refusal: Some(error.to_string()),
+            refusal_location: crate::attribute_binding::binding_location(&error),
         },
     }
 }
@@ -377,6 +379,18 @@ fn publish_check<W: Write>(
             }
             if let Some(binding) = &data.binding {
                 if let Some(refusal) = &binding.refusal {
+                    if let Some(location) = &binding.refusal_location {
+                        write!(
+                            writer,
+                            "{}:{}:{}: ",
+                            SafeText::from_untrusted(
+                                location.source_name.as_deref().unwrap_or_default()
+                            ),
+                            location.line.unwrap_or_default(),
+                            location.column.unwrap_or_default(),
+                        )
+                        .map_err(crate::protocol::OutputError::from)?;
+                    }
                     writeln!(
                         writer,
                         "binding {}: rejected — {}",
@@ -1036,12 +1050,11 @@ mod tests {
         );
     }
 
-    /// The value `ling check` 0.3.2 prints for this catalog.
     #[test]
-    fn the_fingerprint_keeps_the_value_0_3_2_printed() {
+    fn the_fingerprint_pins_the_catalog_under_lexical_capture_scope() {
         assert_eq!(
             catalog_fingerprint("p := [text=a]."),
-            "a795b107e076ffa0a5d6d17bff4f116ff5e2cc6304e76a0304c5b39fd30d9f50"
+            "7f2cb568d0d46a3422c3bdaec4194c8412e0983a293aa92d0ebd686d927d5dd8"
         );
     }
 

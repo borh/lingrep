@@ -1,4 +1,4 @@
-import { textOf, validVectorDigest } from './model.js';
+import { overlapOverride, textOf, validVectorDigest } from './model.js';
 import type { SavedQuestion, Token } from './model.js';
 import { questionSettings, scopeClause } from './document.js';
 export type ResultLayout = 'works' | 'kwic';
@@ -41,23 +41,29 @@ export function locationURL(base: string, params: Record<string,string|number>, 
 const pageEntries=['question','evidence','view','sections','attempt','metadata','raw','context','lines'];
 /** The `lingrep.question/v2` file for `doc`: what is asked in the places `ling question run` reads, every other entry under `presentation`, with the entries a v2 file's `presentation` held that the page does not read written back unchanged. A question that names no corpus is written without one. */
 export function questionFile(doc: SavedQuestion): Record<string,unknown> {
-  const {format:_format,source,corpus,analysis,where,vectors_blake3,pattern,document,presentation:kept,...presentation}=doc;
-  return {format:'lingrep.question/v2',catalog:{source,...(pattern!==undefined?{pattern}:{})},...(corpus?{corpus:{name:corpus,...(analysis?{analysis}:{}),...(document!==undefined?{document}:{})}}:{}),...(where.trim()?{where}:{}),...(vectors_blake3!==undefined?{vectors_blake3}:{}),presentation:{...presentation,...(typeof kept==='string'?JSON.parse(kept) as Record<string,unknown>:{})}};
+  const {format:_format,source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps,presentation:kept,...presentation}=doc;
+  return {format:'lingrep.question/v2',catalog:{source,...(pattern!==undefined?{pattern}:{})},...(corpus?{corpus:{name:corpus,...(analysis?{analysis}:{}),...(document!==undefined?{document}:{})}}:{}),...(where.trim()?{where}:{}),...(overlaps!==undefined?{overlaps}:{}),...(vectors_blake3!==undefined?{vectors_blake3}:{}),presentation:{...presentation,...(typeof kept==='string'?JSON.parse(kept) as Record<string,unknown>:{})}};
 }
-/** The record `questionFile` wrote `value` from, with an empty `corpus` when the question names none. Throws for a field this reader does not define, and for `overlaps`, which a search here cannot apply. */
+/** The record `questionFile` wrote `value` from, with an empty `corpus` when the question names none. Throws for a field this reader cannot apply. */
 function questionRecord(value: Record<string,unknown>): Record<string,unknown> {
   const {catalog,corpus={},presentation={}}=value;
   if(!record(catalog)||!record(corpus)||!record(presentation)||typeof catalog.source!=='string'||(value.corpus===undefined?false:typeof corpus.name!=='string')||catalog.pattern!==undefined&&typeof catalog.pattern!=='string'||corpus.document!==undefined&&!ordinal(corpus.document))throw new Error('Choose a saved lingrep question document.');
   const asked=['format','source','corpus','analysis','where','vectors_blake3','pattern','document'];
-  const undefinedField=Object.keys(value).find(key=>!['format','catalog','corpus','where','vectors_blake3','presentation'].includes(key))??Object.keys(catalog).find(key=>!['source','pattern'].includes(key))?.replace(/^/,'catalog.')??Object.keys(corpus).find(key=>!['name','analysis','document'].includes(key))?.replace(/^/,'corpus.')??Object.keys(presentation).find(key=>asked.includes(key))?.replace(/^/,'presentation.');
+  const undefinedField=Object.keys(value).find(key=>!['format','catalog','corpus','where','vectors_blake3','overlaps','presentation'].includes(key))??Object.keys(catalog).find(key=>!['source','pattern'].includes(key))?.replace(/^/,'catalog.')??Object.keys(corpus).find(key=>!['name','analysis','document'].includes(key))?.replace(/^/,'corpus.')??Object.keys(presentation).find(key=>asked.includes(key))?.replace(/^/,'presentation.');
   if(undefinedField!==undefined)throw new Error(`This question document sets \`${undefinedField}\`, which this version cannot apply. Opening it would ask a different question.`);
+  const overlaps=overlapOverride(value.overlaps);
   const page=Object.fromEntries(Object.entries(presentation).filter(([key])=>pageEntries.includes(key)));
   const kept=Object.fromEntries(Object.entries(presentation).filter(([key])=>!pageEntries.includes(key)));
-  return {question:'',...page,...(Object.keys(kept).length?{presentation:JSON.stringify(kept)}:{}),format:'lingrep.question/v1',source:catalog.source,corpus:corpus.name??'',analysis:corpus.analysis??'',where:value.where??'',...(catalog.pattern!==undefined?{pattern:catalog.pattern}:{}),...(corpus.document!==undefined?{document:corpus.document}:{}),...(value.vectors_blake3!==undefined?{vectors_blake3:value.vectors_blake3}:{})};
+  return {question:'',...page,...(Object.keys(kept).length?{presentation:JSON.stringify(kept)}:{}),format:'lingrep.question/v1',source:catalog.source,corpus:corpus.name??'',analysis:corpus.analysis??'',where:value.where??'',...(overlaps?{overlaps}:{}),...(catalog.pattern!==undefined?{pattern:catalog.pattern}:{}),...(corpus.document!==undefined?{document:corpus.document}:{}),...(value.vectors_blake3!==undefined?{vectors_blake3:value.vectors_blake3}:{})};
 }
 /** Reads a v1 or v2 question as the record the page opens. `where` is what is asked, so when the scope the page would build from `raw` and `metadata` differs from it, the page asks `where` as typed. */
 export function savedQuestion(value: unknown): SavedQuestion {
   if(record(value)&&value.format==='lingrep.question/v2')value=questionRecord(value);
+  else if(record(value)&&Object.hasOwn(value,'overlaps')){
+    const {overlaps,...legacy}=value;
+    const kept=typeof legacy.presentation==='string'?JSON.parse(legacy.presentation):{};
+    value={...legacy,presentation:JSON.stringify({overlaps,...kept})};
+  }
   if(!record(value)||!['lingrep.question/v1','lingrep.question-probe/v1'].includes(String(value.format))||!['question','source','corpus','analysis','where'].every(key=>typeof value[key]==='string'))throw new Error('Choose a saved lingrep question document.');
   if(!Object.values(value).every(field=>typeof field==='string'||typeof field==='number'&&Number.isFinite(field)))throw new Error('The question document contains invalid settings.');
   if(value.vectors_blake3!==undefined&&!validVectorDigest(value.vectors_blake3))throw new Error('The saved word-vector digest is invalid.');
@@ -71,7 +77,7 @@ export function seedParams(seed:unknown,hash:string):URLSearchParams {
   const params=new URLSearchParams();
   if(seed!=null){
     if(!record(seed))throw new Error('The initial question could not be read.');
-    for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','notice','lines','context','pattern'])if(seed[key]!=null){
+    for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','notice','lines','context','pattern','overlaps'])if(seed[key]!=null){
       if(typeof seed[key]!=='string'||key==='run'&&!['0','1'].includes(seed[key] as string))throw new Error('The initial question contains invalid settings.');
       params.set(key,seed[key] as string);
     }
@@ -79,10 +85,11 @@ export function seedParams(seed:unknown,hash:string):URLSearchParams {
   const overrides=new URLSearchParams(hash.replace(/^#/,''));
   if(overrides.has('catalog')||overrides.has('source')&&overrides.get('source')!==params.get('source'))params.delete('vectors_blake3');
   if(overrides.has('catalog'))params.delete('source');
-  if(overrides.has('evidence')||overrides.has('attempt'))for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','pattern'])params.delete(key);
+  if(overrides.has('evidence')||overrides.has('attempt'))for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','pattern','overlaps'])params.delete(key);
   if(overrides.has('corpus')&&!overrides.has('analysis')&&overrides.get('corpus')!==params.get('corpus'))params.delete('analysis');
   for(const [key,value] of overrides)params.set(key,value);
   if(params.has('vectors_blake3')&&!validVectorDigest(params.get('vectors_blake3')))throw new Error('The word-vector digest in this address is invalid.');
+  overlapOverride(params.get('overlaps')??undefined);
   return params;
 }
 
