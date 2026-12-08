@@ -2,7 +2,8 @@
 
 The supported development environment is the repository's Nix flake. It
 provides Rust, native build dependencies, dictionaries, JavaScript tooling,
-Chromium/ChromeDriver, and the utilities used by repository scripts.
+ChromeDriver, and the utilities used by repository scripts. It also provides
+Chromium on Linux.
 
 ## Start a shell
 
@@ -233,19 +234,17 @@ node --test lingrep-web/js-tests/*.test.mjs lingrep-web/question-ui/*.test.mjs
 scripts/run_lingrep_web_layout_e2e.sh
 ```
 
-Run the layout tests inside `nix develop`. On Linux, the runner requires
-`chromium` and `chromedriver` on `PATH`; on macOS, it requires `chromedriver`.
-Missing executables cause exit status 2.
+Run the layout tests inside `nix develop`. On Linux, the shell provides
+Chromium and ChromeDriver. On macOS, install Chrome in `/Applications`.
+If the shell's ChromeDriver is incompatible with the installed Chrome, set
+`CHROMEDRIVER` to the path of a compatible driver.
+[ChromeDriver version selection](https://developer.chrome.com/docs/chromedriver/downloads/version-selection)
+
 Cargo marks tests that require WebDriver as ignored by default. The layout
 runner starts ChromeDriver and runs those tests.
 The runner uses four browser test threads on Linux when at least four CPUs are
 available, two on smaller Linux hosts, and one on macOS. Set
 `RUST_TEST_THREADS=1` for serial execution.
-
-The macOS shell packages ChromeDriver beside the matching Google Chrome, which
-ChromeDriver selects before an installation in `/Applications`. To use another
-Chrome installation, put its matching driver earlier on `PATH`. The flake permits
-the unfree Google Chrome package for these browser tests.
 
 ## Performance work
 

@@ -111,7 +111,7 @@ chmod +x "$temporary/bin/cargo" "$temporary/bin/jq" "$temporary/bin/node"
 touch "$temporary/inputs/corpus.jsonl" "$temporary/inputs/patterns.lx"
 
 export PATH="$temporary/bin:$PATH"
-unset CARGO_TARGET_DIR
+unset CARGO_TARGET_DIR CHROMEDRIVER
 export LINGREP_CI_TEST_LOG="$temporary/invocations.log"
 export LINGREP_DICTIONARY_PATH="$temporary/inputs/dictionary.dic.zst"
 export LINGREP_REAL_CORPUS_PATH="$temporary/inputs/corpus.jsonl"
@@ -338,12 +338,13 @@ assert_has "adapter-terminated:check-spacy-adapter.sh"
 assert_has "adapter-terminated:check-stanza-adapter.sh"
 assert_lacks_prefix "-p test_interop.py"
 
-rm "$temporary/bin/chromedriver"
-for command_name in bash cat dirname tee uname; do
+mv "$temporary/bin/chromedriver" "$temporary/alternate chromedriver"
+for command_name in bash cat dirname rm tee uname; do
     ln -s "$(type -P "$command_name")" "$temporary/bin/$command_name"
 done
 original_path=$PATH
 export PATH="$temporary/bin"
+CHROMEDRIVER="$temporary/alternate chromedriver" run_mode --full
 if run_mode --full; then
     echo "full mode must fail when browser prerequisites are absent" >&2
     exit 1

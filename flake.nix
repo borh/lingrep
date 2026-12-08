@@ -103,17 +103,8 @@
           ];
           darwinOnlyDevDeps = with pkgs; [
             lldb
-            browserChecksDriver
+            chromedriver
           ];
-          browserChecksDriver =
-            assert lib.assertMsg
-              (lib.versions.major pkgs.chromedriver.version == lib.versions.major pkgs.google-chrome.version)
-              "chromedriver ${pkgs.chromedriver.version} cannot drive google-chrome ${pkgs.google-chrome.version}";
-            pkgs.runCommand "chromedriver-with-google-chrome-${pkgs.google-chrome.version}" { } ''
-              mkdir -p $out/bin
-              cp ${lib.getExe pkgs.chromedriver} $out/bin/chromedriver
-              ln -s "${pkgs.google-chrome}/Applications/Google Chrome.app" "$out/bin/Google Chrome.app"
-            '';
 
           devDeps =
             portableDevDeps
@@ -834,7 +825,6 @@
           _module.args.pkgs = import inputs.nixpkgs {
             inherit system;
             overlays = [ (import inputs.rust-overlay) ];
-            config.allowUnfreePredicate = package: lib.getName package == "google-chrome";
           };
 
           apps = {

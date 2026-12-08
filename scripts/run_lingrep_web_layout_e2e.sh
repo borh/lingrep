@@ -5,12 +5,13 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
 
 platform=$(uname -s)
+driver=${CHROMEDRIVER:-chromedriver}
 if [ "$platform" = Darwin ]; then
-    if ! command -v chromedriver >/dev/null; then
-        echo "browser checks on macOS require chromedriver; run them in \`nix develop\`, whose chromedriver brings its Chrome" >&2
+    if ! command -v "$driver" >/dev/null; then
+        echo "browser checks on macOS require Chrome and a matching ChromeDriver. Set CHROMEDRIVER to the driver executable." >&2
         exit 2
     fi
-elif ! command -v chromium >/dev/null || ! command -v chromedriver >/dev/null; then
+elif ! command -v chromium >/dev/null || ! command -v "$driver" >/dev/null; then
     echo "browser checks require chromium and chromedriver" >&2
     exit 2
 fi
@@ -31,7 +32,7 @@ trap 'exit 143' TERM
 driver_port=
 for _ in 1 2 3; do
     : >"$layout_log"
-    TMPDIR="${TMPDIR:-/tmp}" chromedriver --port=0 --log-path="$layout_log" >"$driver_stdout" 2>&1 &
+    TMPDIR="${TMPDIR:-/tmp}" "$driver" --port=0 --log-path="$layout_log" >"$driver_stdout" 2>&1 &
     driver_pid=$!
     for _ in $(seq 1 100); do
         driver_port=$(sed -n 's/^ChromeDriver was started successfully on port \([0-9][0-9]*\)\.$/\1/p' "$driver_stdout")
