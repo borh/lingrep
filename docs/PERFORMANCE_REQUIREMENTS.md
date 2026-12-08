@@ -35,21 +35,26 @@ separately.
 
 | Metric | Minimum | Target | Excellent |
 |---|---:|---:|---:|
-| First-run throughput | >250K tok/s | >500K tok/s | >1M tok/s |
-| Prepared-artifact query throughput | >1M tok/s | >2M tok/s | >5M tok/s |
+| First-run throughput | >500K tok/s | >1M tok/s | >2M tok/s |
+| Prepared-artifact query throughput | >1.5M tok/s | >3M tok/s | >6M tok/s |
 | Interactive startup | <2s | <1s | <0.5s |
 | Memory relative to input | <2× | <1.5× | <1× |
+
+Throughput bars are per worker: pin the run to one core (`taskset -c N`, which
+also limits `ling` to one worker) and divide the corpus's token count by wall
+time. First-run throughput analyzes text during the run; prepared-artifact
+throughput reads a `ling corpus build` artifact.
 
 Evaluate the memory row against the greater of the stated input multiple and
 the declared working-set budget.
 
 #### Prepared V1 artifact requirements
 
-Preserve exact direct and prepared output parity for the same admitted
-source, analyzer identity, token schema, and catalog. Open lazily for
-queries and reserve complete component hashing for explicit verification.
-Aim for more than 500K tokens/sec when matching a prepared corpus. Keep the
-compressed token component below 25 bytes per token.
+Preserve exact direct and prepared output parity for the same admitted source,
+analyzer identity, token schema, and catalog. Open lazily for queries and
+reserve complete component hashing for explicit verification. Matching a
+prepared corpus is held to the prepared-artifact throughput bar above. Keep
+the compressed token component below 25 bytes per token.
 
 ### N-gram lingrep patterns profile
 
@@ -59,8 +64,9 @@ through five within sentence boundaries and inherits the CLI limits.
 #### Sentence-final lingrep patterns profile
 
 Use `ling summarize --patterns patterns/sentence-final.lx` with bounded
-batches. Aim for more than 300K tokens/sec end to end within the working-set
-budget. Long-running invocations report progress at least every 100K sentences.
+batches. Aim for more than 1M tokens/sec per worker end to end on text
+analyzed during the run, within the working-set budget. Long-running
+invocations report progress at least every 100K sentences.
 
 ### External gravity example
 

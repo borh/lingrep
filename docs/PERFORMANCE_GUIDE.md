@@ -278,10 +278,46 @@ differed on more lines.
 
 ## Profile CPU time
 
+On Linux, profile one `ling` invocation with:
+
 ```bash
-perf record -g cargo bench
-perf script | flamegraph-rs > flamegraph.svg
+just profile -- summarize --patterns patterns/sentence-final.lx --corpus ARTIFACT
+just profile --tokens 1509815 -- summarize --patterns patterns/sentence-final.lx \
+    --input-format soranoha ARCHIVE
 ```
+
+`scripts/profile_cpu.py` builds `ling` with the `profiling` Cargo profile,
+which is `release` with line tables, and adds frame pointers. It pins every run
+to one core (`--cpu`), so `ling` uses one worker and the throughput is
+comparable with the per-worker bars in
+[PERFORMANCE_REQUIREMENTS.md](PERFORMANCE_REQUIREMENTS.md). It times the run
+after a warm-up, reads hardware counters with `perf stat`, and merges
+call-graph samples from several `perf record` runs; sampling slows the run it
+measures, so these are separate runs. Frame pointers also make the run slightly
+slower than a release build. The report says whether the output differed
+between timed runs, ignoring the run ID and elapsed time.
+
+Call graphs are unwound with frame pointers. With this repository's release
+build, `perf`'s DWARF unwinder recorded no frames for most samples and
+stopped after a few frames for the rest; `--call-graph dwarf` remains available
+for a binary built without frame pointers. At `kernel.perf_event_paranoid=2`,
+`perf record` rejects any call graph unless kernel call chains are excluded, so
+the script passes `--user-callchains` and kernel time is not attributed.
+
+The report in `target/profiles/<time>/report.md` gives shares of CPU time
+weighted by sample period, each with a 95% interval. A sample is charged to
+the innermost frame that belongs to a workspace module, so time in `core`,
+`alloc` or a C library counts toward the lingrep code that called it. Work a
+thread pool runs as a job, such as a parallel sort, has no workspace frame on
+its stack and is named by its innermost library module instead. The report has
+tables by phase, by workspace module, by leaf library, by function self time,
+and by inclusive time of workspace functions. `stacks.folded` and
+`flamegraph.svg` hold the merged stacks. Inlined functions are charged to the
+function they were inlined into.
+
+The report warns when the working tree is dirty, when the core is not on the
+`performance` governor, when more than 5% of stacks do not reach a thread
+entry point, or when there are fewer than 1000 samples.
 
 On macOS, sample a running native process separately from timing runs:
 

@@ -67,6 +67,13 @@ trycmd = "0.15"
 lto = "fat"
 codegen-units = 1
 
+# The release build with line tables, so `scripts/profile_cpu.py` can name
+# functions in a binary optimized like the shipped one. The script adds frame
+# pointers through RUSTFLAGS, so build this profile through the script.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+
 # Dev builds keep file/line for panics, backtraces, perf, and flamegraphs, but
 # drop variable-level debuginfo. Measured: the 105.9 GB target tree was 95.6 GB
 # of >100 MB executables, and linking dominated rebuilds (sys 3m22 > user 2m28).

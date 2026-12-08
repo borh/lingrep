@@ -226,8 +226,7 @@ paired campaign:
 
 ```bash
 cargo bench -p <crate> --bench <relevant-benchmark>
-perf record -g cargo bench -p <crate> --bench <relevant-benchmark>
-perf script | flamegraph-rs > flamegraph.svg
+just profile -- summarize --patterns patterns/<catalog>.lx --corpus <artifact>
 
 just perf-work --json > before.json     # change something, then:
 just perf-work --baseline before.json   # an unchanged counter is a valid result

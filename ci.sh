@@ -83,7 +83,8 @@ run_common_checks() {
         scripts/test/test_cargo_test_selected.py scripts/test/test_rewind_test.py \
         scripts/test/test_web_file_limit.py \
         scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py \
-        scripts/test/test_soranoha_archives.py scripts/test/test_merge_smoke.py
+        scripts/test/test_soranoha_archives.py scripts/test/test_merge_smoke.py \
+        scripts/test/test_profile_cpu.py
 
     if ! command -v python3 >/dev/null; then
         echo "python3 is required for performance campaign tests" >&2

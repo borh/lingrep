@@ -45,6 +45,11 @@ repin-catalogs:
 perf-work *args:
     cargo run -q -p lingrep-perf --features screen -- work "$@"
 
+# Profile one ling invocation on one pinned core: timing, counters, call graphs.
+[positional-arguments]
+profile *args:
+    python3 scripts/profile_cpu.py "$@"
+
 # Run a paired campaign. `new` declares it, `suite` measures every catalog to
 # the coverage its tier requires, `verdict` adjudicates.
 [positional-arguments]

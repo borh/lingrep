@@ -78,6 +78,7 @@
             uv
             python314
             cargo-sweep
+            inferno
             just
             zsh
           ];
