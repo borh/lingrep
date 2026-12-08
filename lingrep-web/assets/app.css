@@ -2372,6 +2372,10 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   .chain-groups { grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
   .chain-group-longer { grid-column: 1 / -1; }
 }
+.chain-groups-association {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+}
+.chain-groups-association .chain-table { width: 100%; table-layout: auto; }
 .chain-note { color: var(--text-muted); font-size: var(--text-md); }
 .chain-table th, .chain-table td { border-inline: 0; padding: 0.35rem 0.45rem; font-size: var(--text-sm); }
 .chain-link {
@@ -2459,3 +2463,16 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
   .site button { min-inline-size: 2.9375rem; }
   .section-scope-option, .retained-control { min-block-size: 2.9375rem; align-items: center; }
 }
+
+.published-overlap-actions, .published-overlap-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .5rem 1rem;
+}
+.published-overlap-counts dd {
+  margin-inline-start: 0;
+  font-variant-numeric: tabular-nums;
+}
+.published-overlap-actions { margin-block: .5rem; }
+#published-overlap-loading:not(.htmx-request) { display: none; }

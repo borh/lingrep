@@ -1,0 +1,33 @@
+<div data-published-overlap-results>
+  <p><strong>{{ focus_name }}</strong> / <strong>{{ other_name }}</strong></p>
+  <dl class="published-overlap-counts">
+    <div><dt data-i18n="detail.overlap_equal">Same span</dt><dd>{{ self.count(0) }}</dd></div>
+    <div><dt data-i18n="detail.overlap_contains">Focus contains other</dt><dd>{{ self.count(1) }}</dd></div>
+    <div><dt data-i18n="detail.overlap_within">Other contains focus</dt><dd>{{ self.count(2) }}</dd></div>
+    <div><dt data-i18n="detail.overlap_partial">Partial overlap</dt><dd>{{ self.count(3) }}</dd></div>
+  </dl>
+  {% if report.hits.is_empty() %}<p data-i18n="detail.overlap_empty">No published pairs match this relation.</p>
+  {% else %}
+  <table class="chain-table">
+    <thead><tr><th scope="col" data-i18n="detail.overlap_relation">Relation</th><th scope="col">{{ focus_name }}</th><th scope="col">{{ other_name }}</th></tr></thead>
+    <tbody>
+      {% for hit in report.hits %}
+      <tr>
+        <td data-i18n="detail.overlap_{{ hit.relation.token() }}">{{ hit.relation.label() }}</td>
+        <td><button type="button" class="chain-link" hx-get="api/indexed-hit/{{ workbench_id }}/{{ revision }}/{{ focus }}/{{ hit.focus.sequence }}" hx-target="#published-overlap-hit" hx-sync="#published-overlap-hit:replace">{{ hit.focus.sentence }} · {{ hit.focus.span.start }}–{{ hit.focus.span.end }}</button></td>
+        <td><button type="button" class="chain-link" hx-get="api/indexed-hit/{{ workbench_id }}/{{ revision }}/{{ other }}/{{ hit.other.sequence }}" hx-target="#published-overlap-hit" hx-sync="#published-overlap-hit:replace">{{ hit.other.sentence }} · {{ hit.other.span.start }}–{{ hit.other.span.end }}</button></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <div class="published-overlap-actions">
+    {% if let Some(previous) = previous %}
+    <button type="button" class="btn btn-secondary" hx-get="api/published-overlaps/{{ workbench_id }}/{{ revision }}/{{ focus }}?other={{ other }}&amp;start={{ previous }}{{ self.relation_query() }}" hx-target="#published-overlap-report" hx-sync="#published-overlap-report:replace" data-i18n="detail.overlap_previous">Previous pairs</button>
+    {% endif %}
+    {% if let Some(next) = report.next %}
+    <button type="button" class="btn btn-secondary" hx-get="api/published-overlaps/{{ workbench_id }}/{{ revision }}/{{ focus }}?other={{ other }}&amp;start={{ next }}{{ self.relation_query() }}" hx-target="#published-overlap-report" hx-sync="#published-overlap-report:replace" data-i18n="detail.overlap_next">Next pairs</button>
+    {% endif %}
+  </div>
+  <div id="published-overlap-hit" aria-live="polite"></div>
+</div>

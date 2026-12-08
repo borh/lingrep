@@ -1,9 +1,9 @@
 {
-  "grammar_revision": "01acf4aa732b6832e6bd93813bd83583197eee88",
+  "grammar_revision": "f1006f77fc1a1c226047a07306fc0e86ed904169",
   "runtime_version": "0.26.11",
   "sha256": {
-    "highlights.scm": "3e4dcc6393e0740d3340a3dbea3c90428e36d25732ab3cfe669824048f0ec664",
-    "tree-sitter-lingrep.wasm": "282f5b36aa57db16309b83dd8a20e2af710400a0923fe451b285227a649273c6",
+    "highlights.scm": "6dd22953044d3463ffd5412672d895f4f0b8c6781239b3fa45f157418838adea",
+    "tree-sitter-lingrep.wasm": "07126b2e4d72b8aa1098a1e9d71a9a02cc86a12cd1c51f564b39bdb0eee2ba54",
     "web-tree-sitter.js": "0c868236a47296b4ff3c1570f20e0899e4a784ff6e5cd7bfc9c3a55225463e4a",
     "web-tree-sitter.wasm": "715cae35f31b7b03a13592bc5ac9039d5c6d2c2bda9f9e0c2b8abab77b3f64cc"
   }

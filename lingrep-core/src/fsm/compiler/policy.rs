@@ -311,11 +311,11 @@ fn read_anchor_declarations(
     policy: &mut CatalogPolicyDraft,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> BTreeMap<CompactString, SourceSpan> {
-    let mut fragments: BTreeSet<&str> = BTreeSet::new();
+    let mut fragments = BTreeMap::new();
     let mut patterns: BTreeSet<&str> = BTreeSet::new();
     for definition in &program.definitions {
         if definition.visibility() == Some(DefinitionVisibility::Fragment) {
-            fragments.insert(definition.name.as_str());
+            fragments.insert(definition.name.as_str(), definition);
         } else if definition.is_ordinary_pattern() {
             patterns.insert(definition.name.as_str());
         }
@@ -377,7 +377,7 @@ struct AnchorDeclarationSite<'a> {
     program: &'a ParsedProgram,
     definition: &'a ParsedDefinition,
     declaration: &'a Value,
-    fragments: &'a BTreeSet<&'a str>,
+    fragments: &'a BTreeMap<&'a str, &'a ParsedDefinition>,
     patterns: &'a BTreeSet<&'a str>,
     /// The names this definition's own `anchor:` value has already declared.
     declared_here: &'a mut BTreeSet<CompactString>,
@@ -481,7 +481,7 @@ fn read_anchor_declaration(site: AnchorDeclarationSite<'_>) {
         return;
     }
 
-    if !fragments.contains(exclude) {
+    let Some(excluded_fragment) = fragments.get(exclude) else {
         let complaint = if patterns.contains(exclude) {
             format!(
                 "`{ANCHOR_KEY}:` on `{}` excludes `{exclude}`, which is a pattern; an anchor is \
@@ -498,6 +498,18 @@ fn read_anchor_declaration(site: AnchorDeclarationSite<'_>) {
             )
         };
         diagnostics.push(anchor_error(program, definition, complaint));
+        return;
+    };
+
+    if excluded_fragment.parameter.is_some() {
+        diagnostics.push(anchor_error(
+            program,
+            definition,
+            format!(
+                "anchor `{name}` excludes `{exclude}`, which requires a literal argument. \
+                 Point `exclude` at a fragment that supplies the argument"
+            ),
+        ));
         return;
     }
 
@@ -1698,12 +1710,15 @@ pub(crate) fn synthesize_hidden_emitters(
         let span = fragments[&fragment];
         let hidden = CompactString::new(format!("{HIDDEN_PREFIX}{fragment}"));
         program.definitions.push(ParsedDefinition {
+            has_value_binding: false,
+            parameter: None,
             measures: Box::default(),
             interpretation: None,
             name: hidden.clone(),
             body: super::model::ParsedDefinitionBody::Pattern {
                 visibility: DefinitionVisibility::Pattern,
                 expr: ParsedExpr::Reference {
+                    argument: None,
                     name: fragment.clone(),
                     instance: None,
                     span,
@@ -2075,6 +2090,15 @@ fn hash_bound_expr(
     hasher: &mut blake3::Hasher,
 ) {
     match expr {
+        BoundExpr::ValueTest {
+            predicate,
+            attribute,
+            ..
+        } => {
+            hasher.update(&[12]);
+            hash_name(hasher, attribute.as_str());
+            hash_predicate(hasher, predicate);
+        }
         BoundExpr::Token(predicate) => {
             hasher.update(&[1]);
             hash_predicate(hasher, predicate);

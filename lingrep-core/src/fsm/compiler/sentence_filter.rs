@@ -119,7 +119,10 @@ fn predicate(atoms: &[SymbolicAttrValue]) -> Option<Clauses> {
 
 fn expression(expr: &ExecutionExpr) -> Option<Clauses> {
     match expr {
-        ExecutionExpr::Token(atoms) => predicate(atoms),
+        ExecutionExpr::Token(atoms)
+        | ExecutionExpr::ValueTest {
+            predicate: atoms, ..
+        } => predicate(atoms),
         ExecutionExpr::Assertion(
             PositionAssertion::SentenceStart | PositionAssertion::SentenceEnd,
         ) => Some(vec![vec![]]),

@@ -225,7 +225,7 @@ impl Shaped for BoundExpr {
 
     fn shape(&self) -> Shape<'_, Self> {
         match self {
-            Self::Token(_) => Shape::Fixed(Width::ONE),
+            Self::Token(_) | Self::ValueTest { .. } => Shape::Fixed(Width::ONE),
             Self::Assertion(_) | Self::Lookaround(_) => Shape::Fixed(Width::ZERO),
             Self::Sequence(parts) => Shape::Sequence(parts),
             Self::Alternation(parts) => Shape::Alternation(parts),
@@ -250,7 +250,7 @@ impl Shaped for ExecutionExpr {
 
     fn shape(&self) -> Shape<'_, Self> {
         match self {
-            Self::Token(_) => Shape::Fixed(Width::ONE),
+            Self::Token(_) | Self::ValueTest { .. } => Shape::Fixed(Width::ONE),
             Self::Assertion(_) => Shape::Fixed(Width::ZERO),
             Self::Sequence(parts) => Shape::Sequence(parts),
             Self::Alternation(parts) => Shape::Alternation(parts),

@@ -316,6 +316,7 @@ impl<'p> Nodes<'p> {
             },
             BoundExpr::Capture { expr, .. } => return self.node(expr, spans),
             BoundExpr::SameAs { .. } => return Err("a same-as reference to a capture"),
+            BoundExpr::ValueTest { .. } => return Err("a value variable"),
             BoundExpr::Definition { id, span, .. } => {
                 let definition = self
                     .program

@@ -57,6 +57,7 @@ impl SkipRewrite {
 
     fn skipped(&self) -> ParsedTest {
         ParsedTest::Reference {
+            argument: None,
             name: self.test.clone(),
             span: self.test_span,
         }
@@ -75,7 +76,7 @@ impl SkipRewrite {
     }
 
     fn is_gap_token(&self, test: &ParsedTest) -> bool {
-        matches!(test, ParsedTest::Reference { name, span }
+        matches!(test, ParsedTest::Reference { name, span, .. }
             if *name == self.test && *span == self.test_span)
     }
 

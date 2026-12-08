@@ -6,8 +6,8 @@
 //! definition therefore means reading a chain of others. This resolves the
 //! chain and hands back a single self-contained definition, so a reader can see
 //! what a pattern is without holding the catalog in their head. If a reference
-//! chain uses a named inclusion, the authored declaration retains its scope
-//! and is shown without an expanded form.
+//! chain uses a named inclusion or passes a literal argument, the viewer shows
+//! the authored declaration to preserve its scope.
 //!
 //! The output is **lingrep patterns**, not a rendering of one: it re-parses, so it can be
 //! pasted back into an editor and compiled. That is the property that makes it
@@ -139,7 +139,7 @@ pub fn expand_pattern_definition(
         out: authored.clone(),
         path: vec![entry.name],
         references: Vec::new(),
-        has_named_inclusion: false,
+        has_scoped_reference: false,
         max_reference_depth: usize::MAX,
     };
     render_definition(entry, &index, text, limits, &mut state)?;
@@ -147,7 +147,7 @@ pub fn expand_pattern_definition(
     // The splice carries whatever spacing the referenced body happened to have,
     // so hand the result to the formatter rather than shipping `@A`'s
     // indentation in the middle of `@B`'s line.
-    if state.has_named_inclusion {
+    if state.has_scoped_reference {
         state.references.clear();
     }
     let expanded = (!state.references.is_empty()).then(|| {
@@ -239,7 +239,7 @@ pub(super) fn expand_indexed_declaration(
         out: String::new(),
         path: vec![entry.name],
         references: Vec::new(),
-        has_named_inclusion: false,
+        has_scoped_reference: false,
         max_reference_depth,
     };
     render_definition(entry, &index, text, limits, &mut state)?;
@@ -249,7 +249,7 @@ pub(super) fn expand_indexed_declaration(
             maximum: limits.max_source_bytes(),
         });
     }
-    if state.has_named_inclusion {
+    if state.has_scoped_reference {
         Ok(entry.declaration.to_owned())
     } else {
         Ok(state.out)
@@ -410,7 +410,8 @@ fn render_node<'source>(
     }
 
     if let Some(kind) = reference_kind(node) {
-        state.has_named_inclusion |= node.kind() == "named_pattern_reference";
+        state.has_scoped_reference |= node.kind() == "named_pattern_reference"
+            || node.child_by_field_name("argument").is_some();
         let name =
             child_of_kind(node, "identifier").map(|identifier| slice(text, span(identifier)));
         let Some(name) = name else {
@@ -501,7 +502,7 @@ struct Expansion<'source> {
     out: String,
     path: Vec<&'source str>,
     references: Vec<String>,
-    has_named_inclusion: bool,
+    has_scoped_reference: bool,
     max_reference_depth: usize,
 }
 
@@ -576,6 +577,18 @@ mod tests {
         assert_eq!(result.declaration, "p := @G @G.");
         assert_eq!(result.expanded, None);
         assert!(result.references.is_empty());
+    }
+
+    #[test]
+    fn expansion_keeps_references_with_literal_arguments_in_their_authored_scope() {
+        let source = concat!(
+            "test t(x) := lemma=${x}.\n",
+            "fragment F := [@t(=猫)].\n",
+            "p := @F.\n",
+        );
+        let result = expansion(source, "p");
+        assert_eq!(result.declaration, "p := @F.");
+        assert_eq!(result.expanded, None);
     }
 
     fn expansion(source: &str, name: &str) -> DefinitionExpansion {

@@ -46,6 +46,62 @@ fn chain_bytes(components: usize) -> usize {
         + 2 * components * std::mem::size_of::<PatternKey>()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdjacencyCounts {
+    pub(crate) opportunities: u64,
+    pub(crate) left: u64,
+    pub(crate) right: u64,
+    pub(crate) joint: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AdjacencyTally {
+    opportunities: u64,
+    left: HashMap<PatternKey, u64>,
+    right: HashMap<PatternKey, u64>,
+    joint: HashMap<[PatternKey; 2], u64>,
+}
+
+impl AdjacencyTally {
+    pub(crate) fn observe(&mut self, matches: &[(PatternKey, usize, usize)]) {
+        let mut ends = HashMap::<usize, HashSet<PatternKey>>::new();
+        for &(key, start, end) in matches {
+            if start < end {
+                ends.entry(end).or_default().insert(key);
+            }
+        }
+        let mut starts = HashMap::<usize, HashSet<PatternKey>>::new();
+        for &(key, start, end) in matches {
+            if start < end && ends.contains_key(&start) {
+                starts.entry(start).or_default().insert(key);
+            }
+        }
+        for (boundary, right) in starts {
+            let left = &ends[&boundary];
+            self.opportunities += 1;
+            for &key in left {
+                *self.left.entry(key).or_default() += 1;
+            }
+            for right_key in right {
+                *self.right.entry(right_key).or_default() += 1;
+                for &left_key in left {
+                    *self.joint.entry([left_key, right_key]).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn counts(&self, pair: [PatternKey; 2]) -> AdjacencyCounts {
+        let [left, right] = pair;
+        AdjacencyCounts {
+            opportunities: self.opportunities,
+            left: self.left.get(&left).copied().unwrap_or_default(),
+            right: self.right.get(&right).copied().unwrap_or_default(),
+            joint: self.joint.get(&pair).copied().unwrap_or_default(),
+        }
+    }
+}
+
 pub(crate) struct ContiguousChains {
     pub(crate) chains: Vec<DerivedMatch>,
     /// Per input match, whether it is a component of any chain.

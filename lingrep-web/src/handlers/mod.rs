@@ -15,6 +15,7 @@ mod pattern_compare;
 pub mod pattern_detail;
 pub mod pattern_editor;
 pub mod permalink;
+mod published_overlaps;
 mod reading;
 pub mod results_assets;
 pub mod sample;

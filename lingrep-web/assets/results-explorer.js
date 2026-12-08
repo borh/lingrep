@@ -1152,7 +1152,16 @@ function trackKwicHeader(root = document) {
  * run, and stacking them above the table put ~600px of them between the editor
  * and the first hit.
  */
-export const DETAIL_VIEWS = ["concordance", "sections", "clusters", "definition", "chains"];
+export const DETAIL_VIEWS = ["concordance", "sections", "clusters", "definition", "chains", "published-overlaps"];
+
+export function compareChainRows(left, right, sort) {
+  const score = (row) => row[sort] ? Number(row[sort]) : -Infinity;
+  const lhs = score(left);
+  const rhs = score(right);
+  if (lhs !== rhs) return lhs > rhs ? -1 : 1;
+  return Number(right.count) - Number(left.count)
+    || Number(left.chainCompound) - Number(right.chainCompound);
+}
 
 /** What the reader chose, or `null` while they have chosen nothing.
  *
@@ -1907,6 +1916,13 @@ if (typeof document !== "undefined") {
   }
 
   document.addEventListener("change", (event) => {
+    if (event.target.matches("[data-chain-sort]")) {
+      for (const body of event.target.closest(".chain-panel").querySelectorAll("[data-chain-neighbours]")) {
+        const rows = Array.from(body.rows);
+        rows.sort((left, right) => compareChainRows(left.dataset, right.dataset, event.target.value));
+        body.append(...rows);
+      }
+    }
     if (event.target.matches("[data-dendrogram-orientation]")) {
       orientDendrogram(event.target.closest("[data-dendrogram-view]"), event.target.value);
     }

@@ -24,6 +24,7 @@ use super::EndpointInspectionError;
 pub fn routes() -> Router<RequestStore> {
     Router::new()
         .merge(super::reading::routes())
+        .merge(super::published_overlaps::routes())
         .route(
             "/pattern-detail/{workbench_id}/{revision}/{pattern_key}",
             get(pattern_detail),
@@ -193,7 +194,7 @@ fn render_hit_detail(
     super::render_or_500(fragment)
 }
 
-fn token_data(token: &crate::inspection::InspectedToken) -> KwicTokenData {
+pub(super) fn token_data(token: &crate::inspection::InspectedToken) -> KwicTokenData {
     KwicTokenData {
         index: token.sentence_index,
         is_match: token.role == TokenRole::Match,
@@ -312,6 +313,16 @@ async fn pattern_detail(
         chains: crate::compound_chains::chain_panel(&snapshot, key),
         chained: crate::compound_chains::chain_share(&snapshot, key),
         documents: crate::document_reach::document_share(&snapshot, key),
+        overlap_patterns: (pattern.components().is_none() && snapshot.result_index.is_some()).then(
+            || {
+                snapshot
+                    .patterns
+                    .iter()
+                    .filter(|other| other.key != key && other.components().is_none())
+                    .map(|other| (other.key.index(), other.name.as_str()))
+                    .collect()
+            },
+        ),
         exact_total: pattern.exact_total,
         exact_total_label: format_count(pattern.exact_total),
         retained_count: refs.len(),

@@ -146,7 +146,7 @@ fn collect_predicate(predicate: &TokenPredicate, into: &mut BTreeMap<AttributeKe
 /// referrer.
 fn collect_exclusions(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>) {
     for node in expr.descendants() {
-        if let BoundExpr::Token(predicate) = node {
+        if let BoundExpr::Token(predicate) | BoundExpr::ValueTest { predicate, .. } = node {
             collect_predicate(predicate, into);
         }
     }
@@ -157,8 +157,11 @@ fn collect_exclusions(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>
 /// reference belongs to the definition that declares it.
 fn collect_references(expr: &BoundExpr, into: &mut BTreeMap<AttributeKey, usize>) {
     for node in expr.descendants() {
+        if let BoundExpr::ValueTest { attribute, .. } = node {
+            *into.entry(attribute.clone()).or_default() += 1;
+        }
         match node {
-            BoundExpr::Token(predicate) => {
+            BoundExpr::Token(predicate) | BoundExpr::ValueTest { predicate, .. } => {
                 for atom in predicate {
                     *into.entry(atom.attr.clone()).or_default() += 1;
                 }
@@ -182,6 +185,7 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
     let mut projections = Vec::new();
     let mut references = Vec::new();
     let mut single_token = Vec::new();
+    let mut has_specializations = false;
     for definition in &bound.definitions {
         if let BoundDefinitionBody::Pattern {
             expr,
@@ -282,6 +286,9 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
                 }
             }
         }
+        let authored_name = super::parameters::authored_name(&definition.name);
+        has_specializations |= authored_name.len() != definition.name.len();
+        let definition_name = CompactString::from(authored_name);
         let (line, _column) = bound.sources.line_column(definition.span);
         let source_name =
             CompactString::from(&*bound.sources.source_label(definition.span.source()));
@@ -290,7 +297,7 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
                 *referenced.entry(attribute.clone()).or_default() += 1;
             }
             projections.extend(by.iter().cloned().map(|attribute| LexiconProjectionSite {
-                definition: definition.name.clone(),
+                definition: definition_name.clone(),
                 attribute,
                 source_name: source_name.clone(),
                 declaration_line: line,
@@ -303,7 +310,7 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
             || evaluated.contains(&definition.id);
         for (attribute, site_count) in referenced {
             references.push(AttributeReferenceSite {
-                definition: definition.name.clone(),
+                definition: definition_name.clone(),
                 attribute,
                 source_name: source_name.clone(),
                 declaration_line: line,
@@ -316,7 +323,7 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
         }
         for (attribute, site_count) in per_attribute {
             sites.push(ExclusionSite {
-                definition: definition.name.clone(),
+                definition: definition_name.clone(),
                 attribute,
                 source_name: source_name.clone(),
                 declaration_line: line,
@@ -346,6 +353,28 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
             .then_with(|| left.definition.cmp(&right.definition))
             .then_with(|| left.attribute.cmp(&right.attribute))
     });
+    if has_specializations {
+        sites.dedup_by(|left, right| {
+            let same_site = left.source_name == right.source_name
+                && left.declaration_line == right.declaration_line
+                && left.definition == right.definition
+                && left.attribute == right.attribute;
+            if same_site {
+                right.reachable |= left.reachable;
+            }
+            same_site
+        });
+        references.dedup_by(|left, right| {
+            let same_site = left.source_name == right.source_name
+                && left.declaration_line == right.declaration_line
+                && left.definition == right.definition
+                && left.attribute == right.attribute;
+            if same_site {
+                right.reachable |= left.reachable;
+            }
+            same_site
+        });
+    }
     CatalogAnalysis {
         absence_sensitive_exclusions: sites.into_boxed_slice(),
         lexicon_projections: projections.into_boxed_slice(),
@@ -356,7 +385,7 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
 
 fn is_single_token(expr: &BoundExpr) -> bool {
     match expr {
-        BoundExpr::Token(_) => true,
+        BoundExpr::Token(_) | BoundExpr::ValueTest { .. } => true,
         BoundExpr::Capture { expr, .. } => is_single_token(expr),
         _ => false,
     }

@@ -52,6 +52,7 @@ fn render_with(hits: Vec<RetainedHitText>, sections: &SectionAvailability) -> St
         chains: None,
         chained: None,
         documents: None,
+        overlap_patterns: None,
         pattern_name: "sections",
         exact_total: retained_count as u64,
         exact_total_label: format!("{retained_count}"),

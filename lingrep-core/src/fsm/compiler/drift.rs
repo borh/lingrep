@@ -138,7 +138,12 @@ pub fn report_catalog_drift_with_vectors(
         let mut lowered = lower_document(source, &limits)?;
         super::text_key::check_set_references(&lowered)?;
         super::resolve_near(&mut lowered, vectors);
-        let program = bind(lowered, &limits)?;
+        let (parameter_visits, parameter_bytes) =
+            super::parameters::instantiate(&mut lowered, &limits)?;
+        let effective_limits = limits
+            .after_generated_payload(parameter_bytes)
+            .after_expansion_work(parameter_visits);
+        let program = bind(lowered, &effective_limits)?;
         // Reference closure inlines, so a chain of doubling references
         // (`a := @b @b. b := @c @c. …`) is exponential in depth. `bind` does
         // not bound expansion — only `materialize`/`nfa` do, and this stops
@@ -148,10 +153,13 @@ pub fn report_catalog_drift_with_vectors(
         // accepts exactly what compilation accepts.
         let mut canonicalizer = Canonicalizer {
             program: &program,
-            budget: limits.max_expansion_work(),
+            budget: effective_limits.max_expansion_work(),
             visits: 0,
         };
         for definition in &program.definitions {
+            if super::parameters::authored_name(&definition.name) != definition.name {
+                continue;
+            }
             let (kind, canonical) = match &definition.body {
                 BoundDefinitionBody::Pattern {
                     visibility,
@@ -383,6 +391,10 @@ const fn kind_of(visibility: DefinitionVisibility) -> DriftDefinitionKind {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CanonicalExpr {
     Token(Vec<crate::fsm::SymbolicAttrValue>),
+    ValueTest {
+        predicate: Vec<crate::fsm::SymbolicAttrValue>,
+        attribute: crate::token_match::AttributeKey,
+    },
     Assertion(CanonicalAssertion),
     Lookaround {
         direction: LookDirection,
@@ -596,6 +608,14 @@ impl Canonicalizer<'_> {
         }
         Ok(match expr {
             BoundExpr::Token(predicate) => CanonicalExpr::Token(canonical_predicate(predicate)),
+            BoundExpr::ValueTest {
+                predicate,
+                attribute,
+                ..
+            } => CanonicalExpr::ValueTest {
+                predicate: canonical_predicate(predicate),
+                attribute: attribute.clone(),
+            },
             BoundExpr::Assertion(assertion) => CanonicalExpr::Assertion(match assertion {
                 PositionAssertion::SentenceStart => CanonicalAssertion::SentenceStart,
                 PositionAssertion::SentenceEnd => CanonicalAssertion::SentenceEnd,

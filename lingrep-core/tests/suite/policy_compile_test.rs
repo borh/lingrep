@@ -1042,6 +1042,16 @@ end
 fn anchor_diagnostics_refuse_each_malformed_shape() {
     let cases: &[(&str, DiagnosticCode, &str)] = &[
         (
+            r#"
+anchor: {name: "a", exclude: "F"}
+max_nesting: {depth: 0, witness: ["これは重要である|。"], divergence: ["これは重要である|（田中）。"]}
+fragment F(x) := [text=${x}].
+p := @F(=犬).
+"#,
+            DiagnosticCode::InvalidAnchorDeclaration,
+            "literal argument",
+        ),
+        (
             "anchor: {name: \"a\", exclude: \"P\"}\npattern P := [text=x].\n",
             DiagnosticCode::InvalidAnchorDeclaration,
             "fragment",

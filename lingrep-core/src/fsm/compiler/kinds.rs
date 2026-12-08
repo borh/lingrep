@@ -35,7 +35,17 @@ pub(super) fn attribute_kind_sites(
                 .into_iter()
                 .flatten();
             for node in expr.descendants() {
-                if let BoundExpr::Token(test) = node {
+                if let BoundExpr::ValueTest {
+                    attribute, span, ..
+                } = node
+                {
+                    record(attribute, AttributeKind::Scalar, *span);
+                }
+                if let BoundExpr::Token(test)
+                | BoundExpr::ValueTest {
+                    predicate: test, ..
+                } = node
+                {
                     let span = token_spans.next().copied().unwrap_or(definition.span);
                     for atom in test {
                         if let Some(kind) = atom.value.required_kind() {

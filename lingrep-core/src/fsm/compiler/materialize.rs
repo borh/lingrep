@@ -6,16 +6,15 @@ use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
-    BoundExpr, BoundProgram, CaptureDeclId, CaptureId, DefinitionId, ExecutionDefinition,
-    ExecutionExpr, ExecutionRoute, RelationLabels, RelationTarget, SourceSpan, SpanConstraint,
-    SpanOperand, SpanPosition,
+    BoundExpr, BoundProgram, CaptureDeclId, CaptureId, ExecutionDefinition, ExecutionExpr,
+    ExecutionRoute, RelationLabels, RelationTarget, SourceSpan, SpanConstraint, SpanOperand,
+    SpanPosition,
 };
-use crate::fsm::AssertionOccurrenceId;
 
 pub(crate) fn materialize_program(
     bound: &BoundProgram,
     limits: &CompileLimits,
-    assertion_occurrences: &BTreeMap<SourceSpan, AssertionOccurrenceId>,
+    assertion_occurrences: &super::assertion::OccurrenceSites,
 ) -> Result<Box<[ExecutionDefinition]>, CompileError> {
     let mut output = Vec::new();
     for definition in &bound.definitions {
@@ -337,12 +336,12 @@ struct Materializer<'a> {
     visits: usize,
     owned_bytes: usize,
     next_capture: u32,
-    assertion_occurrences: &'a BTreeMap<SourceSpan, AssertionOccurrenceId>,
+    assertion_occurrences: &'a super::assertion::OccurrenceSites,
 }
 
 #[derive(Default)]
 struct InclusionBindings {
-    references: BTreeMap<DefinitionId, usize>,
+    references: BTreeMap<CompactString, usize>,
     captures: BTreeMap<CaptureDeclId, CaptureId>,
 }
 
@@ -363,6 +362,15 @@ impl Materializer<'_> {
         }
         Ok(match expr {
             BoundExpr::Token(predicate) => ExecutionExpr::Token(predicate.clone()),
+            BoundExpr::ValueTest {
+                predicate,
+                attribute,
+                span,
+            } => ExecutionExpr::ValueTest {
+                predicate: predicate.clone(),
+                attribute: attribute.clone(),
+                span: *span,
+            },
             BoundExpr::Assertion(assertion) => ExecutionExpr::Assertion(assertion.clone()),
             BoundExpr::Lookaround(lookaround) => {
                 if let Some(predicate) = lookaround.specialized_previous_token() {
@@ -372,7 +380,7 @@ impl Materializer<'_> {
                 } else {
                     let occurrence = *self
                         .assertion_occurrences
-                        .get(&lookaround.span)
+                        .get(&std::ptr::from_ref(lookaround))
                         .expect("general lookaround occurrence is compiled before materialization");
                     ExecutionExpr::Assertion(crate::fsm::PositionAssertion::Lookaround(occurrence))
                 }
@@ -486,7 +494,9 @@ impl Materializer<'_> {
                 exports,
                 span,
             } => {
-                let count = bindings.references.entry(*id).or_default();
+                let definition = &self.bound.definitions[id.index()];
+                let name = super::parameters::authored_name(&definition.name);
+                let count = bindings.references.entry(name.into()).or_default();
                 *count = count.checked_add(1).ok_or_else(|| {
                     self.at(
                         *span,
@@ -494,9 +504,7 @@ impl Materializer<'_> {
                         "fragment occurrence overflowed",
                     )
                 })?;
-                let definition = &self.bound.definitions[id.index()];
-                let nested_path =
-                    CompactString::from(format!("{path}/{}#{}", definition.name, *count));
+                let nested_path = CompactString::from(format!("{path}/{name}#{count}"));
                 self.owned_bytes = self
                     .owned_bytes
                     .checked_add(nested_path.len())
@@ -1173,7 +1181,7 @@ fn collect_capture_names<'expr>(
 
 fn supports_interpretation(expr: &ExecutionExpr) -> bool {
     match expr {
-        ExecutionExpr::Token(_) => true,
+        ExecutionExpr::Token(_) | ExecutionExpr::ValueTest { .. } => true,
         ExecutionExpr::Sequence(parts) | ExecutionExpr::Alternation(parts) => {
             parts.iter().all(supports_interpretation)
         }

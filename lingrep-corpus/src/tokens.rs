@@ -2312,19 +2312,6 @@ fn decode_block_indexed(
     if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
         return Ok((Vec::new(), None));
     }
-    let mut selected = locals
-        .iter()
-        .map(|local| {
-            let cells = ranges[*local]
-                .len()
-                .checked_mul(projection.len())
-                .ok_or_else(|| invalid("projected cell count overflow"))?;
-            Ok((
-                ranges[*local].clone(),
-                DecodedCells::new(projection, ranges[*local].len(), cells),
-            ))
-        })
-        .collect::<Result<Vec<_>, CorpusError>>()?;
     let mut cursor = tables.annotations_offset;
     let mut offsets = Vec::with_capacity(locals.len());
     let mut annotations = Vec::with_capacity(locals.len());
@@ -2438,15 +2425,38 @@ fn decode_block_indexed(
         .iter()
         .all(|attribute| attribute.kind() == AttributeKind::Scalar);
     let row_bytes = schema.attributes().len() * 4;
-    let mut scalar_projection =
-        (all_scalar && max_selected_bytes.is_none() && !projection.contains_sets()).then(|| {
-            let columns = requested
-                .iter()
-                .enumerate()
-                .filter_map(|(stored, projected)| projected.map(|projected| (stored, projected)))
-                .collect::<Vec<_>>();
+    let complete_scalar_rows = index.is_some()
+        || token_count
+            .checked_mul(row_bytes)
+            .is_some_and(|bytes| bytes <= raw.len() - cursor);
+    let mut scalar_projection = (all_scalar
+        && max_selected_bytes.is_none()
+        && !projection.contains_sets()
+        && complete_scalar_rows)
+        .then(|| {
+            let mut columns = vec![0; projection.len()];
+            for (stored, projected) in requested.iter().copied().enumerate() {
+                if let Some(projected) = projected {
+                    columns[projected] = stored;
+                }
+            }
             (columns, InlineScalarCache::new())
         });
+    let mut selected = locals
+        .iter()
+        .map(|local| {
+            let cells = ranges[*local]
+                .len()
+                .checked_mul(projection.len())
+                .ok_or_else(|| invalid("projected cell count overflow"))?;
+            let values = if scalar_projection.is_some() {
+                DecodedCells::Scalars(Vec::with_capacity(cells))
+            } else {
+                DecodedCells::new(projection, ranges[*local].len(), cells)
+            };
+            Ok((ranges[*local].clone(), values))
+        })
+        .collect::<Result<Vec<_>, CorpusError>>()?;
     let token_runs = match index {
         Some(index) => locals
             .iter()
@@ -2472,7 +2482,11 @@ fn decode_block_indexed(
                 .then(|| raw.get(cursor..cursor + row_bytes))
                 .flatten()
                 .map(|row| row.as_chunks::<4>().0);
-            if let (Some(row), Some((columns, cache))) = (row, &mut scalar_projection) {
+            if let Some((columns, cache)) = &mut scalar_projection {
+                let row = row.ok_or(CorpusError::Truncated {
+                    component: COMPONENT,
+                    offset: cursor as u64,
+                })?;
                 if row
                     .iter()
                     .copied()
@@ -2484,18 +2498,13 @@ fn decode_block_indexed(
                     return Err(invalid("invalid scalar string id"));
                 }
                 if let Some(local_index) = owner {
-                    let (range, cells) = &mut selected[local_index];
-                    let DecodedCells::Scalars(values) = cells else {
+                    let DecodedCells::Scalars(values) = &mut selected[local_index].1 else {
                         return Err(invalid("scalar-only projection has mixed decoded cells"));
                     };
-                    let start = (token - range.start) * projection.len();
-                    let values = &mut values[start..start + projection.len()];
-                    for &(stored, projected) in columns.iter() {
+                    values.extend(columns.iter().map(|&stored| {
                         let id = u32::from_le_bytes(row[stored]);
-                        if id != 0 {
-                            values[projected] = Some(cache.materialize(id, &strings));
-                        }
-                    }
+                        (id != 0).then(|| cache.materialize(id, &strings))
+                    }));
                 }
                 cursor += row_bytes;
                 continue;
@@ -3413,6 +3422,89 @@ mod tests {
             .clone()
             .with_char_offsets(Some(Arc::new(vec![CharSpan::new(2, 1); 3])));
         assert!(encode_block(&[bad], &projection).is_err());
+    }
+
+    #[test]
+    fn scalar_decode_preserves_missing_values_and_checks_unselected_rows() {
+        let schema = TokenSchema::new([
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("lemma", AttributeKind::Scalar).unwrap(),
+        ])
+        .unwrap();
+        let full = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let text_key = AttributeKey::new("text").unwrap();
+        let lemma_key = AttributeKey::new("lemma").unwrap();
+        let subset = schema.bind_projection([text_key.clone()]).unwrap();
+        let row = |value: &str, lemma: Option<&str>| {
+            BoundTokenSentence::from_projected_values(
+                &full,
+                1,
+                full.keys()
+                    .iter()
+                    .map(|key| {
+                        if key == &text_key {
+                            Some(CompactString::from(value))
+                        } else {
+                            lemma.map(CompactString::from)
+                        }
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let raw = encode_block(&[row("猫", None), row("犬", Some("犬"))], &full).unwrap();
+        let entry = DirectoryEntry {
+            first_sentence: 0,
+            sentence_count: 2,
+            file_offset: 0,
+            stored_len: 0,
+            raw_len: raw.len() as u64,
+            token_count: 2,
+            checksum: [0; 32],
+        };
+        let (decoded, index) =
+            decode_block_indexed(&raw, entry, &schema, &full, &[0], false, None, None).unwrap();
+        assert_eq!(decoded[0].scalar_key(0, &text_key), Some("猫"));
+        assert_eq!(decoded[0].scalar_key(0, &lemma_key), None);
+        assert_eq!(
+            decoded,
+            decode_block(&raw, entry, &schema, &full, &[0], false, Some(usize::MAX)).unwrap()
+        );
+        let (indexed, _) = decode_block_indexed(
+            &raw,
+            entry,
+            &schema,
+            &subset,
+            &[1],
+            false,
+            None,
+            index.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(indexed[0].scalar_key(0, &text_key), Some("犬"));
+        assert!(
+            decode_block(
+                &raw[..raw.len() - 1],
+                entry,
+                &schema,
+                &subset,
+                &[0],
+                false,
+                None
+            )
+            .is_err()
+        );
+        let mut invalid = raw;
+        let lemma_column = schema
+            .keys()
+            .iter()
+            .position(|key| key == &lemma_key)
+            .unwrap();
+        let omitted_cell = invalid.len() - schema.keys().len() * 4 + lemma_column * 4;
+        invalid[omitted_cell..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_block(&invalid, entry, &schema, &subset, &[0], false, None).is_err());
     }
 
     #[test]

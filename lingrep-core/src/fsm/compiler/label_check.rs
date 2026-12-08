@@ -161,7 +161,7 @@ fn collect_relation_labels(labels: &RelationLabels<RelationLabel>, into: &mut BT
 /// against its own file's declaration.
 fn collect_expr(expr: &BoundExpr, into: &mut BTreeSet<Literal>) {
     for node in expr.descendants() {
-        if let BoundExpr::Token(predicate) = node {
+        if let BoundExpr::Token(predicate) | BoundExpr::ValueTest { predicate, .. } = node {
             collect_predicate(predicate, into);
         }
     }

@@ -24,6 +24,8 @@ pub enum MatchResourceError {
 fn resource_remedy(resource: &str) -> &'static str {
     if resource == "graph relation depth" {
         "Reduce the number of graph relation clauses in this pattern."
+    } else if resource.starts_with("value binding") {
+        "Narrow the token predicates or reduce the repetition bounds."
     } else if resource.starts_with("interpretation") {
         "Narrow the interpreted alternatives or reduce repeated role occurrences."
     } else {
@@ -89,6 +91,29 @@ impl<'a> MatchBudget<'a> {
             bytes,
             pattern,
             "interpretation allocation bytes",
+            MAX_ALLOCATION_BYTES,
+        )
+    }
+
+    pub(super) fn value_search(
+        &mut self,
+        pattern: &str,
+        steps: usize,
+        bytes: usize,
+    ) -> Result<(), MatchResourceError> {
+        self.output.check()?;
+        Self::charge(
+            &mut self.steps,
+            steps,
+            pattern,
+            "value binding work steps",
+            MAX_GRAPH_WORK,
+        )?;
+        Self::charge(
+            &mut self.bytes,
+            bytes,
+            pattern,
+            "value binding allocation bytes",
             MAX_ALLOCATION_BYTES,
         )
     }

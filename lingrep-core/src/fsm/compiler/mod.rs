@@ -24,6 +24,7 @@ mod nfa;
 mod no_match;
 #[cfg(test)]
 mod oracle;
+mod parameters;
 mod policy;
 mod policy_program;
 mod published_baseline;
@@ -35,6 +36,7 @@ pub(crate) mod source_text;
 mod static_checks;
 mod text_key;
 mod token_test;
+mod value_variables;
 mod width;
 
 pub(crate) use sentence_filter::derive_sentence_filter;
@@ -336,6 +338,7 @@ fn merge(programs: Vec<ParsedProgram>) -> Result<ParsedProgram, CompileError> {
     let mut policies = Vec::new();
     for program in programs {
         let ParsedProgram {
+            has_literal_bindings,
             definitions,
             sources,
             policy,
@@ -355,6 +358,7 @@ fn merge(programs: Vec<ParsedProgram>) -> Result<ParsedProgram, CompileError> {
             )
         })?;
         policies.extend(policy.map(|policy| (policy, source)));
+        merged.has_literal_bindings |= has_literal_bindings;
         merged.definitions.extend(definitions);
         merged.analyzers.extend(analyzers);
         merged.vectors.extend(vectors);
@@ -473,6 +477,11 @@ fn compile_program(
     policy_warnings.extend(program_warnings);
 
     let remaining_limits = limits.after_generated_payload(bound_policy_program.rank_table_bytes());
+    let (parameter_visits, parameter_bytes) =
+        parameters::instantiate(&mut program, &remaining_limits)?;
+    let remaining_limits = remaining_limits
+        .after_generated_payload(parameter_bytes)
+        .after_expansion_work(parameter_visits);
     let limits = &remaining_limits;
     let bound = bind(program, limits)?;
     let compiled_lexicon_definitions = bound
@@ -586,8 +595,9 @@ fn compile_program(
     });
     check_assertion_spawn_budget(&matcher, &bound)?;
     let stats = CompilerStats {
-        expansion_work: lowered.expansion_work + assertions.cost.expansion_work,
-        generated_owned_bytes: lowered.generated_owned_bytes
+        expansion_work: parameter_visits + lowered.expansion_work + assertions.cost.expansion_work,
+        generated_owned_bytes: parameter_bytes
+            + lowered.generated_owned_bytes
             + assertions.cost.generated_owned_bytes
             + lexicon_owned_bytes,
         nfa_states: lowered.states + assertions.cost.states,
@@ -699,12 +709,23 @@ fn unused_fragment_warnings(
         }
     }
 
+    let referenced_specializations: BTreeSet<&str> = reachable
+        .iter()
+        .map(|id| &bound.definitions[id.index()].name)
+        .filter_map(|name| {
+            let authored = parameters::authored_name(name);
+            (authored != name.as_str()).then_some(authored)
+        })
+        .collect();
     let mut diagnostics: Vec<Diagnostic> = bound
         .definitions
         .iter()
         .filter(|definition| {
+            let name = definition.name.as_str();
             definition.visibility() == Some(DefinitionVisibility::Fragment)
                 && !reachable.contains(&definition.id)
+                && parameters::authored_name(&definition.name) == name
+                && !referenced_specializations.contains(name)
         })
         .map(|definition| {
             bound.sources.diagnostic(
@@ -766,19 +787,23 @@ fn unused_fragment_warnings(
     // `reachable`/`always_reachable` fixpoint: a test held only by an
     // unreachable definition is unused in the same run that reports the
     // definition, exactly as for a set.
-    let used_tests: BTreeSet<&CompactString> = reachable
+    let used_tests: BTreeSet<&str> = reachable
         .iter()
         .copied()
         .chain(always_reachable.iter().copied())
         .filter_map(|id| bound.test_uses.get(&id))
         .flatten()
+        .map(parameters::authored_name)
         .collect();
 
     diagnostics.extend(
         bound
             .tests
             .iter()
-            .filter(|test| !used_tests.contains(&test.name))
+            .filter(|test| {
+                let name = test.name.as_str();
+                parameters::authored_name(&test.name) == name && !used_tests.contains(name)
+            })
             .map(|test| {
                 bound.sources.diagnostic(
                     test.span,

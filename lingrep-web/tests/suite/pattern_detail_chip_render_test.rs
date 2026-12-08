@@ -29,6 +29,7 @@ fn render(hits: Vec<RetainedHitText>) -> String {
         chains: None,
         chained: None,
         documents: None,
+        overlap_patterns: None,
         pattern_name: "chips",
         exact_total_label: "1".into(),
         exact_total: 1,

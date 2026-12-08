@@ -1,0 +1,8 @@
+{% match message %}
+{% when Notice::Unavailable %}
+<p role="status" data-i18n="detail.overlap_index_unavailable">Complete results are unavailable. Enable Compare published overlaps and run the search again.</p>
+{% when Notice::Omitted %}
+<p role="status" data-i18n="detail.overlap_omitted">This run omitted oversized sentences. Narrow the search and run it again for exact overlap counts.</p>
+{% when Notice::Busy %}
+<p role="status" data-i18n="detail.overlap_busy">Another search or comparison is running. Try again when it finishes.</p>
+{% endmatch %}

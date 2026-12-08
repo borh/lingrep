@@ -1,4 +1,4 @@
-use super::{Candidate, Program, RuntimeExpr};
+use super::{Candidate, Program, RuntimeExpr, match_value_test};
 use crate::fsm::compiler::model::InterpretationRecipe;
 use crate::fsm::matcher::predicate::{PREDICATE_SITE_CAPTURE_TOKEN, PredicateSession};
 use crate::fsm::matcher::resource::{MatchBudget, MatchResourceError};
@@ -55,7 +55,8 @@ impl<S: TokenSequence + ?Sized> Replay<'_, '_, '_, S> {
     }
 
     fn add(&mut self, states: &mut Vec<State>, next: State) -> Result<(), MatchResourceError> {
-        let compare_slots = self.program.has_node_or_span_filters();
+        let compare_slots =
+            self.program.has_node_or_span_filters() || !self.program.variable_attributes.is_empty();
         for old in states.iter() {
             self.charge(
                 1 + old.events.len().min(next.events.len())
@@ -72,11 +73,18 @@ impl<S: TokenSequence + ?Sized> Replay<'_, '_, '_, S> {
         self.push(states, next)
     }
 
-    fn run(&mut self, expr: &RuntimeExpr, state: State) -> Result<Vec<State>, MatchResourceError> {
+    fn run(
+        &mut self,
+        expr: &RuntimeExpr,
+        mut state: State,
+    ) -> Result<Vec<State>, MatchResourceError> {
         self.charge(1, 0)?;
         let mut out = Vec::new();
         match expr {
-            RuntimeExpr::Token(test) => {
+            RuntimeExpr::Token(test)
+            | RuntimeExpr::ValueTest {
+                predicate: test, ..
+            } => {
                 if state.position < self.end
                     && self
                         .predicates
@@ -85,6 +93,16 @@ impl<S: TokenSequence + ?Sized> Replay<'_, '_, '_, S> {
                             self.tokens,
                             state.position,
                         )
+                    && match expr {
+                        RuntimeExpr::ValueTest { attribute, .. } => match_value_test(
+                            self.tokens,
+                            &mut state.slots,
+                            &self.program.variable_attributes,
+                            state.position,
+                            *attribute,
+                        ),
+                        _ => true,
+                    }
                 {
                     self.push(
                         &mut out,
@@ -283,10 +301,11 @@ impl Program {
             tokens,
             end,
         };
-        replay.charge(1, self.captures.len() * size_of::<Option<Span>>())?;
+        let slots = self.captures.len() + usize::from(!self.variable_attributes.is_empty());
+        replay.charge(1, slots * size_of::<Option<Span>>())?;
         let initial = State {
             position: start,
-            slots: vec![None; self.captures.len()],
+            slots: vec![None; slots],
             events: Vec::new(),
         };
         let mut histories: Vec<Vec<Event>> = Vec::new();

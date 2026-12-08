@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OraclePath {
+    value: Option<compact_str::CompactString>,
     position: usize,
     slots: BTreeMap<CaptureId, (usize, usize)>,
     decisions: Vec<OracleDecision>,
@@ -54,6 +55,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     let mut matches = Vec::new();
     for start in 0..tokens.len() {
         let initial = OraclePath {
+            value: None,
             position: start,
             slots: BTreeMap::new(),
             decisions: Vec::new(),
@@ -247,9 +249,10 @@ fn execution_has_any_order(expr: &ExecutionExpr) -> bool {
         ExecutionExpr::Repeat { expr, .. } | ExecutionExpr::Capture { expr, .. } => {
             execution_has_any_order(expr)
         }
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {
-            false
-        }
+        ExecutionExpr::Token(_)
+        | ExecutionExpr::ValueTest { .. }
+        | ExecutionExpr::Assertion(_)
+        | ExecutionExpr::SameAs { .. } => false,
     }
 }
 
@@ -272,6 +275,7 @@ fn bound_has_any_order(program: &BoundProgram, expr: &BoundExpr) -> bool {
             .and_then(|definition| definition.expr())
             .is_some_and(|expr| bound_has_any_order(program, expr)),
         BoundExpr::Token(_)
+        | BoundExpr::ValueTest { .. }
         | BoundExpr::Assertion(_)
         | BoundExpr::Lookaround(_)
         | BoundExpr::SameAs { .. } => false,
@@ -442,6 +446,30 @@ fn evaluate_execution<T: TokenInfoTrait>(
             })
             .into_iter()
             .collect(),
+        ExecutionExpr::ValueTest {
+            predicate,
+            attribute,
+            ..
+        } => {
+            use crate::token_match::AttributeValueRef;
+            let Some(token) = tokens.get(path.position) else {
+                return Vec::new();
+            };
+            let Some(AttributeValueRef::Scalar(value)) = token.value_key(attribute) else {
+                return Vec::new();
+            };
+            if predicate_matches(token, predicate)
+                && path.value.as_deref().is_none_or(|earlier| earlier == value)
+            {
+                vec![OraclePath {
+                    position: path.position + 1,
+                    value: Some(value.into()),
+                    ..path
+                }]
+            } else {
+                Vec::new()
+            }
+        }
         ExecutionExpr::Assertion(assertion) => {
             execution_assertion_matches(assertion, tokens, path.position)
                 .then_some(path)
@@ -741,7 +769,10 @@ fn collect_execution_captures(expr: &ExecutionExpr, captures: &mut Vec<OracleCap
             }
         }
         ExecutionExpr::Repeat { expr, .. } => collect_execution_captures(expr, captures),
-        ExecutionExpr::Token(_) | ExecutionExpr::Assertion(_) | ExecutionExpr::SameAs { .. } => {}
+        ExecutionExpr::Token(_)
+        | ExecutionExpr::ValueTest { .. }
+        | ExecutionExpr::Assertion(_)
+        | ExecutionExpr::SameAs { .. } => {}
     }
 }
 
@@ -931,7 +962,7 @@ pub(crate) fn expression_ends<T: TokenInfoTrait>(
             repeat_ends(program, expr, *min, *max, tokens, start)
         }
         BoundExpr::Capture { expr, .. } => expression_ends(program, expr, tokens, start),
-        BoundExpr::SameAs { .. } => BTreeSet::new(),
+        BoundExpr::SameAs { .. } | BoundExpr::ValueTest { .. } => BTreeSet::new(),
         BoundExpr::Definition { id, .. } => {
             program
                 .definitions
@@ -1521,13 +1552,15 @@ mod tests {
     }
 
     #[test]
-    fn execution_oracle_exhausts_small_capture_and_same_as_inputs() {
+    fn execution_oracle_exhausts_small_capture_and_binding_inputs() {
         let sources = [
             "pattern p := ((?<left> a) | (?<right> a)).",
             "pattern p := (?<x> a{1,3}) a.",
             "pattern p := (?<outer> (?<inner> a) b?).",
             "pattern p := ((?<x> a) b?){1,2}.",
             "pattern p := (?<x> a{1,2}) same_as($x) same_as($x).",
+            "pattern p := (?<x> [text=${?form}]) [text=${?form}]{1,3}.",
+            "pattern p := ([] [text=${?form}] | [text=${?form}] []) [text=${?form}]{2}.",
         ];
         let cases = sources
             .iter()

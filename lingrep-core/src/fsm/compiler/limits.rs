@@ -235,6 +235,11 @@ impl CompileLimits {
         self
     }
 
+    pub(super) fn after_expansion_work(mut self, visits: usize) -> Self {
+        self.values.expansion_work = self.values.expansion_work.saturating_sub(visits);
+        self
+    }
+
     /// Returns the maximum allowed expression nesting depth.
     pub(crate) fn max_nesting_depth(&self) -> usize {
         self.values.nesting_depth

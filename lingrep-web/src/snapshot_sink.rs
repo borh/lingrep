@@ -10,7 +10,7 @@ use lingrep_core::token_match::AttributeKey;
 use lingrep_core::token_match::TokenInfo;
 
 use crate::derived_patterns::{
-    CompoundLimitExceeded, compound_name, contiguous_chains, max_derived_patterns,
+    AdjacencyTally, CompoundLimitExceeded, compound_name, contiguous_chains, max_derived_patterns,
 };
 #[cfg(test)]
 use crate::revision::ErrorCategory;
@@ -307,6 +307,7 @@ struct PatternCatalog {
     /// Same-span coincidences per `(compound, authored)` pair, written into
     /// the compound descriptors by `finalize_coincidences`.
     coincidences: HashMap<(PatternKey, PatternKey), u64>,
+    adjacency: AdjacencyTally,
     patterns: Vec<PatternDescriptor>,
     compounds: Compounds,
 }
@@ -336,6 +337,7 @@ impl PatternCatalog {
             pattern_ids,
             compound_ids: HashMap::new(),
             coincidences: HashMap::new(),
+            adjacency: AdjacencyTally::default(),
             patterns,
             compounds,
         })
@@ -413,6 +415,7 @@ impl PatternCatalog {
             origin: PatternOrigin::Compound {
                 components: components.into(),
                 coincident: Box::default(),
+                adjacency: None,
             },
         });
         self.compound_ids.insert(components.to_vec(), key);
@@ -800,6 +803,17 @@ impl SnapshotSink {
         self.sections.finish()?;
         self.reservoir.sort_corpus_order();
         self.catalog.finalize_coincidences();
+        for pattern in &mut self.catalog.patterns {
+            if let PatternOrigin::Compound {
+                components,
+                adjacency,
+                ..
+            } = &mut pattern.origin
+                && let &[left, right] = components.as_ref()
+            {
+                *adjacency = Some(self.catalog.adjacency.counts([left, right]));
+            }
+        }
         Ok(())
     }
 
@@ -890,6 +904,9 @@ impl SnapshotSink {
                 interpretations: Box::default(),
                 lexical: None,
             });
+        }
+        if !compounds.is_empty() {
+            self.catalog.adjacency.observe(&component_matches);
         }
         self.sections.ensure_patterns(self.catalog.patterns.len());
         Ok((compounds, derived.in_chain))
@@ -1736,6 +1753,12 @@ mod tests {
             PatternOrigin::Compound {
                 components: Box::from([PatternKey::new(0).unwrap(), PatternKey::new(1).unwrap()]),
                 coincident: Box::from([(PatternKey::new(2).unwrap(), 1)]),
+                adjacency: Some(crate::derived_patterns::AdjacencyCounts {
+                    opportunities: 2,
+                    left: 2,
+                    right: 2,
+                    joint: 2,
+                }),
             }
         );
     }

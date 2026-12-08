@@ -13,6 +13,8 @@ DECLARATIONS
   fragment name := EXPR.           reusable, non-emitting expression
   set name := {value, value}.      reusable literal set
   test name := TOKEN_TEST.         reusable token predicate
+  test name(x) := TOKEN_TEST.      token predicate with a literal parameter
+  fragment name(x) := EXPR.        fragment with a literal parameter
   lexicon name by [ATTR, ...] := {"term", "term"}.
   group name := META_KEY = "value".
   group name := META_KEY != "value".
@@ -26,6 +28,8 @@ PATTERN EXPRESSIONS
   []                               any one token
   @name                            a pattern or fragment reference
   @name::instance                  name one inclusion for capture references
+  @name(=value)                    include a parameterized fragment
+  @name(=value)::instance          name a parameterized fragment inclusion
   EXPR EXPR                        sequence
   EXPR | EXPR                     alternation
   EXPR & EXPR                     intersection on the same span
@@ -54,6 +58,18 @@ neighbouring sentences of the same document or innermost division of that
 kind; excluded sentences end the window.
 `any_order` admits implicit `[]*` gaps, publishes one longest result per
 surface permutation, and requires two or more exact-width-one captures.
+
+LITERAL PARAMETERS
+
+`test aux(ending) := lemma=${ending}.` declares a literal parameter.
+`[@aux(=仕舞う)]` supplies the literal before attribute normalization.
+Use `${name}` with `=`, `!=`, `~`, or `!~` within the declaring body.
+
+MATCH-LOCAL VALUE VARIABLES
+
+`[lemma=${?form}]` binds a scalar on the first successful test along a match path.
+Later tests compare with the same value. Use one variable name per emitting
+definition and one positive variable equality per bracket.
 
 DEPENDENCY CONSTRAINTS
 

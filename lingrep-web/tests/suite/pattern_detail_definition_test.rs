@@ -74,6 +74,7 @@ fn render(definition: Option<PatternDefinitionView>) -> String {
         chains: None,
         chained: None,
         documents: None,
+        overlap_patterns: None,
         pattern_name: "ことが知られている",
         exact_total_label: "1".into(),
         exact_total: 1,

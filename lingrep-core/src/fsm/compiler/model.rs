@@ -28,6 +28,15 @@ pub(crate) struct ParsedAttr {
 pub(crate) enum ParsedAttrValue {
     /// Everything an inline operand produces, already final.
     Resolved(AttrValueType),
+    LiteralParameter {
+        name: CompactString,
+        comparison: LiteralComparison,
+        span: SourceSpan,
+    },
+    ValueVariable {
+        name: CompactString,
+        span: SourceSpan,
+    },
     /// `in @NAME` or `not in @NAME`, awaiting the catalog's set table.
     ///
     /// `negated` belongs to the *reference*, not the declaration: one set may
@@ -52,6 +61,20 @@ pub(crate) enum ParsedAttrValue {
         negated: bool,
         span: SourceSpan,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralComparison {
+    Equal,
+    NotEqual,
+    Contains,
+    NotContains,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiteralArgument {
+    pub(crate) value: CompactString,
+    pub(crate) span: SourceSpan,
 }
 
 /// One `vectors:` entry: a word-vector table the catalog's `near` thresholds
@@ -158,6 +181,7 @@ impl SimilarityThreshold {
 pub(crate) enum ParsedTest {
     Attr(ParsedAttr),
     Reference {
+        argument: Option<LiteralArgument>,
         name: CompactString,
         span: SourceSpan,
     },
@@ -172,6 +196,7 @@ pub(crate) enum ParsedTest {
 /// metadata, emits nothing, and is absent from `patterns()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedTestDecl {
+    pub(crate) parameter: Option<CompactString>,
     pub(crate) name: CompactString,
     pub(crate) body: ParsedTest,
     pub(crate) span: SourceSpan,
@@ -418,6 +443,7 @@ impl SourceId {
 /// Typed lingrep patterns document meaning before document-wide reference binding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ParsedProgram {
+    pub(crate) has_literal_bindings: bool,
     pub(crate) definitions: Vec<ParsedDefinition>,
     pub(crate) sources: SourceRegistry,
     /// The document's `policy` block, if it declared one.
@@ -460,6 +486,7 @@ impl ParsedProgram {
     /// Whether the program holds a declaration other than a definition.
     pub(crate) fn declares_catalog(&self) -> bool {
         let Self {
+            has_literal_bindings: _,
             definitions: _,
             sources: _,
             near: _,
@@ -512,6 +539,8 @@ pub(crate) struct ParsedRole {
 /// One named lingrep patterns definition and its source-level annotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedDefinition {
+    pub(crate) has_value_binding: bool,
+    pub(crate) parameter: Option<CompactString>,
     pub(crate) measures: Box<[ParsedMeasure]>,
     pub(crate) interpretation: Option<ParsedInterpretation>,
     pub(crate) name: CompactString,
@@ -1091,6 +1120,7 @@ pub(crate) enum ParsedExpr {
         span: SourceSpan,
     },
     Reference {
+        argument: Option<LiteralArgument>,
         name: CompactString,
         instance: Option<CompactString>,
         span: SourceSpan,
@@ -1194,9 +1224,11 @@ impl ExprTree for BoundExpr {
             } => parts,
             Self::Repeat { expr, .. } | Self::Capture { expr, .. } => std::slice::from_ref(expr),
             Self::Lookaround(lookaround) => std::slice::from_ref(&lookaround.body),
-            Self::Token(_) | Self::Assertion(_) | Self::SameAs { .. } | Self::Definition { .. } => {
-                &[]
-            }
+            Self::Token(_)
+            | Self::ValueTest { .. }
+            | Self::Assertion(_)
+            | Self::SameAs { .. }
+            | Self::Definition { .. } => &[],
         }
     }
 }
@@ -1213,7 +1245,9 @@ impl ExprTree for ExecutionExpr {
                 operands: parts, ..
             } => parts,
             Self::Repeat { expr, .. } | Self::Capture { expr, .. } => std::slice::from_ref(expr),
-            Self::Token(_) | Self::Assertion(_) | Self::SameAs { .. } => &[],
+            Self::Token(_) | Self::ValueTest { .. } | Self::Assertion(_) | Self::SameAs { .. } => {
+                &[]
+            }
         }
     }
 }
@@ -1384,6 +1418,11 @@ impl BoundDefinition {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BoundExpr {
     Token(TokenPredicate),
+    ValueTest {
+        predicate: TokenPredicate,
+        attribute: AttributeKey,
+        span: SourceSpan,
+    },
     Assertion(PositionAssertion),
     Lookaround(LookaroundExpr<BoundExpr>),
     Sequence(Box<[BoundExpr]>),
@@ -1437,6 +1476,11 @@ impl LookaroundExpr<BoundExpr> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExecutionExpr {
     Token(TokenPredicate),
+    ValueTest {
+        predicate: TokenPredicate,
+        attribute: AttributeKey,
+        span: SourceSpan,
+    },
     Assertion(PositionAssertion),
     Sequence(Box<[ExecutionExpr]>),
     Alternation(Box<[ExecutionExpr]>),
@@ -1685,7 +1729,9 @@ mod tests {
             }
             ParsedAttrValue::Resolved(_)
             | ParsedAttrValue::SetAny { .. }
-            | ParsedAttrValue::Near { .. } => {
+            | ParsedAttrValue::Near { .. }
+            | ParsedAttrValue::ValueVariable { .. }
+            | ParsedAttrValue::LiteralParameter { .. } => {
                 panic!("constructed the wrong variant")
             }
         }

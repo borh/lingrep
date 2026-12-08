@@ -299,13 +299,14 @@ impl ResultIndex {
         &self.publication_attributes
     }
 
-    pub(crate) async fn sort_batch(
+    pub(crate) async fn scan_batch(
         &self,
-        scope: SortScope,
+        pattern: PatternKey,
+        document: Option<u64>,
         after: i64,
     ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
         let mut query = QueryBuilder::new("SELECT sequence, document, payload FROM matches WHERE ");
-        self::scope(&mut query, scope.pattern, scope.document)?;
+        self::scope(&mut query, pattern, document)?;
         query
             .push(" AND sequence > ")
             .push_bind(after)
@@ -1023,6 +1024,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn indexed_overlap_counts_and_pages_use_published_occurrence_sequences() {
+        use crate::published_overlaps::{OverlapRelation, PAGE_SIZE, compare};
+
+        let index = tokio::task::spawn_blocking(|| {
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
+            let entries = [
+                (0, 0, 2..5),
+                (0, 1, 0..2),
+                (0, 1, 1..3),
+                (0, 1, 2..5),
+                (0, 1, 2..5),
+                (0, 1, 3..4),
+                (0, 1, 4..6),
+                (0, 1, 1..6),
+                (1, 0, 2..5),
+                (2, 1, 2..5),
+            ];
+            for (sentence, pattern, span) in entries {
+                let mut item = reference(sentence, pattern);
+                item.span = span;
+                writer.append(0, &item).unwrap();
+            }
+            for sentence in 3..3 + PAGE_SIZE as u64 {
+                for pattern in 0..=1 {
+                    writer.append(0, &reference(sentence, pattern)).unwrap();
+                }
+            }
+            writer.finish().unwrap()
+        })
+        .await
+        .unwrap();
+        let left = PatternKey::new(0).unwrap();
+        let right = PatternKey::new(1).unwrap();
+        let page = compare(&index, left, right, None, 0).await.unwrap();
+        assert_eq!(page.counts, [PAGE_SIZE as u64 + 2, 1, 1, 2]);
+        let same = compare(&index, left, right, Some(OverlapRelation::Equal), 0)
+            .await
+            .unwrap();
+        assert_eq!(same.hits.len(), PAGE_SIZE);
+        assert_eq!(
+            same.hits[..2]
+                .iter()
+                .map(|hit| (hit.focus.sequence, hit.other.sequence))
+                .collect::<Vec<_>>(),
+            [(0, 3), (0, 4)],
+        );
+        let next = compare(
+            &index,
+            left,
+            right,
+            Some(OverlapRelation::Equal),
+            same.next.unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next.hits.len(), 2);
+        assert!(next.next.is_none());
+        assert_eq!(page.counts, next.counts);
+    }
+
+    #[tokio::test]
     async fn server_budget_follows_the_database_until_the_last_reader_drops() {
         let budget = Arc::new(TempBudget::new(DISK_BUDGET));
         let index = tokio::task::spawn_blocking({
@@ -1088,7 +1150,10 @@ mod tests {
             .unwrap();
         let mut after = -1;
         loop {
-            let rows = index.sort_batch(scope, after).await.unwrap();
+            let rows = index
+                .scan_batch(scope.pattern, scope.document, after)
+                .await
+                .unwrap();
             let Some(last) = rows.last() else { break };
             after = last.sequence as i64;
             let keys = rows

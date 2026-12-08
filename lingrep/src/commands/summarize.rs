@@ -81,19 +81,19 @@ impl<W: Write> SummaryOutput<'_, W> {
     fn write_summaries(
         &mut self,
         pattern_names: &[&str],
-        rows: &[SummaryRow],
+        rows: &mut [SummaryRow],
     ) -> Result<(), ExecutionError> {
         match self.output {
             OutputMode::Jsonl => {
                 let serialized = self.pool.install(|| {
-                    rows.par_chunks(SUMMARY_SERIALIZE_ROWS)
+                    rows.par_chunks_mut(SUMMARY_SERIALIZE_ROWS)
                         .map(|rows| {
                             let mut lines = Vec::new();
                             for row in rows {
                                 let pattern = summary_pattern(pattern_names, row)?;
                                 serde_json::to_writer(
                                     &mut lines,
-                                    &QueryEnvelope::new(QueryEvent::Summary(summary_data(
+                                    &QueryEnvelope::new(QueryEvent::Summary(take_summary_data(
                                         pattern, row,
                                     ))),
                                 )
@@ -111,11 +111,11 @@ impl<W: Write> SummaryOutput<'_, W> {
                 }
                 self.writer.flush().map_err(execution_output_io)
             }
-            OutputMode::Tsv => rows.iter().try_for_each(|row| {
+            OutputMode::Tsv => rows.iter_mut().try_for_each(|row| {
                 let pattern = summary_pattern(pattern_names, row)?;
                 let group = if let Some(width) = row.partition.token_width() {
                     serde_json::json!({
-                        "group": summary_data(pattern, row).group,
+                        "group": take_summary_data(pattern, row).group,
                         "token_width": width,
                     })
                     .to_string()
@@ -1779,44 +1779,44 @@ fn aggregation_group_display(group: &AggregationGroup) -> String {
     }
 }
 
-fn summary_data(pattern: &str, row: &SummaryRow) -> SummaryData {
+fn take_summary_data(pattern: &str, row: &mut SummaryRow) -> SummaryData {
     SummaryData {
         pattern: pattern.to_owned(),
         document: row.partition.document_ordinal(),
         token_width: row.partition.token_width(),
-        group: match &row.group {
+        group: match &mut row.group {
             AggregationGroup::Surface(value) => SummaryGroupData::Surface {
-                value: value.clone(),
+                value: std::mem::take(value),
             },
             AggregationGroup::Unit(value) => SummaryGroupData::Unit {
-                value: value.clone(),
+                value: std::mem::take(value),
             },
             AggregationGroup::Term(value) => SummaryGroupData::Term {
-                value: value.clone(),
+                value: std::mem::take(value),
             },
             AggregationGroup::Key(fields) => SummaryGroupData::Key {
-                fields: fields
-                    .iter()
+                fields: std::mem::take(fields)
+                    .into_iter()
                     .map(|field| ProtocolKeyField::Scalar {
-                        name: field.name.to_string(),
-                        value: field.value.clone(),
+                        name: field.name.into_string(),
+                        value: field.value,
                     })
                     .collect(),
             },
             AggregationGroup::LexicalKey(fields) => SummaryGroupData::Key {
-                fields: fields
-                    .iter()
-                    .map(|field| match &field.value {
+                fields: std::mem::take(fields)
+                    .into_iter()
+                    .map(|field| match field.value {
                         lingrep_core::fsm::LexicalProjectedKeyValue::Scalar(value) => {
                             ProtocolKeyField::Scalar {
-                                name: field.name.to_string(),
-                                value: value.clone(),
+                                name: field.name.into_string(),
+                                value,
                             }
                         }
                         lingrep_core::fsm::LexicalProjectedKeyValue::Segments(values) => {
                             ProtocolKeyField::List {
-                                name: field.name.to_string(),
-                                values: values.clone(),
+                                name: field.name.into_string(),
+                                values,
                             }
                         }
                     })

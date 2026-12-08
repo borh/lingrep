@@ -3,7 +3,7 @@ use super::diagnostic::{CompileError, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
-    BoundExpr, BoundProgram, DefinitionId, LookDirection, LookPolarity, SourceSpan,
+    BoundExpr, BoundProgram, DefinitionId, LookDirection, LookPolarity, LookaroundExpr, SourceSpan,
 };
 use crate::fsm::matcher::assertion::{
     AssertionAutomaton, AssertionCatalog, AssertionEdge, AssertionEdgeKind, AssertionOccurrence,
@@ -23,9 +23,11 @@ pub(super) struct AssertionCost {
     pub(super) transitions: usize,
 }
 
+pub(super) type OccurrenceSites = BTreeMap<*const LookaroundExpr<BoundExpr>, AssertionOccurrenceId>;
+
 pub(super) struct AssertionCompilation {
     pub(super) catalog: AssertionCatalog,
-    pub(super) occurrences: BTreeMap<SourceSpan, AssertionOccurrenceId>,
+    pub(super) occurrences: OccurrenceSites,
     /// The program recognizing each declared anchor's `exclude`, by anchor name.
     pub(super) anchor_programs: BTreeMap<CompactString, AssertionProgramId>,
     pub(super) cost: AssertionCost,
@@ -57,7 +59,7 @@ pub(super) fn compile_assertions_for<'a>(
         programs: Vec::new(),
         keys: Vec::new(),
         occurrences: Vec::new(),
-        occurrence_by_span: BTreeMap::new(),
+        occurrence_by_site: BTreeMap::new(),
         cost: AssertionCost::default(),
     };
     for definition in definitions {
@@ -104,7 +106,7 @@ pub(super) fn compile_assertions_for<'a>(
             programs: compiler.programs.into_boxed_slice(),
             occurrences: compiler.occurrences.into_boxed_slice(),
         },
-        occurrences: compiler.occurrence_by_span,
+        occurrences: compiler.occurrence_by_site,
         anchor_programs,
         cost: compiler.cost,
     })
@@ -121,7 +123,7 @@ struct Compiler<'a> {
         BoundExpr,
     )>,
     occurrences: Vec<AssertionOccurrence>,
-    occurrence_by_span: BTreeMap<SourceSpan, AssertionOccurrenceId>,
+    occurrence_by_site: OccurrenceSites,
     cost: AssertionCost,
 }
 
@@ -130,7 +132,9 @@ impl Compiler<'_> {
         match expr {
             BoundExpr::Lookaround(lookaround) => {
                 if (!nested && lookaround.specialized_previous_token().is_some())
-                    || self.occurrence_by_span.contains_key(&lookaround.span)
+                    || self
+                        .occurrence_by_site
+                        .contains_key(&std::ptr::from_ref(lookaround))
                 {
                     return Ok(());
                 }
@@ -151,7 +155,8 @@ impl Compiler<'_> {
                     program,
                     polarity: lookaround.polarity,
                 });
-                self.occurrence_by_span.insert(lookaround.span, occurrence);
+                self.occurrence_by_site
+                    .insert(std::ptr::from_ref(lookaround), occurrence);
             }
             BoundExpr::Sequence(children) | BoundExpr::Alternation(children) => {
                 for child in children {
@@ -172,7 +177,10 @@ impl Compiler<'_> {
                     .expect("lexicon references are refused"),
                 nested,
             )?,
-            BoundExpr::Token(_) | BoundExpr::Assertion(_) | BoundExpr::SameAs { .. } => {}
+            BoundExpr::Token(_)
+            | BoundExpr::ValueTest { .. }
+            | BoundExpr::Assertion(_)
+            | BoundExpr::SameAs { .. } => {}
         }
         Ok(())
     }
@@ -192,7 +200,7 @@ impl Compiler<'_> {
     /// walk would leave [`AutomatonBuilder::compile`] looking up an occurrence
     /// that was never created, aborting the process on a valid catalog. Holding
     /// it here makes that unstatable rather than merely stated. It is idempotent
-    /// — `collect` returns early on an already-registered span — and it runs
+    /// — `collect` returns early on an already-registered bound site — and it runs
     /// before the key check because a cache hit must not be able to skip it.
     fn intern_program(
         &mut self,
@@ -279,7 +287,7 @@ impl Compiler<'_> {
     /// one of them first.
     ///
     /// The synthesized occurrences are always [`LookPolarity::Positive`] and
-    /// are omitted from `occurrence_by_span`. Polarity stays on the
+    /// are omitted from `occurrence_by_site`. Polarity stays on the
     /// occurrence the author wrote: negating the union is `not (A or B)`, and
     /// negating each member first would compute `(not A) or (not B)`.
     ///
@@ -616,8 +624,8 @@ impl AutomatonBuilder<'_, '_> {
             BoundExpr::Lookaround(lookaround) => {
                 let occurrence = *self
                     .compiler
-                    .occurrence_by_span
-                    .get(&lookaround.span)
+                    .occurrence_by_site
+                    .get(&std::ptr::from_ref(lookaround))
                     // Established by `Compiler::collect`, which registers an
                     // occurrence for every lookaround reached with `nested`
                     // true. Keep the two in step: when `collect` declined to
@@ -665,6 +673,13 @@ impl AutomatonBuilder<'_, '_> {
                     *span,
                     DiagnosticCode::CaptureInsideLookaround,
                     "captures are not allowed inside lookaround",
+                ));
+            }
+            BoundExpr::ValueTest { span, .. } => {
+                return Err(self.compiler.diagnostic(
+                    *span,
+                    DiagnosticCode::Syntax,
+                    "value variables are not allowed inside lookaround",
                 ));
             }
             BoundExpr::SameAs { span, .. } => {

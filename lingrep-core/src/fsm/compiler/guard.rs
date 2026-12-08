@@ -127,6 +127,9 @@ fn resolve_guard_attr(parsed: &ParsedAttr) -> Result<crate::fsm::SymbolicAttrVal
              carries it, before the catalog's `set` declarations are accumulated — write the \
              members inline"
         )),
+        ParsedAttrValue::ValueVariable { .. } | ParsedAttrValue::LiteralParameter { .. } => {
+            Err("uses a scalar binding outside its declaring body".to_owned())
+        }
         ParsedAttrValue::Near { .. } => Err(
             "uses `near`, but word vectors are unavailable while guards compile; write the values inline"
                 .to_owned(),

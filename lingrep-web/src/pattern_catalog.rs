@@ -294,6 +294,7 @@ mod tests {
     fn a_compound_is_badged_with_its_most_coincident_authored_pattern() {
         let mut compound = pattern(2, "複合項目〔こと ＋ できる〕", 412, None);
         compound.origin = PatternOrigin::Compound {
+            adjacency: None,
             components: Box::from([PatternKey::new(0).unwrap(), PatternKey::new(1).unwrap()]),
             coincident: Box::from([
                 (PatternKey::new(3).unwrap(), 400),

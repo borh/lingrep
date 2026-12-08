@@ -108,6 +108,12 @@
                 </label>
                 <small class="compound-help" data-i18n="editor.document_reach_help">Counts, per pattern, how many documents it occurs in and how much its largest documents contribute.</small>
             </span>
+            <span class="compound-control-group">
+                <label class="retained-control"><input type="checkbox" name="index_results" value="true">
+                    <span data-i18n="editor.index_overlaps">Compare published overlaps</span>
+                </label>
+                <small class="compound-help" data-i18n="editor.index_overlaps_help">Store complete results for exact comparisons between two patterns.</small>
+            </span>
             <span class="compound-control-group" title="“Keep overlaps” skips resolve statements; other policy statements still apply. “Longest only” adds longest-match resolution only when the catalog has no resolve statements." data-i18n-title="editor.overlaps_help">
                 <label class="retained-control"><span data-i18n="editor.overlaps">Overlapping matches</span>
                     <select name="overlaps">

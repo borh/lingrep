@@ -1141,7 +1141,10 @@ async fn build_sorted_index(
         .collect();
     let mut after = -1;
     loop {
-        let batch = index.sort_batch(scope, after).await.map_err(sort_error)?;
+        let batch = index
+            .scan_batch(scope.pattern, scope.document, after)
+            .await
+            .map_err(sort_error)?;
         let Some(last) = batch.last() else { break };
         after = last.sequence as i64;
         let reader = ready

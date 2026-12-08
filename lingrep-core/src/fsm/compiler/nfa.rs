@@ -6,7 +6,7 @@ use crate::fsm::{AttrValueType, Pattern, PatternElement, SymbolicAttrValue, Toke
 use compact_str::CompactString;
 use indexmap::IndexMap;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -14,9 +14,7 @@ use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::{
     BoundExpr, BoundProgram, DefinitionId, ExecutionDefinition, ExecutionRoute, Metadata,
-    SourceSpan,
 };
-use crate::fsm::AssertionOccurrenceId;
 
 pub(super) struct NfaOutput {
     pub(super) patterns: IndexMap<CompactString, Pattern>,
@@ -56,14 +54,14 @@ struct CompatibilityLowerer<'a> {
     generated_owned_bytes: usize,
     states: usize,
     transitions: usize,
-    assertion_occurrences: &'a BTreeMap<SourceSpan, AssertionOccurrenceId>,
+    assertion_occurrences: &'a super::assertion::OccurrenceSites,
 }
 
 impl<'a> CompatibilityLowerer<'a> {
     fn new(
         program: &'a BoundProgram,
         limits: &'a CompileLimits,
-        assertion_occurrences: &'a BTreeMap<SourceSpan, AssertionOccurrenceId>,
+        assertion_occurrences: &'a super::assertion::OccurrenceSites,
     ) -> Self {
         Self {
             program,
@@ -214,7 +212,7 @@ impl<'a> CompatibilityLowerer<'a> {
                             } else {
                                 let occurrence = *self
                                     .assertion_occurrences
-                                    .get(&lookaround.span)
+                                    .get(&std::ptr::from_ref(lookaround))
                                     .expect("general lookaround occurrence is compiled before NFA lowering");
                                 crate::fsm::PositionAssertion::Lookaround(occurrence)
                             };
@@ -255,6 +253,14 @@ impl<'a> CompatibilityLowerer<'a> {
                         }
                         BoundExpr::Capture { expr, .. } => {
                             work.push(WorkItem::Enter(expr));
+                        }
+                        BoundExpr::ValueTest { span, .. } => {
+                            return Err(diagnostic_at(
+                                &self.program.sources,
+                                *span,
+                                DiagnosticCode::DefinitionDropped,
+                                "value binding requires the tree execution plan",
+                            ));
                         }
                         BoundExpr::SameAs { span, .. } => {
                             return Err(diagnostic_at(
@@ -484,7 +490,7 @@ pub(super) fn lower_to_nfa(
     program: &BoundProgram,
     limits: &CompileLimits,
     execution: &[ExecutionDefinition],
-    assertion_occurrences: &BTreeMap<SourceSpan, AssertionOccurrenceId>,
+    assertion_occurrences: &super::assertion::OccurrenceSites,
 ) -> Result<NfaOutput, CompileError> {
     CompatibilityLowerer::new(program, limits, assertion_occurrences).lower(execution)
 }

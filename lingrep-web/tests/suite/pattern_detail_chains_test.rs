@@ -49,6 +49,7 @@ fn compound(index: usize, name: &str, components: &[usize], total: u64) -> Patte
         origin: PatternOrigin::Compound {
             components: components.iter().map(|index| key(*index)).collect(),
             coincident: Box::default(),
+            adjacency: None,
         },
     }
 }
@@ -129,6 +130,7 @@ fn render(snapshot: &CompletedSnapshot, pattern: usize) -> String {
         chains: chain_panel(snapshot, key(pattern)),
         chained: chain_share(snapshot, key(pattern)),
         documents: lingrep_web::document_reach::document_share(snapshot, key(pattern)),
+        overlap_patterns: None,
         pattern_name: &descriptor.name,
         exact_total_label: descriptor.exact_total.to_string(),
         exact_total: descriptor.exact_total,

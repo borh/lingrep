@@ -138,6 +138,8 @@
 ((value) @string
  (#not-match? @string "^/.*/$"))
 (attribute values: (value_set) @string)
+(literal_parameter) @variable.parameter
+(value_variable) @variable
 
 (attribute ">=" @operator)
 (similarity_threshold) @number

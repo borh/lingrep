@@ -1,0 +1,6 @@
+<article class="hit-detail" data-indexed-hit="{{ sequence }}">
+  <h3>{{ pattern_name }}</h3>
+  <div class="kwic-token-ribbon" lang="ja">
+  {% for token in tokens %}<span class="kwic-token{% if token.is_match %} kwic-token-match{% endif %}">{{ token.orth }}</span>{% endfor %}
+  </div>
+</article>

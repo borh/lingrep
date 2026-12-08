@@ -330,6 +330,7 @@ pub struct PatternDetailFragment<'a> {
     /// Absent unless the run derived compounds.
     pub chained: Option<crate::compound_chains::ChainShare>,
     pub documents: Option<crate::document_reach::DocumentShare>,
+    pub overlap_patterns: Option<Vec<(usize, &'a str)>>,
     /// Raw exact count for i18n interpolation args.
     pub exact_total: u64,
     pub exact_total_label: String,
@@ -573,6 +574,7 @@ mod tests {
             chains: None,
             chained: None,
             documents: None,
+            overlap_patterns: None,
             pattern_name: "broad",
             exact_total: 72_730,
             exact_total_label: "72,730".into(),
@@ -623,6 +625,7 @@ mod tests {
             chains: None,
             chained: None,
             documents: None,
+            overlap_patterns: None,
             pattern_name: "broad",
             exact_total: 25,
             exact_total_label: "25".into(),

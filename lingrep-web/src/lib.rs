@@ -25,6 +25,7 @@ pub mod pattern_detail;
 pub mod patterns;
 pub mod permalink;
 pub mod provenance_view;
+mod published_overlaps;
 mod question_assets;
 mod question_corpus;
 mod question_runs;

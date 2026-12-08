@@ -28,6 +28,7 @@ fn large_concordance_renders_every_row_with_lazy_inspection() {
         chains: None,
         chained: None,
         documents: None,
+        overlap_patterns: None,
         pattern_name: "characterization",
         exact_total: 1_000,
         exact_total_label: "1,000".into(),

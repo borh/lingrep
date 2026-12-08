@@ -306,6 +306,10 @@ pub(crate) fn analyze_program(
             return Err(CompileError::from_diagnostics(diagnostics));
         }
         definition.route = if !referenced.is_empty()
+            || definition
+                .expr
+                .descendants()
+                .any(|node| matches!(node, ExecutionExpr::ValueTest { .. }))
             || contains_intersection(&definition.expr)
             || definition.expr.contains_any_order()
             || !definition.measures.is_empty()

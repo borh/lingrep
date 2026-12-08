@@ -218,6 +218,8 @@ fn source_registry_error(source_text_bytes: usize) -> CompileError {
 }
 
 struct Lowerer<'a, 'src> {
+    has_literal_bindings: bool,
+    value_binding_sites: usize,
     source: &'a PatternSource<'src>,
     limits: &'a CompileLimits,
     sources: SourceRegistry,
@@ -500,6 +502,7 @@ impl DocumentDraft {
     /// document's spans are relative to.
     fn into_program(self, sources: SourceRegistry) -> ParsedProgram {
         ParsedProgram {
+            has_literal_bindings: false,
             definitions: self.definitions,
             sources,
             policy: self.policy,
@@ -524,6 +527,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         source_id: SourceId,
     ) -> Self {
         Self {
+            has_literal_bindings: false,
+            value_binding_sites: 0,
             source,
             limits,
             sources,
@@ -824,6 +829,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
 
         let mut program = draft.into_program(self.sources);
         program.near = self.near;
+        program.has_literal_bindings = self.has_literal_bindings;
         Ok(LoweredProgram {
             program,
             stats: self.stats,
@@ -1876,6 +1882,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             .map_err(|diagnostic| CompileError::from_diagnostics(vec![diagnostic]))?;
 
         Ok(ParsedTestDecl {
+            parameter: self.literal_parameter(node)?,
             name,
             body,
             span: self.span_of(node)?,
@@ -1969,6 +1976,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         skip: Option<ParsedSkip>,
     ) -> Result<ParsedDefinition, CompileError> {
         self.check_recovery_node(node)?;
+        let value_binding_sites = self.value_binding_sites;
         self.stats.definitions = self.stats.definitions.checked_add(1).ok_or_else(|| {
             self.error(
                 node,
@@ -2066,6 +2074,8 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     )
                 })?;
             return Ok(ParsedDefinition {
+                has_value_binding: false,
+                parameter: None,
                 measures: Box::default(),
                 interpretation: None,
                 name: self.text(name_node)?.into(),
@@ -2105,6 +2115,14 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 pattern_node,
                 DiagnosticCode::UnknownNode,
                 "unknown pattern expression node",
+            ));
+        }
+        let parameter = self.literal_parameter(node)?;
+        if parameter.is_some() && visibility != DefinitionVisibility::Fragment {
+            return Err(self.error(
+                node,
+                DiagnosticCode::Syntax,
+                "only fragments and tests may declare literal parameters",
             ));
         }
         let clause = match node.child_by_field_name("where") {
@@ -2183,7 +2201,9 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             }
         }
 
-        Ok(ParsedDefinition {
+        let mut definition = ParsedDefinition {
+            has_value_binding: false,
+            parameter,
             measures,
             interpretation: None,
             name: self.text(name_node)?.into(),
@@ -2205,7 +2225,15 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     "source span exceeds the supported offset range",
                 )
             })?,
-        })
+        };
+        if self.value_binding_sites != value_binding_sites {
+            definition.has_value_binding = super::value_variables::validate(
+                &definition,
+                &self.sources,
+                visibility == DefinitionVisibility::Pattern,
+            )?;
+        }
+        Ok(definition)
     }
 
     fn lower_measures(
@@ -2991,6 +3019,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 let identifier =
                     required_field(self.source, &self.source_label, node, "name", "identifier")?;
                 Ok(ParsedExpr::Reference {
+                    argument: self.literal_argument(node)?,
                     name: self.text(identifier)?.into(),
                     instance: node
                         .child_by_field_name("instance")
@@ -3317,6 +3346,9 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     )
                 })?;
                 Ok(ParsedTest::Reference {
+                    argument: self
+                        .literal_argument(node)
+                        .map_err(|error| self.first_diagnostic(error, node))?,
                     name: self
                         .text(name_node)
                         .map_err(|error| self.first_diagnostic(error, name_node))?
@@ -3413,12 +3445,92 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         self.lower_attribute_value(node, operator, attr)
     }
 
+    fn literal_parameter(&mut self, node: Node<'_>) -> Result<Option<CompactString>, CompileError> {
+        self.has_literal_bindings |= node.child_by_field_name("parameter").is_some();
+        node.child_by_field_name("parameter")
+            .map(|parameter| self.text(parameter).map(CompactString::from))
+            .transpose()
+    }
+
+    fn literal_argument(
+        &mut self,
+        node: Node<'_>,
+    ) -> Result<Option<super::model::LiteralArgument>, CompileError> {
+        self.has_literal_bindings |= node.child_by_field_name("argument").is_some();
+        node.child_by_field_name("argument")
+            .map(|argument| {
+                Ok(super::model::LiteralArgument {
+                    value: self.decode_literal_value(argument, false)?,
+                    span: self.span_of(argument)?,
+                })
+            })
+            .transpose()
+    }
+
     fn lower_attribute_value(
         &mut self,
         node: Node<'_>,
         AttributeOperator { mode, negated }: AttributeOperator,
         attr: AttributeKey,
     ) -> Result<ParsedAttr, CompileError> {
+        if let Some(operand) = node
+            .child_by_field_name("value")
+            .filter(|operand| operand.kind() == "value_variable")
+        {
+            if !matches!((mode, negated), (AttributeMode::Exact, false)) {
+                return Err(self.error(
+                    operand,
+                    DiagnosticCode::Syntax,
+                    "a value variable requires positive scalar equality",
+                ));
+            }
+            let name = self
+                .text(operand)?
+                .strip_prefix("${?")
+                .and_then(|name| name.strip_suffix('}'))
+                .expect("the grammar delimits a value variable with ${? and }");
+            self.value_binding_sites += 1;
+            return Ok(ParsedAttr {
+                attr,
+                value: ParsedAttrValue::ValueVariable {
+                    name: name.into(),
+                    span: self.span_of(operand)?,
+                },
+            });
+        }
+        if let Some(operand) = node
+            .child_by_field_name("value")
+            .filter(|operand| operand.kind() == "literal_parameter")
+        {
+            use super::model::LiteralComparison;
+            let comparison = match (mode, negated) {
+                (AttributeMode::Exact, false) => LiteralComparison::Equal,
+                (AttributeMode::Exact, true) => LiteralComparison::NotEqual,
+                (AttributeMode::Search, false) => LiteralComparison::Contains,
+                (AttributeMode::Search, true) => LiteralComparison::NotContains,
+                _ => {
+                    return Err(self.error(
+                        operand,
+                        DiagnosticCode::Syntax,
+                        "a literal parameter requires a scalar equality or substring test",
+                    ));
+                }
+            };
+            self.has_literal_bindings = true;
+            let name = self
+                .text(operand)?
+                .strip_prefix("${")
+                .and_then(|name| name.strip_suffix('}'))
+                .expect("the grammar delimits a literal parameter with ${ and }");
+            return Ok(ParsedAttr {
+                attr,
+                value: ParsedAttrValue::LiteralParameter {
+                    name: name.into(),
+                    comparison,
+                    span: self.span_of(operand)?,
+                },
+            });
+        }
         let key = LiteralKey::of(&attr);
         let value = match mode {
             // Exact mode. Literals only: a regex operand here silently read as
@@ -4133,13 +4245,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(())
     }
 
-    /// Build the user-facing message for a tree-sitter recovery node. For a
-    /// MISSING node the message names the missing token kind (e.g.
-    /// `missing \`.\``); for an ERROR node (tree-sitter's recovery marker, not a
-    /// real expected token) the message is the generic `invalid lingrep patterns syntax`,
-    /// never `expected ERROR`.
+    /// Name the missing token when recovery identifies it. A synthesized
+    /// binding operand only identifies a position that needed some value.
     fn recovery_message(&self, node: Node<'_>) -> String {
-        if node.is_missing() {
+        if node.is_missing() && !matches!(node.kind(), "literal_parameter" | "value_variable") {
             format!("missing `{}`", node.kind())
         } else {
             "invalid lingrep patterns syntax".to_string()

@@ -131,6 +131,46 @@ can be used as a `summarize` key. Unknown words and entries that lack an ID
 have no `unidic.lemmaid`. Rebuild a prepared corpus to add the field to an
 artifact created before this attribute was available.
 
+### Literal parameters
+
+A named test or fragment can take one scalar literal argument.
+
+```lingrep
+test aux(ending) := unidic.pos1=動詞 & lemma=${ending}.
+fragment aspect(ending) := [unidic.cform~連用形] て [lemma=${ending}].
+p := [@aux(=仕舞う)] @aspect(=置く)::ending.
+```
+
+Write `(=value)` immediately after the name to pass the argument. A reference
+followed by a group, such as `@f(犬)+`, still matches `@f` followed by one or
+more occurrences of `犬`. Within the declaring body, use `${name}` with `=`,
+`!=`, `~`, or `!~`. The parameter is local to that declaration. The argument
+uses the same escapes as an inline literal and undergoes the receiving
+attribute's usual normalization. Named inclusions retain their capture paths.
+An anchor's `exclude` can name a fragment that supplies the literal argument.
+
+### Match-local value variables
+
+Use `${?name}` in a positive scalar equality to match the same attribute value
+across tokens.
+
+```lingrep
+p := (?<unit> [upos=ADV & lemma=${?form}])
+     (と [upos=ADV & lemma=${?form}]){2,4}.
+```
+
+The first successful test binds the scalar along its candidate path. Later
+tests compare against that value, including in bounded repetitions. Each
+alternative starts with the incoming binding. Missing values fail the test,
+and binding a string-set attribute is an error. Project a capture to publish
+the value as evidence.
+
+An emitting definition may use one variable name, and a bracket may use one
+variable equality in a conjunction. Reserve variable tests for the emitting
+definition itself, outside reusable tests, fragments, negation, disjunction
+within a bracket, lookaround, intersection, `any_order`, and unbounded
+repetition. A definition with a variable cannot be included by reference.
+
 ### Attribute keys
 
 Use a portable key, UD feature, or provider key. Omit whitespace and

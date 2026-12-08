@@ -100,6 +100,7 @@ pub(super) fn bind(
     limits: &CompileLimits,
 ) -> Result<BoundProgram, CompileError> {
     let ParsedProgram {
+        has_literal_bindings: _,
         definitions,
         sources,
         // Bound separately, after evidence synthesis has appended to the
@@ -194,6 +195,7 @@ pub(super) fn bind(
     let mut test_bodies: IndexMap<CompactString, ParsedTest> = IndexMap::with_capacity(tests.len());
     let mut test_spans: IndexMap<CompactString, SourceSpan> = IndexMap::with_capacity(tests.len());
     for test in &tests {
+        super::value_variables::reject_in_named_test(&test.body, &sources)?;
         if let Some(id) = symbols.get(&test.name) {
             diagnostics.push(duplicate_name(
                 &sources,
@@ -533,7 +535,12 @@ fn inspect_node(
         ParsedExpr::Reference { name, span, .. } => {
             preflight.enter_reference(*span)?;
             if let Some(id) = ctx.symbols.get(name) {
-                if ctx.definitions[id.index()].expr().is_some() {
+                if ctx.definitions[id.index()].has_value_binding {
+                    diagnostics.push(pending_diagnostic(
+                        ctx.sources, *span, DiagnosticCode::Syntax, name.clone(),
+                        format!("`@{name}` uses a match-local value variable; reference a fragment without value variables"), None,
+                    ));
+                } else if ctx.definitions[id.index()].expr().is_some() {
                     edges.push(ReferenceEdge {
                         target: *id,
                         span: *span,
@@ -642,7 +649,9 @@ fn validate_acyclic(
                     cycle.push(target);
                     let names = cycle
                         .iter()
-                        .map(|cycle_id| definitions[cycle_id.index()].name.as_str())
+                        .map(|cycle_id| {
+                            super::parameters::authored_name(&definitions[cycle_id.index()].name)
+                        })
                         .collect::<Vec<_>>()
                         .join(" -> ");
                     let definition = &definitions[target.index()];
@@ -727,6 +736,7 @@ fn bind_definition(
             name,
             instance: Some(instance),
             span,
+            ..
         } = node
         else {
             continue;
@@ -1164,7 +1174,7 @@ fn resolve_test(
             uses,
             diagnostics,
         ))),
-        ParsedTest::Reference { name, span } => {
+        ParsedTest::Reference { name, span, .. } => {
             // Recorded before resolution, for the reason a set reference is:
             // resolution is where the name stops existing.
             uses.tests.insert(name.clone());
@@ -1173,7 +1183,7 @@ fn resolve_test(
                 chain.push(name.clone());
                 let names = chain
                     .iter()
-                    .map(CompactString::as_str)
+                    .map(super::parameters::authored_name)
                     .collect::<Vec<_>>()
                     .join(" -> ");
                 diagnostics.push(pending_diagnostic(
@@ -1256,6 +1266,22 @@ fn resolve_attr(
     diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> crate::fsm::SymbolicAttrValue {
     match &parsed.value {
+        ParsedAttrValue::LiteralParameter { span, .. }
+        | ParsedAttrValue::ValueVariable { span, .. } => {
+            diagnostics.push(pending_diagnostic(
+                ctx.sources,
+                *span,
+                DiagnosticCode::Syntax,
+                parsed.attr.as_str().into(),
+                "this token test does not have a scalar binding scope".to_owned(),
+                None,
+            ));
+            AttrValue {
+                attr: parsed.attr.clone(),
+                value: AttrValueType::Single(CompactString::default()),
+                complement: false,
+            }
+        }
         ParsedAttrValue::Resolved(value) => AttrValue {
             attr: parsed.attr.clone(),
             value: value.clone(),
@@ -1469,18 +1495,27 @@ fn bind_expr(
     diagnostics: &mut Vec<PendingDiagnostic>,
 ) -> BoundExpr {
     match expr {
-        ParsedExpr::Token(test, span) => {
+        ParsedExpr::Token(mut test, span) => {
+            let variable = super::value_variables::take(&mut test);
             let branches = bind_token_test(&test, ctx, uses, diagnostics);
             uses.token_spans
                 .extend(std::iter::repeat_n(span, branches.len()));
+            let token = |predicate| match &variable {
+                Some((attribute, span)) => BoundExpr::ValueTest {
+                    predicate,
+                    attribute: attribute.clone(),
+                    span: *span,
+                },
+                None => BoundExpr::Token(predicate),
+            };
             if branches.len() == 1 {
-                BoundExpr::Token(branches.into_vec().pop().expect("one branch"))
+                token(branches.into_vec().pop().expect("one branch"))
             } else {
                 // More than one branch becomes an alternation of one-token
                 // expressions. Sound because a token test is exactly one token
                 // wide, so agreeing on a start is agreeing on the span. This is
                 // the transformation `patterns/sfe.lx:39` performs by hand.
-                BoundExpr::Alternation(branches.into_iter().map(BoundExpr::Token).collect())
+                BoundExpr::Alternation(branches.into_iter().map(token).collect())
             }
         }
         ParsedExpr::Assertion(assertion) => BoundExpr::Assertion(assertion),
@@ -1623,6 +1658,7 @@ fn bind_expr(
             name,
             instance,
             span,
+            ..
         } => {
             let exports = instance
                 .as_ref()
@@ -1729,7 +1765,7 @@ fn resolve_nullability(
 
 fn expr_is_nullable(expr: &BoundExpr, definition_nullable: &[bool]) -> bool {
     match expr {
-        BoundExpr::Token(_) => false,
+        BoundExpr::Token(_) | BoundExpr::ValueTest { .. } => false,
         BoundExpr::Assertion(_) => true,
         BoundExpr::Lookaround(_) => true,
         BoundExpr::Sequence(expressions) => expressions
@@ -2138,6 +2174,7 @@ mod tests {
 
     fn reference_at(name: &str, source: u32, start: usize) -> ParsedExpr {
         ParsedExpr::Reference {
+            argument: None,
             name: name.into(),
             instance: None,
             span: span(source, start, start + 1 + name.len()),
@@ -2146,6 +2183,8 @@ mod tests {
 
     fn definition(name: &str, expr: ParsedExpr, source: u32, start: usize) -> ParsedDefinition {
         ParsedDefinition {
+            has_value_binding: false,
+            parameter: None,
             measures: Box::default(),
             interpretation: None,
             name: name.into(),
@@ -2171,6 +2210,8 @@ mod tests {
         start: usize,
     ) -> ParsedDefinition {
         ParsedDefinition {
+            has_value_binding: false,
+            parameter: None,
             measures: Box::default(),
             interpretation: None,
             body: ParsedDefinitionBody::Pattern {
@@ -2199,6 +2240,7 @@ mod tests {
                 .unwrap();
         }
         ParsedProgram {
+            has_literal_bindings: false,
             definitions,
             sources,
             policy: None,
@@ -2347,6 +2389,8 @@ mod tests {
     fn preserves_shared_metadata_and_reused_definition_edges_without_expansion() {
         let shared_metadata = metadata();
         let root = ParsedDefinition {
+            has_value_binding: false,
+            parameter: None,
             measures: Box::default(),
             interpretation: None,
             name: "root".into(),
@@ -2570,6 +2614,8 @@ mod set_sharing_tests {
             )
         };
         let definition = |name: &str, expr: ParsedExpr, start: usize| ParsedDefinition {
+            has_value_binding: false,
+            parameter: None,
             measures: Box::default(),
             interpretation: None,
             name: name.into(),
@@ -2589,6 +2635,7 @@ mod set_sharing_tests {
 
         let bound = bind(
             ParsedProgram {
+                has_literal_bindings: false,
                 definitions: vec![
                     definition("first", site(100, false), 10),
                     // The opposite polarity, because one list serves both and

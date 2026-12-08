@@ -137,20 +137,38 @@
     <section class="detail-view chain-panel" data-detail-view="chains" aria-labelledby="chains-heading">
       <h3 id="chains-heading"><span data-i18n="detail.chains">Chains</span></h3>
       <p class="chain-note" data-i18n="detail.chains_note">Each row is a derived compound item containing this pattern, with that compound's own corpus count. Nested chains share occurrences: one sentence with A ＋ B ＋ C also counts under A ＋ B and B ＋ C.</p>
-      <div class="chain-groups">
+      {% if chains.has_association() %}
+      <label class="retained-control"><span data-i18n="detail.chains_sort">Sort neighbours by</span>
+        <select data-chain-sort>
+          <option value="count" data-i18n="results.col_matches">Corpus matches</option>
+          <option value="delta">ΔP</option>
+          <option value="likelihood">G²</option>
+        </select>
+      </label>
+      <p class="chain-note" data-i18n="detail.chains_association_note">Join support counts distinct boundaries shared by the two patterns. ΔP is directional. G² ranks departures from independence.</p>
+      {% endif %}
+      <div class="chain-groups{% if chains.has_association() %} chain-groups-association{% endif %}">
       {% if !chains.before.is_empty() %}
       <section class="chain-group" aria-labelledby="chains-before-heading">
         <h4 id="chains-before-heading" data-i18n="detail.chains_before" data-i18n-args='{"name": "{{ pattern_name }}"}'>Before {{ pattern_name }}</h4>
-        <table class="chain-table"><thead><tr><th data-i18n="detail.chains_col_neighbour">Neighbour</th><th class="numeric-heading" data-i18n="results.col_matches">Corpus matches</th></tr></thead><tbody>
-        {% for row in chains.before %}<tr data-chain-compound="{{ row.compound_key }}"><td><button type="button" class="chain-link" data-select-pattern="{{ row.compound_key }}" title="{{ row.compound_name }}">{{ row.label }}</button></td><td class="pattern-count">{{ row.count_label }}</td></tr>
+        <table class="chain-table"><thead><tr><th scope="col" data-i18n="detail.chains_col_neighbour">Neighbour</th><th scope="col" class="numeric-heading" data-i18n="results.col_matches">Corpus matches</th>{% if chains.has_association() %}<th scope="col" class="numeric-heading" data-i18n="detail.chains_join_support">Join support</th><th scope="col" class="numeric-heading">ΔP</th><th scope="col" class="numeric-heading">G²</th>{% endif %}</tr></thead><tbody data-chain-neighbours>
+        {% for row in chains.before %}<tr data-chain-compound="{{ row.compound_key }}" data-count="{{ row.count }}"{% if let Some(values) = row.association %} data-delta="{{ values.delta_sort() }}" data-likelihood="{{ values.likelihood_sort() }}"{% endif %}>
+          <td><button type="button" class="chain-link" data-select-pattern="{{ row.compound_key }}" title="{{ row.compound_name }}">{{ row.label }}</button></td>
+          <td class="pattern-count">{{ row.count_label }}</td>
+          {% if chains.has_association() %}{% if let Some(values) = row.association %}<td class="pattern-count">{{ values.support_label }}</td><td class="pattern-count">{{ values.delta_label }}</td><td class="pattern-count">{{ values.likelihood_label }}</td>{% else %}<td class="pattern-count">—</td><td class="pattern-count">—</td><td class="pattern-count">—</td>{% endif %}{% endif %}
+        </tr>
         {% endfor %}</tbody></table>
       </section>
       {% endif %}
       {% if !chains.after.is_empty() %}
       <section class="chain-group" aria-labelledby="chains-after-heading">
         <h4 id="chains-after-heading" data-i18n="detail.chains_after" data-i18n-args='{"name": "{{ pattern_name }}"}'>After {{ pattern_name }}</h4>
-        <table class="chain-table"><thead><tr><th data-i18n="detail.chains_col_neighbour">Neighbour</th><th class="numeric-heading" data-i18n="results.col_matches">Corpus matches</th></tr></thead><tbody>
-        {% for row in chains.after %}<tr data-chain-compound="{{ row.compound_key }}"><td><button type="button" class="chain-link" data-select-pattern="{{ row.compound_key }}" title="{{ row.compound_name }}">{{ row.label }}</button></td><td class="pattern-count">{{ row.count_label }}</td></tr>
+        <table class="chain-table"><thead><tr><th scope="col" data-i18n="detail.chains_col_neighbour">Neighbour</th><th scope="col" class="numeric-heading" data-i18n="results.col_matches">Corpus matches</th>{% if chains.has_association() %}<th scope="col" class="numeric-heading" data-i18n="detail.chains_join_support">Join support</th><th scope="col" class="numeric-heading">ΔP</th><th scope="col" class="numeric-heading">G²</th>{% endif %}</tr></thead><tbody data-chain-neighbours>
+        {% for row in chains.after %}<tr data-chain-compound="{{ row.compound_key }}" data-count="{{ row.count }}"{% if let Some(values) = row.association %} data-delta="{{ values.delta_sort() }}" data-likelihood="{{ values.likelihood_sort() }}"{% endif %}>
+          <td><button type="button" class="chain-link" data-select-pattern="{{ row.compound_key }}" title="{{ row.compound_name }}">{{ row.label }}</button></td>
+          <td class="pattern-count">{{ row.count_label }}</td>
+          {% if chains.has_association() %}{% if let Some(values) = row.association %}<td class="pattern-count">{{ values.support_label }}</td><td class="pattern-count">{{ values.delta_label }}</td><td class="pattern-count">{{ values.likelihood_label }}</td>{% else %}<td class="pattern-count">—</td><td class="pattern-count">—</td><td class="pattern-count">—</td>{% endif %}{% endif %}
+        </tr>
         {% endfor %}</tbody></table>
       </section>
       {% endif %}
@@ -170,6 +188,33 @@
      under nothing on their way up. The pattern name rides along in the strip
      because two hundred rows into a concordance it is the one thing every
      other figure in the strip is about. #}
+  {% if let Some(patterns) = overlap_patterns %}{% if !patterns.is_empty() %}
+  <section class="detail-view chain-panel" data-detail-view="published-overlaps" aria-labelledby="published-overlaps-heading">
+    <h3 id="published-overlaps-heading" data-i18n="detail.published_overlaps">Published overlaps</h3>
+    <form class="published-overlap-actions" hx-get="api/published-overlaps/{{ workbench_id }}/{{ revision }}/{{ pattern_key }}"
+          hx-target="#published-overlap-report" hx-sync="#published-overlap-report:replace" hx-indicator="#published-overlap-loading">
+      <label class="retained-control"><span data-i18n="detail.overlap_other">Compare with</span>
+        <select name="other" required>
+          <option value="" data-i18n="detail.overlap_choose">Choose a pattern</option>
+          {% for (key, name) in patterns %}<option value="{{ key }}">{{ name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="retained-control"><span data-i18n="detail.overlap_relation">Relation</span>
+        <select name="relation">
+          <option value="" data-i18n="detail.overlap_all">All relations</option>
+          <option value="equal" data-i18n="detail.overlap_equal">Same span</option>
+          <option value="contains" data-i18n="detail.overlap_contains">Focus contains other</option>
+          <option value="within" data-i18n="detail.overlap_within">Other contains focus</option>
+          <option value="partial" data-i18n="detail.overlap_partial">Partial overlap</option>
+        </select>
+      </label>
+      <button type="submit" class="btn btn-secondary" data-i18n="detail.overlap_compare">Compare</button>
+    </form>
+    <p id="published-overlap-loading" class="htmx-indicator" role="status" data-i18n="detail.overlap_loading">Counting published pairs…</p>
+    <div id="published-overlap-report" aria-live="polite"></div>
+  </section>
+  {% endif %}{% endif %}
+
   <div class="detail-view" data-detail-view="concordance">
   <div class="kwic-region">
   <header class="kwic-pane-header">

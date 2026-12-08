@@ -114,7 +114,10 @@ impl Scan<'_> {
                 | ParsedAttrValue::SetAny { name, span, .. } => {
                     self.reference(name, attr.attr.as_str(), *span)?;
                 }
-                ParsedAttrValue::Resolved(_) | ParsedAttrValue::Near { .. } => {}
+                ParsedAttrValue::Resolved(_)
+                | ParsedAttrValue::Near { .. }
+                | ParsedAttrValue::LiteralParameter { .. }
+                | ParsedAttrValue::ValueVariable { .. } => {}
             },
             ParsedTest::Reference { .. } => {}
             ParsedTest::And(tests) | ParsedTest::Or(tests) => {

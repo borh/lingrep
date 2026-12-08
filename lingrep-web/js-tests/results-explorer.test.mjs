@@ -9,6 +9,7 @@ import {
   availableDetailViews,
   resolveDetailView,
   compareCatalogRows,
+  compareChainRows,
   rateLabel,
   rateTenths,
   emptyHitState,
@@ -514,4 +515,18 @@ test("a token's source ranges cover a cursor inside its element or a reference t
   assert.deepEqual([11, 12, 23, 30, 41].map((offset) => sourceRangesCover(ranges, offset)), [false, true, true, false, true]);
   assert.deepEqual(parseSourceRanges(""), []);
   assert.deepEqual(parseSourceRanges(undefined), []);
+});
+
+
+test("neighbour sorting retains frequency order for ties and places undefined scores last", () => {
+  const rows = [
+    { chainCompound: "0", count: "200", delta: "", likelihood: "" },
+    { chainCompound: "1", count: "10", delta: "-0.2", likelihood: "6" },
+    { chainCompound: "2", count: "5", delta: "0.1", likelihood: "3" },
+    { chainCompound: "3", count: "8", delta: "0.1", likelihood: "3" },
+  ];
+  const order = (sort) => [...rows].sort((a, b) => compareChainRows(a, b, sort)).map(row => row.chainCompound);
+  assert.deepEqual(order("count"), ["0", "1", "3", "2"]);
+  assert.deepEqual(order("delta"), ["3", "2", "1", "0"]);
+  assert.deepEqual(order("likelihood"), ["1", "3", "2", "0"]);
 });

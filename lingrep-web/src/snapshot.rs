@@ -92,6 +92,7 @@ pub enum PatternOrigin {
         /// identical to one of that pattern's published matches in the same
         /// sentence; descending by count, then by key.
         coincident: Box<[(PatternKey, u64)]>,
+        adjacency: Option<crate::derived_patterns::AdjacencyCounts>,
     },
 }
 

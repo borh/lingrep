@@ -7145,3 +7145,266 @@ fn alternation_capture_names_require_compatible_uses_in_every_branch() {
         assert_eq!(error.diagnostics[0].code(), code, "{source}: {error}");
     }
 }
+
+#[test]
+fn literal_parameters_preserve_matches_and_capture_paths() {
+    let original = r"
+        test aux := unidic.pos1=動詞 & lemma=仕舞う.
+        fragment aspect := (?<tail> [lemma=置く]).
+        key: [$verb.lemma, $ending::tail.lemma]
+        p := (?<verb> [@aux]) @aspect::ending.
+    ";
+    let parameterized = r"
+        test aux(ending) := unidic.pos1=動詞 & lemma=${ending}.
+        fragment aspect(ending) := (?<tail> [lemma=${ending}]).
+        key: [$verb.lemma, $ending::tail.lemma]
+        p := (?<verb> [@aux(=仕舞う)]) @aspect(=置く)::ending.
+    ";
+    let tokens = [
+        token_with_attrs(&[
+            (TokenAttributeIndex::Lemma, "仕舞う"),
+            (TokenAttributeIndex::Pos1, "動詞"),
+        ]),
+        token_with_attrs(&[(TokenAttributeIndex::Lemma, "置く")]),
+    ];
+    let result = |source| {
+        let matcher = compile_catalog(
+            PatternSource::named("bindings.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher;
+        let matches = matcher.try_find_matches(&tokens[..]).unwrap();
+        let key =
+            lingrep_core::fsm::project_key(matcher.catalog_policy(), &matches[0], &tokens[..])
+                .unwrap();
+        (matches, key)
+    };
+    let expected = result(original);
+    assert_eq!(expected.0.len(), 1);
+    assert_eq!(result(parameterized), expected);
+}
+
+#[test]
+fn parameter_instances_keep_lookarounds_and_normalization_distinct() {
+    let source = r"
+        fragment before(value) := [] followed_by([lemma=${value}]).
+        test width(value) := text=${value}.
+        p := @before(=甲).
+        q := @before(=乙).
+        r := [@width(=Ａ)].
+    ";
+    let matcher = compile_catalog(
+        PatternSource::named("parameters.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap()
+    .matcher;
+    let tokens = [
+        token_with_attrs(&[(TokenAttributeIndex::Orth, "A")]),
+        token_with_attrs(&[(TokenAttributeIndex::Lemma, "甲")]),
+        token_with_attrs(&[(TokenAttributeIndex::Lemma, "乙")]),
+    ];
+    let matches = matcher.try_find_matches(&tokens).unwrap();
+    let spans: Vec<_> = matches
+        .iter()
+        .map(|m| (m.pattern.as_str(), m.start, m.end))
+        .collect();
+    assert_eq!(spans, [("p", 0, 1), ("r", 0, 1), ("q", 1, 2)]);
+}
+
+#[test]
+fn literal_parameters_reject_wrong_scope_and_arity() {
+    let compile = |source| {
+        compile_catalog(
+            PatternSource::named("bindings.lx", source),
+            CompileLimits::default(),
+        )
+    };
+    for source in [
+        "p := [lemma=${x}].",
+        "test t(x) := lemma=${other}. p := [@t(=A)].",
+        "test t(x) := lemma=A. p := [@t(=A)].",
+        "test t(x) := lemma=${x}. p := [@t].",
+        "test t := lemma=A. p := [@t(=A)].",
+        "test t(x) := lemma=${x}. p := [@t(=/A/)].",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+    let limits = CompileLimits::default()
+        .tightened(|limits| {
+            limits.max_expansion_work = 3;
+        })
+        .unwrap();
+    let source = "fragment f(x) := [lemma=${x}]. p := @f(=猫) @f(=犬).";
+    let error = compile_catalog(PatternSource::named("budget.lx", source), limits)
+        .err()
+        .expect("two specializations exceed the budget");
+    assert!(
+        error
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code() == DiagnosticCode::LimitExceeded)
+    );
+}
+
+#[test]
+fn parameter_instances_report_one_authored_attribute_site() {
+    let source = r"fragment f(x) := [unidic.pos1 != ${x}]. p := @f(=甲) | @f(=乙).";
+    let catalog = compile_catalog(
+        PatternSource::named("instances.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap();
+    let key = AttributeKey::new("unidic.pos1").unwrap();
+    let references = catalog.analysis.references_to(&key).collect::<Vec<_>>();
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0].definition, "f");
+    assert!(references[0].reachable);
+    let exclusions = catalog.analysis.absence_sensitive_exclusions();
+    assert_eq!(exclusions.len(), 1);
+    assert_eq!(exclusions[0].definition, "f");
+}
+
+#[test]
+fn scalar_variables_keep_candidate_paths_independent() {
+    let tokens = ["違う", "同じ", "同じ", "同じ"]
+        .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
+    let matches = |source| {
+        compile_catalog(
+            PatternSource::named("bindings.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .try_find_matches(&tokens)
+        .unwrap()
+    };
+    let baseline = matches("p := (?<v> []) same_as($v, by=lemma){2}.");
+    assert_eq!(baseline.len(), 1);
+    assert_eq!(
+        matches("p := (?<v> [lemma=${?x}]) [lemma=${?x}]{2}."),
+        baseline
+    );
+
+    let baseline = matches("p := [] [lemma=同じ]{3}.");
+    assert_eq!(baseline.len(), 1);
+    assert_eq!(
+        matches("p := ([] [lemma=${?x}] | [lemma=${?x}] []) [lemma=${?x}]{2}."),
+        baseline
+    );
+}
+
+#[test]
+fn scalar_variables_agree_with_where_equality() {
+    let tokens = ["同じ", "同じ", "違う", "違う"]
+        .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
+    let matches = |source| {
+        compile_catalog(
+            PatternSource::named("agreement.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .try_find_matches(&tokens)
+        .unwrap()
+    };
+    let baseline = matches("p := (?<a> []) (?<b> []) where $a.lemma = $b.lemma.");
+    assert_eq!(baseline.len(), 2);
+    assert_eq!(
+        matches("p := (?<a> [lemma=${?x}]) (?<b> [lemma=${?x}])."),
+        baseline
+    );
+}
+
+#[test]
+fn scalar_variables_require_a_positive_test_and_a_scalar_value() {
+    let compile = |source| {
+        compile_catalog(
+            PatternSource::named("bindings.lx", source),
+            CompileLimits::default(),
+        )
+    };
+    for source in [
+        "p := [lemma=${?x} & text=${?x}].",
+        "p := [lemma=${?x}] [lemma=${?y}].",
+        "p := [lemma!=${?x}].",
+        "p := [!(lemma=${?x})].",
+        "p := [lemma=${?x} | text=A].",
+        "p := [lemma=${?x}]+.",
+        "p := [] followed_by([lemma=${?x}]).",
+        "p := [lemma=${?x}] & [].",
+        "p := any_order((?<a> [lemma=${?x}]), (?<b> [])).",
+        "fragment p := [lemma=${?x}]. q := @p.",
+        "test p := lemma=${?x}. q := [@p].",
+        "p := [lemma=${?x}]. q := @p.",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+    let matcher = compile("p := [dep.enhanced=${?x}].").unwrap().matcher;
+    assert!(
+        matcher
+            .bind(&lingrep_core::corpus::conllu::token_schema())
+            .is_err()
+    );
+    let matcher = compile("p := [lemma=${?x}].").unwrap().matcher;
+    assert!(
+        matcher
+            .try_find_matches(&[TokenInfo::default()])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn literal_parameter_syntax_preserves_adjacent_groups_and_question_mark_literals() {
+    let tokens = ["猫", "犬", "犬", "?kana", "X?kanaY"]
+        .map(|text| token_with_attrs(&[(TokenAttributeIndex::Orth, text)]));
+    let evaluate = |source| {
+        compile_catalog(
+            PatternSource::named("legacy.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .try_find_matches(&tokens)
+        .unwrap()
+    };
+    let expanded = evaluate(r"p := 猫 犬+ [text=\u003fkana] [text~\u003fkana].");
+    assert_eq!(expanded.len(), 1);
+    assert_eq!(
+        evaluate("fragment f := 猫. p := @f(犬)+ [text=?kana] [text~?kana]."),
+        expanded
+    );
+}
+
+#[test]
+fn reachable_parameter_instances_keep_the_authored_declarations_live() {
+    let source = r"
+        test t(x) := lemma=${x}.
+        fragment f(x) := [lemma=${x}].
+        fragment dead := [@t(=猫)] @f(=猫).
+        p := [@t(=犬)] @f(=犬).
+    ";
+    let catalog = compile_catalog(
+        PatternSource::named("reachable.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap();
+    let unused: Vec<_> = catalog
+        .diagnostics
+        .iter()
+        .filter(|warning| {
+            matches!(
+                warning.code(),
+                DiagnosticCode::UnusedFragment | DiagnosticCode::UnusedTest
+            )
+        })
+        .collect();
+    assert_eq!(unused.len(), 1);
+    assert!(
+        source
+            .get(unused[0].location().byte_range())
+            .is_some_and(|declaration| declaration.starts_with("fragment dead"))
+    );
+}

@@ -30,6 +30,7 @@ pub(crate) struct Program {
     measures: Box<[measure::RuntimeMeasure]>,
     runtime: RuntimeExpr,
     captures: Box<[CaptureDescriptor]>,
+    variable_attributes: Box<[AttributeLocator]>,
     relations: Box<[RuntimeRelation]>,
     enhanced_relations: Box<[RuntimeEnhancedRelation]>,
     node_constraints: Box<[NodeConstraint<RuntimeEnhancedEndpoint>]>,
@@ -134,6 +135,10 @@ enum RuntimeEnhancedEndpoint {
 #[derive(Clone)]
 enum RuntimeExpr {
     Token(PredicateId),
+    ValueTest {
+        predicate: PredicateId,
+        attribute: usize,
+    },
     Assertion(CompiledPositionAssertion),
     Sequence(Box<[RuntimeExpr]>),
     Alternation(Box<[RuntimeExpr]>),
@@ -302,7 +307,14 @@ impl Program {
             .collect();
         let mut assignments = BTreeMap::new();
         count_capture_assignments(&definition.expr, false, &mut assignments);
-        let runtime = compile_runtime(&definition.expr, predicates, &relations, &assignments);
+        let mut variable_attributes = Vec::new();
+        let runtime = compile_runtime(
+            &definition.expr,
+            predicates,
+            &relations,
+            &assignments,
+            &mut variable_attributes,
+        );
         let enhanced_relations = definition
             .enhanced_relations
             .iter()
@@ -344,6 +356,7 @@ impl Program {
             definition,
             runtime,
             captures: captures.into_boxed_slice(),
+            variable_attributes: variable_attributes.into_boxed_slice(),
             relations,
             enhanced_relations,
             node_constraints,
@@ -376,6 +389,11 @@ impl Program {
 
     pub(crate) fn bind_attributes(&mut self, projection: &BoundProjection) {
         bind_runtime_attributes(&mut self.runtime, projection);
+        for attribute in &mut self.variable_attributes {
+            if let Some(ordinal) = projection.ordinal_for_key(attribute.key()) {
+                attribute.bind(ordinal);
+            }
+        }
         for relation in &mut self.relations {
             for attribute in [
                 &mut relation.head_attribute,
@@ -434,7 +452,8 @@ impl Program {
             PREDICATE_SITE_CAPTURE_PREVIOUS_TOKEN,
             _,
             _,
-        >(predicates, tokens, start, assertions)
+            _,
+        >(predicates, tokens, start, assertions, ())
             .into_iter()
             .find(|candidate| candidate.position == end)
             .map(|candidate| self.public_captures(&candidate, output)).transpose()
@@ -489,6 +508,39 @@ impl Program {
         assertions: &mut A,
         enhanced_graph: Option<&EnhancedGraph>,
     ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
+        if self.variable_attributes.is_empty() {
+            self.matches_in_mode::<false, _, _>(
+                budget,
+                predicates,
+                tokens,
+                assertions,
+                enhanced_graph,
+            )
+        } else {
+            self.matches_with_values(budget, predicates, tokens, assertions, enhanced_graph)
+        }
+    }
+
+    #[inline(never)]
+    fn matches_with_values<S: TokenSequence + ?Sized, A: AssertionLookup>(
+        &self,
+        budget: &mut MatchBudget<'_>,
+        predicates: &PredicateSession<'_>,
+        tokens: &S,
+        assertions: &mut A,
+        enhanced_graph: Option<&EnhancedGraph>,
+    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
+        self.matches_in_mode::<true, _, _>(budget, predicates, tokens, assertions, enhanced_graph)
+    }
+
+    fn matches_in_mode<const HAS_VALUES: bool, S: TokenSequence + ?Sized, A: AssertionLookup>(
+        &self,
+        budget: &mut MatchBudget<'_>,
+        predicates: &PredicateSession<'_>,
+        tokens: &S,
+        assertions: &mut A,
+        enhanced_graph: Option<&EnhancedGraph>,
+    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
         budget.output.check()?;
         let spans = tokens.spans();
         let constraint_count = self
@@ -505,16 +557,33 @@ impl Program {
         let mut observations = measure::Observations::default();
         let mut basic_observation_usable = None;
         let mut earlier = EarlierStarts::default();
-        let directed = directed::Search::for_sentence(self, tokens);
+        let directed = if HAS_VALUES {
+            None
+        } else {
+            directed::Search::for_sentence(self, tokens)
+        };
         for start in 0..tokens.len() {
             let mut accepted = Vec::new();
             let candidates = if let Some(directed) = &directed {
                 directed.candidates(predicates, start)
+            } else if !HAS_VALUES {
+                self.candidates::<PREDICATE_SITE_EVALUATED_TOKEN, PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _, _>(
+                        predicates, tokens, start, assertions, (),
+                    )
             } else {
-                self.candidates::<
-                    PREDICATE_SITE_EVALUATED_TOKEN,
-                    PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _
-                >(predicates, tokens, start, assertions)
+                let mut variable = ValueEvaluation {
+                    attributes: &self.variable_attributes,
+                    pattern: &self.definition.name,
+                    budget,
+                    error: None,
+                };
+                let candidates = self.candidates::<PREDICATE_SITE_EVALUATED_TOKEN, PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _, _>(
+                        predicates, tokens, start, assertions, &mut variable,
+                    );
+                if let Some(error) = variable.error {
+                    return Err(error);
+                }
+                candidates
             };
             for candidate in candidates {
                 // A definition that drops nested matches drops a candidate
@@ -1015,6 +1084,11 @@ impl Program {
             })
             .flatten()
             .cloned()
+            .chain(
+                self.variable_attributes
+                    .iter()
+                    .map(|attribute| attribute.key().clone()),
+            )
     }
 
     pub(crate) fn required_attributes(&self) -> impl Iterator<Item = AttributeKey> + '_ {
@@ -1097,24 +1171,27 @@ impl Program {
         const PREVIOUS_SITE: usize,
         S: TokenSequence + ?Sized,
         A: AssertionLookup,
+        V: ValueSearch,
     >(
         &self,
         predicates: &PredicateSession<'_>,
         tokens: &S,
         start: usize,
         assertions: &mut A,
+        variable: V,
     ) -> Vec<Candidate> {
         let initial = Candidate {
             position: start,
-            slots: vec![None; self.captures.len()],
+            slots: vec![None; self.captures.len() + usize::from(V::HAS_VALUES)],
             any_order_branches: Vec::new(),
         };
-        evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+        evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
             &self.runtime,
             predicates,
             tokens,
             initial,
             assertions,
+            variable,
         )
     }
 
@@ -2114,44 +2191,107 @@ fn compile_runtime(
     predicates: &mut PredicateCatalog,
     relations: &[RuntimeRelation],
     assignments: &BTreeMap<CaptureId, usize>,
+    variable_attributes: &mut Vec<AttributeLocator>,
 ) -> RuntimeExpr {
     match expr {
         ExecutionExpr::Token(predicate) => RuntimeExpr::Token(predicates.intern(predicate)),
+        ExecutionExpr::ValueTest {
+            predicate,
+            attribute,
+            ..
+        } => {
+            let index = variable_attributes
+                .iter()
+                .position(|locator| locator.key() == attribute)
+                .unwrap_or_else(|| {
+                    let index = variable_attributes.len();
+                    variable_attributes.push(AttributeLocator::symbolic(attribute.clone()));
+                    index
+                });
+            RuntimeExpr::ValueTest {
+                predicate: predicates.intern(predicate),
+                attribute: index,
+            }
+        }
         ExecutionExpr::Assertion(assertion) => {
             RuntimeExpr::Assertion(predicates.intern_position_assertion(assertion))
         }
         ExecutionExpr::Sequence(children) => RuntimeExpr::Sequence(
             children
                 .iter()
-                .map(|child| compile_runtime(child, predicates, relations, assignments))
+                .map(|child| {
+                    compile_runtime(
+                        child,
+                        predicates,
+                        relations,
+                        assignments,
+                        variable_attributes,
+                    )
+                })
                 .collect(),
         ),
         ExecutionExpr::Alternation(children) => RuntimeExpr::Alternation(
             children
                 .iter()
-                .map(|child| compile_runtime(child, predicates, relations, assignments))
+                .map(|child| {
+                    compile_runtime(
+                        child,
+                        predicates,
+                        relations,
+                        assignments,
+                        variable_attributes,
+                    )
+                })
                 .collect(),
         ),
         ExecutionExpr::Intersection { operands, .. } => RuntimeExpr::Intersection(
             operands
                 .iter()
-                .map(|operand| compile_runtime(operand, predicates, relations, assignments))
+                .map(|operand| {
+                    compile_runtime(
+                        operand,
+                        predicates,
+                        relations,
+                        assignments,
+                        variable_attributes,
+                    )
+                })
                 .collect(),
         ),
         ExecutionExpr::AnyOrder { operands, .. } => RuntimeExpr::AnyOrder(
             operands
                 .iter()
-                .map(|operand| compile_runtime(operand, predicates, relations, assignments))
+                .map(|operand| {
+                    compile_runtime(
+                        operand,
+                        predicates,
+                        relations,
+                        assignments,
+                        variable_attributes,
+                    )
+                })
                 .collect(),
         ),
         ExecutionExpr::Repeat { expr, min, max } => RuntimeExpr::Repeat {
-            expr: Box::new(compile_runtime(expr, predicates, relations, assignments)),
+            expr: Box::new(compile_runtime(
+                expr,
+                predicates,
+                relations,
+                assignments,
+                variable_attributes,
+            )),
             min: *min,
             max: *max,
         },
         ExecutionExpr::Capture { id, expr, .. } => RuntimeExpr::Capture {
             id: *id,
-            expr: Box::new(compile_runtime(expr, predicates, relations, assignments)),
+            expr: Box::new(compile_runtime(
+                expr,
+                predicates,
+                relations,
+                assignments,
+                variable_attributes,
+            )),
             relations: relations
                 .iter()
                 .filter(|relation| {
@@ -2180,18 +2320,127 @@ fn compile_runtime(
     }
 }
 
+struct ValueEvaluation<'a, 'output> {
+    attributes: &'a [AttributeLocator],
+    pattern: &'a str,
+    budget: &'a mut MatchBudget<'output>,
+    error: Option<MatchResourceError>,
+}
+
+fn match_value_test<S: TokenSequence + ?Sized>(
+    tokens: &S,
+    slots: &mut [Option<(usize, usize)>],
+    attributes: &[AttributeLocator],
+    position: usize,
+    attribute: usize,
+) -> bool {
+    let Some(AttributeValueRef::Scalar(value)) =
+        tokens.value_locator(position, &attributes[attribute])
+    else {
+        return false;
+    };
+    let bound = slots.last_mut().expect("the candidate has a value slot");
+    if let Some((bound_position, bound_attribute)) = *bound {
+        tokens.value_locator(bound_position, &attributes[bound_attribute])
+            == Some(AttributeValueRef::Scalar(value))
+    } else {
+        *bound = Some((position, attribute));
+        true
+    }
+}
+
+// The evaluator takes its search state by value so the ordinary path's unit
+// state occupies no argument. The binding path reborrows its budget for each
+// recursive call.
+trait ValueSearch {
+    const HAS_VALUES: bool;
+    type Reborrow<'a>: ValueSearch
+    where
+        Self: 'a;
+
+    fn reborrow(&mut self) -> Self::Reborrow<'_>;
+    fn charge(&mut self, candidate: &Candidate, count: usize) -> bool;
+    fn matches<S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &S,
+        slots: &mut [Option<(usize, usize)>],
+        position: usize,
+        attribute: usize,
+    ) -> bool;
+}
+
+impl ValueSearch for () {
+    const HAS_VALUES: bool = false;
+    type Reborrow<'a> = Self;
+
+    fn reborrow(&mut self) -> Self {}
+
+    fn charge(&mut self, _candidate: &Candidate, _count: usize) -> bool {
+        true
+    }
+
+    fn matches<S: TokenSequence + ?Sized>(
+        &self,
+        _tokens: &S,
+        _slots: &mut [Option<(usize, usize)>],
+        _position: usize,
+        _attribute: usize,
+    ) -> bool {
+        false
+    }
+}
+
+impl<'context, 'output> ValueSearch for &mut ValueEvaluation<'context, 'output> {
+    const HAS_VALUES: bool = true;
+    type Reborrow<'a>
+        = &'a mut ValueEvaluation<'context, 'output>
+    where
+        Self: 'a;
+
+    fn reborrow(&mut self) -> Self::Reborrow<'_> {
+        self
+    }
+
+    fn charge(&mut self, candidate: &Candidate, count: usize) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        let bytes = size_of::<Candidate>()
+            .saturating_add(std::mem::size_of_val(candidate.slots.as_slice()))
+            .saturating_mul(count);
+        let outcome = self.budget.value_search(self.pattern, count, bytes);
+        self.error = outcome.err();
+        self.error.is_none()
+    }
+
+    fn matches<S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &S,
+        slots: &mut [Option<(usize, usize)>],
+        position: usize,
+        attribute: usize,
+    ) -> bool {
+        match_value_test(tokens, slots, self.attributes, position, attribute)
+    }
+}
+
 fn evaluate<
     const TOKEN_SITE: usize,
     const PREVIOUS_SITE: usize,
     S: TokenSequence + ?Sized,
     A: AssertionLookup,
+    V: ValueSearch,
 >(
     expr: &RuntimeExpr,
     predicates: &PredicateSession<'_>,
     tokens: &S,
     candidate: Candidate,
     assertions: &mut A,
+    mut variable: V,
 ) -> Vec<Candidate> {
+    if !variable.charge(&candidate, 1) {
+        return Vec::new();
+    }
     let result = match expr {
         RuntimeExpr::Token(predicate) => (candidate.position < tokens.len()
             && predicates.matches_at_site::<TOKEN_SITE, _>(*predicate, tokens, candidate.position))
@@ -2201,6 +2450,25 @@ fn evaluate<
         })
         .into_iter()
         .collect(),
+        RuntimeExpr::ValueTest {
+            predicate,
+            attribute,
+        } => {
+            if !V::HAS_VALUES {
+                return Vec::new();
+            }
+            let mut candidate = candidate;
+            let position = candidate.position;
+            if position < tokens.len()
+                && predicates.matches_at_site::<TOKEN_SITE, _>(*predicate, tokens, position)
+                && variable.matches(tokens, &mut candidate.slots, position, *attribute)
+            {
+                candidate.position += 1;
+                vec![candidate]
+            } else {
+                Vec::new()
+            }
+        }
         RuntimeExpr::Assertion(assertion) => assertion_matches::<PREVIOUS_SITE, _, _>(
             assertion,
             predicates,
@@ -2215,6 +2483,13 @@ fn evaluate<
             let mut candidates = vec![candidate];
             for expression in expressions {
                 if let RuntimeExpr::Token(predicate) = expression {
+                    if V::HAS_VALUES
+                        && candidates
+                            .first()
+                            .is_some_and(|candidate| !variable.charge(candidate, candidates.len()))
+                    {
+                        return Vec::new();
+                    }
                     candidates.retain_mut(|candidate| {
                         let matched = candidate.position < tokens.len()
                             && predicates.matches_at_site::<TOKEN_SITE, _>(
@@ -2229,14 +2504,24 @@ fn evaluate<
                     });
                 } else {
                     candidates = match <[Candidate; 1]>::try_from(candidates) {
-                        Ok([candidate]) => evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-                            expression, predicates, tokens, candidate, assertions,
+                        Ok([candidate]) => evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                            expression,
+                            predicates,
+                            tokens,
+                            candidate,
+                            assertions,
+                            variable.reborrow(),
                         ),
                         Err(candidates) => candidates
                             .into_iter()
                             .flat_map(|candidate| {
-                                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-                                    expression, predicates, tokens, candidate, assertions,
+                                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                                    expression,
+                                    predicates,
+                                    tokens,
+                                    candidate,
+                                    assertions,
+                                    variable.reborrow(),
                                 )
                             })
                             .collect(),
@@ -2251,12 +2536,13 @@ fn evaluate<
         RuntimeExpr::Alternation(expressions) => expressions
             .iter()
             .flat_map(|expression| {
-                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
                     expression,
                     predicates,
                     tokens,
                     candidate.clone(),
                     assertions,
+                    variable.reborrow(),
                 )
             })
             .collect(),
@@ -2264,23 +2550,25 @@ fn evaluate<
             let (first, rest) = operands
                 .split_first()
                 .expect("the grammar gives an intersection at least two operands");
-            let mut held = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+            let mut held = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
                 first,
                 predicates,
                 tokens,
                 candidate.clone(),
                 assertions,
+                variable.reborrow(),
             );
             for operand in rest {
                 if held.is_empty() {
                     break;
                 }
-                let reachable = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+                let reachable = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
                     operand,
                     predicates,
                     tokens,
                     candidate.clone(),
                     assertions,
+                    variable.reborrow(),
                 )
                 .into_iter()
                 .map(|other| other.position)
@@ -2295,23 +2583,40 @@ fn evaluate<
                 let remaining = (0..operands.len())
                     .filter(|index| *index != first)
                     .collect::<Vec<_>>();
-                for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+                for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
                     &operands[first],
                     predicates,
                     tokens,
                     candidate.clone(),
                     assertions,
+                    variable.reborrow(),
                 ) {
                     let order = vec![first];
-                    found.extend(evaluate_any_order_tail::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-                        operands, &remaining, &order, predicates, tokens, next, assertions,
-                    ));
+                    found.extend(
+                        evaluate_any_order_tail::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                            operands,
+                            &remaining,
+                            &order,
+                            predicates,
+                            tokens,
+                            next,
+                            assertions,
+                            variable.reborrow(),
+                        ),
+                    );
                 }
             }
             found
         }
-        RuntimeExpr::Repeat { expr, min, max } => repeat::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-            expr, *min, *max, predicates, tokens, candidate, assertions,
+        RuntimeExpr::Repeat { expr, min, max } => repeat::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+            expr,
+            *min,
+            *max,
+            predicates,
+            tokens,
+            candidate,
+            assertions,
+            variable.reborrow(),
         ),
         RuntimeExpr::Capture {
             id,
@@ -2319,8 +2624,13 @@ fn evaluate<
             relations,
         } => {
             let start = candidate.position;
-            let mut captured = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-                expr, predicates, tokens, candidate, assertions,
+            let mut captured = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                expr,
+                predicates,
+                tokens,
+                candidate,
+                assertions,
+                variable.reborrow(),
             );
             captured.retain_mut(|candidate| {
                 candidate.slots[id.index()] = Some((start, candidate.position));
@@ -2392,6 +2702,7 @@ fn evaluate_any_order_tail<
     const PREVIOUS_SITE: usize,
     S: TokenSequence + ?Sized,
     A: AssertionLookup,
+    V: ValueSearch,
 >(
     operands: &[RuntimeExpr],
     remaining: &[usize],
@@ -2400,6 +2711,7 @@ fn evaluate_any_order_tail<
     tokens: &S,
     candidate: Candidate,
     assertions: &mut A,
+    mut variable: V,
 ) -> Vec<Candidate> {
     if remaining.is_empty() {
         let mut candidate = candidate;
@@ -2421,22 +2733,26 @@ fn evaluate_any_order_tail<
                 slots: candidate.slots.clone(),
                 any_order_branches: candidate.any_order_branches.clone(),
             };
-            for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
+            for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
                 &operands[operand_index],
                 predicates,
                 tokens,
                 placed,
                 assertions,
+                variable.reborrow(),
             ) {
-                found.extend(evaluate_any_order_tail::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-                    operands,
-                    &next_remaining,
-                    &next_order,
-                    predicates,
-                    tokens,
-                    next,
-                    assertions,
-                ));
+                found.extend(
+                    evaluate_any_order_tail::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                        operands,
+                        &next_remaining,
+                        &next_order,
+                        predicates,
+                        tokens,
+                        next,
+                        assertions,
+                        variable.reborrow(),
+                    ),
+                );
             }
         }
     }
@@ -2448,6 +2764,7 @@ fn repeat<
     const PREVIOUS_SITE: usize,
     S: TokenSequence + ?Sized,
     A: AssertionLookup,
+    V: ValueSearch,
 >(
     expr: &RuntimeExpr,
     min: usize,
@@ -2456,6 +2773,7 @@ fn repeat<
     tokens: &S,
     initial: Candidate,
     assertions: &mut A,
+    mut variable: V,
 ) -> Vec<Candidate> {
     let ceiling = max.unwrap_or(tokens.len().saturating_add(1));
     if let RuntimeExpr::Token(predicate) = expr {
@@ -2468,6 +2786,9 @@ fn repeat<
                 initial.position + count,
             )
         {
+            if !variable.charge(&initial, 1) {
+                return Vec::new();
+            }
             count += 1;
         }
         #[cfg(feature = "bench-instrumentation")]
@@ -2489,8 +2810,13 @@ fn repeat<
             .cloned()
             .flat_map(|candidate| {
                 let before = candidate.position;
-                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _>(
-                    expr, predicates, tokens, candidate, assertions,
+                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                    expr,
+                    predicates,
+                    tokens,
+                    candidate,
+                    assertions,
+                    variable.reborrow(),
                 )
                 .into_iter()
                 .filter(move |next| next.position > before)
@@ -2569,7 +2895,7 @@ fn spans_equal<S: TokenSequence + ?Sized>(
 
 fn bind_runtime_attributes(expr: &mut RuntimeExpr, projection: &BoundProjection) {
     match expr {
-        RuntimeExpr::Token(_) | RuntimeExpr::Assertion(_) => {}
+        RuntimeExpr::Token(_) | RuntimeExpr::ValueTest { .. } | RuntimeExpr::Assertion(_) => {}
         RuntimeExpr::Sequence(children)
         | RuntimeExpr::Alternation(children)
         | RuntimeExpr::Intersection(children)
@@ -2622,8 +2948,12 @@ fn collect_captures(expr: &ExecutionExpr, captures: &mut Vec<CaptureDescriptor>)
 
 fn collect_attributes(expr: &ExecutionExpr, attributes: &mut Vec<AttributeKey>) {
     for node in expr.descendants() {
+        if let ExecutionExpr::ValueTest { attribute, .. } = node {
+            attributes.push(attribute.clone());
+        }
         match node {
-            ExecutionExpr::Token(predicate)
+            ExecutionExpr::ValueTest { predicate, .. }
+            | ExecutionExpr::Token(predicate)
             | ExecutionExpr::Assertion(PositionAssertion::PreviousToken(predicate)) => {
                 attributes.extend(predicate.iter().map(|value| value.attr.clone()));
             }

@@ -326,7 +326,9 @@ impl<'p> Emptiness<'p> {
     /// Whether `expr` certainly matches no token sequence.
     fn expr(&mut self, expr: &'p BoundExpr, depth: usize) -> bool {
         match expr {
-            BoundExpr::Token(predicate) => predicate_unsatisfiable(predicate),
+            BoundExpr::Token(predicate) | BoundExpr::ValueTest { predicate, .. } => {
+                predicate_unsatisfiable(predicate)
+            }
             BoundExpr::Sequence(children)
             | BoundExpr::Intersection {
                 operands: children, ..
@@ -676,6 +678,7 @@ impl<'p> Builder<'p> {
             BoundExpr::Lookaround(_) => Err("a lookaround"),
             BoundExpr::AnyOrder { .. } => Err("an any-order group"),
             BoundExpr::SameAs { .. } => Err("a `same_as` reference"),
+            BoundExpr::ValueTest { .. } => Err("a value variable"),
         }
     }
 

@@ -293,6 +293,9 @@ fn needs_space(
     if current_is_comment {
         return true;
     }
+    if current == "(=" || previous == "(=" {
+        return false;
+    }
     // `~` and `!~` are set tight against a literal, like `=` and `!=`. A regex
     // operand is different: it carries its own delimiters, and `cform~/\A終止形/`
     // buries the operator between two slashes. Twelve of the fourteen regex
@@ -481,6 +484,27 @@ mod tests {
         )
         .expect("test source formats")
         .source
+    }
+
+    #[test]
+    fn format_preserves_literal_argument_boundaries() {
+        let source = r"
+test t(x) := lemma = ${x}.
+fragment f(x) := [@t(= 犬)] [lemma = ${x}].
+p := @f(= 猫)::ending.
+";
+        let formatted = format_pattern_source(
+            PatternSource::named("parameter-format.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        assert!(formatted.source.contains("[@t(=犬)]"));
+        assert!(formatted.source.contains("@f(=猫)::ending"));
+        crate::fsm::compiler::compile_catalog(
+            PatternSource::named("parameter-format.lx", &formatted.source),
+            CompileLimits::default(),
+        )
+        .unwrap();
     }
 
     #[test]

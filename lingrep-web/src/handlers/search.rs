@@ -34,6 +34,8 @@ pub struct SearchForm {
     pub compound_category: Option<String>,
     #[serde(default)]
     pub document_reach: Option<bool>,
+    #[serde(default)]
+    pub index_results: Option<bool>,
     /// `keep` or `longest`; absent or any other value is the catalog's own
     /// treatment.
     #[serde(default)]
@@ -124,7 +126,7 @@ pub async fn search(
             RevisionRequest {
                 source: form.pattern.into(),
                 pattern: None,
-                index_results: false,
+                index_results: form.index_results.unwrap_or(false),
                 expected_analysis_identity: None,
                 expected_vectors_blake3: None,
                 retained: form.retained,
