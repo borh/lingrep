@@ -2185,6 +2185,30 @@ enum DecodedCells {
     Mixed(Vec<ProjectedAttributeValue>),
 }
 
+const INLINE_SCALAR_CACHE_ENTRIES: usize = 256;
+
+struct InlineScalarCache([Option<(u32, CompactString)>; INLINE_SCALAR_CACHE_ENTRIES]);
+
+impl InlineScalarCache {
+    fn new() -> Self {
+        Self([const { None }; INLINE_SCALAR_CACHE_ENTRIES])
+    }
+
+    fn materialize(&mut self, id: u32, strings: &[&str]) -> CompactString {
+        let entry = &mut self.0[id as usize % INLINE_SCALAR_CACHE_ENTRIES];
+        if let Some((cached_id, value)) = entry
+            && *cached_id == id
+        {
+            return value.clone();
+        }
+        let value = CompactString::new(strings[id as usize - 1]);
+        if !value.is_heap_allocated() {
+            *entry = Some((id, value.clone()));
+        }
+        value
+    }
+}
+
 impl DecodedCells {
     fn new(projection: &BoundProjection, tokens: usize, cells: usize) -> Self {
         if !projection.contains_sets() {
@@ -2414,13 +2438,14 @@ fn decode_block_indexed(
         .iter()
         .all(|attribute| attribute.kind() == AttributeKind::Scalar);
     let row_bytes = schema.attributes().len() * 4;
-    let scalar_columns =
+    let mut scalar_projection =
         (all_scalar && max_selected_bytes.is_none() && !projection.contains_sets()).then(|| {
-            requested
+            let columns = requested
                 .iter()
                 .enumerate()
                 .filter_map(|(stored, projected)| projected.map(|projected| (stored, projected)))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (columns, InlineScalarCache::new())
         });
     let token_runs = match index {
         Some(index) => locals
@@ -2447,7 +2472,7 @@ fn decode_block_indexed(
                 .then(|| raw.get(cursor..cursor + row_bytes))
                 .flatten()
                 .map(|row| row.as_chunks::<4>().0);
-            if let (Some(row), Some(columns)) = (row, &scalar_columns) {
+            if let (Some(row), Some((columns, cache))) = (row, &mut scalar_projection) {
                 if row
                     .iter()
                     .copied()
@@ -2465,10 +2490,10 @@ fn decode_block_indexed(
                     };
                     let start = (token - range.start) * projection.len();
                     let values = &mut values[start..start + projection.len()];
-                    for &(stored, projected) in columns {
+                    for &(stored, projected) in columns.iter() {
                         let id = u32::from_le_bytes(row[stored]);
                         if id != 0 {
-                            values[projected] = Some(CompactString::new(strings[id as usize - 1]));
+                            values[projected] = Some(cache.materialize(id, &strings));
                         }
                     }
                 }
@@ -3388,6 +3413,25 @@ mod tests {
             .clone()
             .with_char_offsets(Some(Arc::new(vec![CharSpan::new(2, 1); 3])));
         assert!(encode_block(&[bad], &projection).is_err());
+    }
+
+    #[test]
+    fn scalar_projection_materializes_each_value_when_cache_slots_collide() {
+        let mut cache = InlineScalarCache::new();
+        let long = "長い文字列".repeat(12);
+        let mut strings = vec![""; INLINE_SCALAR_CACHE_ENTRIES + 1];
+        strings[0] = "名詞";
+        strings[1] = &long;
+        strings[INLINE_SCALAR_CACHE_ENTRIES] = "動詞";
+        for (id, expected) in [
+            (1, "名詞"),
+            (2, long.as_str()),
+            (INLINE_SCALAR_CACHE_ENTRIES as u32 + 1, "動詞"),
+            (1, "名詞"),
+            (2, long.as_str()),
+        ] {
+            assert_eq!(cache.materialize(id, &strings).as_str(), expected);
+        }
     }
 
     #[test]

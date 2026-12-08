@@ -4,8 +4,8 @@ use std::io::{Seek, SeekFrom};
 use rayon::prelude::*;
 
 use super::{
-    BITMAPS, BitmapReference, Component, ComponentWriter, File, InputList, MANIFEST,
-    MAX_LIST_ROW_BYTES, MiningError, PATTERNS, Path, PathBuf, SCHEMA as MINING_SCHEMA,
+    BITMAPS, BitmapReference, Component, ComponentWriter, DEFAULT_MAX_LIST_BYTES, File, InputList,
+    MANIFEST, MAX_LIST_ROW_BYTES, MiningError, PATTERNS, Path, PathBuf, SCHEMA as MINING_SCHEMA,
     StagingDirectory, check_cancelled, included_units_digest, io, read_input_list, write_json_line,
 };
 use lingrep_core::execution::CancellationFlag;
@@ -155,43 +155,49 @@ impl Units {
         let mut strata_by_name = HashMap::new();
         let mut strata = Vec::<Vec<usize>>::new();
         let mut stratum_by_position = Vec::new();
-        let mut list = read_input_list(path, cancellation, |line, bytes| {
-            if line == 0 {
-                let header: LabelsHeader = serde_json::from_slice(bytes)?;
-                if header.selection_identity != mine.selection_identity {
+        let mut list = read_input_list(
+            path,
+            Some(DEFAULT_MAX_LIST_BYTES),
+            cancellation,
+            |line, bytes| {
+                if line == 0 {
+                    let header: LabelsHeader = serde_json::from_slice(bytes)?;
+                    if header.selection_identity != mine.selection_identity {
+                        return Err(io::Error::other(
+                            "selection identity differs from the mining bundle",
+                        ));
+                    }
+                    return Ok(());
+                }
+                let row: UnitLabel = serde_json::from_slice(bytes)?;
+                if row.unit >= mine.unit_count
+                    || ordinals.last().is_some_and(|&unit| row.unit <= unit)
+                {
                     return Err(io::Error::other(
-                        "selection identity differs from the mining bundle",
+                        "unit ordinals must be in range and strictly increasing",
                     ));
                 }
-                return Ok(());
-            }
-            let row: UnitLabel = serde_json::from_slice(bytes)?;
-            if row.unit >= mine.unit_count || ordinals.last().is_some_and(|&unit| row.unit <= unit)
-            {
-                return Err(io::Error::other(
-                    "unit ordinals must be in range and strictly increasing",
-                ));
-            }
-            if row.label.is_empty() || row.stratum.is_empty() {
-                return Err(io::Error::other("label and stratum must be nonempty"));
-            }
-            let label = *labels_by_name.entry(row.label.clone()).or_insert_with(|| {
-                names.push(row.label);
-                names.len() - 1
-            });
-            if names.len() > MAX_LABELS {
-                return Err(io::Error::other("at most 64 distinct labels are supported"));
-            }
-            let stratum = *strata_by_name.entry(row.stratum).or_insert_with(|| {
-                strata.push(Vec::new());
-                strata.len() - 1
-            });
-            strata[stratum].push(labels.len());
-            labels.push(label as u16);
-            stratum_by_position.push(stratum);
-            ordinals.push(row.unit);
-            Ok(())
-        })?;
+                if row.label.is_empty() || row.stratum.is_empty() {
+                    return Err(io::Error::other("label and stratum must be nonempty"));
+                }
+                let label = *labels_by_name.entry(row.label.clone()).or_insert_with(|| {
+                    names.push(row.label);
+                    names.len() - 1
+                });
+                if names.len() > MAX_LABELS {
+                    return Err(io::Error::other("at most 64 distinct labels are supported"));
+                }
+                let stratum = *strata_by_name.entry(row.stratum).or_insert_with(|| {
+                    strata.push(Vec::new());
+                    strata.len() - 1
+                });
+                strata[stratum].push(labels.len());
+                labels.push(label as u16);
+                stratum_by_position.push(stratum);
+                ordinals.push(row.unit);
+                Ok(())
+            },
+        )?;
         if names.len() < 2 {
             return Err(argument(
                 "unit labels must contain at least two distinct labels",

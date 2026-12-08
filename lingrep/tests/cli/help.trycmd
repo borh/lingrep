@@ -9,7 +9,7 @@ Commands:
   summarize          Count matches per pattern, grouped by matched surface or declared key
   table              Read per-pattern counts under --where, or one entry's counts per document-metadata value, from a saved count table
   contrast           Rank each pattern's entries by how differently two document scopes use them, from a saved count table
-  mine               Discover or count contiguous token sequences in prepared corpora
+  mine               Discover or count token sequences or basic dependency subtrees in prepared corpora
   mine-significance  Test a mining bundle's support against stratified label permutations
   question           Run a saved question against its named corpus
   tokenize           Split text into tokens; --json includes linguistic attributes

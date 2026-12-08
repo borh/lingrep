@@ -252,7 +252,7 @@ pub enum Command {
     /// The score is G², UCREL's two-cell log-likelihood, reported with each
     /// scope's rate per million tokens and document reach.
     Contrast(ContrastArgs),
-    /// Discover or count contiguous token sequences in prepared corpora.
+    /// Discover or count token sequences or basic dependency subtrees in prepared corpora.
     Mine(MineArgs),
     /// Test a mining bundle's support against stratified label permutations.
     MineSignificance(MineSignificanceArgs),
@@ -1253,11 +1253,19 @@ pub struct MineArgs {
     #[arg(long, value_name = "CORPUS", required = true)]
     pub corpus: Vec<PathBuf>,
 
-    /// One scalar token attribute stored in the corpus.
-    #[arg(long, value_name = "KEY")]
-    pub attribute: String,
+    /// Scalar token attribute stored in the corpus. Repeat in tuple order.
+    #[arg(long, value_name = "KEY", required = true)]
+    pub attribute: Vec<String>,
 
-    /// Use this scalar attribute for values listed in --lexical-values.
+    /// Maximum number of skipped tokens between adjacent selected tokens.
+    #[arg(long, default_value_t = 0, conflicts_with = "dependency_subtrees")]
+    pub max_gap: u16,
+
+    /// Mine rooted subtrees using the basic HEAD and DEPREL columns.
+    #[arg(long, conflicts_with = "lexical_attribute")]
+    pub dependency_subtrees: bool,
+
+    /// Use this scalar attribute in place of the selected fields for values listed in --lexical-values.
     #[arg(long, value_name = "KEY", requires = "lexical_values")]
     pub lexical_attribute: Option<String>,
 
@@ -1269,16 +1277,22 @@ pub struct MineArgs {
     #[arg(long, value_name = "FILE", requires = "lexical_attribute")]
     pub lexical_values: Option<PathBuf>,
 
-    /// Count these JSONL sequences per unit, using their zero-based line order as IDs.
+    /// Count these JSONL patterns per unit, using their zero-based line order as IDs.
+    ///
+    /// Parsed patterns stay in memory. Each row may be up to 8 MiB.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["bitmaps", "min_support"])]
     pub sequences: Option<PathBuf>,
+
+    /// Optional byte limit for the input file supplied with --sequences.
+    #[arg(long, requires = "sequences", value_parser = positive_u64)]
+    pub max_sequence_list_bytes: Option<u64>,
 
     /// New directory for the counts and manifest.
     #[arg(long, value_name = "DIRECTORY")]
     pub output: PathBuf,
 
-    /// Longest contiguous sequence, measured in tokens.
-    #[arg(long, default_value_t = lingrep_corpus::mining::MAX_WIDTH, value_parser = clap::value_parser!(u8).range(1..=i64::from(lingrep_corpus::mining::MAX_WIDTH)))]
+    /// Maximum number of selected tokens. Lexical projection allows up to 53 and dependency subtrees up to 5.
+    #[arg(long, default_value_t = lingrep_corpus::mining::DEFAULT_WIDTH, value_parser = clap::value_parser!(u8).range(1..=i64::from(lingrep_corpus::mining::MAX_WIDTH)))]
     pub max_width: u8,
 
     /// Minimum number of distinct support units containing a sequence.

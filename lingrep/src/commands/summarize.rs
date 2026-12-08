@@ -667,12 +667,13 @@ fn finalize_summary<'a, 'b>(
     complete_corpus: &crate::protocol::query::CompleteCorpus,
     published: &[u64],
     pattern_names: &'b [&'b str],
+    top: Option<u64>,
     table: TableContext<'_>,
 ) -> Result<Option<FinalizedSummarizeOutput<'a, 'b>>, CliError> {
     let finalized = match accumulator {
         SummaryAccumulator::Windows(windows) => FinalizedSummarizeOutput::Windows(
             windows
-                .finalize(&table.pool)
+                .finalize(&table.pool, top)
                 .map_err(CliError::Aggregation)?,
         ),
         SummaryAccumulator::Corpus(aggregation) => FinalizedSummarizeOutput::Rows {
@@ -1205,6 +1206,7 @@ pub fn run(
                     complete_corpus,
                     &published,
                     &pattern_names,
+                    top,
                     TableContext {
                         catalog_fingerprint,
                         pattern_ordinals: &pattern_ordinals,

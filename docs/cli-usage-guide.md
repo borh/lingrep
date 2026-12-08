@@ -271,7 +271,10 @@ ling mine --corpus corpus.lingcorpus --attribute upos --max-width 5 \
 A sentence boundary or missing projected value ends a sequence. Occurrence
 counts include overlaps. Support counts distinct units. By default each
 document is one unit, including documents with no occurrences or no admitted
-sentences.
+sentences. Contiguous and gapped sequences support widths 1 through 255, with
+a default of 5. Lexical projection allows up to 53 positions so every
+`lexical_mask` is exact in JSON readers that use binary64 numbers. Dependency
+subtrees support widths 1 through 5.
 
 To group documents, supply one artifact-bound `--unit-map` JSONL file per
 corpus in argument order. In this example, documents 0 and 2 share a unit.
@@ -297,6 +300,34 @@ distributing a bundle because its rows can contain source words and its
 bitmaps identify where they occur. Use `ling contracts lingrep.mine/v1 --json`
 for the manifest.
 
+#### Mine token tuples and bounded gaps
+
+Repeat `--attribute` to form one symbol from the exact scalar values in
+argument order. For example, on a prepared CoNLL-U corpus:
+
+```bash
+ling mine --corpus treebank.lingcorpus --attribute upos --attribute dep.rel \
+  --max-width 3 --max-gap 2 --min-support 5 --bitmaps --output tuples.lingmine
+```
+
+A tuple sequence has one array per selected token in `values`, such as
+`{"values":[["VERB","root"],["NOUN","obj"]],"max_gap":2}`. The manifest
+lists tuple fields in `attributes`. A scalar sequence uses a flat array.
+
+`--max-gap` counts skipped token positions between successive selected
+tokens. Zero requires adjacent positions. A skipped position can carry a
+missing value, and every selected position must carry all selected
+attributes. Each increasing tuple of token positions counts once, even
+when multiple tuples share endpoints. A sequence stays within one sentence.
+Support is the number of distinct units containing any such tuple, so an
+extension cannot have greater support than its prefix.
+If a sentence exceeds the mining work limit, the run fails before publishing
+a bundle. Lower `--max-width` or `--max-gap` to narrow the search.
+
+Use the same attributes, width and gap settings to count a saved list.
+Rows from `patterns.jsonl` can serve as that list. A supplied row's
+`max_gap` must agree with the invocation.
+
 #### Mix lexical values with another attribute
 
 Use `--lexical-attribute` and a `--lexical-values` JSON string per line to
@@ -306,6 +337,15 @@ select which tokens use the lexical attribute. Other tokens use
 `lexical_mask` stores one bit per position, starting at bit zero. Equal
 strings with different masks identify different sequences.
 
+With multiple selected attributes, a listed lexical value replaces the whole
+tuple at that position. Other positions keep their tuples in attribute order.
+For example, `{"values":[["VERB","INF"],"to"],"lexical_mask":2}` has a tuple
+followed by a lexical string. The manifest identifies this representation as
+`utf8_tuple_array_with_lexical_mask`. A set bit requires a string and a clear
+bit requires a tuple with the selected arity. Keys compare positions from left
+to right. At a position, lexical strings sort before tuples, and tuple fields
+compare in attribute order.
+
 #### Count selected sequences by unit
 
 Pass `--sequences selected.jsonl` with one row per sequence, such as
@@ -313,7 +353,41 @@ Pass `--sequences selected.jsonl` with one row per sequence, such as
 discovery and retain each `lexical_mask`, including zero. In
 `unit_counts.jsonl`, each nonzero row identifies a sequence by its input
 line number starting at zero, the unit ordinal, and its count. Keep the
-selection file to resolve the IDs.
+selection file to resolve the IDs. Parsed patterns stay in memory while the
+corpus is scanned. Each row may be up to 8 MiB. Use
+`--max-sequence-list-bytes` to cap the input file for a run. When splitting a
+list to fit available memory, add the number of rows in preceding chunks to
+each chunk's `sequence_id` and keep the same mining options and corpus order.
+
+#### Mine basic dependency subtrees
+
+Use `--dependency-subtrees` on a prepared CoNLL-U corpus. Set
+`--max-width` to the largest number of selected nodes.
+
+```bash
+ling mine --corpus treebank.lingcorpus --attribute upos --dependency-subtrees \
+  --max-width 4 --min-support 5 --bitmaps --output trees.lingmine
+```
+
+A subtree is a connected set of words linked by basic head-to-dependent
+edges. A word can root a selected subtree anywhere in the sentence.
+Each selected set counts once, including sets with interchangeable
+children. A node's `values` array follows attribute order. Each child
+carries its `relation` label and its own `node`. The canonical key
+sorts children by relation and then by their canonical node, preserving
+repeated children. The key is independent of token positions and sibling
+order.
+
+```jsonl
+{"tree":{"values":["VERB"],"children":[{"relation":"obj","node":{"values":["NOUN"],"children":[]}}]}}
+```
+
+Pass rows in this form to `--sequences` with the same attributes and
+`--dependency-subtrees` to count each subtree per unit. Discovery bundles
+with `--bitmaps` also work with `mine-significance`. Nodes with missing
+selected values are ineligible, and only edges with a basic head and label
+participate. A run that exceeds the sentence work limit fails before
+publishing a bundle. Use a smaller width to narrow the search.
 
 #### Test support with stratified label permutations
 

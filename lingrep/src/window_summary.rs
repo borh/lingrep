@@ -316,7 +316,11 @@ impl WindowTally {
             .sum())
     }
 
-    pub fn finalize(self, pool: &rayon::ThreadPool) -> io::Result<FinalizedWindows> {
+    pub fn finalize(
+        self,
+        pool: &rayon::ThreadPool,
+        top: Option<u64>,
+    ) -> io::Result<FinalizedWindows> {
         let mut by_value = self.symbols.into_iter().collect::<Vec<_>>();
         pool.install(|| {
             by_value.par_sort_unstable_by(|(left, _), (right, _)| {
@@ -341,6 +345,16 @@ impl WindowTally {
         }
 
         let mut ordered = Runs::<ORDER_WORDS>::new(&self.budget, self.merge_fan_in);
+        let max_retained = ScaleKnob::WindowRunRecords.or(RUN_RECORDS) / 4;
+        let mut top_rows = top
+            .and_then(|limit| usize::try_from(limit).ok())
+            .filter(|limit| limit.saturating_mul(self.patterns.len()) <= max_retained)
+            .map(|limit| {
+                let heaps = (0..self.patterns.len())
+                    .map(|_| BinaryHeap::new())
+                    .collect::<Vec<_>>();
+                (limit, heaps)
+            });
         let mut unkeyed = 0_u64;
         let mut windows = self.windows.into_sorted(pool)?;
         let mut current = [PAD; MAX_WIDTH];
@@ -349,7 +363,7 @@ impl WindowTally {
                          counts: &mut [u64; MAX_WIDTH + 1],
                          from: usize|
          -> io::Result<()> {
-            for pattern in &self.patterns {
+            for (index, pattern) in self.patterns.iter().enumerate() {
                 let count = counts[pattern.width];
                 if pattern.width <= from || count == 0 {
                     continue;
@@ -367,7 +381,18 @@ impl WindowTally {
                 for (slot, symbol) in record[3..].iter_mut().zip(tokens) {
                     *slot = ranks[*symbol as usize];
                 }
-                ordered.push(pool, record)?;
+                if let Some((limit, heaps)) = &mut top_rows {
+                    let heap = &mut heaps[index];
+                    if heap.len() < *limit {
+                        heap.push(record);
+                    } else if let Some(mut worst) = heap.peek_mut()
+                        && record < *worst
+                    {
+                        *worst = record;
+                    }
+                } else {
+                    ordered.push(pool, record)?;
+                }
             }
             counts[from + 1..].fill(0);
             Ok(())
@@ -390,6 +415,11 @@ impl WindowTally {
         }
         flush(&current, &mut counts, 0)?;
         drop(windows);
+        if let Some((_, heaps)) = top_rows {
+            for record in heaps.into_iter().flatten() {
+                ordered.push(pool, record)?;
+            }
+        }
 
         Ok(FinalizedWindows {
             patterns: self.patterns,

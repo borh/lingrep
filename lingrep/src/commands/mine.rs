@@ -3,7 +3,8 @@ use std::io::{self, Write};
 use lingrep_core::token_match::AttributeKey;
 use lingrep_corpus::CorpusArtifact;
 use lingrep_corpus::mining::{
-    LexicalProjection, MiningCorpus, MiningError, PooledMiningRequest, stage_mining_corpora,
+    LexicalProjection, MiningCorpus, MiningError, MiningShape, MiningTopology, PooledMiningRequest,
+    stage_mining_shapes,
 };
 
 use crate::cli::{MineArgs, MineSignificanceArgs};
@@ -21,8 +22,13 @@ pub(super) fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    let attribute = AttributeKey::new(&args.attribute)
-        .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
+    let mut attributes = args.attribute.iter().map(|key| {
+        AttributeKey::new(key).map_err(|error| CliError::InvalidArgs(error.to_string()))
+    });
+    let attribute = attributes
+        .next()
+        .ok_or_else(|| CliError::InvalidArgs("expected at least one --attribute".into()))??;
+    let additional_attributes = attributes.collect::<Result<Vec<_>, _>>()?;
     for (option, count) in [
         ("--unit-map", args.unit_map.len()),
         ("--exclude-sentences", args.exclude_sentences.len()),
@@ -72,6 +78,7 @@ pub(super) fn run(
     let request = PooledMiningRequest {
         lexical,
         sequences: args.sequences.as_deref(),
+        max_sequence_list_bytes: args.max_sequence_list_bytes,
         destination: &args.output,
         attribute,
         max_width: args.max_width,
@@ -80,9 +87,19 @@ pub(super) fn run(
         include_units: args.include_units.as_deref(),
         max_temp_bytes: args.max_temp_bytes,
     };
-    let staged = stage_mining_corpora(
+    let staged = stage_mining_shapes(
         &inputs,
         request,
+        MiningShape {
+            additional_attributes: &additional_attributes,
+            topology: if args.dependency_subtrees {
+                MiningTopology::DependencySubtree
+            } else if let Some(max_gap) = std::num::NonZeroU16::new(args.max_gap) {
+                MiningTopology::Gapped { max_gap }
+            } else {
+                MiningTopology::Contiguous
+            },
+        },
         build_worker_pool(args.workers)?,
         terminal.cancellation(),
     );
@@ -108,9 +125,14 @@ pub(super) fn run(
         } else {
             "mined"
         };
+        let shape = if args.dependency_subtrees {
+            "subtree"
+        } else {
+            "sequence"
+        };
         match writeln!(
             writer,
-            "{action} {} sequence(s) across {} support unit(s)",
+            "{action} {} {shape}(s) across {} support unit(s)",
             manifest.pattern_count(),
             manifest.unit_count(),
         ) {
@@ -176,7 +198,7 @@ pub(super) fn significance(
     } else {
         match writeln!(
             writer,
-            "tested {patterns} sequence(s) over {} permutation(s)",
+            "tested {patterns} pattern(s) over {} permutation(s)",
             args.permutations
         ) {
             Ok(()) => {}

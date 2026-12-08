@@ -111,6 +111,24 @@ The grammar pin, lockfile, strict-lowerer support, and CLI syntax reference
 belong in one atomic lingrep commit. A grammar commit may be published first,
 but its Cargo pin must not land without the matching lowerer and reference.
 
+### Invalidate saved counts after a semantics change
+
+`catalog_fingerprint` is a shared identity for catalog source. Both compilation
+and readers of saved results can compute it from the source and semantic
+revisions. A semantics revision changes this identity for every catalog.
+This includes catalogs that produce the same counts, such as those that never
+use an affected capture scope. Recount when the saved and current fingerprints
+differ.
+
+Selective invalidation needs a versioned way to identify every affected
+catalog, including caller-supplied catalogs. A missed case would let readers
+accept stale counts as current. Compiler regression tests show which tracked
+catalogs agree. A per-feature revision would also need a conservative
+classifier for caller-supplied source. A compiled-program identity would need
+a stable representation that covers capture keys and publication rules, with
+the same identity available to readers of saved results. Use the shared
+revision until one of those contracts exists.
+
 ## Semantics a grammar change must keep
 
 [pattern-language-reference.md](pattern-language-reference.md) specifies the

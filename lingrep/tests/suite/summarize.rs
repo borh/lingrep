@@ -392,7 +392,7 @@ fn token_window_counts_equal_the_matcher_rows_ranks_and_unkeyed_count() {
         (rows, event(&events, "complete")["data"]["counters"].clone())
     };
 
-    for top in [&[][..], &["--top", "2"][..]] {
+    for top in [&[][..], &["--top", "2"][..], &["--top", "500000"][..]] {
         let (rows, counters) = run(top);
         let (matched_rows, matched_counters) = run(&[top, &["--trace-policy", "1"]].concat());
         assert!(!rows.is_empty());

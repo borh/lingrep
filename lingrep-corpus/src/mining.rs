@@ -19,10 +19,18 @@ use serde::{Deserialize, Serialize};
 use crate::publication::StagingDirectory;
 use crate::{CorpusArtifact, CorpusError, PublicationError};
 
+mod dependency;
+mod gaps;
+mod key;
 pub mod significance;
 
+use key::{KeyEncoder, PackedKey};
+
 pub const SCHEMA: &str = "lingrep.mine/v1";
-pub const MAX_WIDTH: u8 = 5;
+pub const MAX_WIDTH: u8 = u8::MAX;
+pub const DEFAULT_WIDTH: u8 = 5;
+const MAX_SUBTREE_WIDTH: u8 = 5;
+const MAX_LEXICAL_WIDTH: u8 = f64::MANTISSA_DIGITS as u8;
 const UNIT_COUNTS: &str = "unit_counts.jsonl";
 const PATTERNS: &str = "patterns.jsonl";
 const BITMAPS: &str = "support.roaring";
@@ -52,9 +60,26 @@ pub struct LexicalProjection<'a> {
     pub values: &'a Path,
 }
 
+#[derive(Default)]
+pub struct MiningShape<'a> {
+    pub additional_attributes: &'a [AttributeKey],
+    pub topology: MiningTopology,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum MiningTopology {
+    #[default]
+    Contiguous,
+    Gapped {
+        max_gap: std::num::NonZeroU16,
+    },
+    DependencySubtree,
+}
+
 pub struct PooledMiningRequest<'a> {
     pub lexical: Option<LexicalProjection<'a>>,
     pub sequences: Option<&'a Path>,
+    pub max_sequence_list_bytes: Option<u64>,
     pub destination: &'a Path,
     pub attribute: AttributeKey,
     pub max_width: u8,
@@ -119,6 +144,12 @@ struct MiningManifest {
 #[derive(Serialize, JsonSchema)]
 struct Selection {
     attribute: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attributes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_gap: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    topology: Option<&'static str>,
     value_encoding: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     lexical_projection: Option<LexicalSelection>,
@@ -199,13 +230,27 @@ struct MiningSpill {
 
 #[derive(Serialize)]
 struct Pattern<'a> {
-    values: Vec<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lexical_mask: Option<u8>,
+    #[serde(flatten)]
+    shape: PatternValues<'a>,
     occurrences: u64,
     support: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     bitmap: Option<BitmapReference>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PatternValues<'a> {
+    Sequence {
+        values: SequenceValues<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_gap: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lexical_mask: Option<u64>,
+    },
+    Subtree {
+        tree: &'a dependency::Tree,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -241,21 +286,92 @@ impl MiningEnvelope {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, Hash, Ord, PartialEq, PartialOrd)]
-struct Symbol {
-    value: Arc<str>,
-    lexical: bool,
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum Symbol {
+    Scalar { value: Arc<str>, lexical: bool },
+    Tuple(Arc<[Arc<str>]>),
+}
+
+impl Serialize for Symbol {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Scalar { value, lexical } => (value, lexical).serialize(serializer),
+            Self::Tuple(values) => (values,).serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Symbol {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess, Visitor};
+
+        struct SpillSymbol;
+
+        impl<'de> Visitor<'de> for SpillSymbol {
+            type Value = Symbol;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a scalar spill symbol or a wrapped tuple")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut fields: A) -> Result<Symbol, A::Error> {
+                // Spill records are MessagePack arrays with a known field count.
+                match fields.size_hint() {
+                    Some(2) => Ok(Symbol::Scalar {
+                        value: fields
+                            .next_element()?
+                            .ok_or_else(|| A::Error::invalid_length(0, &self))?,
+                        lexical: fields
+                            .next_element()?
+                            .ok_or_else(|| A::Error::invalid_length(1, &self))?,
+                    }),
+                    Some(1) => Ok(Symbol::Tuple(
+                        fields
+                            .next_element()?
+                            .ok_or_else(|| A::Error::invalid_length(0, &self))?,
+                    )),
+                    _ => Err(A::Error::custom("invalid spill symbol field count")),
+                }
+            }
+        }
+
+        deserializer.deserialize_seq(SpillSymbol)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SequenceValues<T> {
+    Scalars(Vec<T>),
+    Tuples(Vec<Vec<T>>),
+    Mixed(Vec<SequencePosition<T>>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum SequencePosition<T> {
+    Scalar(T),
+    Tuple(Vec<T>),
 }
 
 type Sequence = Vec<Symbol>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
-enum SequenceKey {
+enum MiningKey {
     Discovered(Sequence),
     Selected(u64),
+    Subtree(PackedKey),
+    PackedSequence(PackedKey),
 }
 
-type Counts = SortedRunCounts<(SequenceKey, u32)>;
+#[derive(PartialEq)]
+enum DiscoveredPattern {
+    Sequence(Sequence),
+    Subtree(PackedKey),
+    PackedSequence(PackedKey),
+}
+
+type Counts = SortedRunCounts<(MiningKey, u32)>;
 
 #[derive(Serialize)]
 struct UnitCount {
@@ -266,8 +382,56 @@ struct UnitCount {
 
 #[derive(Deserialize)]
 struct RequestedSequence {
-    values: Vec<Arc<str>>,
-    lexical_mask: Option<u8>,
+    values: Vec<SequencePosition<Arc<str>>>,
+    max_gap: Option<u16>,
+    lexical_mask: Option<u64>,
+}
+
+impl RequestedSequence {
+    fn into_key(
+        self,
+        max_width: usize,
+        max_gap: u16,
+        arity: usize,
+        mixed: bool,
+    ) -> io::Result<Sequence> {
+        let mut mask = self.lexical_mask.unwrap_or(0);
+        let width = self.values.len();
+        if !(1..=max_width).contains(&width)
+            || self.max_gap.is_some_and(|gap| gap != max_gap)
+            || self.lexical_mask.is_some() != mixed
+            || mask.checked_shr(width as u32).unwrap_or(0) != 0
+        {
+            return Err(io::Error::other(
+                "expected a nonempty sequence within --max-width with the selected gap and a valid lexical_mask only for mixed projection",
+            ));
+        }
+        self.values
+            .into_iter()
+            .map(|value| {
+                let lexical = mask & 1 != 0;
+                mask >>= 1;
+                match value {
+                    SequencePosition::Scalar(value) if arity == 1 || lexical => {
+                        Ok(Symbol::Scalar { value, lexical })
+                    }
+                    SequencePosition::Tuple(values)
+                        if arity > 1 && !lexical && values.len() == arity =>
+                    {
+                        Ok(Symbol::Tuple(values.into()))
+                    }
+                    _ => Err(io::Error::other(
+                        "sequence values must match the selected mining attributes and lexical_mask",
+                    )),
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct RequestedSubtree {
+    tree: dependency::Tree,
 }
 
 pub fn stage_mining(
@@ -285,6 +449,7 @@ pub fn stage_mining(
         PooledMiningRequest {
             lexical: None,
             sequences: None,
+            max_sequence_list_bytes: None,
             destination: request.destination,
             attribute: request.attribute,
             max_width: request.max_width,
@@ -304,10 +469,28 @@ pub fn stage_mining_corpora(
     pool: Arc<rayon::ThreadPool>,
     cancellation: &CancellationFlag,
 ) -> Result<StagedMining, MiningError> {
-    if !(1..=MAX_WIDTH).contains(&request.max_width) || request.min_support == 0 {
-        return Err(MiningError::Argument(
-            "expected a width from 1 to 5 and positive minimum support".into(),
-        ));
+    stage_mining_shapes(corpora, request, MiningShape::default(), pool, cancellation)
+}
+
+pub fn stage_mining_shapes(
+    corpora: &[MiningCorpus<'_>],
+    request: PooledMiningRequest<'_>,
+    shape: MiningShape<'_>,
+    pool: Arc<rayon::ThreadPool>,
+    cancellation: &CancellationFlag,
+) -> Result<StagedMining, MiningError> {
+    let graph = matches!(shape.topology, MiningTopology::DependencySubtree);
+    let width_limit = if graph {
+        MAX_SUBTREE_WIDTH
+    } else if request.lexical.is_some() {
+        MAX_LEXICAL_WIDTH
+    } else {
+        MAX_WIDTH
+    };
+    if !(1..=width_limit).contains(&request.max_width) || request.min_support == 0 {
+        return Err(MiningError::Argument(format!(
+            "expected a width from 1 to {width_limit} for the selected topology and positive minimum support"
+        )));
     }
     let Some(first) = corpora.first() else {
         return Err(MiningError::Argument(
@@ -328,24 +511,50 @@ pub fn stage_mining_corpora(
             "fixed sequences produce per-unit counts and require minimum support 1 with bitmaps disabled".into(),
         ));
     }
+    let max_gap = match shape.topology {
+        MiningTopology::Gapped { max_gap } => max_gap.get(),
+        _ => 0,
+    };
+    let base_keys = std::iter::once(&request.attribute)
+        .chain(shape.additional_attributes)
+        .collect::<Vec<_>>();
+    let tuple = base_keys.len() > 1;
+    if graph && request.lexical.is_some() {
+        return Err(MiningError::Argument(
+            "lexical replacement requires a token sequence".into(),
+        ));
+    }
+    if base_keys.iter().collect::<HashSet<_>>().len() != base_keys.len() {
+        return Err(MiningError::Argument("duplicate mining attribute".into()));
+    }
     let lexical = request
         .lexical
         .as_ref()
         .map(|lexical| {
             let (values, input) = if lexical.by.is_some() {
                 let mut pairs = HashMap::<String, HashSet<String>>::new();
-                let input = read_input_list(lexical.values, cancellation, |_, row| {
-                    let [qualifier, value] = serde_json::from_slice::<[String; 2]>(row)?;
-                    pairs.entry(qualifier).or_default().insert(value);
-                    Ok(())
-                })?;
+                let input = read_input_list(
+                    lexical.values,
+                    Some(DEFAULT_MAX_LIST_BYTES),
+                    cancellation,
+                    |_, row| {
+                        let [qualifier, value] = serde_json::from_slice::<[String; 2]>(row)?;
+                        pairs.entry(qualifier).or_default().insert(value);
+                        Ok(())
+                    },
+                )?;
                 (LexicalValues::Pairs(pairs), input)
             } else {
                 let mut strings = HashSet::new();
-                let input = read_input_list(lexical.values, cancellation, |_, row| {
-                    strings.insert(serde_json::from_slice::<String>(row)?);
-                    Ok(())
-                })?;
+                let input = read_input_list(
+                    lexical.values,
+                    Some(DEFAULT_MAX_LIST_BYTES),
+                    cancellation,
+                    |_, row| {
+                        strings.insert(serde_json::from_slice::<String>(row)?);
+                        Ok(())
+                    },
+                )?;
                 (LexicalValues::Strings(strings), input)
             };
             Ok::<_, MiningError>((
@@ -359,36 +568,67 @@ pub fn stage_mining_corpora(
         })
         .transpose()?;
     let mixed = lexical.is_some();
-    let selected = request.sequences.map(|path| {
-        let mut sequences = HashMap::new();
-        let input = read_input_list(path, cancellation, |id, row| {
-            let sequence: RequestedSequence = serde_json::from_slice(row)?;
-            if !(1..=usize::from(request.max_width)).contains(&sequence.values.len())
-                || sequence.lexical_mask.is_some() != mixed
-                || usize::from(sequence.lexical_mask.unwrap_or(0)) >= 1 << sequence.values.len()
-            {
-                return Err(io::Error::other(
-                    "expected a nonempty sequence within --max-width and a valid lexical_mask only for mixed projection",
-                ));
-            }
-            let mask = sequence.lexical_mask.unwrap_or(0);
-            let key = sequence.values.into_iter().enumerate().map(|(position, value)| Symbol {
-                value,
-                lexical: mask & (1 << position) != 0,
-            }).collect::<Sequence>();
-            if sequences.insert(key, id).is_some() {
-                return Err(io::Error::other("duplicate projected sequence"));
-            }
-            Ok(())
-        })?;
-        Ok::<_, MiningError>((sequences, input))
-    }).transpose()?;
+    let mut selected_widths = [false; MAX_WIDTH as usize + 1];
+    let selected = request
+        .sequences
+        .map(|path| {
+            let mut sequences = HashMap::new();
+            let mut trees = BTreeMap::new();
+            let input = read_input_list(
+                path,
+                request.max_sequence_list_bytes,
+                cancellation,
+                |id, row| {
+                    if graph {
+                        let RequestedSubtree { mut tree } = serde_json::from_slice(row)?;
+                        tree.canonicalize(usize::from(request.max_width), base_keys.len())?;
+                        if trees.insert(tree, id).is_some() {
+                            return Err(io::Error::other("duplicate canonical dependency subtree"));
+                        }
+                        return Ok(());
+                    }
+                    let sequence: RequestedSequence = serde_json::from_slice(row)?;
+                    let key = sequence.into_key(
+                        usize::from(request.max_width),
+                        max_gap,
+                        base_keys.len(),
+                        mixed,
+                    )?;
+                    selected_widths[key.len()] = true;
+                    sequences.try_reserve(1).map_err(io::Error::other)?;
+                    if sequences.insert(key, id).is_some() {
+                        return Err(io::Error::other("duplicate projected sequence"));
+                    }
+                    Ok(())
+                },
+            )?;
+            Ok::<_, MiningError>((sequences, trees, input))
+        })
+        .transpose()?;
     let (lexical_values, lexical_selection) = lexical.map_or((None, None), |(values, report)| {
         (Some(values), Some(report))
     });
-    let (selected_sequences, sequence_list) =
-        selected.map_or((None, None), |(keys, report)| (Some(keys), Some(report)));
-    let keys = std::iter::once(&request.attribute)
+    let (selected_sequences, selected_trees, sequence_list) = selected
+        .map_or((None, None, None), |(sequences, trees, report)| {
+            (Some(sequences), Some(trees), Some(report))
+        });
+    let selected_widths = (1..=usize::from(request.max_width))
+        .rev()
+        .filter(|&width| selected_widths[width])
+        .collect::<Vec<_>>();
+    let contiguous_width = selected_widths
+        .first()
+        .copied()
+        .unwrap_or(usize::from(request.max_width));
+    let sparse_contiguous =
+        selected_sequences.is_some() && selected_widths.len() < contiguous_width;
+    let dependency_keys = graph.then(|| {
+        ["dep.head", "dep.rel"]
+            .map(|key| AttributeKey::new(key).expect("canonical dependency attribute"))
+    });
+    let keys = base_keys
+        .iter()
+        .copied()
         .chain(request.lexical.as_ref().map(|lexical| &lexical.attribute))
         .chain(
             request
@@ -396,6 +636,7 @@ pub fn stage_mining_corpora(
                 .as_ref()
                 .and_then(|lexical| lexical.by.as_ref()),
         )
+        .chain(dependency_keys.iter().flatten())
         .cloned()
         .collect::<Vec<_>>();
     let projections = corpora
@@ -516,7 +757,16 @@ pub fn stage_mining_corpora(
     });
     let mut selection = Selection {
         attribute: request.attribute.to_string(),
-        value_encoding: if mixed {
+        attributes: tuple.then(|| base_keys.iter().map(ToString::to_string).collect()),
+        max_gap: (max_gap != 0).then_some(max_gap),
+        topology: graph.then_some("basic_dependency_subtree"),
+        value_encoding: if graph {
+            "exact_utf8_dependency_tree"
+        } else if tuple && mixed {
+            "utf8_tuple_array_with_lexical_mask"
+        } else if tuple {
+            "exact_utf8_tuple_array"
+        } else if mixed {
             "utf8_string_array_with_lexical_mask"
         } else {
             "exact_utf8_string_array"
@@ -561,6 +811,7 @@ pub fn stage_mining_corpora(
     )?;
     counts.set_cancellation(cancellation.clone());
     let mut interner = HashSet::<Arc<str>>::new();
+    let mut key_encoder = KeyEncoder::default();
     let (mut sentences, mut tokens) = (0u64, 0u64);
     let limits = ExecutionLimits::default();
     for ((input, corpus), (projection, ordinals)) in
@@ -612,43 +863,112 @@ pub fn stage_mining_corpora(
                     None => document,
                 };
                 let words = sentence.value.words();
-                let mut history = Vec::with_capacity(usize::from(request.max_width));
+                if graph {
+                    let (symbol_ordinals, edge_ordinals) = ordinals.split_at(base_keys.len());
+                    let [head, relation] = edge_ordinals else {
+                        return Err(io::Error::other("missing basic dependency projection").into());
+                    };
+                    let symbols = (0..words.len())
+                        .map(|index| {
+                            words.token(index).and_then(|token| {
+                                project_token(token, symbol_ordinals, &[], None, &mut interner)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    dependency::visit(
+                        words,
+                        *head,
+                        *relation,
+                        symbols,
+                        usize::from(request.max_width),
+                        &mut MiningWork::new(cancellation),
+                        |tree| {
+                            let key = if let Some(selected) = &selected_trees {
+                                let Some(&id) = selected.get(&tree) else {
+                                    return Ok(());
+                                };
+                                MiningKey::Selected(id)
+                            } else {
+                                MiningKey::Subtree(key_encoder.tree(&tree))
+                            };
+                            counts.add((key, unit), 1)
+                        },
+                    )?;
+                    add_count(&mut tokens, words.len() as u64)?;
+                    add_count(&mut sentences, 1)?;
+                    continue;
+                }
+                let mut record = |window: &[Symbol], occurrences| {
+                    let key = if let Some(selected) = &selected_sequences {
+                        let Some(&id) = selected.get(window) else {
+                            return Ok(());
+                        };
+                        MiningKey::Selected(id)
+                    } else if tuple || max_gap > 0 {
+                        MiningKey::PackedSequence(key_encoder.sequence(window))
+                    } else {
+                        MiningKey::Discovered(window.to_vec())
+                    };
+                    counts.add((key, unit), occurrences)
+                };
+                let (symbol_ordinals, lexical_ordinals) = ordinals.split_at(base_keys.len());
+                if max_gap > 0 {
+                    let symbols = (0..words.len())
+                        .map(|index| {
+                            words.token(index).and_then(|token| {
+                                project_token(
+                                    token,
+                                    symbol_ordinals,
+                                    lexical_ordinals,
+                                    lexical_values.as_ref(),
+                                    &mut interner,
+                                )
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    gaps::visit(
+                        &symbols,
+                        usize::from(request.max_width),
+                        max_gap,
+                        &mut MiningWork::new(cancellation),
+                        record,
+                    )?;
+                    add_count(&mut tokens, words.len() as u64)?;
+                    add_count(&mut sentences, 1)?;
+                    continue;
+                }
+                let mut history = Vec::with_capacity(contiguous_width.min(words.len()));
                 for index in 0..words.len() {
                     if index.is_multiple_of(4096) {
                         check_cancelled(cancellation)?;
                     }
-                    let choice = words
-                        .token(index)
-                        .and_then(|token| project_symbol(token, ordinals, lexical_values.as_ref()));
-                    let Some((value, lexical)) = choice else {
+                    let symbol = words.token(index).and_then(|token| {
+                        project_token(
+                            token,
+                            symbol_ordinals,
+                            lexical_ordinals,
+                            lexical_values.as_ref(),
+                            &mut interner,
+                        )
+                    });
+                    let Some(symbol) = symbol else {
                         history.clear();
                         continue;
                     };
-                    let symbol = if let Some(symbol) = interner.get(value) {
-                        Arc::clone(symbol)
-                    } else {
-                        let symbol: Arc<str> = Arc::from(value);
-                        interner.insert(Arc::clone(&symbol));
-                        symbol
-                    };
-                    if history.len() == usize::from(request.max_width) {
+                    if history.len() == contiguous_width {
                         history.remove(0);
                     }
-                    history.push(Symbol {
-                        value: symbol,
-                        lexical,
-                    });
-                    for start in 0..history.len() {
-                        let window = &history[start..];
-                        let key = if let Some(selected) = &selected_sequences {
-                            let Some(&id) = selected.get(window) else {
-                                continue;
-                            };
-                            SequenceKey::Selected(id)
-                        } else {
-                            SequenceKey::Discovered(window.to_vec())
-                        };
-                        counts.add((key, unit), 1)?;
+                    history.push(symbol);
+                    if sparse_contiguous {
+                        for &width in &selected_widths {
+                            if let Some(start) = history.len().checked_sub(width) {
+                                record(&history[start..], 1)?;
+                            }
+                        }
+                    } else {
+                        for start in 0..history.len() {
+                            record(&history[start..], 1)?;
+                        }
                     }
                 }
                 add_count(&mut tokens, words.len() as u64)?;
@@ -675,7 +995,7 @@ pub fn stage_mining_corpora(
         let mut rows = 0;
         while let Some(((key, unit), count)) = drain.next_entry()? {
             check_cancelled(cancellation)?;
-            let SequenceKey::Selected(sequence_id) = key else {
+            let MiningKey::Selected(sequence_id) = key else {
                 return Err(io::Error::other("expected a selected sequence ID").into());
             };
             write_json_line(
@@ -700,20 +1020,27 @@ pub fn stage_mining_corpora(
         let mut aggregate = PatternAggregate::default();
         while let Some(((key, unit), count)) = drain.next_entry()? {
             check_cancelled(cancellation)?;
-            let SequenceKey::Discovered(key) = key else {
-                return Err(io::Error::other("expected a discovered sequence").into());
+            let key = match key {
+                MiningKey::Discovered(sequence) => DiscoveredPattern::Sequence(sequence),
+                MiningKey::Subtree(tree) => DiscoveredPattern::Subtree(tree),
+                MiningKey::PackedSequence(sequence) => DiscoveredPattern::PackedSequence(sequence),
+                MiningKey::Selected(_) => {
+                    return Err(io::Error::other("expected a discovered pattern").into());
+                }
             };
-            if aggregate.values != key {
+            if aggregate.key.as_ref() != Some(&key) {
                 if aggregate.write(
                     request.min_support,
                     mixed,
+                    tuple,
+                    selection.max_gap,
                     &mut patterns_output,
                     bitmap_output.as_mut(),
                 )? {
                     add_count(&mut patterns, 1)?;
                 }
                 aggregate = PatternAggregate {
-                    values: key,
+                    key: Some(key),
                     ..PatternAggregate::default()
                 };
             }
@@ -723,6 +1050,8 @@ pub fn stage_mining_corpora(
         if aggregate.write(
             request.min_support,
             mixed,
+            tuple,
+            selection.max_gap,
             &mut patterns_output,
             bitmap_output.as_mut(),
         )? {
@@ -800,25 +1129,54 @@ impl LexicalValues {
     }
 }
 
-fn project_symbol<'a>(
-    token: BoundToken<'a>,
+fn project_token(
+    token: BoundToken<'_>,
     ordinals: &[AttributeOrdinal],
-    lexical_values: Option<&LexicalValues>,
-) -> Option<(&'a str, bool)> {
-    if let (Some(values), Some(&ordinal)) = (lexical_values, ordinals.get(1))
+    lexical_ordinals: &[AttributeOrdinal],
+    lexical: Option<&LexicalValues>,
+    interner: &mut HashSet<Arc<str>>,
+) -> Option<Symbol> {
+    let mut intern = |value: &str| {
+        if let Some(symbol) = interner.get(value) {
+            Arc::clone(symbol)
+        } else {
+            let symbol: Arc<str> = Arc::from(value);
+            interner.insert(Arc::clone(&symbol));
+            symbol
+        }
+    };
+    if let (Some(values), Some((&ordinal, qualifiers))) = (lexical, lexical_ordinals.split_first())
         && let Some(AttributeValueRef::Scalar(value)) = token.value(ordinal)
-        && values.contains(token, ordinals.get(2).copied(), value)
+        && values.contains(token, qualifiers.first().copied(), value)
     {
-        return Some((value, true));
+        return Some(Symbol::Scalar {
+            value: intern(value),
+            lexical: true,
+        });
     }
-    match token.value(ordinals[0]) {
-        Some(AttributeValueRef::Scalar(value)) => Some((value, false)),
-        _ => None,
+    if let [ordinal] = ordinals {
+        match token.value(*ordinal) {
+            Some(AttributeValueRef::Scalar(value)) => Some(Symbol::Scalar {
+                value: intern(value),
+                lexical: false,
+            }),
+            _ => None,
+        }
+    } else {
+        let values = ordinals
+            .iter()
+            .map(|ordinal| match token.value(*ordinal) {
+                Some(AttributeValueRef::Scalar(value)) => Some(intern(value)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Symbol::Tuple(values.into()))
     }
 }
 
-const MAX_LIST_ROW_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_LIST_BYTES: u64 = 64 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
+const MAX_LIST_ROW_BYTES: u64 = 8 * MIB;
+const DEFAULT_MAX_LIST_BYTES: u64 = 64 * MIB;
 
 fn open_input(path: &Path) -> Result<File, MiningError> {
     File::open(path).map_err(|source| MiningError::Input {
@@ -829,6 +1187,7 @@ fn open_input(path: &Path) -> Result<File, MiningError> {
 
 fn read_input_list(
     path: &Path,
+    max_bytes: Option<u64>,
     cancellation: &CancellationFlag,
     mut accept: impl FnMut(u64, &[u8]) -> io::Result<()>,
 ) -> Result<InputList, MiningError> {
@@ -854,8 +1213,16 @@ fn read_input_list(
                 count + 1
             ))
         };
-        if read > MAX_LIST_ROW_BYTES || bytes > MAX_LIST_BYTES {
-            return Err(error("row exceeds 8 MiB or list exceeds 64 MiB".into()));
+        if read > MAX_LIST_ROW_BYTES {
+            return Err(error(format!(
+                "row exceeds {} MiB",
+                MAX_LIST_ROW_BYTES / MIB
+            )));
+        }
+        if let Some(max_bytes) = max_bytes
+            && bytes > max_bytes
+        {
+            return Err(error(format!("list exceeds {max_bytes} bytes")));
         }
         accept(count, &row).map_err(|cause| error(cause.to_string()))?;
         hasher.update(&row);
@@ -962,6 +1329,33 @@ fn included_units_digest(units: &RoaringBitmap) -> InputList {
     }
 }
 
+const MAX_SENTENCE_MINING_STEPS: u32 = 1_000_000;
+
+struct MiningWork<'a> {
+    cancellation: &'a CancellationFlag,
+    steps: u32,
+}
+
+impl<'a> MiningWork<'a> {
+    fn new(cancellation: &'a CancellationFlag) -> Self {
+        Self {
+            cancellation,
+            steps: 0,
+        }
+    }
+
+    fn step(&mut self) -> io::Result<()> {
+        if self.steps.is_multiple_of(4096) {
+            check_cancelled(self.cancellation)?;
+        }
+        if self.steps == MAX_SENTENCE_MINING_STEPS {
+            return Err(io::Error::other("sentence exceeded the mining work limit"));
+        }
+        self.steps += 1;
+        Ok(())
+    }
+}
+
 fn check_cancelled(flag: &CancellationFlag) -> io::Result<()> {
     if flag.is_cancelled() {
         return Err(io::Error::new(
@@ -997,7 +1391,7 @@ fn exclusion_digest(
 
 #[derive(Default)]
 struct PatternAggregate {
-    values: Sequence,
+    key: Option<DiscoveredPattern>,
     occurrences: u64,
     units: RoaringBitmap,
 }
@@ -1007,6 +1401,8 @@ impl PatternAggregate {
         &self,
         min_support: u64,
         mixed: bool,
+        tuple: bool,
+        max_gap: Option<u16>,
         rows: &mut ComponentWriter,
         bitmaps: Option<&mut ComponentWriter>,
     ) -> io::Result<bool> {
@@ -1024,22 +1420,29 @@ impl PatternAggregate {
         } else {
             None
         };
+        let key = self
+            .key
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing mined pattern key"))?;
+        let tree;
+        let decoded;
+        let shape = match key {
+            DiscoveredPattern::Subtree(key) => {
+                tree = key.decode_tree()?;
+                PatternValues::Subtree { tree: &tree }
+            }
+            DiscoveredPattern::Sequence(sequence) => {
+                sequence_pattern_values(sequence, mixed, tuple, max_gap)?
+            }
+            DiscoveredPattern::PackedSequence(key) => {
+                decoded = key.decode_sequence()?;
+                sequence_pattern_values(&decoded, mixed, tuple, max_gap)?
+            }
+        };
         write_json_line(
             rows,
             &Pattern {
-                values: self
-                    .values
-                    .iter()
-                    .map(|symbol| symbol.value.as_ref())
-                    .collect(),
-                lexical_mask: mixed.then(|| {
-                    self.values
-                        .iter()
-                        .enumerate()
-                        .fold(0, |mask, (position, symbol)| {
-                            mask | (u8::from(symbol.lexical) << position)
-                        })
-                }),
+                shape,
                 occurrences: self.occurrences,
                 support,
                 bitmap,
@@ -1047,6 +1450,63 @@ impl PatternAggregate {
         )?;
         Ok(true)
     }
+}
+
+fn sequence_pattern_values(
+    sequence: &[Symbol],
+    mixed: bool,
+    tuple: bool,
+    max_gap: Option<u16>,
+) -> io::Result<PatternValues<'_>> {
+    Ok(PatternValues::Sequence {
+        values: if tuple && mixed {
+            SequenceValues::Mixed(
+                sequence
+                    .iter()
+                    .map(|symbol| match symbol {
+                        Symbol::Tuple(values) => {
+                            SequencePosition::Tuple(values.iter().map(AsRef::as_ref).collect())
+                        }
+                        Symbol::Scalar { value, .. } => SequencePosition::Scalar(value.as_ref()),
+                    })
+                    .collect(),
+            )
+        } else if tuple {
+            SequenceValues::Tuples(
+                sequence
+                    .iter()
+                    .map(|symbol| match symbol {
+                        Symbol::Tuple(values) => Ok(values.iter().map(AsRef::as_ref).collect()),
+                        Symbol::Scalar { .. } => {
+                            Err(io::Error::other("expected a tuple mining symbol"))
+                        }
+                    })
+                    .collect::<io::Result<_>>()?,
+            )
+        } else {
+            SequenceValues::Scalars(
+                sequence
+                    .iter()
+                    .map(|symbol| match symbol {
+                        Symbol::Scalar { value, .. } => Ok(value.as_ref()),
+                        Symbol::Tuple(_) => {
+                            Err(io::Error::other("expected a scalar mining symbol"))
+                        }
+                    })
+                    .collect::<io::Result<_>>()?,
+            )
+        },
+        max_gap,
+        lexical_mask: mixed.then(|| {
+            sequence
+                .iter()
+                .enumerate()
+                .fold(0, |mask, (position, symbol)| {
+                    mask | (u64::from(matches!(symbol, Symbol::Scalar { lexical: true, .. }))
+                        << position)
+                })
+        }),
+    })
 }
 
 fn read_unit_map(
@@ -1195,4 +1655,42 @@ impl Write for ComponentWriter {
 fn write_json_line(writer: &mut impl Write, record: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *writer, record).map_err(io::Error::other)?;
     writer.write_all(b"\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mining_symbols_round_trip_through_forced_spill_runs() {
+        let scalar = Symbol::Scalar {
+            value: Arc::from("word"),
+            lexical: true,
+        };
+        let tuple = Symbol::Tuple(Arc::from([Arc::from("NOUN"), Arc::from("word")]));
+        let mut counts = Counts::with_policy(
+            SpillPolicy {
+                max_pending_bytes: 1024,
+                max_pending_keys: 1,
+                merge_fan_in: 2,
+            },
+            Arc::new(TempBudget::new(64 * 1024)),
+        )
+        .expect("create temporary mining runs");
+        let scalar_key = (MiningKey::Discovered(vec![scalar]), 0);
+        let tuple_key = (MiningKey::Discovered(vec![tuple]), 1);
+        counts.add(tuple_key.clone(), 2).expect("add tuple");
+        counts.add(scalar_key.clone(), 3).expect("add scalar");
+        let mut drain = counts.into_sorted_drain().expect("merge spill runs");
+        assert!(drain.snapshot().runs_created_total() > 1);
+        assert_eq!(
+            drain.next_entry().expect("decode spilled scalar"),
+            Some((scalar_key, 3))
+        );
+        assert_eq!(
+            drain.next_entry().expect("decode spilled tuple"),
+            Some((tuple_key, 2))
+        );
+        assert_eq!(drain.next_entry().expect("finish spill"), None);
+    }
 }
