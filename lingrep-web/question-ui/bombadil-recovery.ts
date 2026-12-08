@@ -73,7 +73,6 @@ const exercise = registerCustomAction<[]>("recoverAndNavigate", async (document,
   let releaseTokens: (() => void) | undefined;
   let tokensHandled = false;
   try {
-    // Supply corrupt data to exactly one stream. Retry uses the real stream.
     Object.assign(page, { EventSource: function () { return interrupted; } });
     edit("second");
     await waitFor("the interrupted run", () =>

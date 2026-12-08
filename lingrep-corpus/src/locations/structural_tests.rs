@@ -94,7 +94,6 @@ fn mapped_locations_provide_random_access_and_document_names() {
         mapped.sentence(2).unwrap().source_name.as_ref(),
         "second.md"
     );
-    // Sentence 1 follows sentence 0 in one document; sentence 2 starts the next.
     for ordinal in 1..3 {
         let previous = mapped.sentence(ordinal - 1).unwrap();
         assert_eq!(

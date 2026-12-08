@@ -1570,8 +1570,6 @@ impl SpanSearch {
         }
         let single_span_constraint = span_path_count == 1;
 
-        // Shape A: `within_span: { kind, position: "whole" }` with a plain
-        // capture-free token repetition (`[]+`, `[upos=NOUN]+`, etc.).
         if program.captures.is_empty()
             && let (
                 ExecutionExpr::Repeat {
@@ -1620,8 +1618,6 @@ impl SpanSearch {
             }
         }
 
-        // Shape B: `(?<a> P1) []* (?<b> P2)` constrained by a two-node
-        // `span(kind, $x.head -> $y.head)` relation between the two captures.
         if program.captures.len() == 2
             && let (ExecutionExpr::Sequence(src_seq), RuntimeExpr::Sequence(rt_seq)) =
                 (&program.definition.expr, &program.runtime)
@@ -2869,12 +2865,8 @@ fn relation_label_matches(labels: &RelationLabels<RelationLabel>, actual: &str) 
     }
 }
 
-/// Checks whether `endpoint` accepts `node` and, if it is an unbound graph
-/// binder, inserts it into `assignments` and returns `Ok(Some(Some(name)))`
-/// so the caller can remove it on backtrack.
-///
-/// Returns `Ok(None)` when the endpoint rejects `node`, and
-/// `Ok(Some(None))` when accepted without inserting a new key.
+/// Returns the name of a newly inserted binding so the caller can undo it
+/// during backtracking. The outer option indicates whether the endpoint matched.
 #[allow(clippy::too_many_arguments)]
 fn try_bind_enhanced_endpoint<'a, S: TokenSequence + ?Sized>(
     budget: &mut MatchBudget<'_>,
@@ -3325,9 +3317,6 @@ fn match_value_test<S: TokenSequence + ?Sized>(
     }
 }
 
-// The evaluator takes its search state by value so the ordinary path's unit
-// state occupies no argument. The binding path reborrows its budget for each
-// recursive call.
 trait ValueSearch {
     const HAS_VALUES: bool;
     type Reborrow<'a>: ValueSearch

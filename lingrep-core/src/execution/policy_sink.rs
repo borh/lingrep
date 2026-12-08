@@ -357,17 +357,12 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
         found: &[Vec<Match>],
         cancel: &CancellationFlag,
     ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
-        // Passthrough changes nothing, so the partition is the inner sink's
-        // to publish.
         if self.mode == PolicyMode::Passthrough {
             return self
                 .inner
                 .push_partition(pool, locations, sentences, found, cancel)
                 .map_err(Into::into);
         }
-        // Trace order is observable, and the raw mode has no owned records
-        // whose preparation can move. Keep both on the established ordered
-        // path. Only ordinary applied publication opts in.
         if self.mode != PolicyMode::Apply
             || self.trace.is_some()
             || !self.inner.wants_parallel_records_partition()

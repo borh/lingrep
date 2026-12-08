@@ -307,8 +307,6 @@ fn identity_memo_path(dict_path: &Path) -> Option<std::path::PathBuf> {
     Some(memo_directory("dictionary-identity")?.join(key))
 }
 
-/// The directory under the user cache directory that holds memos of `kind`,
-/// or `None` when no user cache directory can be named.
 pub(crate) fn memo_directory(kind: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|value| !value.is_empty())
@@ -354,7 +352,7 @@ fn read_identity_memo(memo: &Path) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-/// Records a memo, discarding every failure.
+/// Writes a best-effort cache entry and ignores I/O failures.
 ///
 /// Writes a uniquely named temporary beside the memo and renames it into
 /// place, so a concurrent reader observes either no memo or a complete one.

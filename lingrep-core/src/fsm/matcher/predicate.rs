@@ -1316,8 +1316,6 @@ fn is_plain_regex_literal(s: &str) -> bool {
         })
 }
 
-/// Classifies regex patterns compiled with `regex::Regex::new` (default flags:
-/// no multiline, no case-folding) that reduce to exact string operations.
 fn classify_literal_regex(pattern: &str) -> Option<LiteralRegex<'_>> {
     let (anchored_start, rest) = if let Some(rest) = pattern.strip_prefix(r"\A") {
         (true, rest)

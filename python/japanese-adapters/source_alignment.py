@@ -70,7 +70,6 @@ def banded_alignment(source, analyzed, band):
         elif positions[index] != position:
             positions[index] = AMBIGUOUS
 
-    # Visit predecessors of the final cell in reverse topological order.
     for i in range(len(source), -1, -1):
         for j in range(min(len(analyzed), i + band), max(0, i - band) - 1, -1):
             cell = i * width + j - i + band

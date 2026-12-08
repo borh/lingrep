@@ -90,14 +90,10 @@ impl VibratoPlan {
         ))
     }
 
-    /// As [`Self::configured`], but reads the protected surfaces from the user
-    /// cache directory when a run has recorded them for `dictionary_digest`,
-    /// and records them otherwise.
-    ///
-    /// `dictionary_digest` must be the digest of the dictionary `tokenizer` was
-    /// loaded from, as [`create_tokenizer_with_identity`] returns it: recorded
-    /// surfaces are selected by that digest and are not compared with the
-    /// lexicon. A tokenizer with a user lexicon is always enumerated.
+    /// Reuses cached protected surfaces when available. `dictionary_digest`
+    /// must identify the dictionary loaded by `tokenizer`; use the digest
+    /// from [`create_tokenizer_with_identity`]. With a user lexicon, the
+    /// surfaces are read directly from the lexicons.
     ///
     /// [`create_tokenizer_with_identity`]: crate::dictionary::create_tokenizer_with_identity
     ///
@@ -334,8 +330,6 @@ fn protected_surfaces_of_lexicons<'a>(
     )))
 }
 
-/// Where the protected surfaces of the dictionary with this digest are
-/// recorded for the current fold rules, when a user cache directory exists.
 fn fold_memo_path(dictionary_digest: &[u8; 32]) -> Option<PathBuf> {
     let key = digest(&[
         b"lingrep.dictionary-fold-memo/v1",
@@ -348,8 +342,6 @@ fn fold_memo_path(dictionary_digest: &[u8; 32]) -> Option<PathBuf> {
     )
 }
 
-/// The fold of the tokenizer's lexicons, read from `memo` when it holds one
-/// and recorded there otherwise.
 fn memoized_dictionary_fold(
     tokenizer: &Tokenizer,
     dictionary: &Path,
@@ -367,8 +359,6 @@ fn memoized_dictionary_fold(
     Ok(fold)
 }
 
-/// The fold's identity, then each protected surface as a little-endian `u32`
-/// byte length and its bytes.
 fn encode_fold_memo(fold: &ViewFold, protected: &BTreeSet<String>) -> Vec<u8> {
     let mut bytes = fold.identity().to_vec();
     for surface in protected {
@@ -378,9 +368,6 @@ fn encode_fold_memo(fold: &ViewFold, protected: &BTreeSet<String>) -> Vec<u8> {
     bytes
 }
 
-/// Reads what [`encode_fold_memo`] wrote. A memo that is unreadable,
-/// malformed, or whose surfaces do not produce the recorded identity under the
-/// current rules is a miss.
 fn read_fold_memo(memo: &Path) -> Option<ViewFold> {
     let recorded = std::fs::read(memo).ok()?;
     let (identity, mut rest) = recorded.split_first_chunk::<32>()?;
@@ -593,8 +580,6 @@ fn matching_path(
     paths[0].insert(0, None);
     let mut states = 1;
 
-    // Candidates arrive in source end order. Every continuation from a source
-    // boundary can follow any lattice candidate ending at that boundary.
     for (index, node) in snapshot.nodes.iter().enumerate() {
         let (prior, current) = paths.split_at_mut(node.range_char.end);
         let from = &prior[node.start_node];
@@ -734,7 +719,6 @@ fn feature_field_count(requested: &[bool; TokenAttributeIndex::COUNT]) -> usize 
 
 // Vibrato retains UniDic's CSV quoting, including comma fields such as
 // `","` and lexemes such as `1,2-ジクロロエタン`.
-/// Visits physical UniDic CSV columns in order, preserving quoted field values.
 pub fn for_each_feature_field(
     feature: &str,
     field_count: usize,
@@ -1139,8 +1123,6 @@ mod tests {
             .expect("the lexicon enumerates");
         assert_eq!(first.identity(), enumerated.identity());
 
-        // A recorded fold is not compared with the lexicon, so the result for a
-        // lexicon with no protected surface shows that the memo was read.
         let other = tokenizer_with_surfaces(&["犬"]);
         let read = memoized_dictionary_fold(&other, dictionary, Some(&memo))
             .expect("a recorded fold needs no enumeration");

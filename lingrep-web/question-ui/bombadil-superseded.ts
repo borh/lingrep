@@ -26,7 +26,6 @@ const exercise = registerCustomAction<[]>("holdCancellationResponse", async (doc
   page.questionSupersession = probe;
 
   const nativeEventSource = EventSource;
-  // Keep the initial run active in the UI while the real search and cancellation requests execute.
   Object.assign(page, { EventSource: class extends EventTarget { close() {} } });
   const fetch = page.fetch;
   const runsUrl = new URL("api/questions/runs", document.baseURI).href;

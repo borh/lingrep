@@ -1,7 +1,4 @@
-//! The record of named corpora, shared by `ling` and `lingrep-web`.
-//!
-//! Each name has one append-only file, `NAME.jsonl`, of [`Line`]s. `ling`
-//! appends to it; both binaries read it with [`read`].
+//! Storage and lookup for named corpora shared by `ling` and `lingrep-web`.
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader};
@@ -11,16 +8,12 @@ use lingrep_corpus::{CorpusArtifact, format_identity};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// The schema of every line this release writes and reads.
 pub const SCHEMA: &str = "lingrep.corpus-resolution/v1";
 
-/// The most characters a corpus name has.
 pub const MAX_NAME_CHARS: usize = 64;
 
-/// The directory holding one file per named corpus: `LINGREP_CORPUS_HOME`,
-/// else `lingrep/corpora` under `XDG_DATA_HOME` or `~/.local/share`. A
-/// relative value is ignored, as the XDG specification requires of
-/// `XDG_DATA_HOME`, so the store does not move with the working directory.
+/// Uses the first absolute location among `LINGREP_CORPUS_HOME`,
+/// `$XDG_DATA_HOME/lingrep/corpora`, and `~/.local/share/lingrep/corpora`.
 #[must_use]
 pub fn directory() -> Option<PathBuf> {
     let absolute = |name| {
@@ -45,14 +38,9 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// Reads `value` as a reference by its spelling alone: letters or digits
-    /// of any script, `_` or `-`, beginning with a letter or digit, optionally
-    /// followed by `@` and hexadecimal digits. Anything else, including every
-    /// value with `/` or `.`, is a path. A name longer than
-    /// [`MAX_NAME_CHARS`] is still a reference, so that [`record_path`]
-    /// rejects it rather than reading it as a path. The name is
-    /// NFC-normalized, so one name typed in two Unicode forms selects one
-    /// record.
+    /// Recognizes names before checking the filesystem and normalizes them to NFC.
+    /// Use `./NAME` to select a path that would otherwise parse as a name.
+    /// Length is validated by [`record_path`].
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         let (name, analysis) = match value.split_once('@') {
@@ -73,8 +61,7 @@ impl Reference {
         })
     }
 
-    /// The line of `lines` this reference stands for: the last, or with an
-    /// analysis prefix, the last line of the one analysis the prefix begins.
+    /// Selects the last record, or the last record for the unique analysis matching the prefix.
     ///
     /// # Errors
     ///
@@ -101,17 +88,14 @@ impl Reference {
     }
 }
 
-/// One line of a name's record: what the name resolved to, and when.
-///
-/// `D` is the build that produced the artifact. `ling` reads it to rebuild;
-/// a reader that only serves the artifact uses [`serde::de::IgnoredAny`].
+/// A persisted association between a corpus name and an artifact. Consumers
+/// that only open the artifact can deserialize `D` as [`serde::de::IgnoredAny`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "D: Deserialize<'de>"))]
 pub struct Line<D> {
     schema: String,
     at_unix_seconds: u64,
-    /// The build that produced the artifact. Absent when the artifact was
-    /// named without its source, as on a server that receives a built copy.
+    /// Absent when an existing artifact was registered without its source.
     #[serde(default)]
     pub definition: Option<D>,
     /// The artifact's analysis identity, in hexadecimal.
@@ -120,7 +104,6 @@ pub struct Line<D> {
 }
 
 impl<D> Line<D> {
-    /// A line recording, now, that the name resolved to `artifact`.
     pub fn new(definition: Option<D>, analysis: String, artifact: PathBuf) -> Self {
         Self {
             schema: SCHEMA.to_owned(),
@@ -133,7 +116,7 @@ impl<D> Line<D> {
         }
     }
 
-    /// Opens the recorded artifact to confirm it holds the recorded analysis.
+    /// Checks the recorded analysis identity against the artifact header.
     ///
     /// # Errors
     ///
@@ -160,8 +143,6 @@ impl<D> Line<D> {
     }
 }
 
-/// The file recording `name` under `directory`.
-///
 /// # Errors
 ///
 /// Returns a message when `name` is longer than [`MAX_NAME_CHARS`].
@@ -193,11 +174,6 @@ pub fn read<D: DeserializeOwned>(path: &Path) -> Result<Option<Vec<Line<D>>>, St
     read_open_record(&mut file, path).map(|(lines, _)| Some(lines))
 }
 
-/// Reads complete lines and their byte length from a locked record positioned at the start.
-///
-/// # Errors
-///
-/// Returns the path and line number for a damaged complete line.
 pub fn read_open_record<D: DeserializeOwned>(
     file: &mut File,
     path: &Path,
@@ -249,11 +225,7 @@ pub fn read_open_record<D: DeserializeOwned>(
     Ok((lines, complete_bytes))
 }
 
-/// The artifact `reference` stands for in the record under `directory`,
-/// opened to confirm it holds the recorded analysis.
-///
-/// The source is not read, so `NAME` here is what the name last resolved to,
-/// not what a rebuild would produce.
+/// Opens the recorded artifact without consulting its source or rebuilding it.
 ///
 /// # Errors
 ///

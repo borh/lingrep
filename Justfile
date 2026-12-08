@@ -20,8 +20,7 @@ check-ling:
     test "$(nix eval --raw .#apps.x86_64-linux.default.program)" = "$(nix eval --raw .#apps.x86_64-linux.lingrep.program)"
     test "$(basename "$(nix eval --raw .#apps.x86_64-linux.lingrep.program)")" = ling
 
-# Regenerate every per-catalog pin after a reviewed change to a catalog under
-# patterns/ or to the matcher. Review the result with `git diff`.
+# After changing a catalog or matcher, regenerate per-catalog snapshots and review the diff.
 repin-catalogs:
     INSTA_UPDATE=always cargo test -p lingrep-core -p lingrep-web --lib --test suite -- \
         repository_catalog_metadata_including_fragments \
@@ -45,7 +44,6 @@ repin-catalogs:
 perf-work *args:
     cargo run -q -p lingrep-perf --features screen -- work "$@"
 
-# Profile one ling invocation on one pinned core: timing, counters, call graphs.
 [positional-arguments]
 profile *args:
     python3 scripts/profile_cpu.py "$@"

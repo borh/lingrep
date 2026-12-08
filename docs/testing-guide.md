@@ -70,13 +70,9 @@ nix develop .# --command scripts/run_question_bombadil.sh
 ```
 
 Set `BOMBADIL` to an executable outside `PATH`, or `LINGREP_BIN` to an
-existing `ling` build. The runner serves a synthetic corpus on loopback
-and buffers real search updates in the browser. It checks that an explicit
-Search or a burst of scope edits produces one request for the intended scope.
-After cancelling the middle search, it varies the order of late callbacks and
-switches between the live and comparison views while the third search runs.
-The trace must show both callbacks, both views, and the completed final result.
-The oracle checks the run labels, scopes, and match counts against the fixture.
+existing `ling` build. The default scenario checks that scope edits
+submit one search and that late updates from canceled searches leave
+the final run, its scope, and its counts intact.
 
 Use `--runs COUNT` for multiple independent browser runs with different action
 orders. In that mode, each run gets a numbered trace in the output directory.
@@ -84,11 +80,9 @@ orders. In that mode, each run gets a numbered trace in the output directory.
 Use `--superseded` to hold a cancellation response until a newer scope is
 active. The trace must show that the intermediate search was never sent.
 
-Use `--recovery` to deliver a malformed stream update, retry the failed
-search, and start a new search while a token inspection is pending. The check
-verifies that the previous results remain available after the failure and
-that only the current match can open the inspector after the new search. It
-also checks that Keep preserves an already-open match until Show latest is used.
+Use `--recovery` to test retry after a malformed stream update and
+discard a stale inspection after a new search. The scenario also checks
+that **Keep** preserves an open match until **Show latest** is selected.
 
 Use `scripts/run_question_bombadil.sh --reproduce TRACE` in the same
 shell to replay a trace at the path reported by the runner. Use the same

@@ -296,7 +296,6 @@ impl ViewFold {
         Self::from_protected(Self::protected_surfaces(surfaces))
     }
 
-    /// The protected surfaces [`Self::from_dictionary_surfaces`] derives.
     pub(crate) fn protected_surfaces(
         surfaces: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> BTreeSet<String> {

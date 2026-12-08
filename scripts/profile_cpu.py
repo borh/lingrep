@@ -43,16 +43,13 @@ PHASES = (
     ("lingrep", "cli"),
     ("lingrep_cli_common", "cli"),
 )
-# Crates whose frames carry no information about which work a thread is doing.
 RUNTIME_CRATES = {"core", "alloc", "std", "rayon_core", "crossbeam_epoch", "crossbeam_deque",
                   "crossbeam_utils", "crossbeam_channel"}
-# Libraries named by the leaf symbol when it is not a Rust path.
 C_LIBRARIES = (("ZSTD_", "zstd"), ("HUF_", "zstd"), ("FSE_", "zstd"), ("ts_", "tree-sitter"),
                ("blake3_", "blake3"), ("_rjem_", "jemalloc"), ("je_", "jemalloc"))
 # Process and thread entry points; glibc may report its internal aliases.
 ROOT_FRAME = re.compile(r"^(_start|_dl_start_user|__libc_start_(call_)?main|start_thread|"
                         r"thread_start|(__GI_)?_*clone3?)$")
-# Fields of ling's output that differ between identical runs.
 VOLATILE_OUTPUT = (
     (re.compile(rb"completed in [0-9]+ ms"), b"completed in <ms> ms"),
     (re.compile(rb'"run_id":"[0-9a-f]+"'), b'"run_id":"<id>"'),

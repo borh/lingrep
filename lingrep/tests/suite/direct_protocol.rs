@@ -5071,7 +5071,7 @@ fn document_link_capacity_counts_only_admitted_peers() {
 }
 
 #[test]
-fn limited_conllu_export_of_a_small_prefix_needs_no_temporary_storage() {
+fn limited_conllu_export_of_a_small_prefix_uses_no_temporary_storage() {
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("plain.conllu");
     let output = directory.path().join("plain.lingcorpus");

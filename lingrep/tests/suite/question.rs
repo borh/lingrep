@@ -121,6 +121,76 @@ fn saved_match_sets_preserve_grouping_and_require_the_prepared_artifact() {
 }
 
 #[test]
+fn saved_match_set_question_replays_the_overridden_corpus() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = scratch.path().join("names");
+    let command = || {
+        let mut command = lingrep();
+        command.env("LINGREP_CORPUS_HOME", &store);
+        command
+    };
+    for name in ["original", "selected"] {
+        let source = scratch.path().join(format!("{name}.conllu"));
+        let artifact = scratch.path().join(format!("{name}.lingcorpus"));
+        fs::write(
+            &source,
+            format!("1\t{name}\t{name}\tNOUN\t_\t_\t0\troot\t_\t_\n"),
+        )
+        .unwrap();
+        assert_success(
+            &command()
+                .args(["corpus", "build", "--output"])
+                .arg(&artifact)
+                .arg(&source)
+                .output()
+                .unwrap(),
+        );
+        assert_success(
+            &command()
+                .args(["corpus", "name", name])
+                .arg(&artifact)
+                .output()
+                .unwrap(),
+        );
+    }
+    let question = scratch.path().join("question.json");
+    fs::write(
+        &question,
+        serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": "p := [upos=NOUN]."},
+            "corpus": {"name": "original"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let destination = scratch.path().join("saved.lingmatches");
+    assert_success(
+        &command()
+            .args(["--json", "question", "run"])
+            .arg(&question)
+            .args(["--corpus", "selected", "--save-match-set"])
+            .arg(&destination)
+            .output()
+            .unwrap(),
+    );
+
+    let recipe = destination.join("question.json");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&recipe).unwrap()).unwrap();
+    assert_eq!(saved["corpus"]["name"], "selected");
+    let replay = command()
+        .args(["--json", "question", "run"])
+        .arg(&recipe)
+        .output()
+        .unwrap();
+    assert_success(&replay);
+    assert_eq!(
+        match_records(&replay.stdout),
+        match_records(&fs::read(destination.join("matches.jsonl")).unwrap())
+    );
+}
+
+#[test]
 fn question_selection_applies_after_publication_policy() {
     let scratch = tempfile::tempdir().unwrap();
     let input = scratch.path().join("source.conllu");
@@ -243,8 +313,6 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
     assert_success(&saved_by_the_question_ui);
     assert_eq!(match_records(&saved_by_the_question_ui.stdout), expected);
 
-    // After the source changes, the question still reads the artifact
-    // recorded for its analysis, and the name is neither rebuilt nor rebound.
     let record = store.join("animals.jsonl");
     let recorded = fs::read_to_string(&record).unwrap();
     fs::write(&root, "猫。\n犬。\n猫と犬。\n").unwrap();
@@ -253,9 +321,6 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
     assert_eq!(match_records(&unchanged.stdout), expected);
     assert_eq!(fs::read_to_string(&record).unwrap(), recorded);
 
-    // `--corpus animals` resolves the name as it is now. A question whose
-    // ordinals count the recorded analysis fails, and the error gives the
-    // `--corpus` value of the recorded artifact.
     let mut excluding = question.clone();
     excluding["exclude_sentences"] = serde_json::json!([0]);
     fs::write(&file, excluding.to_string()).unwrap();
@@ -273,8 +338,6 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
         "{stderr}"
     );
 
-    // Without the recorded artifact, the name is resolved, and the run fails
-    // on its new analysis.
     let first: serde_json::Value = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
     fs::remove_dir_all(first["artifact"].as_str().unwrap()).unwrap();
     let changed = ask(question);
@@ -284,8 +347,6 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
     assert!(stderr.contains(analysis), "{stderr}");
 }
 
-/// Sampling, exclusions and grouping are part of what is asked: each gives the
-/// answer of the command option it stands for.
 #[test]
 fn sample_exclusions_and_grouping_answer_like_their_options() {
     let dictionary = MiniDictionary::new();
@@ -407,8 +468,6 @@ fn sample_exclusions_and_grouping_answer_like_their_options() {
     assert!(!counts(&grouped).is_empty());
 }
 
-/// A question that names no corpus is asked of the one `--corpus` gives, and
-/// `--corpus` moves a question saved against one corpus to another.
 #[test]
 fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     let dictionary = MiniDictionary::new();
@@ -486,8 +545,6 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     assert!(String::from_utf8_lossy(&tied.stderr).contains(&analyses[0]));
 }
 
-/// A question's catalog is a whole `.lx` source and may publish several
-/// patterns; the answer holds the matches of each.
 #[test]
 fn a_question_with_several_patterns_answers_for_each() {
     let dictionary = MiniDictionary::new();
@@ -544,9 +601,6 @@ fn a_question_with_several_patterns_answers_for_each() {
     assert_eq!(patterns, ["cat", "dog"]);
 }
 
-/// A contrast question gives the records `ling contrast` gives over a count
-/// table of the same corpus and catalog. Its own table is deleted when the
-/// run ends, so its run record names no table.
 #[test]
 fn a_contrast_question_answers_like_contrast_over_a_count_table() {
     let fixture = crate::contrast::fixture();
@@ -606,6 +660,11 @@ fn a_contrast_question_answers_like_contrast_over_a_count_table() {
             &[][..],
             "group_by",
         ),
+        (
+            serde_json::json!({"overlaps": "keep"}),
+            &[][..],
+            "cannot set `overlaps`",
+        ),
         (serde_json::json!({}), &["--tsv"][..], "no TSV output"),
     ] {
         let rejected = ask(extra, options);
@@ -616,9 +675,6 @@ fn a_contrast_question_answers_like_contrast_over_a_count_table() {
     }
 }
 
-/// A contrast question's catalog errors, binding errors and warnings are
-/// reported with the diagnostics and exit status of a matches question with
-/// the same catalog, which name the catalog `inline.lx`.
 #[test]
 fn a_contrast_question_reports_its_catalog_like_a_matches_question() {
     let fixture = crate::contrast::fixture();
@@ -667,9 +723,6 @@ fn a_contrast_question_reports_its_catalog_like_a_matches_question() {
     }
 }
 
-/// Options after `--` choose how the answer is written. One that would
-/// change the answer is rejected with the name of the question field that
-/// sets it.
 #[test]
 fn options_that_change_the_answer_are_rejected_after_the_separator() {
     let dictionary = MiniDictionary::new();
@@ -747,7 +800,6 @@ fn options_that_change_the_answer_are_rejected_after_the_separator() {
     assert!(!stderr.contains("--pattern <PATTERN>"), "{stderr}");
 }
 
-/// The global `--color` reaches the command a question is answered by.
 #[test]
 fn a_question_is_colored_like_its_command() {
     let dictionary = MiniDictionary::new();
@@ -800,8 +852,6 @@ fn a_question_is_colored_like_its_command() {
     assert_eq!(answered.stdout, direct.stdout);
 }
 
-/// Sentence ordinals a question excludes are checked against its corpus and
-/// reported as the question's field.
 #[test]
 fn an_excluded_sentence_outside_the_corpus_is_reported_as_the_question_field() {
     let dictionary = MiniDictionary::new();
@@ -853,6 +903,50 @@ fn an_excluded_sentence_outside_the_corpus_is_reported_as_the_question_field() {
     assert!(stderr.contains("`exclude_sentences`"), "{stderr}");
     assert!(stderr.contains("999"), "{stderr}");
     assert!(!stderr.contains("--exclude-sentences"), "{stderr}");
+}
+
+#[test]
+fn browser_question_document_selection_requires_a_pinned_analysis_and_no_scope() {
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("question.json");
+    for (fixture, analysis_field) in [
+        (
+            include_str!("../../../lingrep-web/question-ui/question-v1.json"),
+            "/analysis",
+        ),
+        (
+            include_str!("../../../lingrep-web/question-ui/question-v2.json"),
+            "/corpus/analysis",
+        ),
+    ] {
+        let question: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let mut with_scope = question.clone();
+        with_scope["where"] = serde_json::json!("@document.year >= 1900");
+        let mut without_analysis = question;
+        *without_analysis.pointer_mut(analysis_field).unwrap() = if analysis_field == "/analysis" {
+            serde_json::json!("")
+        } else {
+            serde_json::Value::Null
+        };
+        for (invalid, field) in [
+            (with_scope, "`where`"),
+            (without_analysis, "`corpus.analysis`"),
+        ] {
+            fs::write(&file, invalid.to_string()).unwrap();
+            let output = lingrep()
+                .args(["question", "run"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                diagnostic.contains("`corpus.document`") && diagnostic.contains(field),
+                "{diagnostic}"
+            );
+        }
+    }
 }
 
 #[test]

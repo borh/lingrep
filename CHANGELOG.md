@@ -7,16 +7,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Rebuild count tables from 0.11.0. Capture resolution has changed, and the
+  catalog fingerprint changes even for catalogs that produce the same counts.
+  Review catalogs that implicitly read captures from an included definition.
+  Name the inclusion as `@F::instance` and refer to its capture as
+  `$instance::capture`. Repeated captures project the last completed span.
+  [Capture scope](docs/pattern-language-reference.md#operators-and-precedence)
+- Rebuild older CoNLL-U corpora to query typed Juman and KNP attributes.
+  [KNP and KWJA import](docs/cli-usage-guide.md#import-named-entities-and-clauses-from-kwja-or-knp)
+- Prefix a bare artifact directory with `./` when passing it to `--corpus`.
+  A value such as `essays` selects a saved corpus name, even if a directory
+  with that name exists.
+  [Corpus names](docs/cli-usage-guide.md#name-a-corpus)
+
 ### Added
 
-- Count tokens by labels from a user file in `ling mine` with `--class-key`
-  and `--class-labels`, keyed by one attribute or a tuple of attributes.
-  [Class labels](docs/cli-usage-guide.md#replace-tokens-with-class-labels)
-- Open a match's source document from the lingrep-web match inspector and
-  document reader. A document's http(s) `url` and its `doi` metadata values
-  are shown as links, in a Source row and in the reader's Document metadata.
-  For a Soranoha work, the Source row opens its reader at the match, and the
-  Document metadata links its release's plaintext, at the match, and TEI file.
+- Register a corpus with `ling corpus build --name`, then use its name in
+  `--corpus`. Use `NAME@ANALYSIS` to select a recorded analysis or
+  `ling corpus name NAME ARTIFACT` to register a prepared copy on a machine
+  that has no source. `ling corpus list` shows registered corpora. The web
+  server opens the recorded artifact, and pruning keeps the latest artifact
+  recorded for each name.
+  [Corpus names](docs/cli-usage-guide.md#name-a-corpus)
+- Save a question in the web interface or create one with `ling question init`.
+  Replay it with `ling question run` to list matches, summarize counts, or
+  compare two document scopes. Questions can pin an analysis and record scope,
+  overlap policy, sampling, exclusions, and grouping. The web interface
+  writes `lingrep.question/v2` and both readers accept v1.
+  [Saved questions](docs/cli-usage-guide.md#saved-questions)
+- Save a complete set of published matches with
+  `ling question run --save-match-set` and count its groups later with
+  `ling summarize --match-set`, without running the matcher again.
+  [Saved questions](docs/cli-usage-guide.md#saved-questions)
+- Pass literal arguments to reusable token tests and fragments. Use
+  `${?name}` in scalar equality tests to require the same value across
+  tokens in a match.
+  [Literal parameters](docs/pattern-language-reference.md#literal-parameters) ·
+  [Match-local variables](docs/pattern-language-reference.md#match-local-value-variables)
+- Analyze Japanese text with CaboCha, KyTea, or KNP through external adapters.
+  Import KNP and KWJA annotations to query named entities, clauses, alternate
+  readings, and document relations. Use `--original-text` to report ranges
+  in the original document when KWJA has normalized its text and alignment
+  is unambiguous.
+  [KNP and KWJA import](docs/cli-usage-guide.md#import-named-entities-and-clauses-from-kwja-or-knp)
+- Mine token tuples, sequences with bounded gaps, and basic dependency
+  subtrees. Use `--class-key` and `--class-labels` to count tokens by labels
+  from a user file. Contiguous and gapped sequences support up to 255
+  positions, or 53 when using lexical values or class labels.
+  [Mining sequences](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
+- Inspect installed UniDic dictionaries and search their entries by surface,
+  lemma, reading, or pronunciation. Use `ling tokenize --match-reading`
+  to find a complete UniDic analysis for a supplied reading in JSONL input.
+  [Dictionary search](DICTIONARIES.md#inspect-and-search) ·
+  [Tokenize with a reading](docs/cli-usage-guide.md#tokenize-text-with-a-supplied-reading)
+- Use `ling corpus inspect --annotations` to inventory observed span kinds
+  and document relations.
+  [Corpus inspection](docs/cli-usage-guide.md#name-a-corpus)
+- Look up Stanza languages and models or the packaged GiNZA model with
+  `ling analyzer packages`. Use `ling analyzer prepare --python` to prepare
+  a bundle with an existing CPython 3.14 installation.
+  [External analyzer setup](docs/cli-usage-guide.md#use-an-external-protocol-adapter)
+- In Analysis tools, compare published overlaps between two patterns using
+  complete results and rank adjacent patterns by join support or association.
+- Open source URLs and DOIs from the web match inspector. For Soranoha
+  documents, the reader links to the matching passage and to the release's
+  plaintext and TEI files when the release is recorded.
+
+### Changed
+
+- Find the former Workbench under **Analysis tools**. The document reader
+  opens below the selected match and puts metadata and file links in a
+  disclosure.
+- Prepared corpus builds overlap source reading, analysis, and writing.
+  JSONL match output can render records on the worker pool while preserving
+  sentence order. Prepared queries use more compact token projections and
+  specialized matcher paths for some lookarounds and span constraints.
+
+### Fixed
+
+- CoNLL-U exports preserve typed document relations. Limited exports retain
+  the original identifiers for targets outside the exported prefix.
+- The Question page sends one search per submitted scope, keeps the
+  previous results after a recoverable stream error, and discards stale
+  match inspections after a new search.
+- Corpus name registration serializes concurrent appends and repairs an
+  incomplete final line on the next write.
 
 ## [0.11.0] - 2026-11-30
 

@@ -112,9 +112,8 @@ Run each query over a single treebank file.
 | train | 7,050 | 4,658 | 4,154 | 4,063 | 69 | 4,132 | 22 | 0 |
 
 With `--b sud-direct.jsonl` alone, the test split has three `a_only` rows,
-`test-s43`, `test-s81` and `test-s155`. In `test-s81`, SUD links the nominal
-to the case particle through an intervening token. These rows show the role
-IDs and dependency edges.
+`test-s43`, `test-s81` and `test-s155`. In `test-s81`, the SUD dependency path
+from token 9 to token 11 passes through token 10.
 
 ```text
 a_only  1  0  test-s81  n=9 w=11 v=12

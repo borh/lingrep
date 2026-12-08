@@ -942,7 +942,6 @@ fn analyze_window(
             )
             .map_err(CliError::corpus)?
         };
-        // The provenance sidecar records every input's identity.
         let _ = input.identity();
         let actual = input.len();
         if kind == TextUnitKind::Sentence && actual > limit {

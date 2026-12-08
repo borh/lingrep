@@ -102,3 +102,13 @@ test('a url or doi metadata value links to its address, and no other value does'
     assert.equal(metadataValueLink(key, value), expected, `${key}=${value}`);
   }
 });
+
+test('DOI URLs preserve encoded suffixes in source links and metadata', () => {
+  const name = '10.1000/a#b';
+  const url = 'https://doi.org/10.1000/a%23b';
+  assert.equal(metadataValueLink('doi', url), url);
+  assert.deepEqual(sourceLinks(withDocument({ doi: url })).source, [
+    { kind: 'doi', href: url, text: name },
+  ]);
+  assert.equal(metadataValueLink('doi', 'doi:10.1000/a%23b'), 'https://doi.org/10.1000/a%2523b');
+});

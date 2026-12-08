@@ -194,8 +194,6 @@ impl PostingsBuilder {
                     self.pending_bytes += value.len() + PENDING_VALUE_BYTES;
                     pending.entry(value.into()).or_default()
                 };
-                // A list that already ends at this sentence holds a value the
-                // sentence repeats.
                 if list.last == self.sentences && !list.deltas.is_empty() {
                     continue;
                 }
@@ -269,7 +267,6 @@ impl PostingsBuilder {
             .map_err(|error| invalid(error.to_string()))?;
         let mut start = 0;
         let mut total_bytes = 0;
-        // Each token block's end sentence and stored length, in file order.
         let mut blocks = Vec::<(u64, u64)>::new();
         let mut batches = Vec::<std::ops::Range<u64>>::new();
         while start < reader.sentence_count() {
@@ -1062,7 +1059,6 @@ mod tests {
         let schema_id = TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes());
         let budget = Arc::new(TempBudget::new(16 * 1024 * 1024));
         let mut writer = TokenWriter::create_indexed(&path, schema, Arc::clone(&budget)).unwrap();
-        // The first sentence repeats a value, and so does a later one.
         for lemmas in [vec!["a", "a"], vec!["b"], vec!["a", "b", "a", "b"]] {
             let values = lemmas
                 .iter()

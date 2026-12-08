@@ -204,9 +204,6 @@ fn every_tracked_definition_expands_to_compilable_pattern() {
     );
 }
 
-/// The attributes each catalog under `patterns/` reads when it executes:
-/// those its predicates test, and those its `key:` and `by=` projections and
-/// `where` clauses read.
 #[test]
 fn tracked_pattern_execution_attributes_are_pinned() {
     let observed = tracked_catalog_sources()

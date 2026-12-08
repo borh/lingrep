@@ -37,14 +37,13 @@ export function locationURL(base: string, params: Record<string,string|number>, 
   return url.href;
 }
 
-/** The presentation entries the page reads and writes; `savedQuestion` keeps every other entry of a v2 file's `presentation`, as JSON text under the record's `presentation`. */
 const pageEntries=['question','evidence','view','sections','attempt','metadata','raw','context','lines'];
-/** The `lingrep.question/v2` file for `doc`: what is asked in the places `ling question run` reads, every other entry under `presentation`, with the entries a v2 file's `presentation` held that the page does not read written back unchanged. A question that names no corpus is written without one. */
+/** Encodes a v2 question and preserves presentation fields that the page does not read. */
 export function questionFile(doc: SavedQuestion): Record<string,unknown> {
   const {format:_format,source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps,presentation:kept,...presentation}=doc;
   return {format:'lingrep.question/v2',catalog:{source,...(pattern!==undefined?{pattern}:{})},...(corpus?{corpus:{name:corpus,...(analysis?{analysis}:{}),...(document!==undefined?{document}:{})}}:{}),...(where.trim()?{where}:{}),...(overlaps!==undefined?{overlaps}:{}),...(vectors_blake3!==undefined?{vectors_blake3}:{}),presentation:{...presentation,...(typeof kept==='string'?JSON.parse(kept) as Record<string,unknown>:{})}};
 }
-/** The record `questionFile` wrote `value` from, with an empty `corpus` when the question names none. Throws for a field this reader cannot apply. */
+/** Decodes v2. A missing corpus becomes an empty string; unsupported answer fields throw. */
 function questionRecord(value: Record<string,unknown>): Record<string,unknown> {
   const {catalog,corpus={},presentation={}}=value;
   if(!record(catalog)||!record(corpus)||!record(presentation)||typeof catalog.source!=='string'||(value.corpus===undefined?false:typeof corpus.name!=='string')||catalog.pattern!==undefined&&typeof catalog.pattern!=='string'||corpus.document!==undefined&&!ordinal(corpus.document))throw new Error('Choose a saved lingrep question document.');
@@ -56,7 +55,7 @@ function questionRecord(value: Record<string,unknown>): Record<string,unknown> {
   const kept=Object.fromEntries(Object.entries(presentation).filter(([key])=>!pageEntries.includes(key)));
   return {question:'',...page,...(Object.keys(kept).length?{presentation:JSON.stringify(kept)}:{}),format:'lingrep.question/v1',source:catalog.source,corpus:corpus.name??'',analysis:corpus.analysis??'',where:value.where??'',...(overlaps?{overlaps}:{}),...(catalog.pattern!==undefined?{pattern:catalog.pattern}:{}),...(corpus.document!==undefined?{document:corpus.document}:{}),...(value.vectors_blake3!==undefined?{vectors_blake3:value.vectors_blake3}:{})};
 }
-/** Reads a v1 or v2 question as the record the page opens. `where` is what is asked, so when the scope the page would build from `raw` and `metadata` differs from it, the page asks `where` as typed. */
+/** Parses v1 or v2. The saved `where` takes precedence over the scope inferred from the form. */
 export function savedQuestion(value: unknown): SavedQuestion {
   if(record(value)&&value.format==='lingrep.question/v2')value=questionRecord(value);
   else if(record(value)&&Object.hasOwn(value,'overlaps')){
@@ -70,6 +69,11 @@ export function savedQuestion(value: unknown): SavedQuestion {
   parseView(typeof value.view==='string'?value.view:null);
   const settings=questionSettings(new URLSearchParams(Object.entries(value).map(([key,field])=>[key,String(field)])));
   const where=value.where as string;
+  if(value.document!==undefined){
+    if(!ordinal(value.document))throw new Error('The saved `corpus.document` must be a document ordinal.');
+    if(where.trim())throw new Error('The saved `corpus.document` cannot be combined with `where`.');
+    if(!(value.analysis as string).trim())throw new Error('The saved `corpus.document` requires `corpus.analysis`.');
+  }
   return (scopeClause(settings.metadata,settings.raw).trim()===where.trim()?value:{...value,raw:where,metadata:'{}'}) as unknown as SavedQuestion;
 }
 

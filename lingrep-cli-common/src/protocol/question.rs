@@ -1,4 +1,4 @@
-//! The saved question: a catalog asked of a corpus under a scope.
+//! The JSON representations of saved questions.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -6,16 +6,14 @@ use serde::{Deserialize, Serialize};
 pub const QUESTION_V1: &str = "lingrep.question/v1";
 pub const QUESTION_V2: &str = "lingrep.question/v2";
 
-/// What is asked. Two equal questions over the same corpus analysis have the
-/// same answer, so nothing here may name a file or depend on the reader's
-/// machine.
+/// The answer fields describe corpus and catalog selections independently of
+/// machine-local paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Question {
     pub format: String,
     pub catalog: Catalog,
-    /// The corpus asked. Absent in a question that can be asked of any
-    /// corpus; the reader then says which.
+    /// If omitted, the reader must supply a corpus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus: Option<CorpusReference>,
     /// The scope clause, in `--where` syntax.
@@ -24,26 +22,20 @@ pub struct Question {
     /// `keep` or `longest`; absent applies the catalog's policy block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlaps: Option<String>,
-    /// The BLAKE3 digest, in hexadecimal, of the word-vector table that
-    /// answered the catalog's `near` tests. A reader holding a different
-    /// table must not answer.
+    /// Require the word-vector table with this hexadecimal BLAKE3 digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vectors_blake3: Option<String>,
-    /// Answer from a sample of the sentences; absent answers from all of them.
+    /// If omitted, use every sentence in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<Sample>,
-    /// Sentences left out, by their ordinals in the analysis `corpus.analysis`
-    /// names, which must then be present.
+    /// Zero-based sentence ordinals to exclude. Requires `corpus.analysis`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude_sentences: Option<Vec<u64>>,
-    /// Count matches per group instead of listing them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<GroupBy>,
-    /// Compare the documents `where` selects with another set of documents,
-    /// as `ling contrast` does, instead of listing or counting matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<Contrast>,
-    /// How a reader displayed the answer. It does not change the answer.
+    /// Reader-specific settings that do not affect the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -51,10 +43,8 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
-    /// The complete `.lx` source text.
     pub source: String,
-    /// The one pattern of `source` whose matches are asked for; absent asks
-    /// for every pattern `source` publishes.
+    /// Published pattern name. If omitted, select every published pattern.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
 }
@@ -62,20 +52,16 @@ pub struct Catalog {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CorpusReference {
-    /// The corpus name, which a reader resolves to an artifact.
     pub name: String,
-    /// The analysis identity the question was asked of, in hexadecimal. A
-    /// reader that resolves `name` to a different analysis must not answer.
+    /// If set, require this hexadecimal analysis identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<String>,
-    /// The one document asked, by its ordinal in the analysis `analysis`
-    /// names; absent asks every document in scope.
+    /// Document ordinal in the pinned analysis. If omitted, use all documents in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<u64>,
 }
 
-/// The second set of documents of a contrast; the question's `where` selects
-/// the first. Both select documents by their metadata only.
+/// Compare documents selected by `where` with documents selected by `versus`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Contrast {
@@ -84,7 +70,6 @@ pub struct Contrast {
     pub versus: Option<String>,
 }
 
-/// A sentence sample that depends only on the corpus, the rate and the seed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
@@ -97,7 +82,6 @@ pub struct Sample {
     pub blocks: bool,
 }
 
-/// What a count is grouped by; each is one `summarize --by-*` option.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupBy {
@@ -136,9 +120,6 @@ impl Question {
         }
     }
 
-    /// v1 is one flat record of strings and numbers. `source`, `corpus`,
-    /// `analysis`, `where`, `vectors_blake3`, `pattern` and `document` are
-    /// the question; the rest is presentation.
     fn from_v1(value: serde_json::Value) -> Result<Self, String> {
         let serde_json::Value::Object(mut fields) = value else {
             return Err("the question is not a JSON object".to_owned());
@@ -193,7 +174,6 @@ mod tests {
 
     #[test]
     fn a_v1_document_reads_as_the_same_question_with_its_display_state_set_aside() {
-        // `raw` is the page's own scope text; `where` is what was asked.
         let question = Question::from_json(
             br#"{"format":"lingrep.question/v1","question":"q","source":"a := [upos=NOUN].",
                 "corpus":"bccwj","analysis":"0586","where":" ","view":"{}","lines":20,

@@ -160,8 +160,6 @@ impl fmt::Debug for TextUnit {
 }
 
 impl PartialEq for TextUnit {
-    /// The identity is a digest of fields compared here, so it is not
-    /// compared itself.
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.kind == other.kind
@@ -254,8 +252,7 @@ impl TextUnit {
         self.normalization
     }
 
-    /// A digest of the unit's id, kind, normalization, provenance and text,
-    /// computed on the first call.
+    /// Digest of the unit’s ID, kind, normalization, provenance, and text.
     #[must_use]
     pub fn identity(&self) -> TextUnitIdentity {
         *self.identity.get_or_init(|| {

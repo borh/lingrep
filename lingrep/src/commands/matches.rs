@@ -1134,7 +1134,6 @@ fn match_evidence(
     })
 }
 
-/// The run-wide settings a JSONL match record is rendered from.
 struct JsonlRecordFormat<'a> {
     requested_context: usize,
     projection: &'a PublishedProjection,
@@ -1589,8 +1588,6 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
     }
 }
 
-/// The JSONL lines of one run of a partition's sentences, rendered ahead of
-/// their publication.
 struct RenderedRecords {
     lines: Vec<u8>,
     /// For each sentence rendered completely: where its lines end in `lines`,
@@ -1602,11 +1599,6 @@ struct RenderedRecords {
 }
 
 impl<W: Write> DirectMatchSink<'_, W> {
-    /// Whether a partition's records are rendered on the worker pool.
-    ///
-    /// The other outputs and options decide record by record what to write
-    /// next: a limit and a retained sample by the records before, the human
-    /// output by the clock.
     fn renders_partitions_in_parallel(&self) -> bool {
         matches!(self.output, MatchSinkOutput::Jsonl)
             && self.limit.is_none()
@@ -1615,12 +1607,7 @@ impl<W: Write> DirectMatchSink<'_, W> {
             && self.endings.is_none()
     }
 
-    /// Renders a partition's records on `pool`, then writes them in sentence
-    /// order.
-    ///
-    /// The output, the counters and the cancellation points are those of
-    /// publishing the sentences one at a time. On a rendering failure the
-    /// records before the failing one are written before the error returns.
+    /// Publishes in sentence order and preserves records before a rendering failure.
     fn publish_rendered_partition<V: lingrep_core::token_match::TokenSequence + Sync, R: Sync>(
         &mut self,
         pool: &rayon::ThreadPool,
@@ -1630,8 +1617,6 @@ impl<W: Write> DirectMatchSink<'_, W> {
         view: for<'r> fn(&'r R) -> RecordView<'r>,
         cancel: &CancellationFlag,
     ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
-        // Every record takes one sequence number, so each sentence's first
-        // number is known before any record is rendered.
         let mut first_sequences = Vec::with_capacity(records.len());
         let mut next_sequence = self.sequence;
         for records in records {
@@ -1646,8 +1631,6 @@ impl<W: Write> DirectMatchSink<'_, W> {
             evidence: self.evidence.as_deref(),
             char_offsets: self.char_offsets,
         };
-        // Bounded fan-out: at most PARTITION_PUBLICATION_WIDTH concurrent
-        // tasks, however wide the shared pool is.
         let chunk = locations
             .len()
             .div_ceil(lingrep_core::execution::PARTITION_PUBLICATION_WIDTH)
@@ -2169,9 +2152,6 @@ mod tests {
             .collect()
     }
 
-    /// Publishes `records` one sentence at a time and as one partition, and
-    /// returns both outcomes: the bytes written, the result, and the sink's
-    /// counters.
     fn sentence_and_partition_publication(
         sentences: &[Vec<TokenInfo>],
         records: &[Vec<PublishedRecord>],
@@ -2239,8 +2219,6 @@ mod tests {
 
     #[test]
     fn a_partition_publishes_what_its_sentences_publish_one_at_a_time() {
-        // More sentences than the publication fan-out, so a chunk holds
-        // several, and some sentences have no records.
         let counts = [3, 0, 1, 5, 0, 0, 2, 4, 1, 0, 7, 2, 1, 3, 0, 6, 2, 1, 1];
         let sentences = vec![sink_test_sentence(); counts.len()];
         let records = counts.map(sink_test_records);
@@ -2310,8 +2288,6 @@ mod tests {
     #[test]
     fn a_partition_writes_the_records_before_a_rendering_failure() {
         let mut sentences = vec![sink_test_sentence(); 12];
-        // A token without text cannot be rendered. The failing record is the
-        // third of its sentence.
         sentences[7][2] = TokenInfo::default();
         let records = [3; 12].map(sink_test_records);
         let [by_sentence, by_partition] =

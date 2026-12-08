@@ -55,14 +55,12 @@ ling dictionary search ハシ --field reading --match prefix
 ling --json dictionary search 猫 --dict-path /path/to/unidic.dic
 ```
 
-Search returns stored UniDic entries in dictionary row order. Homographs
-have separate word IDs. The default field is the exact surface. The
-`reading` field is the lexeme reading (`lForm`), and `pronunciation` is
-the pronunciation of the stored form (`pron`). Prefix and substring
-search use literal characters from the selected field. Search reads the
-Vibrato lexicon directly. Results include the dictionary digest in JSONL
-and retain the original UniDic feature names. A search shows up to 25
-entries by default. Use `--limit all` to stream every matching entry.
+Search defaults to the exact surface and returns up to 25 entries in
+dictionary order, with separate word IDs for homographs. The `reading`
+field uses the lexeme reading (`lForm`), and `pronunciation` uses the
+stored form’s pronunciation (`pron`). Prefix and substring searches
+are literal. Use `--limit all` to stream every matching entry and
+`--json` to include the dictionary digest and named UniDic features.
 
 ## Licenses
 

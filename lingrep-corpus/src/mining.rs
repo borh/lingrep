@@ -356,7 +356,6 @@ impl<'de> Deserialize<'de> for Symbol {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut fields: A) -> Result<Symbol, A::Error> {
-                // Spill records are MessagePack arrays with a known field count.
                 match fields.size_hint() {
                     Some(2) => Ok(Symbol::Scalar {
                         value: fields
@@ -1233,7 +1232,6 @@ impl LexicalValues {
     }
 }
 
-/// Labels keyed by the length-prefixed bytes of a token's class-key values.
 struct ClassLabels(HashMap<Box<[u8]>, Arc<str>>);
 
 impl ClassLabels {

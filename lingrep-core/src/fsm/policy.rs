@@ -1199,7 +1199,6 @@ impl PolicyStats {
     }
 }
 
-/// Removes synthesized emitters and applies the published-name selection, if any.
 ///
 /// This is pass 1 of [`apply_policy`] on its own, and it is what `--raw-matches`
 /// runs. Raw output is therefore the catalog's own canonical matches exactly:

@@ -583,8 +583,6 @@ fn binding_failures_precede_independent_whole_match_width_errors() {
 }
 
 // ---------------------------------------------------------------------------
-// Tag projections require a single-token binding. Presence tags can also
-// report captures with wider spans.
 const QUANTIFIED: &str = "pattern p := ((?<c> [text=実験]) [text=と]){1,3} [text=行っ].\n";
 const WIDE: &str = "pattern p := (?<c> [text=実験]{1,3}) [text=を].\n";
 

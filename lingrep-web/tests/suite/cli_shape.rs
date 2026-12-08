@@ -44,8 +44,6 @@ fn corpus_flag_now_declares_additional_corpora() {
     );
 }
 
-/// A value spelled as a corpus name is served from the record `ling` keeps,
-/// and a name without a record is an error, not a path.
 #[test]
 fn corpus_flag_reads_named_corpora_from_the_record() {
     use lingrep_core::token_match::TokenInfo;
@@ -100,8 +98,6 @@ fn corpus_flag_reads_named_corpora_from_the_record() {
          [A-Za-z0-9_-]{1,64} and not be 'default'; write --corpus KEY=猫の本"
     );
 
-    // `ling` and the service reject a line in a schema this release does not
-    // read.
     let future = names.path().join("future.jsonl");
     fs::write(
         &future,

@@ -641,9 +641,6 @@ Use `ling question init > question.json` to generate an editable starter.
 Pass `--pattern SOURCE` to put your own catalog source in the file. Run
 `ling --json contracts lingrep.question/v2` for the JSON Schema.
 
-A question is a JSON value holding a catalog's source text and optionally
-a corpus name, a scope clause and an overlap choice.
-
 ```json
 {
   "format": "lingrep.question/v2",
@@ -659,12 +656,10 @@ ling --json question run question.json --summarize -- --top 20
 ling question run question.json --corpus novels
 ```
 
-When `corpus.analysis` is present, the run reads the artifact the name was
-recorded at under that analysis, as `--corpus NAME@ANALYSIS` does, without
-reading the source again. When no such artifact is recorded, the corpus is
-resolved [by name](#name-a-corpus), and if it now has a different analysis
-identity the run fails without output. Omit the field to ask the corpus as
-it is now.
+Set `corpus.analysis` to pin an analysis. The CLI first tries the recorded
+artifact for that identity. If it is unavailable, the CLI resolves the
+[name](#name-a-corpus) and requires that analysis before writing results.
+Omit the field to use the current analysis.
 
 A question without `corpus` can be asked of any corpus: give one with
 `--corpus`, by name or path. `--corpus` also replaces the corpus and the
@@ -700,9 +695,8 @@ decoding token batches, using the same group identities and ordering as a
 live summary. The question's selection and grouping policy are fixed by the
 saved run. You can choose an output format and a row limit when reading it.
 
-Four optional fields narrow, regroup or compare what is asked. Only
-`ling question run` applies them; the question interface rejects a question
-that sets one.
+Use `ling question run` for the following fields. The web interface rejects
+questions that set any of them.
 
 | Field | Meaning | Equivalent option |
 |---|---|---|
@@ -711,12 +705,12 @@ that sets one.
 | `group_by` | `{"kind": "document"}`, `"section"`, `"token_width"`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "sentences": N}` or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
 | `contrast` | `{"versus": CLAUSE}`: compare the documents `where` selects with those `versus` selects; an absent clause selects every document | `ling contrast --where --versus` |
 
-A question with `group_by` is answered by `summarize`. A question with
-`contrast` is answered by `ling contrast` over a count table that the run
-writes to a temporary directory and deletes, so the `table` of its run
-record is empty. It cannot also set `group_by`, `sample` or
-`exclude_sentences`, because a count table counts every sentence, and it
-has no `--summarize` or TSV answer.
+With `group_by`, the CLI runs `summarize`. With `contrast`, it builds a
+temporary count table, runs `contrast`, and leaves `table` empty in the
+run record. A contrast rejects `group_by`, `sample`, `exclude_sentences`,
+`--summarize`, and TSV output. Set overlap policy in the catalog for
+contrast questions. The `overlaps` field is available for matching and
+summary questions.
 
 The CLI and question interface both apply `catalog.pattern` to select a
 published definition, and `corpus.document` to select one document from the
@@ -727,13 +721,9 @@ running the CLI. A missing or different table stops the run. Both runners
 also apply the saved `overlaps` override. Pattern, document, and vector
 selections are available for matching and summary questions.
 
-A `lingrep.question/v1` file saved by an earlier question interface is
-accepted. A v2 file with a field this release does not define is rejected,
-so a later field that changes the answer cannot be ignored. `presentation`
-is the exception: readers keep it and do not interpret it, and the
-interface saves back unchanged the entries it does not read. `where` is
-what is asked: when the interface's own `raw` and `metadata` entries
-describe another scope, it opens the question with `where`.
+Both readers accept v1 questions and reject unrecognized v2 answer fields.
+The web interface preserves unfamiliar entries in `presentation` and uses
+`where` when the saved form describes a different scope.
 
 ## Sampling a corpus with `--sample`
 
@@ -1106,12 +1096,6 @@ emit them in the same CoNLL-U stream. Lingrep queries the `ner` and
 head comes from its head base phrase when that phrase has a marked
 morpheme head. Clause governor links follow the base-phrase dependencies.
 
-Match character offsets count Unicode code points in the sentence reconstructed
-from the analysis. KWJA can change both the spelling and length of that
-sentence. If KWJA normalizes `ｶﾞﾗｽの窓` to `ガラスの窓`, a match on `窓`
-starts at offset 4 in the imported sentence and offset 5 in the original
-text. Supply the original text at import to recover its coordinate range.
-
 ```bash
 uv run --no-project --with rhoknp==1.8.2 python "$adapter" \
   import-knp parsed.knp --semantic-spans > parsed.conllu
@@ -1174,9 +1158,9 @@ ling --json matches --evidence --pattern 'window := [text=窓].' aligned.conllu
 
 The match's `char_span` addresses the analyzed sentence.
 `evidence.original_char_span` is a half-open range of Unicode code points
-from the start of the original document. The same field is available for
-prepared corpora. In the example above, `窓` has analyzed range `4..5` and
-original range `5..6`.
+from the start of the original document and is available for prepared
+corpora. If KWJA normalizes `ｶﾞﾗｽの窓` to `ガラスの窓`, a match on `窓`
+has analyzed range `4..5` and original range `5..6`.
 
 Lingrep includes the original range only when every matched word has a
 source range. Words introduced entirely by correction and words with
@@ -1246,25 +1230,21 @@ ling corpus inspect essays --metadata --annotations
 ling matches --corpus essays --patterns catalog.lx
 ```
 
-The list shows the last recorded artifact and analysis identity for each
-saved name, including names whose artifacts need attention. Inspection
-reads the recorded artifact without reading the source. An existing path
-takes precedence when inspecting a bare name. `--metadata` lists fields
-available for `--where`. Prepared queries warn with
-`scope_field_unavailable` when their document or sentence fields are
-missing. `--annotations` lists the token attributes, span-kind counts, and
-stored document-relation layers with counts for edges and observed
-sentences. It also counts resolved entity memberships. A layer with an
-observed sentence and zero edges was explicitly observed. For inventories
-with more than 256 span kinds, pass `--after-span-kind KIND` with the last
-kind shown to see the next page.
+`ling corpus list` shows the last recorded artifact and analysis for each
+name, with any problem opening the artifact. Inspection opens the recorded
+artifact without reading the source. An existing path takes precedence
+over a name for `corpus inspect`.
 
-A query by name reads the source to derive its identity, reuses the
-artifact beside the source when one matches, and otherwise prepares one. A
-changed source or a new lingrep release therefore needs no new path.
-Every command that takes `--corpus` accepts a name. Analyzer options given
-to `corpus build --name`, such as `--analyzer sudachi` or
-`--normalization nfc`, are recorded with it.
+Use `--metadata` to find fields available for `--where`. A prepared query
+reports `scope_field_unavailable` for missing scope fields. Use
+`--annotations` to list token attributes, span kinds, relation edges
+and observed sentences by layer, and resolved entity memberships. A layer
+can be observed with zero edges. If the inventory spans multiple pages,
+pass the last displayed kind to `--after-span-kind`.
+
+Commands that prepare a corpus use the recorded reader and analyzer
+options, such as `--analyzer sudachi` or `--normalization nfc`. They reuse
+an artifact for the current source and settings or build it if needed.
 
 The spelling of a `--corpus` value decides what it is. A value made only of
 letters and digits of any script, `_` and `-`, beginning with a letter or
@@ -1280,21 +1260,17 @@ line records the build options in force, the analysis identity they
 produced and the artifact holding it. The name stands for its last line.
 `--corpus NAME@ANALYSIS`, with a prefix of an analysis identity, reads the
 artifact an earlier line recorded without reading the source, and fails if
-that artifact is gone. `ling doctor --corpus NAME` checks the artifact the
-last line records and builds nothing.
+that artifact is gone. `ling doctor --corpus NAME` checks the latest
+recorded artifact without rebuilding.
 
-A line left incomplete by an interrupted append is skipped. The next append
-replaces the incomplete tail. Any unreadable complete line stops every
-use of the name with an error that gives its line number; delete that line
-to use the name again.
+Reads skip an incomplete final line, and the next append replaces it.
+An invalid complete line blocks use of the name. The error identifies
+the line to repair or remove.
 
-A machine that holds an artifact without its source, such as a server that
-receives a built copy, names it with `ling corpus name NAME ARTIFACT`. The
-name then stands for that artifact. The same holds for a built name whose
-source has since gone: the name reads the last artifact it recorded. When
-that artifact cannot be read, for example after a release changes the
-artifact format, the error gives the `corpus build` command to run where
-the source is.
+On a machine without the source, register a prepared copy with
+`ling corpus name NAME ARTIFACT`. If a previously registered source is
+unavailable, commands use its last recorded artifact. When that artifact
+fails to open, the diagnostic gives the command to rebuild at the source.
 
 `ling serve --corpus essays`, or `--corpus KEY=essays` to choose the key in
 links, serves the artifact the name last resolved to. The service reads the
@@ -1305,9 +1281,9 @@ on the name, or `ling corpus build --name`, and restart the service.
 `NAME` is also the key, which must match `[A-Za-z0-9_-]{1,64}`, so a name
 such as `青空文庫` is served as `--corpus aozora=青空文庫`.
 
-`ling corpus prune --name essays` selects the current artifact with the
-recorded options, so none are passed again. Every prune keeps the artifact
-each name in the store stands for, and reports it as `named`.
+`ling corpus prune --name essays` selects the current artifact using the
+recorded build options. Pruning keeps the latest artifact recorded for
+each name and reports those artifacts as `named`.
 
 ### Add standoff token labels
 

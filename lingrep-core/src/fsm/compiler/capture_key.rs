@@ -1,9 +1,4 @@
-//! Validating captures referenced by policy projections.
-//!
-//! Keys, projected tags, and scoped transforms resolve a capture in the
-//! definition's lexical scope and check the width their operation requires.
-//! This runs after materialization, which supplies each declaration's path
-//! and expression. At runtime publication reads the retained span.
+//! Resolves capture references in publication policy within lexical scope.
 
 use super::diagnostic::DiagnosticSeverity;
 use compact_str::CompactString;

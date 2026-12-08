@@ -1,8 +1,5 @@
-//! Named corpora: a name, and the record of every artifact it has resolved to.
-//!
-//! Each name has one append-only file. A line records the build options in
-//! force and the artifact they selected, so the name's current meaning is its
-//! last line and its earlier meanings stay addressable as `NAME@ANALYSIS`.
+//! Resolves saved names to prepared corpora and rebuilds from recorded options
+//! when the command permits it.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -20,8 +17,6 @@ use crate::error::CliError;
 use crate::presentation::OutputMode;
 use crate::terminal::TerminalArbiter;
 
-/// One named corpus: its source and the `corpus build` options that decide
-/// which artifact answers to that source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
@@ -39,7 +34,6 @@ pub(crate) struct Entry {
     analyzer_arguments: Vec<String>,
 }
 
-/// `--flag=value` for a value-enum option that differs from its default.
 fn choice<T: ValueEnum + Default + PartialEq>(flag: &str, value: T) -> Option<String> {
     (value != T::default())
         .then(|| value.to_possible_value())
@@ -124,7 +118,6 @@ impl Entry {
             .map_err(|error| CliError::Corpus(format!("corpus entry input format: {error}")))
     }
 
-    /// The build this entry describes.
     pub(crate) fn build_request(&self) -> Result<BuildRequest, CliError> {
         Ok(BuildRequest {
             root: self.root.clone(),
@@ -136,7 +129,6 @@ impl Entry {
         })
     }
 
-    /// The `corpus build` command line that repeats this build under `name`.
     fn build_command(&self, name: &str) -> String {
         let quote = lingrep_cli_common::quote_posix;
         let mut words = vec![
@@ -195,7 +187,6 @@ impl Entry {
         })
     }
 
-    /// The source and the inputs that select its current artifact.
     pub(crate) fn current_inputs(&self) -> Result<(PathBuf, CurrentInputArgs), CliError> {
         Ok((
             self.root.clone(),
@@ -213,8 +204,6 @@ impl Entry {
 pub(crate) use lingrep_cli_common::corpus_names::Reference;
 use lingrep_cli_common::corpus_names::{self, Line};
 
-/// The file recording `name`. Fails when `name` cannot name a corpus or the
-/// corpus store has no location.
 pub(crate) fn history_path(name: &str) -> Result<PathBuf, CliError> {
     let Some(Reference {
         name,
@@ -249,14 +238,12 @@ fn history(name: &str) -> Result<Vec<Line<Entry>>, CliError> {
         })
 }
 
-/// The hexadecimal analysis identity of the artifact at `path`.
 pub(crate) fn analysis_of(path: &Path) -> Result<String, CliError> {
     Ok(lingrep_corpus::format_identity(
         CorpusArtifact::open(path)?.analysis_identity().as_bytes(),
     ))
 }
 
-/// Appends what `name` resolved to, unless its last line already says so.
 pub(crate) fn record(
     name: &str,
     definition: Option<&Entry>,
@@ -292,7 +279,6 @@ pub(crate) fn record(
     file.write_all(line.as_bytes()).map_err(CliError::Io)
 }
 
-/// The build `name` currently stands for.
 pub(crate) fn lookup(name: &str) -> Result<Entry, CliError> {
     history(name)?
         .pop()
@@ -304,7 +290,6 @@ pub(crate) fn lookup(name: &str) -> Result<Entry, CliError> {
         })
 }
 
-/// What a reference stands for, decided from the record without building.
 pub(crate) enum Decision {
     /// Build, or reuse, the current artifact of this recorded source.
     Build(Entry),
@@ -312,12 +297,9 @@ pub(crate) enum Decision {
     Recorded(PathBuf),
 }
 
-/// Decides what `reference` stands for.
-///
-/// `NAME` is a build of its recorded source when that source is on this
-/// machine, and otherwise the artifact its last line records. `NAME@ANALYSIS`
-/// reads only the record and is the artifact stored under that analysis
-/// identity.
+/// Unqualified names use the recorded source when it exists and fall back
+/// to the last artifact otherwise. An analysis prefix selects a stored
+/// artifact without consulting the source.
 pub(crate) fn decide(reference: &Reference) -> Result<Decision, CliError> {
     if reference.analysis.is_some() {
         return recorded(reference).map(Decision::Recorded);
@@ -377,8 +359,6 @@ pub(crate) fn recorded(reference: &Reference) -> Result<PathBuf, CliError> {
     Ok(line.artifact)
 }
 
-/// Every artifact a corpus name in the store stands for, by its canonical
-/// path, with the names that stand for it.
 fn name_records() -> Result<BTreeMap<String, PathBuf>, CliError> {
     let mut records = BTreeMap::new();
     let Some(directory) = corpus_names::directory() else {
@@ -464,8 +444,6 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command, CorpusCommand};
 
-    /// The analyzer a name stands for is the one it was built with, even when
-    /// that is the default and the caller's configuration names another.
     #[test]
     fn an_entry_without_analyzer_arguments_records_the_default_analyzer() {
         let parse = |arguments: &[&str]| {

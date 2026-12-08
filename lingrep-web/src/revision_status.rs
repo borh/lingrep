@@ -240,8 +240,6 @@ pub fn project_revision_status(view: Option<&CoordinatorView>) -> RevisionStatus
         Some(AttemptPhase::Failed(failure)) => (
             match failure.category {
                 ErrorCategory::Compile => {
-                    // The page has one pattern box, so its internal
-                    // source name tells the reader nothing.
                     diagnostic = Some(failure.message.replace(
                         &format!("{}:", crate::patterns::WEB_PATTERN_SOURCE_NAME),
                         "",

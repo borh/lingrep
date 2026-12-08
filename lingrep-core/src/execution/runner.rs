@@ -192,12 +192,8 @@ impl SinkControl {
 /// counting-shard clamp, and the choice is measured, not derived.
 pub const PARTITION_PUBLICATION_WIDTH: usize = 8;
 
-/// Publishes `items` in order through `push`, which is how a partition is
-/// published one sentence at a time.
-///
-/// Returns each published item's control and whether the run was cancelled.
-/// Cancellation is checked before and after every item, and nothing follows an
-/// item whose control is [`SinkControl::StopAfter`].
+/// Checks cancellation before and after each push and stops after the first
+/// [`SinkControl::StopAfter`]. Returns the control for each completed push.
 pub fn publish_ordered<T, E>(
     items: impl ExactSizeIterator<Item = T>,
     cancel: &CancellationFlag,
@@ -1271,13 +1267,11 @@ trait PartitionConsumer<V> {
         partition: ReadyPartition<'_, V>,
     ) -> Result<BatchControl, ExecutionError>;
 
-    /// Drops the first `retired` sentences, which no later partition reads.
     fn release(&mut self, sentences: &mut Vec<V>, retired: usize) {
         sentences.drain(..retired);
     }
 }
 
-/// Retiring fewer sentences than this drops them on the calling thread.
 const PARALLEL_RELEASE_SENTENCES: usize = 256;
 
 struct PartitionRunner<'a, K, P, O, M> {

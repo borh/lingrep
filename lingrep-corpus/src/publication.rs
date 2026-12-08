@@ -429,7 +429,6 @@ pub struct StagingDirectory {
 }
 
 impl StagingDirectory {
-    /// The private directory in which to stage a complete artifact.
     pub fn path(&self) -> &Path {
         &self.path
     }

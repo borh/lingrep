@@ -314,7 +314,7 @@ export interface SourceLinks {
   readonly filesPinned: boolean;
 }
 
-const DOI = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/\S+)$/i;
+const DOI = /^(?:(https?:\/\/(?:dx\.)?doi\.org\/)|doi:)?(10\.\d{4,9}\/\S+)$/i;
 const SORANOHA_ID = /^\d{6}_\d{6}$/;
 const RELEASE_HASH = /^[0-9a-f]{64}$/;
 
@@ -369,25 +369,27 @@ function soranohaWorkLinks(
 }
 
 function doiLink(value: unknown): { href: string; doi: string } | null {
-  const doi = typeof value === 'string' ? DOI.exec(value.trim())?.[1] : undefined;
-  return doi ? { href: `https://doi.org/${doi.split('/').map(encodeURIComponent).join('/')}`, doi } : null;
+  const match = typeof value === 'string' ? DOI.exec(value.trim()) : null;
+  if (!match) return null;
+  const [, resolver, suffix] = match;
+  try {
+    const doi = resolver ? decodeURIComponent(suffix) : suffix;
+    return { href: `https://doi.org/${doi.split('/').map(encodeURIComponent).join('/')}`, doi };
+  } catch (error) {
+    if (error instanceof URIError) return null;
+    throw error;
+  }
 }
 
-/** The address a document metadata value links to: an http(s) `url` value, or a `doi` value resolved through doi.org; `null` for any other key or value. */
+/** Resolves HTTP(S) URLs and DOI values. Other metadata has no link. */
 export function metadataValueLink(key: string, value: string): string | null {
   if (key === 'url') return webUrl(value);
   if (key === 'doi') return doiLink(value)?.href ?? null;
   return null;
 }
 
-/**
- * For a document whose `url` is `https://soranoha.org/works/<identifier>/`, returns a link to that Soranoha work's reader in `source`, and its
- * plaintext page and TEI file in `files`; a 64-hex `release` pins the files to that release and sets `filesPinned`. The reader and plaintext
- * links carry a text fragment that selects the match only when `sentence` or `row.sentence_text` supplies the matched sentence.
- * For any other document, `source` holds its `url` when that value is an http(s) URL, with the URL's host name as `text`. For every document,
- * `source` adds a doi.org link when `doi` holds a DOI, bare or prefixed with `doi:` or a doi.org URL, with the DOI as `text`; a Soranoha
- * work's `doi` identifies the archive release that contains it, so its kind is `release-doi`.
- */
+/** Resolves source links and Soranoha files. A valid release digest pins the files,
+ * and text fragments require the matched sentence. */
 export function sourceLinks(
   row: Pick<MatchRecord, 'source_metadata' | 'surface' | 'sentence_text'>,
   sentence?: readonly [string, string, string],

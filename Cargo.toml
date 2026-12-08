@@ -67,9 +67,6 @@ trycmd = "0.15"
 lto = "fat"
 codegen-units = 1
 
-# The release build with line tables, so `scripts/profile_cpu.py` can name
-# functions in a binary optimized like the shipped one. The script adds frame
-# pointers through RUSTFLAGS, so build this profile through the script.
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"

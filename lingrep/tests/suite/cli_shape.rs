@@ -2435,6 +2435,45 @@ fn retired_analyzer_options_fail_before_planning_or_reading_input() {
 }
 
 #[test]
+fn worker_help_describes_the_automatic_default() {
+    for command in [&["matches"][..], &["summarize"], &["corpus", "build"]] {
+        let output = lingrep().args(command).arg("--help-all").output().unwrap();
+        assert!(output.status.success(), "{command:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        let workers = help
+            .split_once("--workers <WORKERS>")
+            .unwrap()
+            .1
+            .split("\n      --")
+            .next()
+            .unwrap();
+        assert!(workers.contains("Default: auto"), "{command:?}: {workers}");
+        assert!(workers.contains("physical cores"), "{command:?}: {workers}");
+        assert!(!workers.contains("[default:"), "{command:?}: {workers}");
+    }
+}
+
+#[test]
+fn worker_count_defaults_to_available_cpus_capped_at_physical_cores() {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let automatic = available.min(num_cpus::get_physical()).max(1);
+    for command in [
+        &["ling", "matches", "--pattern", "[].", "source.txt"][..],
+        &["ling", "summarize", "--pattern", "[].", "source.txt"],
+        &["ling", "corpus", "build", "source.txt"],
+    ] {
+        let config = |workers: &[&str]| {
+            Cli::try_parse_from(command.iter().chain(workers).copied())
+                .unwrap()
+                .execution_config()
+                .unwrap()
+        };
+        assert_eq!(config(&[]).workers, automatic, "{command:?}");
+        assert_eq!(config(&["--workers", "3"]).workers, 3, "{command:?}");
+    }
+}
+
+#[test]
 fn routine_help_keeps_advanced_options_available_by_explicit_request() {
     let check = lingrep().args(["check", "--help-all"]).output().unwrap();
     assert!(check.status.success());

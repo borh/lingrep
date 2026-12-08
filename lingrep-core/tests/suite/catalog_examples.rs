@@ -87,11 +87,6 @@ fn every_tracked_catalog_example_is_published() {
     assert_eq!(unpublished, Vec::<(String, String, String)>::new());
 }
 
-/// An empty failure list is the same value whether every example passed or
-/// none were found, so the number of executed entries is pinned per catalog.
-///
-/// The count is of entries, not `examples:` keys: one key can hold several
-/// strings, and each string is tokenized and matched.
 #[test]
 fn the_verified_example_counts_are_what_the_catalogs_contain() {
     let counts = tracked_catalog_sources()
@@ -104,11 +99,6 @@ fn the_verified_example_counts_are_what_the_catalogs_contain() {
     });
 }
 
-/// The number of lines in `text` that open one of the annotation `keys`.
-///
-/// Read from the source text, not from the compiled catalog, so a regression
-/// in how examples or anchors are collected cannot lower both sides of the
-/// comparisons below.
 fn declared_annotations(text: &str, keys: &[&str]) -> usize {
     text.lines()
         .filter(|line| {
@@ -118,8 +108,6 @@ fn declared_annotations(text: &str, keys: &[&str]) -> usize {
         .count()
 }
 
-/// Asserts that every catalog declaring one of `keys` checks at least one entry
-/// per declared key, and that at least one catalog declares one.
 fn assert_declared_claims_are_checked(keys: &[&str], checked: impl Fn(&str, &str) -> usize) {
     let mut declaring = 0;
     let mut short = Vec::new();
@@ -144,8 +132,6 @@ fn assert_declared_claims_are_checked(keys: &[&str], checked: impl Fn(&str, &str
     );
 }
 
-/// Unlike the snapshot above, `just repin-catalogs` cannot accept a catalog
-/// whose declared examples stopped being found.
 #[test]
 fn every_declared_examples_key_has_a_checked_entry() {
     assert_declared_claims_are_checked(&["examples", "counterexamples"], |name, text| {
@@ -233,8 +219,6 @@ fn every_tracked_catalog_nesting_claim_holds() {
     );
 }
 
-/// The number of executed nesting-claim entries per catalog, pinned for the
-/// same reason as the example counts.
 ///
 /// The count is `witness` plus `divergence` entries, because it is entries that
 /// get tokenized and executed. Counting anchors would report one claim verified
@@ -251,8 +235,6 @@ fn the_verified_nesting_claim_counts_are_what_the_catalogs_contain() {
     });
 }
 
-/// Unlike the snapshot above, `just repin-catalogs` cannot accept a catalog
-/// whose declared anchor claims stopped being found.
 #[test]
 fn every_declared_nesting_claim_has_a_checked_entry() {
     assert_declared_claims_are_checked(&["max_nesting"], |name, text| {

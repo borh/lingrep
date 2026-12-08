@@ -4264,7 +4264,10 @@ async fn a_saved_question_is_a_v2_file_that_opens_like_its_v1_record() -> WebDri
                const kept = {...saved, presentation: {...saved.presentation, note: {by: 'me'}}}; \
                const answers = [text, await open(saved), await open(window.__probe.questionDocument()), await open({...saved, sample: {rate: 0.1}})]; \
                const keptOpened = await open(kept); \
-               return [...answers, Array.isArray(keptOpened) ? opened.at(-1) : keptOpened]; \
+               const preservedAddress = Array.isArray(keptOpened) ? opened.at(-1) : keptOpened; \
+               return [...answers, preservedAddress, \
+                 await open({...saved, where: '@document.year >= 1900'}), \
+                 await open({...saved, corpus: {...saved.corpus, analysis: undefined}})]; \
              })();",
             Vec::new(),
         ).await?.json().clone();
@@ -4284,7 +4287,13 @@ async fn a_saved_question_is_a_v2_file_that_opens_like_its_v1_record() -> WebDri
         assert_eq!(observed[1], observed[2], "the v2 file and the v1 record open the same address");
         assert!(observed[3].as_str().is_some_and(|error| error.contains("`sample`")), "{}", observed[3]);
 
-        // A `presentation` entry the page does not read is saved back unchanged.
+        for (index, field) in [(5, "`where`"), (6, "`corpus.analysis`")] {
+            let diagnostic = observed[index]
+                .as_str()
+                .unwrap_or_else(|| panic!("the invalid question opened: {}", observed[index]));
+            assert!(diagnostic.contains("`corpus.document`") && diagnostic.contains(field), "{diagnostic}");
+        }
+
         let kept = observed[4]
             .as_str()
             .filter(|url| url.starts_with("http"))

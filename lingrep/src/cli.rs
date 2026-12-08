@@ -2462,9 +2462,13 @@ pub struct RuntimeArgs {
     pub max_temp_bytes: u64,
 
     /// Number of worker threads used for analysis and matching.
+    ///
+    /// Default: auto, the smaller of the process's available CPU count and the
+    /// number of physical cores.
     #[arg(
         long,
         default_value_t = default_workers(),
+        hide_default_value = true,
         value_parser = positive_usize,
         help_heading = "Execution", hide_short_help = true)]
     pub workers: usize,

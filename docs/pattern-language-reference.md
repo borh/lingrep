@@ -482,9 +482,9 @@ or an external referent such as `著者`. Unresolved references supply no
 witness. Coreference follows the explicit imported edge in its recorded
 direction.
 
-`_` asks for existence. `(?<argument> [])` emits one assignment per
-distinct endpoint. `as $case` emits one per edge, including parallel edges
-between the same endpoints. These assignments appear in `graph_bindings`
+Use `_` to test whether an edge exists. Use `(?<argument> [])` for one
+assignment per distinct endpoint, or add `as $case` for one per edge,
+including parallel edges between the same endpoints. These assignments appear in `graph_bindings`
 with `binding_kind: "document"`. A span endpoint is identified by corpus
 sentence ordinal and zero-based span ID. An edge includes its corpus ordinal,
 layer, label, endpoints and available source metadata. Body captures and

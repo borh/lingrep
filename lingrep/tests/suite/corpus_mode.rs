@@ -329,8 +329,6 @@ fn artifacts_beside(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// A name given to `corpus build` answers `--corpus` like the artifact's path,
-/// and follows the source when the source changes.
 #[test]
 fn a_named_corpus_resolves_to_the_current_artifact_of_its_source() {
     let dictionary = MiniDictionary::new();
@@ -379,7 +377,6 @@ fn a_named_corpus_resolves_to_the_current_artifact_of_its_source() {
         "a current artifact is reused"
     );
 
-    // The spelling decides: a directory called `animals` does not capture the name.
     let shadow = tempfile::tempdir().unwrap();
     fs::create_dir(shadow.path().join("animals")).unwrap();
     let shadowed = lingrep()
@@ -432,8 +429,6 @@ fn a_named_corpus_resolves_to_the_current_artifact_of_its_source() {
     );
 }
 
-/// Pruning by name selects the current artifact with the recorded reader
-/// options, which a prune by source would need supplied again.
 #[test]
 fn pruning_a_named_corpus_keeps_the_artifact_its_recorded_options_select() {
     let dictionary = MiniDictionary::new();
@@ -507,8 +502,6 @@ fn a_corpus_name_may_be_written_in_japanese() {
     }
 }
 
-/// An analyzer option given at build time is part of what the name stands
-/// for, and the commands that read an artifact directly accept the name.
 #[test]
 fn a_named_corpus_keeps_its_analyzer_options_and_is_read_by_table() {
     let dictionary = MiniDictionary::new();
@@ -565,8 +558,6 @@ fn a_named_corpus_keeps_its_analyzer_options_and_is_read_by_table() {
     assert_success(&read);
 }
 
-/// A machine that holds an artifact without its source still answers by name,
-/// and says how to rebuild once that artifact cannot be read.
 #[test]
 fn a_name_without_its_source_reads_the_recorded_artifact() {
     let dictionary = MiniDictionary::new();
@@ -624,14 +615,12 @@ fn a_name_without_its_source_reads_the_recorded_artifact() {
     );
 }
 
-/// `ling` with the corpus store at `store`.
 fn ling_in(store: &std::path::Path) -> assert_cmd::Command {
     let mut command = lingrep();
     command.env("LINGREP_CORPUS_HOME", store);
     command
 }
 
-/// Builds `root` with `arguments` and returns the artifact the build added.
 fn build_new(
     store: &std::path::Path,
     dictionary: &MiniDictionary,
@@ -656,7 +645,6 @@ fn build_new(
     added.remove(0)
 }
 
-/// What a `corpus prune --json` plan keeps by name and removes, by path.
 fn prune_plan(
     store: &std::path::Path,
     arguments: &[&std::ffi::OsStr],
@@ -692,9 +680,6 @@ fn prune_plan(
     (kept, removed)
 }
 
-/// Every artifact a corpus name stands for survives a prune of its source,
-/// whichever name or path selects the source and whatever inputs the name
-/// recorded, token labels included.
 #[test]
 fn pruning_keeps_every_artifact_a_corpus_name_stands_for() {
     let dictionary = MiniDictionary::new();
@@ -775,8 +760,6 @@ fn sorted<T: Ord>(mut items: Vec<T>) -> Vec<T> {
     items
 }
 
-/// The `matches` records of `--pattern [text=猫].` over `--corpus corpus`,
-/// or the code and message of each diagnostic when the run fails.
 fn cat_matches(store: &std::path::Path, corpus: &str) -> Result<Vec<String>, String> {
     let output = ling_in(store)
         .args([
@@ -811,9 +794,6 @@ fn cat_matches(store: &std::path::Path, corpus: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
-/// An append that never finished does not break the name, and the next
-/// append starts its own line; a damaged complete line is named by its line
-/// number together with the remedy.
 #[test]
 fn an_unfinished_record_line_is_ignored_and_a_damaged_one_is_named() {
     let dictionary = MiniDictionary::new();
@@ -877,8 +857,6 @@ fn concurrent_registration_records_one_resolution() {
     assert_eq!(cat_matches(&store, "animals").unwrap().len(), 1);
 }
 
-/// `NAME@ANALYSIS` must begin exactly one recorded analysis, and a line in a
-/// schema this release does not read is rejected.
 #[test]
 fn an_analysis_prefix_must_select_one_recorded_analysis() {
     let directory = tempfile::tempdir().unwrap();
@@ -938,8 +916,6 @@ fn an_analysis_prefix_must_select_one_recorded_analysis() {
     );
 }
 
-/// A name is checked before anything is built: one that cannot name a corpus
-/// is rejected, and so is one too long to be a name.
 #[test]
 fn an_invalid_corpus_name_is_rejected_before_building() {
     let dictionary = MiniDictionary::new();
@@ -967,8 +943,6 @@ fn an_invalid_corpus_name_is_rejected_before_building() {
     );
 }
 
-/// The corpus store is located by absolute paths only, as XDG requires of
-/// `XDG_DATA_HOME`.
 #[test]
 fn a_relative_corpus_home_is_ignored() {
     let directory = tempfile::tempdir().unwrap();
@@ -993,9 +967,6 @@ fn a_relative_corpus_home_is_ignored() {
     );
 }
 
-/// A name stands for what its record says: `doctor` reads the recorded
-/// artifact without building, and `--plan` reports what the run would read,
-/// with the dictionary the name recorded.
 #[test]
 fn a_name_is_resolved_from_its_record_alone() {
     let dictionary = MiniDictionary::new();
@@ -1064,7 +1035,6 @@ fn a_name_is_resolved_from_its_record_alone() {
     assert_eq!(plan("pets"), ["input: prepared"]);
 }
 
-/// `--serve` hands the server the artifact a name resolves to, not the name.
 #[cfg(all(unix, feature = "web"))]
 #[test]
 fn serving_a_named_corpus_serves_its_artifact() {

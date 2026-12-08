@@ -4522,8 +4522,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok(())
     }
 
-    /// Name the missing token when recovery identifies it. A synthesized
-    /// binding operand only identifies a position that needed some value.
     fn recovery_message(&self, node: Node<'_>) -> String {
         if node.is_missing() && !matches!(node.kind(), "literal_parameter" | "value_variable") {
             format!("missing `{}`", node.kind())

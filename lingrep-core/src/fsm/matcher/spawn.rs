@@ -62,11 +62,7 @@ pub(crate) struct ActiveSpawnTable {
     shape_count: usize,
     #[cfg(test)]
     referenced_conditions: u64,
-    /// Subset of referenced pre-consume assertions whose checks are O(1) point
-    /// predicates (`^`, `$`, `PreviousToken`). General `Lookaround` assertions
-    /// stay out of this mask and are evaluated lazily only after a group's
-    /// token predicate matches, avoiding full-sentence assertion sweeps on
-    /// positions or sentences that cannot spawn.
+    /// Only constant-time position predicates can be evaluated eagerly.
     eager_conditions: u64,
     /// Compile-time candidate index. `None` for a table with fewer than two
     /// groups, which uses the per-group scan.
@@ -475,9 +471,6 @@ impl ConditionState {
     }
 }
 
-/// Admit one spawn group at `index`: check readiness against eager conditions,
-/// evaluate the group's predicate once, and lazily evaluate lookaround
-/// conditions only when the token predicate matches.
 ///
 /// Shared by the dispatched and undispatched paths so the two cannot drift.
 ///
@@ -704,12 +697,6 @@ tail := [unidic.pos1=VERB] $.
             .count()
     }
 
-    /// Each tracked catalog's `(referenced assertion conditions, spawn groups,
-    /// unconditional spawn groups)`, and under `bench-instrumentation` its
-    /// candidate-set census as `(spawn groups, zero-safe, one-safe,
-    /// multiple-safe, scheme A indexed attributes, scheme B indexed
-    /// attributes)`. A catalog the tree evaluator executes whole has no spawn
-    /// groups.
     #[test]
     fn tracked_catalog_spawn_group_classification() {
         let mut classification = Vec::new();

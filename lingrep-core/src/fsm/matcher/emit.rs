@@ -55,8 +55,6 @@ impl<'a> MatchSink<'a> {
 
 /// Deduplicates accepted spans before applying the overlap filter.
 struct BufferedSpans<'a> {
-    /// Lazily allocated only when a sentence emits more than `INLINE_DEDUP_LIMIT`
-    /// spans; short sentences scan `out` linearly with zero hash-table allocation.
     dedup: Option<HashSet<DenseSpan, FastBuild>>,
     out: Vec<DenseSpan>,
     output: &'a OutputBudget,

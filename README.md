@@ -74,8 +74,7 @@ curl -fL -o "$treebank_dir/ja_gsd-ud-test.conllu" \
 ling matches --pattern '[upos=NOUN] [dep.rel=case].' "$treebank_dir/ja_gsd-ud-test.conllu"
 ```
 
-Each match appears in context, in bold or in brackets when color is disabled.
-An authored example looks like this.
+Matches appear in bold, or in brackets when color is disabled. For example:
 
 ```text
 窓から ⟦風が⟧ 入った。

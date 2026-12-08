@@ -1,13 +1,7 @@
 //! Public identities that bind compiled lingrep patterns semantics across applications.
 
-/// Versions how tree-sitter-lingrep parses catalog source that already parses.
-///
-/// Catalog fingerprints include this value rather than the grammar's Git
-/// revision, so a grammar bump that only adds syntax keeps every existing
-/// fingerprint. Advance it when a bump changes the compiled program of existing
-/// source, which `repository_catalog_fingerprints_are_stable_across_cst_normalization`
-/// reports for the tracked catalogs. The value is the grammar revision lingrep
-/// 0.3.0 shipped, so fingerprints recorded since 0.3.0 remain unchanged.
+/// Advance when a grammar or binding change alters the compiled program of
+/// existing catalog source. Catalog fingerprints include this revision.
 pub const GRAMMAR_SEMANTICS_REVISION: &str = "01acf4aa732b6832e6bd93813bd83583197eee88";
 
 /// Versions catalog lowering and compilation semantics.

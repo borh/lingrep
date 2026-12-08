@@ -235,14 +235,25 @@ test('a lingrep.question/v2 file this reader cannot answer in full is rejected b
   assert.throws(()=>savedQuestion({...v2,catalog:{pattern:'near'}}),/question document/);
   assert.throws(()=>savedQuestion({...v2,vectors_blake3:12}),/digest/);
 });
-test('a question opens with the scope its `where` asks when the saved page conditions say otherwise',()=>{
-  const v2=fixture('./question-v2.json'),v1=fixture('./question-v1.json');
+test('opening a question rejects incompatible document selection',()=>{
+  const v1=fixture('./question-v1.json'),v2=fixture('./question-v2.json');
+  for (const question of [v1,v2]) {
+    assert.throws(()=>savedQuestion({...question,where:'@document.year >= 1900'}),/`corpus\.document`.*`where`/);
+  }
+  assert.throws(()=>savedQuestion({...v1,where:'',analysis:''}),/`corpus\.document`.*`corpus\.analysis`/);
+  assert.throws(()=>savedQuestion({...v2,where:'',corpus:{...v2.corpus,analysis:undefined}}),/`corpus\.document`.*`corpus\.analysis`/);
+});
+test('saved where clause takes precedence over conditions inferred from the form',()=>{
+  const documentQuestion=fixture('./question-v2.json');
+  const v2={...documentQuestion,corpus:{name:documentQuestion.corpus.name}};
+  const {document:_,...v1}=fixture('./question-v1.json');
   const essays='@document.genre = "essay"';
   for(const doc of [savedQuestion({...v2,where:essays}),savedQuestion({...v1,where:essays}),savedQuestion({...v2,where:essays,presentation:{...v2.presentation,metadata:JSON.stringify({genre:{list:false,exclude:false,values:['novel']}}),raw:''}})]){
     const settings=questionSettings(new URLSearchParams(Object.entries(doc).map(([key,value])=>[key,String(value)])));
     assert.equal(scopeClause(settings.metadata,settings.raw),essays);
   }
-  assert.equal(savedQuestion(v2).raw,v2.presentation.raw,'conditions that build `where` are kept');
+  const raw = '  '+essays+'  ';
+  assert.equal(savedQuestion({...v2,where:essays,presentation:{...v2.presentation,raw}}).raw,raw);
 });
 test('presentation entries the page does not read are saved back unchanged',()=>{
   const v2=fixture('./question-v2.json');

@@ -258,7 +258,6 @@ pub fn declared_corpora_in(
         ));
     }
     for entry in &args.corpus {
-        // A bare `NAME` is `NAME=NAME`: the URL key is the corpus name.
         let (name, path) = entry.split_once('=').unwrap_or((entry, entry));
         let named = lingrep_cli_common::corpus_names::Reference::parse(path);
         if named.is_none() && !entry.contains('=') {

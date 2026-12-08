@@ -22,14 +22,10 @@ criterion. Do not add performance numbers to this guide.
 
 ## Workspace map
 
-- `patterns/`: the tracked catalogs. Every `.lx` file in the tree is
-  discovered rather than listed. Insta snapshots pin each catalog's claim
-  counts, definition counts, compiler statistics, execution attributes, spawn
-  tables, dispatch shape, counted work, regime selection, browser projection
-  and baselines, keyed by its repository-relative path. After adding, moving
-  or editing a catalog, give it a role and regimes in
-  `catalog_campaign_descriptors` (`lingrep-core/src/testing/catalogs.rs`), run
-  `just repin-catalogs`, and review the snapshot diff.
+- `patterns/`: the tracked catalogs. When adding or moving a catalog, register
+  its path, role, and regimes in `catalog_campaign_descriptors`
+  (`lingrep-core/src/testing/catalogs.rs`). After adding, moving, or editing a
+  catalog, run `just repin-catalogs` and review the snapshot diff.
 - `lingrep-core/src/fsm/`: parser, NFA compiler/executor, and sentence scheduler.
 - `lingrep/`: the packaged CLI, including the interactive explorer and
   sentence-final workflow.

@@ -286,36 +286,21 @@ just profile --tokens 1509815 -- summarize --patterns patterns/sentence-final.lx
     --input-format soranoha ARCHIVE
 ```
 
-`scripts/profile_cpu.py` builds `ling` with the `profiling` Cargo profile,
-which is `release` with line tables, and adds frame pointers. It pins every run
-to one core (`--cpu`), where `ling` defaults to one worker. JSON query reports
-use the completion record's `tokens_scanned`. Pass `--tokens` with the
-workload token count to compare throughput with the bars in
-[PERFORMANCE_REQUIREMENTS.md](PERFORMANCE_REQUIREMENTS.md). It times the run
-after a warm-up, reads hardware counters with `perf stat`, and merges
-call-graph samples from several `perf record` runs; sampling slows the run it
-measures, so these are separate runs. Sampling uses `cpu-clock:u` for user-space
-CPU time. Frame pointers also make the run slightly
-slower than a release build. The report says whether the output differed
-between timed runs, ignoring the run ID and elapsed time.
+The command pins timing, hardware counters, and CPU sampling to one core
+(`--cpu`) and runs them separately. The default build uses the release profile
+with line tables and frame pointers. Use `--call-graph dwarf` for a supplied
+binary without frame pointers. Samples cover user-space CPU time.
 
-Call graphs are unwound with frame pointers. With this repository's release
-build, `perf`'s DWARF unwinder recorded no frames for most samples and
-stopped after a few frames for the rest; `--call-graph dwarf` remains available
-for a binary built without frame pointers. At `kernel.perf_event_paranoid=2`,
-`perf record` rejects any call graph unless kernel call chains are excluded, so
-the script passes `--user-callchains` and kernel time is not attributed.
+The throughput calculation uses `--tokens` when supplied or the JSON
+completion record’s `tokens_scanned`. Compare the result with the
+[per-worker requirements](PERFORMANCE_REQUIREMENTS.md). The report checks
+whether timed runs produced the same output after removing run IDs and elapsed times.
 
-The report in `target/profiles/<time>/report.md` gives shares of CPU time
-weighted by sample period and the number of samples behind each share. A sample is charged to
-the innermost frame that belongs to a workspace module, so time in `core`,
-`alloc` or a C library counts toward the lingrep code that called it. Work a
-thread pool runs as a job, such as a parallel sort, has no workspace frame on
-its stack and is named by its innermost library module instead. The report has
-tables by phase, by workspace module, by leaf library, by function self time,
-and by inclusive time of workspace functions. `stacks.folded` and
-`flamegraph.svg` hold the merged stacks. Inlined functions are charged to the
-function they were inlined into.
+Open `target/profiles/<time>/report.md` for sample counts and shares weighted
+by sample period. Attribution uses the innermost workspace frame or, for
+jobs with no workspace frame, the innermost library module. Inlined work is
+attributed to the enclosing function. Open `flamegraph.svg` to inspect the
+merged call stacks.
 
 The report warns when the working tree is dirty, when the core is not on the
 `performance` governor, when more than 5% of stacks do not reach a thread

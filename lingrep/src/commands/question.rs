@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory as _, ValueEnum as _};
 use lingrep_cli_common::corpus_names::{Reference, recorded_artifact};
-use lingrep_cli_common::protocol::question::Question;
+use lingrep_cli_common::protocol::question::{CorpusReference, Question};
 
 use super::CommandOutcome;
 use crate::cli::{Cli, Command, ExecutionCliConfig, QuestionInitArgs, QuestionRunArgs};
@@ -80,8 +80,12 @@ pub fn run(
     }
 
     if question.contrast.is_some() {
-        // A contrast reads a count table, and a count table counts every
-        // sentence of every document.
+        if question.overlaps.is_some() {
+            return Err(CliError::InvalidArgs(format!(
+                "{}: a contrast question cannot set `overlaps`. Set overlap policy in the catalog.",
+                args.file.display()
+            )));
+        }
         for (field, set) in [
             ("group_by", question.group_by.is_some()),
             ("sample", question.sample.is_some()),
@@ -125,12 +129,8 @@ pub fn run(
             "saving a match set requires a matching question without sampling or sentence exclusions".into(),
         ));
     }
-    let stored_question = args.save_match_set.as_ref().map(|_| question.clone());
     reject_answer_options(subcommand, &args.options)?;
 
-    // `--corpus` replaces the question's corpus and the analysis it was asked
-    // of. A document selection or sentence exclusion uses ordinals from one
-    // analysis, so those questions keep the recorded analysis on override.
     let recorded = asked.and_then(|corpus| corpus.analysis.as_deref());
     let required =
         if args.corpus.is_none() || question.exclude_sentences.is_some() || document.is_some() {
@@ -161,20 +161,17 @@ pub fn run(
         )));
     };
     let reference = Reference::parse(corpus);
-    // When the question records its analysis, the answer comes from the
-    // artifact recorded for the name under that analysis, and the source is
-    // not read again.
     let pinned = match (&args.corpus, &reference, recorded) {
         (None, Some(reference), Some(analysis)) if reference.analysis.is_none() => {
             recorded_analysis(&reference.name, analysis)
         }
         _ => None,
     };
-    let artifact = match (pinned, reference) {
+    let artifact = match (pinned, reference.as_ref()) {
         (Some(artifact), _) => artifact,
         (None, Some(reference)) => {
             let Some(artifact) =
-                crate::corpus_store::resolve(&reference, config, terminal, cli.output)?
+                crate::corpus_store::resolve(reference, config, terminal, cli.output)?
             else {
                 return Ok(CommandOutcome::Cancelled);
             };
@@ -209,9 +206,6 @@ pub fn run(
         }
     }
 
-    // The exclusion list reaches `matches` as the file `--exclude-sentences`
-    // reads, which names the analysis its ordinals belong to. It is checked
-    // here so that an error names the question's field, not that file.
     let exclusions = match (&question.exclude_sentences, required) {
         (Some(ordinals), Some(analysis)) => {
             let mut file = tempfile::NamedTempFile::new().map_err(CliError::Io)?;
@@ -238,6 +232,22 @@ pub fn run(
         _ => None,
     };
 
+    let stored_question = if args.save_match_set.is_some() {
+        let name = reference
+            .map(|reference| reference.name)
+            .or_else(|| artifact.file_stem()?.to_str().map(str::to_owned))
+            .ok_or_else(|| CliError::InvalidArgs("the saved corpus needs a UTF-8 name".into()))?;
+        let mut saved = question.clone();
+        saved.corpus = Some(CorpusReference {
+            name,
+            analysis: None,
+            document,
+        });
+        Some(saved)
+    } else {
+        None
+    };
+
     let source = lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
     let color = format!(
         "--color={}",
@@ -250,7 +260,6 @@ pub fn run(
             &source,
             &artifact,
             question.scope.as_deref(),
-            question.overlaps.as_deref(),
             contrast.versus.as_deref(),
             args,
             cli,
@@ -321,7 +330,6 @@ pub fn run(
     super::dispatch(&lowered, &config, terminal)
 }
 
-/// The artifact `name` was recorded at under `analysis`, if it is still there.
 fn recorded_analysis(name: &str, analysis: &str) -> Option<PathBuf> {
     let reference = Reference {
         name: name.to_owned(),
@@ -340,13 +348,8 @@ const OUTPUT_HEADINGS: [&str; 5] = [
     "Execution",
 ];
 
-/// Rejects an option after `--` that would change the answer: the question
-/// file defines what is asked, and the options after `--` choose only how the
-/// answer is written.
 fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), CliError> {
     let command = Cli::command();
-    // An option of another answering command, such as `--by-document` after
-    // `--` of a matches question, is rejected with the field that sets it.
     let commands = [subcommand, "matches", "summarize", "contrast"]
         .into_iter()
         .filter_map(|name| command.find_subcommand(name))
@@ -401,8 +404,6 @@ fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), Cli
     Ok(())
 }
 
-/// Parses the command a question is answered by. Everything but the options
-/// after `--` is generated, so a parse error is reported as theirs.
 fn lower(command: Vec<OsString>, subcommand: &str) -> Result<Cli, CliError> {
     let mut lowered = Cli::try_parse_from(command).map_err(|error| {
         let rendered = error.to_string();
@@ -430,13 +431,11 @@ fn whole_catalog(cli: &mut Cli) {
     catalog.catalog_text = catalog.pattern.take();
 }
 
-/// Writes the count table `ling contrast` reads, then answers with it.
 #[allow(clippy::too_many_arguments)]
 fn contrast_answer(
     source: &str,
     artifact: &Path,
     scope: Option<&str>,
-    overlaps: Option<&str>,
     versus: Option<&str>,
     args: &QuestionRunArgs,
     cli: &Cli,
@@ -444,8 +443,6 @@ fn contrast_answer(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
-    // The catalog is compiled here first, so that its errors are reported as
-    // a matches question reports them.
     crate::catalog_input::load_and_compile(&crate::catalog_input::CatalogInput::Catalog(
         source.to_owned(),
     ))?;
@@ -479,11 +476,6 @@ fn contrast_answer(
         ));
     };
 
-    // `summarize --write-table` writes its own records to standard output, so
-    // it runs as a child whose standard output is discarded; only the
-    // contrast is the answer. It reads the catalog as `inline.lx` from its
-    // working directory, so its diagnostics name the catalog as a matches
-    // question's do, and they reach standard error in the answer's format.
     let artifact = std::path::absolute(artifact).map_err(CliError::Io)?;
     std::fs::write(directory.path().join("inline.lx"), source).map_err(CliError::Io)?;
     let mut step = std::process::Command::new(std::env::current_exe().map_err(CliError::Io)?);
@@ -501,9 +493,6 @@ fn contrast_answer(
     if lowered.output == OutputMode::Jsonl {
         step.arg("--json");
     }
-    if let Some(overlaps) = overlaps {
-        step.args(["--overlaps", overlaps]);
-    }
     let status = step
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -518,7 +507,5 @@ fn contrast_answer(
             CommandOutcome::Failure
         });
     }
-    // The table is deleted with `directory` when the answer is written, so
-    // the run record names none.
     super::contrast::answer(contrast, String::new(), config, terminal, lowered.output)
 }

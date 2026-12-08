@@ -4,7 +4,6 @@ export class ServiceError extends Error {
   constructor(readonly status:number,message:string){super(message);}
 }
 export const expiredSearch = (error:unknown):boolean => error instanceof ServiceError && (error.status===404||error.status===410);
-/** Builds an Analysis tools permalink request with compound derivation disabled. */
 export const workbenchLinkRequest = (source:string,corpus:string,overlaps?:OverlapOverride):string => new URLSearchParams({pattern:source,corpus,derive_compounds:'false',...(overlaps?{overlaps}:{})}).toString();
 /** Returns null unless `payload.path` starts with `?`. */
 export const workbenchHref = (payload:unknown,base:string=document.baseURI):string|null => {

@@ -12,7 +12,6 @@ use crate::token_match::{AttributeKey, SequenceToken, TokenInfoTrait, TokenSeque
 use compact_str::CompactString;
 use log::{debug, trace};
 
-/// Compact 8-byte frontier entry carried between token positions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveState {
     pub(crate) state: u32,
@@ -30,7 +29,6 @@ pub(crate) struct ExecScratch {
     /// Generation-stamped visited marks (state id -> generation).
     visited: Vec<u32>,
     visit_generation: u32,
-    /// BFS worklist of state IDs for epsilon-closure traversal.
     closure_work: Vec<u32>,
     /// The two frontier buffers the position loop swaps between, held here so
     /// that each sentence reuses their allocations.
@@ -307,16 +305,10 @@ where
             continue;
         }
 
-        // `current_states` is ordered by ascending `start_token` (carried states
-        // from prior steps followed by spawns at `index`), so `next_states` is
-        // normally already grouped. Verify cheaply and sort only if needed.
         if !next_states.is_sorted_by_key(|seed| seed.start_token) {
             next_states.sort_unstable_by_key(|seed| seed.start_token);
         }
 
-        // Expand the epsilon/assertion closure at `index + 1`, emitting final
-        // states directly and retaining only states with outgoing consuming
-        // edges for the next token.
         closed_buf.clear();
         let end_pos = index + 1;
         let mut work = std::mem::take(&mut scratch.closure_work);
@@ -429,9 +421,6 @@ fn assertion_holds_at<S: TokenSequence + ?Sized, A: AssertionLookup>(
     }
 }
 
-/// Fallback spawn injection when `SpawnTable` was declined: expands the epsilon
-/// and assertion closure of state 0 at `position` and appends every reachable
-/// consuming state to `frontier`.
 pub(crate) fn inject_declined_spawn<F: FnMut(&CompiledPositionAssertion, usize) -> bool>(
     dense: &DenseMachine,
     position: usize,

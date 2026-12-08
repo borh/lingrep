@@ -30,7 +30,6 @@ const NO_PATTERN: u32 = u32::MAX;
 const WILDCARD_PREDICATE: u32 = u32::MAX;
 const NO_ASSERTION: u32 = u32::MAX;
 
-/// Compact 8-byte consuming edge stored in [`DenseMachine::consume_edges`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DenseConsumeEdge {
     pub(crate) next_state: u32,
@@ -48,7 +47,6 @@ impl DenseConsumeEdge {
     }
 }
 
-/// Compact 8-byte epsilon/assertion edge stored in [`DenseMachine::epsilon_edges`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DenseEpsilonEdge {
     pub(crate) next_state: u32,
@@ -78,10 +76,7 @@ pub(crate) struct DenseMachine {
     epsilon_base: Box<[u32]>,
     assertions: Box<[CompiledPositionAssertion]>,
     pattern_names: Box<[CompactString]>,
-    /// Per-state final pattern index, or [`NO_PATTERN`] for non-final states.
     final_pattern: Box<[u32]>,
-    /// Distinct attribute keys referenced by any consuming transition, collected
-    /// once at build time so symbolic transition labels do not stay resident.
     required_attributes: Box<[AttributeKey]>,
     /// Whether any transition asserts a *general* lookaround.
     ///

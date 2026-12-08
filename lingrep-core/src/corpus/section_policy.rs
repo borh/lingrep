@@ -35,7 +35,6 @@ impl SectionPolicy {
             .collect()
     }
 
-    /// The include list, when one restricts admission, and the exclude list.
     #[must_use]
     pub fn canonical_fields(&self) -> (Option<&BTreeSet<String>>, &BTreeSet<String>) {
         (self.include.as_ref(), &self.exclude)

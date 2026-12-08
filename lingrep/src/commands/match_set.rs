@@ -4,7 +4,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use lingrep_cli_common::protocol::question::{CorpusReference, Question};
+use lingrep_cli_common::protocol::question::Question;
 use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
 use lingrep_corpus::{CorpusArtifact, StagingDirectory};
 use serde::{Deserialize, Serialize};
@@ -118,22 +118,11 @@ pub(super) fn save(
         &identity.source_identity,
         &identity.analysis_identity,
     )?;
-    let name = question
+    let selected = question
         .corpus
-        .as_ref()
-        .map(|selected| selected.name.clone())
-        .or_else(|| {
-            corpus
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| invalid("the saved corpus needs a UTF-8 name"))?;
-    question.corpus = Some(CorpusReference {
-        name,
-        analysis: Some(identity.analysis_identity),
-        document: question.corpus.and_then(|selected| selected.document),
-    });
+        .as_mut()
+        .ok_or_else(|| invalid("the match set question has no corpus"))?;
+    selected.analysis = Some(identity.analysis_identity);
     question.vectors_blake3 = scanned
         .run
         .word_vectors

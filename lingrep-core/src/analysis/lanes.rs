@@ -9,53 +9,8 @@ use super::{
     AnalysisError, AnalyzerPlan, AnalyzerSession, TextUnit, ValidatedAnalysisBatch,
     analyzer::sealed,
 };
-
-/// Analysis lanes over one caller-owned Rayon pool.
-///
-/// A [`AnalyzerSession`] is lane-owned mutable scratch, so exactly one thread
-/// may drive one. That is why an uncached run tokenizes on a single core while
-/// every other core waits on it: matching is already spread across the pool,
-/// and the analyzer that feeds it is not. `AnalyzerLanes` holds one session per
-/// lane and spreads one bounded batch across them.
-///
-/// It is itself an `AnalyzerSession`, which is the point: nothing upstream of
-/// it changes. An executor still sees one session and still hands it one
-/// bounded batch, and sentence ordinals are still assigned sequentially from
-/// the batch it returns — so a run's numbering, its records and their order do
-/// not depend on how many lanes analyzed it.
-///
-/// # Scheduling
-///
-/// A batch is cut into up to `RUNS_PER_LANE` contiguous runs of inputs per
-/// lane, balanced by *bytes* rather than by count, because analysis cost
-/// tracks input length and a batch's sentences do not have equal length. Each
-/// lane claims the next unclaimed run until none is left, so a lane that
-/// starts late or shares its core takes fewer runs instead of holding the
-/// batch open. Contiguity is what keeps the merge a concatenation in run
-/// order, and claiming whole runs is what keeps per-sentence scheduling out
-/// of a loop whose per-item work is microseconds.
-///
-/// The pool is the caller's, and is the same one the executor matches on.
-/// Analysis and matching are sequential phases of one batch, so sharing it
-/// oversubscribes nothing.
-///
-/// # Where a lane's session comes from
-///
-/// A session is created *inside* the lane task rather than held across
-/// batches, because an analyzer session is not `Send` — Vibrato's `Worker`
-/// keeps raw pointers into its own lattice — so a set of sessions cannot be
-/// dealt out to pool threads at all. A lane task builds one session and
-/// reuses it for every run it claims, which recovers the scratch reuse that
-/// matters (within a batch) without ever moving a session between threads.
-/// The lane driving the calling thread keeps a session across batches, since
-/// it never moves.
-///
-/// # Residency
-///
-/// A lane costs its analyzer's own scratch — for Vibrato, a lattice sized to
-/// the longest sentence that lane sees. The batch itself is the same size it
-/// was, because the executor already collected a whole batch of tokenized
-/// sentences before matching it; lanes change who fills that vector, not how
+/// An [`AnalyzerSession`] that analyzes bounded batches on a caller-owned
+/// Rayon pool and returns results in input order.
 /// large it is. The bounds that govern it are unchanged and still
 /// [`ExecutionLimits`](crate::execution::ExecutionLimits)'.
 pub struct AnalyzerLanes<'pool, P: AnalyzerPlan> {
@@ -66,7 +21,6 @@ pub struct AnalyzerLanes<'pool, P: AnalyzerPlan> {
     pool: &'pool rayon::ThreadPool,
 }
 
-/// Contiguous runs a batch is cut into for each lane.
 const RUNS_PER_LANE: usize = 8;
 
 impl<'pool, P: AnalyzerPlan> AnalyzerLanes<'pool, P> {
@@ -129,8 +83,6 @@ where
                             .get_or_insert_with(|| plan.create_session())
                             .analyze_bounded_batch(inputs, projection);
                         if analyzed.is_err() {
-                            // Runs before this one are already claimed, so the
-                            // first failing run is still reported.
                             next_run.store(runs.len(), Ordering::Relaxed);
                         }
                         claimed.push((index, analyzed));
@@ -286,7 +238,6 @@ mod tests {
         assert_lanes_preserve_analysis(&plan);
     }
 
-    /// Fails every run, the run that starts the batch last of all.
     struct FailingPlan(TokenSchema);
     struct FailingSession(TokenSchema);
 

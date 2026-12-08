@@ -1367,8 +1367,6 @@ impl CorpusBuilder {
         if !should_continue() {
             return Ok(None);
         }
-        // The provenance sidecar finishes on its own thread while the tokens are
-        // hashed and the postings merged; neither reads the sidecar.
         let provenance_writer = self.provenance_writer;
         let enhanced_writer = self.enhanced_writer.take();
         let (provenance, indexed) = std::thread::scope(|scope| {

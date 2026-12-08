@@ -93,7 +93,6 @@ enum Shape<'e, E: Shaped> {
         min: usize,
         max: Option<usize>,
     },
-    /// A group, as wide as its body.
     Group(&'e E),
     Capture(E::Capture, &'e E),
     SameAs(E::Capture),

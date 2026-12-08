@@ -10,9 +10,9 @@
   "document": 3,
   "corpus": "aozora",
   "analysis": "0586af49",
-  "where": "@document.year >= 1900",
+  "where": "",
   "metadata": "{}",
-  "raw": "@document.year >= 1900",
+  "raw": "",
   "context": 8,
   "lines": 20
 }

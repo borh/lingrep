@@ -80,34 +80,8 @@ impl DirectoryEntry {
     }
 }
 
-/// Accumulates sentences into blocks, encodes each finished block on a pool,
-/// and hands the results to a [`BlockRecorder`] that writes them in order.
-///
-/// Three stages, split where the obligations differ:
-///
-/// 1. **Deciding the block**, here, on the caller's thread, because the
-///    decision needs the running size bound.
-/// 2. **Encoding it** — residency values, the typed encoding, compression and
-///    the checksum — on [`block_encoders`] threads. This is
-///    [`encode_recorded_block`], a pure function of the block: it reads no
-///    writer state and advances no position, so several blocks can be in it at
-///    once.
-/// 3. **Writing it**, on the recorder thread, one block at a time, in order,
-///    because the file offset and the directory are append-only positions.
-///
-/// Measured on a 36 MB corpus, stage 2 is what made stage 3 the bound once the
-/// caller's own work had been cut: the recorder was the busiest thread in the
-/// build at 4.42 s against the caller's 4.15 s, and moving encoding off it took
-/// it to 0.51 s.
-///
-/// **Ordering is not reconstructed, it is inherent.** The caller sends the
-/// recorder one result channel per block, in block order, over a FIFO queue.
-/// Waiting on the front of that queue *is* waiting for the next block in
-/// sequence, so there is no reorder buffer and no sequence number to get
-/// wrong. Blocks are written in the order they were cut and each block's
-/// sentences in the order they were pushed, so the residency file, the
-/// directory and the token file are byte-for-byte what the single-threaded
-/// writer produced.
+/// Writes blocks and sentences in input order even when block encoders
+/// finish out of order.
 pub(crate) struct TokenWriter {
     schema: TokenSchema,
     /// Shared with every in-flight encoder, which is why it is behind an `Arc`.
@@ -119,18 +93,8 @@ pub(crate) struct TokenWriter {
     postings: Option<crate::postings::PostingsBuilder>,
 }
 
-/// The fewest and the most threads encoding and compressing blocks.
-///
-/// One caller thread supplies the blocks, so encoders past the number that
-/// keeps up with it stay idle. The recorder's queue is as deep as the encoders
-/// are many, which keeps them supplied and bounds residency: at most that many
-/// blocks and one more are alive, each a resident `Vec<BoundTokenSentence>`
-/// plus its compressed bytes. A block is bounded by [`MAX_BLOCK_RAW_BYTES`]
-/// encoded.
 const BLOCK_ENCODERS: std::ops::RangeInclusive<usize> = 4..=8;
 
-/// Threads encoding and compressing blocks: a quarter of the CPUs the process
-/// may run on, within [`BLOCK_ENCODERS`].
 fn block_encoders() -> usize {
     let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     (cpus / 4).clamp(*BLOCK_ENCODERS.start(), *BLOCK_ENCODERS.end())
