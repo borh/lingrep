@@ -84,7 +84,7 @@ fn crlf(text: &str) -> String {
 fn a_leading_byte_order_mark_yields_the_same_matches_in_every_text_format() {
     let dictionary = MiniDictionary::new();
     let directory = TempDir::new().unwrap();
-    let conllu = std::fs::read_to_string(fixture("ud-ja-gsd-sample.conllu")).unwrap();
+    let conllu = std::fs::read_to_string(fixture("ud-ja-authored.conllu")).unwrap();
     let cases: [(&str, String, &[&str]); 6] = [
         (
             "notepad.txt",

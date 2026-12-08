@@ -114,11 +114,11 @@ fn run_event(output: &Output) -> Value {
 
 #[test]
 fn char_offsets_address_the_sentence_text_and_the_run_declares_them() {
-    const SENTENCE: &str = "\u{5148}\u{751f}\u{306e}\u{7406}\u{60f3}\u{306f}\u{9650}\u{308a}\u{306a}\u{304f}\u{9ad8}\u{3044}\u{3002}";
+    const SENTENCE: &str = "小鳥の背中はまぶしく白い。";
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("ja_gsd-ud-test.conllu");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-gsd-sample.conllu"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu"),
         &input,
     )
     .unwrap();
@@ -208,7 +208,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("ja_gsd-ud-test.conllu");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-gsd-sample.conllu"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu"),
         &input,
     )
     .unwrap();
@@ -227,7 +227,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
     );
     let direct_matches = match_events(&direct);
     assert_eq!(direct_matches.len(), 1);
-    assert_eq!(direct_matches[0]["data"]["surface"], "高い");
+    assert_eq!(direct_matches[0]["data"]["surface"], "白い");
 
     let built = lingrep()
         .args(["corpus", "build", "--output"])
@@ -359,8 +359,7 @@ fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
 #[test]
 fn joint_interpretations_survive_preparation_and_count_as_one_match() {
     let dir = TempDir::new().unwrap();
-    let input =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-gsd-sample.conllu");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu");
     let artifact = dir.path().join("ja-gsd.lingcorpus");
     let catalog = r#"
         interpret $particle as link {reading: "case"}
@@ -417,11 +416,11 @@ fn joint_interpretations_survive_preparation_and_count_as_one_match() {
 #[test]
 fn where_clause_catalog_runs_direct_and_prepared_identically() {
     // The tracked exemplar catalog over the pinned GSD sentence
-    // 先生の理想は限りなく高い。
+    // 小鳥の背中はまぶしく白い。
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("ja_gsd-ud-test.conllu");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-gsd-sample.conllu"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu"),
         &input,
     )
     .unwrap();
@@ -455,10 +454,10 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
     assert_eq!(
         summary,
         [
-            ("case_marked_nominal", "先生の"),
-            ("genitive_modifier", "先生の理想"),
-            ("case_marked_nominal", "理想は"),
-            ("adjectival_predicate_subject", "理想は限りなく高い"),
+            ("case_marked_nominal", "小鳥の"),
+            ("genitive_modifier", "小鳥の背中"),
+            ("case_marked_nominal", "背中は"),
+            ("adjectival_predicate_subject", "背中はまぶしく白い"),
         ]
         .map(|(pattern, surface)| (pattern.to_owned(), surface.to_owned())),
         "the edge-constrained witnesses, in canonical (start, end, pattern) order"
@@ -597,7 +596,7 @@ fn conllu_treebank_directory_is_discovered_recursively_for_direct_and_prepared_q
     let treebank = directory.path().join("UD_Japanese-GSD");
     std::fs::create_dir_all(treebank.join("split")).unwrap();
     let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-gsd-sample.conllu");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu");
     std::fs::copy(&fixture, treebank.join("ja_gsd-ud-dev.conllu")).unwrap();
     std::fs::copy(&fixture, treebank.join("split/ja_gsd-ud-test.CONLLU")).unwrap();
     std::fs::write(treebank.join("README.md"), "not a CoNLL-U document").unwrap();
@@ -675,7 +674,7 @@ fn an_unavailable_attribute_produces_a_warning_and_the_run_completes() {
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("sample.conllu");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-gsd-sample.conllu"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu"),
         &input,
     )
     .unwrap();

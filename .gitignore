@@ -52,6 +52,8 @@ result
 
 # Local research corpus outputs
 /markdown-corpus
+/data/local-corpora/
+/bccwj
 
 # npm (lingrep-web/editor vendored bundle build)
 node_modules/
@@ -72,11 +74,14 @@ __pycache__/
 *.lingcorpus/
 *.lingcorpus.staging-*/
 *.lingcorpus.stagelock-*
+*.lingmatches
+*.lingtable
+*.reading
 
 # Raw research corpora are kept on the filesystem beside their prepared
 # artifacts, too large for git; fetched or rebuilt per environment.
 data-archive/*
-!data-archive/test-corpus.jsonl
+!lingrep/tests/fixtures/smoke.jsonl
 # The 100-paper Markdown dialect sample: research text, not redistributable.
 /sample-markdown-corpus/
 

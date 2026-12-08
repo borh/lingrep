@@ -82,8 +82,8 @@ patterns/portable-content-words.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/psycholinguistics.lx
-  work: sentences=5 predicate_calls=447 predicate_evaluations=399 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=53 canonical_capture_boxes=5 canonical_capture_elements=5 published_records=53 records_unkeyed=0
+  work: sentences=5 predicate_calls=448 predicate_evaluations=399 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=54 canonical_capture_boxes=5 canonical_capture_elements=5 published_records=54 records_unkeyed=0
   candidates: 40/40
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0

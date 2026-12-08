@@ -10,12 +10,12 @@ const GOLDEN: &str = "tests/golden/query-runs.txt";
 
 const CONLLU: &str = "\
 # newdoc id = d1
-# text = 先生の理想は高い。
-1\t先生\t先生\tNOUN\t_\t_\t3\tnmod\t_\tSpaceAfter=No
+# text = 小鳥の背中は白い。
+1\t小鳥\t小鳥\tNOUN\t_\t_\t3\tnmod\t_\tSpaceAfter=No
 2\tの\tの\tADP\t_\t_\t1\tcase\t_\tSpaceAfter=No
-3\t理想\t理想\tNOUN\t_\t_\t5\tnsubj\t_\tSpaceAfter=No
+3\t背中\t背中\tNOUN\t_\t_\t5\tnsubj\t_\tSpaceAfter=No
 4\tは\tは\tADP\t_\t_\t3\tcase\t_\tSpaceAfter=No
-5\t高い\t高い\tADJ\t_\t_\t0\troot\t_\tSpaceAfter=No
+5\t白い\t白い\tADJ\t_\t_\t0\troot\t_\tSpaceAfter=No
 6\t。\t。\tPUNCT\t_\t_\t5\tpunct\t_\tSpaceAfter=No
 
 # newdoc id = d2

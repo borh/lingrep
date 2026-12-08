@@ -84,7 +84,7 @@ dict_root="$(nix build .#vibrato-dictionaries --no-link --print-out-paths)"
 ling check --patterns patterns/sfe.lx
 ling matches --patterns patterns/sfe.lx \
   --dict-path "$dict_root/share/vibrato/unidic-cwj-202512.dic" \
-  data-archive/test-corpus.jsonl
+  lingrep/tests/fixtures/smoke.jsonl
 ```
 
 ## Required CST protocol checks

@@ -1,5 +1,5 @@
 # Exemplar for the `where` clause over CoNLL-U (`dep.head`, `dep.rel`).
-# Witnesses are in `lingrep/tests/fixtures/ud-ja-gsd-sample.conllu` and
+# Witnesses are in `lingrep/tests/fixtures/ud-ja-authored.conllu` and
 # `lingrep-core/tests/fixtures/ud-dependency-witness.conllu`.
 
 defaults

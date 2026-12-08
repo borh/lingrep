@@ -68,16 +68,17 @@ dictionary download. This query over the UD Japanese GSD test set matches a noun
 followed by a token whose dependency relation is `case`:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/UniversalDependencies/UD_Japanese-GSD/master/ja_gsd-ud-test.conllu
-ling matches --pattern '[upos=NOUN] [dep.rel=case].' ja_gsd-ud-test.conllu
+treebank_dir=$(mktemp -d)
+curl -fL -o "$treebank_dir/ja_gsd-ud-test.conllu" \
+  https://raw.githubusercontent.com/UniversalDependencies/UD_Japanese-GSD/r2.19/ja_gsd-ud-test.conllu
+ling matches --pattern '[upos=NOUN] [dep.rel=case].' "$treebank_dir/ja_gsd-ud-test.conllu"
 ```
 
-Each match is printed in context: in bold font, or in brackets when color is
-disabled:
+Each match appears in context, in bold or in brackets when color is disabled.
+An authored example looks like this.
 
 ```text
-これに不快 ⟦感を⟧ 示す住民はいまし
-に不快感を示す ⟦住民は⟧ いましたが,
+窓から ⟦風が⟧ 入った。
 ```
 
 ### Japanese with UniDic
@@ -189,8 +190,7 @@ workflow and verification.
 ## License
 
 lingrep is licensed under the [MIT License](LICENSE), except files that state
-another license, such as the UD Japanese GSD sample in `lingrep/tests/fixtures`
-(CC BY-SA 4.0). In release archives, `THIRD-PARTY-NOTICES.md` lists the
+another license. In release archives, `THIRD-PARTY-NOTICES.md` lists the
 licenses of the Rust crates compiled into `ling` and of the NDC9 data it embeds;
 [lingrep-web/assets/THIRD-PARTY-NOTICES.md](lingrep-web/assets/THIRD-PARTY-NOTICES.md)
 lists the bundled browser libraries.

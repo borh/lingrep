@@ -40,6 +40,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Check history for corpus data
+        run: python3 scripts/check-private-corpora.py --history
 
       # `devShells.ci`, the CWJ dictionary it exports (1.31 GB in the store) and
       # a cargo target directory have to fit on one runner. The image's preinstalled SDKs are the cheapest thing to

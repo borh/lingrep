@@ -48,6 +48,7 @@ run_repository_guards() {
     scripts/check-doc-test-references.py
     scripts/check-test-thread-default.sh
     scripts/check-ling-test-launches.sh
+    scripts/check-private-corpora.py
     scripts/check-lx-catalogs.sh
     scripts/check-artifact-naming.sh
     scripts/check-durability-fixtures.sh
@@ -84,6 +85,7 @@ run_common_checks() {
         scripts/test/test_web_file_limit.py \
         scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py \
         scripts/test/test_soranoha_archives.py scripts/test/test_merge_smoke.py \
+        scripts/test/test_private_corpora.py \
         scripts/test/test_profile_cpu.py
 
     if ! command -v python3 >/dev/null; then

@@ -256,7 +256,7 @@ ling serve --corpus news=/srv/corpora/news.lingcorpus \
 ```nix
 services.lingrep-web.corpora = {
   default = { path = "/var/lib/lingrep-web/corpora/main.jsonl"; };
-  sci = { path = "/var/lib/lingrep-web/corpora/science/"; format = "markdown"; };
+  works = { path = "/var/lib/lingrep-web/corpora/works/"; format = "markdown"; };
 };
 ```
 
@@ -265,7 +265,7 @@ order determines the initial corpus. The initial corpus prepares at
 startup and the others prepare when selected. Set `format` only on a
 single `default` source. With several sources the server infers each format.
 
-## Prepared artifacts, and how BCCWJ is served
+## Prepared artifacts
 
 A prepared corpus is a directory with a manifest. The server reads
 declared artifacts in place. It leaves artifacts that fail to open at
@@ -278,14 +278,16 @@ prepared beside a declared source, it deletes and rebuilds it once.
 A corrupt replacement fails the corpus until restart. Correct permission
 errors, unsupported versions, and incomplete copies before restarting.
 
-Prepare BCCWJ with `ling`, then declare the artifact in `corpora`.
+Prepare a public Soranoha archive with `ling`, then declare the artifact in
+`corpora`. The BCCWJ importer remains available for a separately supplied
+distribution.
 
 ```sh
-ling corpus build --input-format bccwj --output /srv/corpora/bccwj.lingcorpus /data/bccwj
+ling corpus build --input-format soranoha --output /srv/corpora/works.lingcorpus /data/soranoha-plaintext.zip
 ```
 
 ```nix
-services.lingrep-web.corpora.bccwj.path = "/srv/corpora/bccwj.lingcorpus";
+services.lingrep-web.corpora.works.path = "/srv/corpora/works.lingcorpus";
 ```
 
 With a new analysis identity, deploy the new artifact and rebuild the

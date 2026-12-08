@@ -156,6 +156,10 @@ LINGREP_READER_ARTIFACT=corpus.lingcorpus LINGREP_READER_SIDECAR=corpus.reading 
 
 ## Writing Tests
 
+Write fixture text specifically for the test. Keep source corpora, copied
+passages, corpus-derived fixture records and prepared corpus outputs outside
+Git. Use the pinned public downloads for real-text validation.
+
 Use the library API for behavior inside a process. Use CLI tests for
 arguments, exit status, and streams. Add integration tests to an existing
 `tests/suite/` binary with a matching `mod` declaration.

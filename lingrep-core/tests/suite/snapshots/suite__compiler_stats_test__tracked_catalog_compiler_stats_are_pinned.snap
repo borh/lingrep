@@ -88,8 +88,8 @@ patterns/test-simple.lx
   catalog  definitions=1 lexicon-members=0 expressions=4 references=0 depth=3 regex-bytes=0 metadata-bytes=0 expansion-work=4 nfa-states=4 transitions=5 source-bytes=48
   document definitions=1 lexicon-members=0 expressions=4 references=0 depth=3 regex-bytes=0 metadata-bytes=0 expansion-work=4 nfa-states=4 transitions=5 source-bytes=48
 patterns/ud-dependency.lx
-  catalog  definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1182
-  document definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1182
+  catalog  definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1180
+  document definitions=5 lexicon-members=0 expressions=37 references=0 depth=3 regex-bytes=0 metadata-bytes=200 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1180
 patterns/ud-enhanced-argument.lx
   catalog  definitions=2 lexicon-members=0 expressions=4 references=0 depth=2 regex-bytes=0 metadata-bytes=325 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1042
   document definitions=2 lexicon-members=0 expressions=4 references=0 depth=2 regex-bytes=0 metadata-bytes=325 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1042

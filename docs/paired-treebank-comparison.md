@@ -111,31 +111,32 @@ Run each query over a single treebank file.
 | dev | 507 | 331 | 293 | 289 | 4 | 293 | 0 | 0 |
 | train | 7,050 | 4,658 | 4,154 | 4,063 | 69 | 4,132 | 22 | 0 |
 
-With `--b sud-direct.jsonl` alone, test has three `a_only` rows: `test-s43`,
-`test-s81` and `test-s155`. The row for `test-s81` shows that SUD has no edge
-from を to 何 (one field per line, sentence omitted):
+With `--b sud-direct.jsonl` alone, the test split has three `a_only` rows,
+`test-s43`, `test-s81` and `test-s155`. In `test-s81`, SUD links the nominal
+to the case particle through an intervening token. These rows show the role
+IDs and dependency edges.
 
 ```text
 a_only  1  0  test-s81  n=9 w=11 v=12
-  n=何(9,obj→12) w=を(11,case→9) v=物語っ(12,acl→15)
-  n=何(9,comp→10) w=を(11,comp:obj→12) v=物語っ(12,comp→13)
+  n=(9,obj→12) w=(11,case→9) v=(12,acl→15)
+  n=(9,comp→10) w=(11,comp:obj→12) v=(12,comp→13)
 ```
 
 With both SUD runs, the row is `shared`. The SUD analysis column includes the
-intervening か.
+intervening particle as role `p`.
 
 ```text
 shared  1  1  test-s81  n=9 w=11 v=12
-  n=何(9,obj→12) w=を(11,case→9) v=物語っ(12,acl→15)
-  n=何(9,comp→10) p=か(10,comp→11) w=を(11,comp:obj→12) v=物語っ(12,comp→13)
+  n=(9,obj→12) w=(11,case→9) v=(12,acl→15)
+  n=(9,comp→10) p=(10,comp→11) w=(11,comp:obj→12) v=(12,comp→13)
 ```
 
 The three test rows informed the second SUD pattern. The dev and train runs
 used the same patterns. On train, the UD pattern selected 22 occurrences that
 neither SUD pattern selected. In 18, the path between the nominal and を contains
-something other than a single `ADP`, such as a suffix tagged `PART` (凄惨さを,
-`train-s1347`), the nominalizer の tagged `SCONJ` (`train-s1857`), a copula, or
-two particles. In the other 4, another function word stands between を and the
+something other than a single `ADP`, such as a suffix tagged `PART`
+(`train-s1347`), a nominalizer tagged `SCONJ` (`train-s1857`), a copula, or two
+particles. In the other 4, another function word stands between を and the
 verb, with を attached to that word as `comp` (`train-s682`).
 
 The を-token column counts matches of `[text=を & upos=ADP].` on each side.

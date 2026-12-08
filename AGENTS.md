@@ -51,7 +51,9 @@ criterion. Do not add performance numbers to this guide.
   because Cargo would unify it into the shipping binaries.
 - `docs/`: current guides, indexed by [docs/README.md](docs/README.md).
 
-Sample corpora are in `data-archive/`.
+Use authored fixtures for checked-in tests. For validation with a real corpus,
+use a public corpus stored outside the checkout. See the
+[testing guide](docs/testing-guide.md#soranoha-corpus-validation).
 
 ## Matcher API
 

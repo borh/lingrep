@@ -527,7 +527,7 @@ fn conllu_artifact_identity_is_pinned() {
     let source = directory.path().join("s.conllu");
     fs::copy(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ud-ja-gsd-sample.conllu"),
+            .join("tests/fixtures/ud-ja-authored.conllu"),
         &source,
     )
     .unwrap();
@@ -547,7 +547,7 @@ fn conllu_artifact_identity_is_pinned() {
         serde_json::from_str(&fs::read_to_string(artifact.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
         manifest["source_identity"],
-        "3fd391bb40e8065f0e96107b6b5768a5f92009056c8559c8fb7534e6c08179a6"
+        "1b13e81fbae853f311f2aca6aa0d38e52772ab464b41d12c102f7e740f7467ca"
     );
     assert_eq!(
         manifest["token_schema_identity"],
@@ -555,6 +555,6 @@ fn conllu_artifact_identity_is_pinned() {
     );
     assert_eq!(
         manifest["analysis_identity"],
-        "baf96f697d3ec6f5e76befaf2429a57d59c677e1a2cd3542fd5b9f9301148d08"
+        "4a7674607679b920f7cf9ff9b51b1f9524a48904f272aaa6135b3b93621c1df1"
     );
 }

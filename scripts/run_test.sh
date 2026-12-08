@@ -10,4 +10,4 @@ cargo run --release -p lingrep -- matches \
   --patterns patterns/sfe.lx \
   --progress always \
   --tsv \
-  data-archive/test-corpus.jsonl
+  lingrep/tests/fixtures/smoke.jsonl
