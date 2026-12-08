@@ -18,6 +18,165 @@ fn match_records(stdout: &[u8]) -> Vec<String> {
 }
 
 #[test]
+fn saved_match_sets_preserve_grouping_and_require_the_prepared_artifact() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("source.conllu");
+    let artifact = scratch.path().join("a.lingcorpus");
+    let other = scratch.path().join("b.lingcorpus");
+    let question = scratch.path().join("query.json");
+    let destination = scratch.path().join("saved.lingmatches");
+    let refused = scratch.path().join("refused.lingmatches");
+    let build = |path: &std::path::Path| {
+        assert_success(
+            &lingrep()
+                .args(["corpus", "build", "--output"])
+                .arg(path)
+                .arg(&source)
+                .output()
+                .unwrap(),
+        );
+    };
+    fs::write(
+        &source,
+        "1\twalked\twalk\tVERB\t_\t_\t0\troot\t_\t_\n2\tcat\tcat\tNOUN\t_\t_\t1\tobj\t_\t_\n",
+    )
+    .unwrap();
+    build(&artifact);
+    fs::write(&source, "1\tother\tother\tNOUN\t_\t_\t0\troot\t_\t_\n").unwrap();
+    build(&other);
+    let catalog = "key: [$v.lemma]\np := (?<v> [upos=VERB]).\nlexicon animals by [text] := {\"cat\"}.\nsurface := [text=cat].";
+    fs::write(
+        &question,
+        serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": catalog},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ask = || {
+        let mut command = lingrep();
+        command
+            .args(["--json", "question", "run"])
+            .arg(&question)
+            .arg("--corpus")
+            .arg(&artifact);
+        command
+    };
+    let save = |path: &std::path::Path| {
+        let mut command = ask();
+        command.arg("--save-match-set").arg(path);
+        command
+    };
+    let direct_matches = ask().output().unwrap();
+    assert_success(&direct_matches);
+    let direct = ask().arg("--summarize").output().unwrap();
+    assert_success(&direct);
+    assert_success(&save(&destination).output().unwrap());
+    let stored = fs::read(destination.join("matches.jsonl")).unwrap();
+    assert_eq!(
+        match_records(&stored),
+        match_records(&direct_matches.stdout)
+    );
+    let summarize = |path: &std::path::Path| {
+        lingrep()
+            .args(["--json", "summarize", "--match-set"])
+            .arg(&destination)
+            .arg("--corpus")
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let replay = summarize(&artifact);
+    assert_success(&replay);
+    let rows = |stdout: &[u8]| {
+        crate::support::parse_jsonl(stdout)
+            .into_iter()
+            .filter(|event| event["type"] == "summary")
+            .collect::<Vec<_>>()
+    };
+    let expected = rows(&direct.stdout);
+    assert_eq!(expected.len(), 3);
+    assert_eq!(rows(&replay.stdout), expected);
+
+    let wrong = summarize(&other);
+    assert!(!wrong.status.success());
+    assert!(wrong.stdout.is_empty());
+    assert!(!save(&destination).output().unwrap().status.success());
+    assert_eq!(fs::read(destination.join("matches.jsonl")).unwrap(), stored);
+    for flag in ["--limit=1", "--retain=1"] {
+        let partial = save(&refused).args(["--", flag]).output().unwrap();
+        assert!(!partial.status.success());
+        assert!(!refused.exists());
+    }
+    fs::write(
+        destination.join("groups.jsonl"),
+        b"corrupt
+",
+    )
+    .unwrap();
+    let corrupt = summarize(&artifact);
+    assert!(!corrupt.status.success());
+    assert!(corrupt.stdout.is_empty());
+}
+
+#[test]
+fn question_selection_applies_after_publication_policy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("source.conllu");
+    let artifact = scratch.path().join("source.lingcorpus");
+    let saved = scratch.path().join("question.json");
+    fs::write(
+        &input,
+        "1\tx\tx\tNOUN\t_\t_\t0\troot\t_\t_\n2\ty\ty\tNOUN\t_\t_\t1\tdep\t_\t_\n",
+    )
+    .unwrap();
+    assert_success(
+        &lingrep()
+            .args(["corpus", "build", "--output"])
+            .arg(&artifact)
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+    let ask = |source: &str, pattern: &str, overlaps: Option<&str>| {
+        let question = serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": source, "pattern": pattern},
+            "overlaps": overlaps,
+        });
+        fs::write(&saved, question.to_string()).unwrap();
+        lingrep()
+            .args(["--json", "question", "run"])
+            .arg(&saved)
+            .arg("--corpus")
+            .arg(&artifact)
+            .output()
+            .unwrap()
+    };
+    let lexical = ask("p := x.\nlexicon words by [text] := {\"x\"}.", "p", None);
+    assert_success(&lexical);
+    let records = match_records(&lexical.stdout);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&records[0]).unwrap()["data"]["pattern"],
+        "p"
+    );
+
+    let policy = "short := x.\nlong := x y.\npolicy\n  resolve patterns rank: [longest, start, end, pattern].\nend";
+    let suppressed = ask(policy, "short", None);
+    assert_success(&suppressed);
+    assert!(match_records(&suppressed.stdout).is_empty());
+    let missing = ask(policy, "missing", None);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+
+    let overridden = ask("short := x.\nlong := x y.", "short", Some("longest"));
+    assert_success(&overridden);
+    assert!(match_records(&overridden.stdout).is_empty());
+}
+
+#[test]
 fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() {
     let dictionary = MiniDictionary::new();
     let directory = tempfile::tempdir().unwrap();

@@ -127,6 +127,8 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
     pub fn new(inner: S, policy: CatalogPolicy, anchors: AnchorEvaluator<'a>) -> Self {
         let mode = if policy.declared() {
             PolicyMode::Apply
+        } else if policy.has_selection() {
+            PolicyMode::Raw
         } else {
             PolicyMode::Passthrough
         };
@@ -161,7 +163,7 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
     /// interpret — and the only reading available to it is "measure against the
     /// raw sentence end", silently changing admission.
     pub fn raw(inner: S, policy: CatalogPolicy, anchors: AnchorEvaluator<'a>) -> Self {
-        let mode = if policy.hidden().is_empty() {
+        let mode = if policy.hidden().is_empty() && !policy.has_selection() {
             PolicyMode::Passthrough
         } else {
             PolicyMode::Raw
@@ -255,7 +257,10 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
     type Error = ExecutionError;
 
     fn counts_token_windows(&self) -> bool {
-        self.mode == PolicyMode::Apply && self.trace.is_none() && self.inner.counts_token_windows()
+        self.mode == PolicyMode::Apply
+            && !self.policy.has_selection()
+            && self.trace.is_none()
+            && self.inner.counts_token_windows()
     }
 
     fn push_windows<V: TokenSequence + Sync>(

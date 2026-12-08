@@ -837,6 +837,22 @@ fn check_assertion_spawn_budget(
 }
 
 impl CompileOutput {
+    /// Restricts publication to one published name, after evaluating catalog policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic if no compiled definition publishes `name`.
+    pub fn select_publication(&mut self, name: &str) -> Result<(), CompileError> {
+        if self.matcher.select_published_name(name) {
+            Ok(())
+        } else {
+            Err(CompileError::new(
+                &self.no_match.program.sources.source_label(SourceId::new(0)),
+                format!("no pattern named {name}"),
+            ))
+        }
+    }
+
     /// Whether the name can be selected for example verification.
     #[must_use]
     pub fn has_example_definition(&self, name: &str) -> bool {

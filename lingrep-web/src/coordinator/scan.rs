@@ -347,19 +347,17 @@ pub(super) async fn prepare_scan(
     registry: &CoordinatorRegistry,
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     ready: &ReadyCorpus,
-    source: &str,
-    pattern: Option<&str>,
-    expected_vectors: Option<blake3::Hash>,
-    scope: &crate::search_scope::SearchScope,
+    request: &RevisionRequest,
 ) -> Prepared {
-    let source = source.to_owned();
-    let pattern = pattern.map(str::to_owned);
+    let source = Arc::clone(&request.source);
+    let pattern = request.pattern.clone();
+    let overlaps = request.run_options.overlaps;
     let compiled = match registry
         .pattern_task(move || {
             let _permit = permit;
             pattern.as_deref().map_or_else(
                 || compile_web_pattern(&source),
-                |pattern| crate::patterns::compile_web_catalog_pattern(&source, pattern),
+                |pattern| crate::patterns::compile_web_catalog_pattern(&source, pattern, overlaps),
             )
         })
         .await
@@ -376,7 +374,7 @@ pub(super) async fn prepare_scan(
     if let Err(message) = crate::patterns::check_question_vectors(
         &compiled,
         crate::patterns::word_vectors(),
-        expected_vectors,
+        request.expected_vectors_blake3,
     ) {
         return Prepared::Failed(AttemptFailure {
             category: ErrorCategory::VectorsChanged,
@@ -412,7 +410,7 @@ pub(super) async fn prepare_scan(
         }
     };
 
-    if let Some(selected) = scope.included_sections() {
+    if let Some(selected) = request.search_scope.included_sections() {
         let selected = selected.iter().map(String::as_str).collect::<HashSet<_>>();
         vocabulary.retain(|section| selected.contains(section.label.as_str()));
     }

@@ -842,6 +842,7 @@ pub struct CatalogPolicy {
     /// Bound after [`Self::group_index`] so `%name` resolves through it, then
     /// passed once into [`Self::from_parts`].
     program: crate::fsm::policy_program::BoundProgram,
+    selected_name: Option<CompactString>,
 }
 
 /// Complete inputs for constructing an immutable [`CatalogPolicy`] in one step.
@@ -878,6 +879,7 @@ impl CatalogPolicy {
             group_index: parts.group_index,
             definitions: parts.definitions,
             program: parts.program,
+            selected_name: None,
         }
     }
 
@@ -893,6 +895,20 @@ impl CatalogPolicy {
     pub(crate) fn with_overlaps(mut self, overlaps: crate::fsm::policy_program::Overlaps) -> Self {
         self.program = self.program.with_overlaps(overlaps);
         self
+    }
+
+    pub(crate) fn select_name(&mut self, name: &str) {
+        self.selected_name = Some(name.into());
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selected_name.is_some()
+    }
+
+    pub(crate) fn selects_name(&self, name: &str) -> bool {
+        self.selected_name
+            .as_deref()
+            .is_none_or(|selected| name == selected)
     }
 
     /// Group membership, for resolving `%name`.
@@ -1142,6 +1158,7 @@ impl CatalogPolicy {
         definitions
             .into_iter()
             .map(move |(definition, entry)| (self.published_name(definition), entry))
+            .filter(move |(name, _)| self.selects_name(name))
             .filter(move |(name, _)| seen.insert(*name))
     }
 }
@@ -1182,7 +1199,7 @@ impl PolicyStats {
     }
 }
 
-/// Removes synthesized-emitter records, publishing nothing else.
+/// Removes synthesized emitters and applies the published-name selection, if any.
 ///
 /// This is pass 1 of [`apply_policy`] on its own, and it is what `--raw-matches`
 /// runs. Raw output is therefore the catalog's own canonical matches exactly:
@@ -1190,12 +1207,15 @@ impl PolicyStats {
 /// stream, policy applied or not.
 #[must_use]
 pub fn strip_hidden(policy: &CatalogPolicy, matches: &[Match]) -> Vec<Match> {
-    if policy.hidden.is_empty() {
+    if policy.hidden.is_empty() && !policy.has_selection() {
         return matches.to_vec();
     }
     matches
         .iter()
-        .filter(|record| !policy.hidden.contains_key(record.pattern.as_str()))
+        .filter(|record| {
+            !policy.hidden.contains_key(record.pattern.as_str())
+                && policy.selects_name(policy.published_name(&record.pattern))
+        })
         .cloned()
         .collect()
 }
@@ -2000,11 +2020,15 @@ pub fn apply_policy_records<S: TokenSequence + ?Sized>(
     //
     // Skipping catalogs with no block makes the mechanism inert for them:
     // nothing below this guard runs.
-    let (surviving, narrowed) = if policy.program().ops.is_empty() {
+    let (mut surviving, narrowed) = if policy.program().ops.is_empty() {
         (surviving, BTreeMap::new())
     } else {
         run_policy_program(policy, matches, &resolved, surviving, program, trace)
     };
+    if policy.has_selection() {
+        surviving
+            .retain(|&index| policy.selects_name(policy.published_name(&matches[index].pattern)));
+    }
 
     // Shaping, then transforms/keying/tagging, then relabeling. All are
     // per-record, so they run in one walk over the survivors, which are already

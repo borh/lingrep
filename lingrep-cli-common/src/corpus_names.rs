@@ -3,6 +3,8 @@
 //! Each name has one append-only file, `NAME.jsonl`, of [`Line`]s. `ling`
 //! appends to it; both binaries read it with [`read`].
 
+use std::fs::File;
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
 use lingrep_corpus::{CorpusArtifact, format_identity};
@@ -174,44 +176,77 @@ pub fn record_path(directory: &Path, name: &str) -> Result<PathBuf, String> {
 
 /// The lines of the record at `path`, or `None` when there is no record.
 ///
-/// Text after the last newline is an append that has not finished, or never
-/// will, and is not yet a line, so it is skipped; the next append starts a
-/// line of its own.
+/// Ignores an incomplete append after the last newline.
 ///
 /// # Errors
 ///
 /// Returns a message, with the line number, when the file cannot be read or
 /// a complete line is not a record line of [`SCHEMA`].
 pub fn read<D: DeserializeOwned>(path: &Path) -> Result<Option<Vec<Line<D>>>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    let mut file = match File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let complete = text.rsplit_once('\n').map_or("", |(complete, _)| complete);
-    complete
-        .split('\n')
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(index, line)| {
-            let at = format!("{}:{}", path.display(), index + 1);
-            #[derive(Deserialize)]
-            struct Schema {
-                schema: String,
-            }
-            let schema = serde_json::from_str::<Schema>(line)
-                .map_err(|error| format!("{at}: {error}; delete that line to use the name again"))?
-                .schema;
-            if schema != SCHEMA {
-                return Err(format!(
-                    "{at}: unsupported record schema '{schema}'; this release reads {SCHEMA}"
-                ));
-            }
-            serde_json::from_str(line)
-                .map_err(|error| format!("{at}: {error}; delete that line to use the name again"))
-        })
-        .collect::<Result<_, _>>()
-        .map(Some)
+    file.lock_shared()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    read_open_record(&mut file, path).map(|(lines, _)| Some(lines))
+}
+
+/// Reads complete lines and their byte length from a locked record positioned at the start.
+///
+/// # Errors
+///
+/// Returns the path and line number for a damaged complete line.
+pub fn read_open_record<D: DeserializeOwned>(
+    file: &mut File,
+    path: &Path,
+) -> Result<(Vec<Line<D>>, u64), String> {
+    #[derive(Deserialize)]
+    struct Schema {
+        schema: String,
+    }
+
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    let mut lines = Vec::new();
+    let mut complete_bytes = 0;
+    for number in 1_u64.. {
+        buffer.clear();
+        let bytes = reader
+            .read_until(b'\n', &mut buffer)
+            .map_err(|error| format!("{}:{number}: {error}", path.display()))?;
+        let Some(raw) = buffer.strip_suffix(b"\n") else {
+            break;
+        };
+        complete_bytes += bytes as u64;
+        let line = std::str::from_utf8(raw).map_err(|error| {
+            format!(
+                "{}:{number}: {error}; delete that line to use the name again",
+                path.display()
+            )
+        })?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let malformed = |error: serde_json::Error| {
+            format!(
+                "{}:{number}: {error}; delete that line to use the name again",
+                path.display()
+            )
+        };
+        let schema = serde_json::from_str::<Schema>(line)
+            .map_err(malformed)?
+            .schema;
+        if schema != SCHEMA {
+            return Err(format!(
+                "{}:{number}: unsupported record schema '{schema}'; this release reads {SCHEMA}",
+                path.display()
+            ));
+        }
+        lines.push(serde_json::from_str(line).map_err(malformed)?);
+    }
+    Ok((lines, complete_bytes))
 }
 
 /// The artifact `reference` stands for in the record under `directory`,

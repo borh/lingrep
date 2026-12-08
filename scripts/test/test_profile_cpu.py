@@ -1,4 +1,5 @@
 import importlib.util
+import io
 from pathlib import Path
 import unittest
 
@@ -106,12 +107,20 @@ class OutputTests(unittest.TestCase):
         self.assertNotEqual(profile.stable_output(first),
                             profile.stable_output(first.replace(b"272", b"271")))
 
+    def test_completed_query_supplies_the_scanned_token_count(self):
+        query = b'{"schema":"lingrep.query/v2","type":"complete","data":{"counters":{"tokens_scanned":9}}}\n'
+        output = io.BytesIO(b'{"type":"match","data":{"tokens_scanned":100}}\n' + query)
+        _, scanned = profile.output_facts(output)
+        self.assertEqual(scanned, 9)
+        self.assertIsNone(profile.output_facts(io.BytesIO(b'no query counters\n'))[1])
+
 
 class SummaryTests(unittest.TestCase):
     def test_shares_are_weighted_by_period_and_truncation_is_reported(self):
         summary = profile.summarize_samples(profile.parse_perf_script(SCRIPT_OUTPUT))
         phases = {row["name"]: row["percent"] for row in summary["phase"]}
         self.assertEqual(phases, {"read corpus": 75.0, "summarize": 25.0})
+        self.assertTrue(all("interval" not in row for row in summary["phase"]))
         self.assertEqual(summary["truncated_percent"], 50.0)
         inclusive = {row["name"]: row["percent"] for row in summary["inclusive"]}
         self.assertEqual(inclusive["lingrep::main"], 75.0)

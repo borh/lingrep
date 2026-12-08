@@ -833,28 +833,48 @@ fn an_unfinished_record_line_is_ignored_and_a_damaged_one_is_named() {
 
     fs::write(&root, "猫。\n猫。\n").unwrap();
     build_new(&store, &dictionary, &root, &["--name", "animals"]);
+    assert_eq!(cat_matches(&store, "animals").unwrap().len(), 2);
+    let text = fs::read_to_string(&record).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+
+    fs::write(&record, format!("{text}{fragment}\n")).unwrap();
     assert_eq!(
         cat_matches(&store, "animals").unwrap_err(),
         format!(
-            "corpus: {}:2: EOF while parsing a string at line 1 column 29; \
+            "corpus: {}:3: EOF while parsing a string at line 1 column 29; \
              delete that line to use the name again",
             record.display()
         )
     );
+}
 
-    let text = fs::read_to_string(&record).unwrap();
-    let repaired = text
-        .lines()
-        .filter(|line| *line != fragment)
-        .map(|line| format!("{line}\n"))
-        .collect::<String>();
-    assert_eq!(repaired.lines().count(), 2, "{text}");
-    fs::write(&record, repaired).unwrap();
-    assert_eq!(
-        cat_matches(&store, "animals").unwrap().len(),
-        2,
-        "the line appended after the fragment survives on its own"
-    );
+#[test]
+fn concurrent_registration_records_one_resolution() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = directory.path().join("store");
+    let root = directory.path().join("corpus.md");
+    fs::write(&root, "猫。\n").unwrap();
+    let artifact = build_new(&store, &dictionary, &root, &[]);
+    let children = (0..12)
+        .map(|_| {
+            let mut command = crate::support::lingrep_std();
+            command
+                .env("LINGREP_CORPUS_HOME", &store)
+                .args(["corpus", "name", "animals"])
+                .arg(&artifact)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    for child in children {
+        assert_success(&child.wait_with_output().unwrap());
+    }
+    let text = fs::read_to_string(store.join("animals.jsonl")).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(cat_matches(&store, "animals").unwrap().len(), 1);
 }
 
 /// `NAME@ANALYSIS` must begin exactly one recorded analysis, and a line in a

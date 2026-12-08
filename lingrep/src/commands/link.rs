@@ -90,8 +90,11 @@ pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliE
         }
         Target::Serve { .. } => "default",
     };
-    let catalog =
-        load_and_compile_with_vectors(&request.catalog.catalog_input()?, request.vectors)?;
+    let catalog = load_and_compile_with_vectors(
+        &request.catalog.catalog_input()?,
+        request.vectors,
+        request.overlaps.into(),
+    )?;
     parse_scope(request.clause)?;
     let query = lingrep_web::permalink::workbench_link(
         &catalog.source.text,

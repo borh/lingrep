@@ -33,9 +33,7 @@ const ABANDONED_SCAN_GRACE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Default)]
 pub struct RevisionRequest {
     pub source: Arc<str>,
-    /// Publishes only the definitions with this published name, as
-    /// [`lingrep_core::fsm::compile_catalog_pattern`] selects them; `None`
-    /// publishes the whole catalog.
+    /// Restricts the published results to this name after applying policy.
     pub pattern: Option<String>,
     pub index_results: bool,
     pub expected_analysis_identity: Option<String>,
@@ -698,18 +696,8 @@ impl CoordinatorRegistry {
 
         let permit = Arc::new(permit);
         let scan_cancel = cancel.clone();
-        let scan_source = Arc::clone(&source);
         let scan = async {
-            let prepared = prepare_scan(
-                self,
-                Arc::clone(&permit),
-                &ready,
-                &scan_source,
-                request.pattern.as_deref(),
-                request.expected_vectors_blake3,
-                &request.search_scope,
-            )
-            .await;
+            let prepared = prepare_scan(self, Arc::clone(&permit), &ready, &request).await;
 
             match prepared {
                 Prepared::Failed(failure) => {
@@ -2202,10 +2190,10 @@ mod tests {
             &registry,
             permit,
             &ready,
-            "broken := [text~/x/.",
-            None,
-            None,
-            &Default::default(),
+            &RevisionRequest {
+                source: "broken := [text~/x/.".into(),
+                ..Default::default()
+            },
         )
         .await
         else {
@@ -2227,10 +2215,10 @@ mod tests {
             &registry,
             permit,
             &ready,
-            "p := [].",
-            None,
-            None,
-            &Default::default(),
+            &RevisionRequest {
+                source: "p := [].".into(),
+                ..Default::default()
+            },
         )
         .await
         else {

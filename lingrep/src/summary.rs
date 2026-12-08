@@ -479,6 +479,16 @@ pub(crate) enum OwnedAggregationInput {
 }
 
 impl AggregationInput<'_> {
+    pub(crate) fn into_group(self) -> AggregationGroup {
+        match self {
+            Self::Surface(value) => AggregationGroup::Surface(value),
+            Self::Unit(value) => AggregationGroup::Unit(value.to_owned()),
+            Self::Term(value) => AggregationGroup::Term(value.to_owned()),
+            Self::Key(fields) => AggregationGroup::Key(fields.to_vec()),
+            Self::LexicalKey(fields) => AggregationGroup::LexicalKey(fields.to_vec()),
+        }
+    }
+
     /// The owned form of this group, for the inline tally or a shard channel.
     ///
     /// The parallel publication path never calls this — its workers build
@@ -665,6 +675,18 @@ pub enum AggregationGroup {
     Term(String),
     Key(Vec<ProjectedKeyField>),
     LexicalKey(Vec<LexicalProjectedKeyField>),
+}
+
+impl AggregationGroup {
+    pub(crate) fn as_input(&self) -> AggregationInput<'_> {
+        match self {
+            Self::Surface(value) => AggregationInput::Surface(value.clone()),
+            Self::Unit(value) => AggregationInput::Unit(value),
+            Self::Term(value) => AggregationInput::Term(value),
+            Self::Key(fields) => AggregationInput::Key(fields),
+            Self::LexicalKey(fields) => AggregationInput::LexicalKey(fields),
+        }
+    }
 }
 
 impl PartialEq for SummaryOrder {

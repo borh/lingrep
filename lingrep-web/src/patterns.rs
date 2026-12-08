@@ -100,12 +100,15 @@ pub fn default_question_definition(source: &str) -> Option<String> {
 pub fn compile_web_catalog_pattern(
     source: &str,
     pattern: &str,
+    overlaps: lingrep_core::fsm::policy_program::Overlaps,
 ) -> Result<CompileOutput, CompileError> {
-    compile_named_selection(
+    let mut output = compile_named_selection(
         PatternSource::named(WEB_PATTERN_SOURCE_NAME, source),
-        Some(pattern),
+        (overlaps != lingrep_core::fsm::policy_program::Overlaps::Longest).then_some(pattern),
         word_vectors(),
-    )
+    )?;
+    output.select_publication(pattern)?;
+    Ok(output)
 }
 
 pub(crate) fn compile_named_selection(

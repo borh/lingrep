@@ -21,6 +21,7 @@ mod fmt;
 #[cfg(feature = "web")]
 mod link;
 pub mod manpages;
+mod match_set;
 pub mod matches;
 mod mine;
 pub mod neighbors;

@@ -565,6 +565,25 @@ The question file defines the answer, so an option that would change it,
 such as `--where`, `--sample`, `--overlaps` or `--by-document`, is rejected
 with the name of the question field to edit.
 
+Save a complete prepared-corpus answer and count it later:
+
+```bash
+ling question run question.json --corpus essays.lingcorpus --save-match-set answer.lingmatches
+ling --json summarize --match-set answer.lingmatches --corpus essays.lingcorpus --top 20
+```
+
+The destination must be new. It contains the resolved `question.json`, the
+complete `matches.jsonl` query stream, grouping values, and a versioned
+manifest that pins their digests and the prepared artifact. A canceled or
+failed run discards its staged output. Saving requires published matches and
+refuses sampling, sentence exclusions, result limits, and retention.
+
+The summary verifies the saved files and the prepared artifact's recorded
+identity. It counts the saved groups without rerunning the matcher or
+decoding token batches, using the same group identities and ordering as a
+live summary. The question's selection and grouping policy are fixed by the
+saved run. You can choose an output format and a row limit when reading it.
+
 Four optional fields narrow, regroup or compare what is asked. Only
 `ling question run` applies them; the question interface rejects a question
 that sets one.
@@ -889,8 +908,8 @@ artifact an earlier line recorded without reading the source, and fails if
 that artifact is gone. `ling doctor --corpus NAME` checks the artifact the
 last line records and builds nothing.
 
-A line left incomplete by an interrupted append is skipped, and the next
-append starts on a line of its own. Any other unreadable line stops every
+A line left incomplete by an interrupted append is skipped. The next append
+replaces the incomplete tail. Any unreadable complete line stops every
 use of the name with an error that gives its line number; delete that line
 to use the name again.
 

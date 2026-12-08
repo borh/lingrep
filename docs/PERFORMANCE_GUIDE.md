@@ -281,19 +281,21 @@ differed on more lines.
 On Linux, profile one `ling` invocation with:
 
 ```bash
-just profile -- summarize --patterns patterns/sentence-final.lx --corpus ARTIFACT
+just profile -- --json summarize --patterns patterns/sentence-final.lx --corpus ARTIFACT
 just profile --tokens 1509815 -- summarize --patterns patterns/sentence-final.lx \
     --input-format soranoha ARCHIVE
 ```
 
 `scripts/profile_cpu.py` builds `ling` with the `profiling` Cargo profile,
 which is `release` with line tables, and adds frame pointers. It pins every run
-to one core (`--cpu`), so `ling` uses one worker and the throughput is
-comparable with the per-worker bars in
+to one core (`--cpu`), where `ling` defaults to one worker. JSON query reports
+use the completion record's `tokens_scanned`. Pass `--tokens` with the
+workload token count to compare throughput with the bars in
 [PERFORMANCE_REQUIREMENTS.md](PERFORMANCE_REQUIREMENTS.md). It times the run
 after a warm-up, reads hardware counters with `perf stat`, and merges
 call-graph samples from several `perf record` runs; sampling slows the run it
-measures, so these are separate runs. Frame pointers also make the run slightly
+measures, so these are separate runs. Sampling uses `cpu-clock:u` for user-space
+CPU time. Frame pointers also make the run slightly
 slower than a release build. The report says whether the output differed
 between timed runs, ignoring the run ID and elapsed time.
 
@@ -305,7 +307,7 @@ for a binary built without frame pointers. At `kernel.perf_event_paranoid=2`,
 the script passes `--user-callchains` and kernel time is not attributed.
 
 The report in `target/profiles/<time>/report.md` gives shares of CPU time
-weighted by sample period, each with a 95% interval. A sample is charged to
+weighted by sample period and the number of samples behind each share. A sample is charged to
 the innermost frame that belongs to a workspace module, so time in `core`,
 `alloc` or a C library counts toward the lingrep code that called it. Work a
 thread pool runs as a job, such as a parallel sort, has no workspace frame on

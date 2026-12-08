@@ -978,10 +978,16 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    if let Some(path) = &args.match_set {
+        return super::match_set::summarize(path, args, config, terminal, output);
+    }
     let top = resolve_summary_top(output, args.top);
     let started = Instant::now();
-    let catalog =
-        load_and_compile_with_vectors(&args.catalog.catalog_input()?, args.vectors.as_deref())?;
+    let catalog = load_and_compile_with_vectors(
+        &args.catalog.catalog_input()?,
+        args.vectors.as_deref(),
+        args.overlaps.into(),
+    )?;
     write_vectors_notice(&catalog, config)?;
     let word_vectors = super::query_support::word_vectors_report(&catalog);
     let descriptors = catalog.authored_definitions()?;
@@ -1279,6 +1285,84 @@ pub fn run(
         )?;
         writer.flush().map_err(execution_output_io)?;
         Ok(CommandOutcome::Success)
+    })
+}
+
+pub(super) fn publish_match_set(
+    scanned: super::match_set::Scanned,
+    mut rows: crate::summary::FinalizedSummary,
+    top: Option<u64>,
+    output: OutputMode,
+    config: &ExecutionCliConfig,
+) -> Result<(), CliError> {
+    let pool = super::query_support::build_worker_pool(config.workers)?;
+    let mut run = scanned.run;
+    run.mode = QueryMode::Summarize;
+    run.run_id = super::query_support::random_id();
+    run.requested_context = 0;
+    run.char_offsets = false;
+    run.requested_top = top;
+    let mut complete = scanned.complete;
+    complete.counters.offsets_omitted = 0;
+    complete.resources.temporary_storage_bytes = rows.peak_temp_bytes();
+    let names: Vec<String> = scanned
+        .definitions
+        .iter()
+        .map(|definition| {
+            definition
+                .metadata
+                .get("output_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&definition.name)
+                .to_owned()
+        })
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut writer = BufWriter::new(std::io::stdout().lock());
+    if output == OutputMode::Jsonl {
+        write_jsonl(&mut writer, &QueryEnvelope::new(QueryEvent::Run(run)))?;
+        for definition in scanned.definitions {
+            write_jsonl(
+                &mut writer,
+                &QueryEnvelope::new(QueryEvent::Definition(definition)),
+            )?;
+        }
+    }
+    publish_summary_rows_and_complete(
+        &mut rows,
+        top,
+        &names,
+        complete,
+        &mut SummaryOutput {
+            writer: &mut writer,
+            scratch: &mut Vec::new(),
+            output,
+            pool: &pool,
+        },
+    )?;
+    writer.flush().map_err(execution_output_io)?;
+    Ok(())
+}
+
+pub(super) fn published_group<'r>(
+    policy: &CatalogPolicy,
+    location: &lingrep_core::execution::SentenceLocation,
+    sentence: &dyn lingrep_core::token_match::TokenSequence,
+    record: &RecordView<'r>,
+) -> Result<Option<AggregationInput<'r>>, ExecutionError> {
+    Ok(match record.group_by(policy) {
+        None => None,
+        Some(GroupBy::Key) => record.key.map(AggregationInput::Key),
+        Some(GroupBy::LexicalKey) => record.lexical_key.map(AggregationInput::LexicalKey),
+        Some(GroupBy::Unit) => record.unit.map(AggregationInput::Unit),
+        Some(GroupBy::Term) => record
+            .lexical
+            .map(|lexical| AggregationInput::Term(lexical.term.as_str())),
+        Some(GroupBy::Surface) => Some(AggregationInput::Surface(surface_group(
+            sentence,
+            record.start..record.end,
+            location,
+        )?)),
     })
 }
 
@@ -1850,20 +1934,7 @@ impl SummarySink<'_> {
                     .map(AggregationInput::Surface),
             );
         }
-        Ok(match record.group_by(self.policy) {
-            None => None,
-            Some(GroupBy::Key) => record.key.map(AggregationInput::Key),
-            Some(GroupBy::LexicalKey) => record.lexical_key.map(AggregationInput::LexicalKey),
-            Some(GroupBy::Unit) => record.unit.map(AggregationInput::Unit),
-            Some(GroupBy::Term) => record
-                .lexical
-                .map(|lexical| AggregationInput::Term(lexical.term.as_str())),
-            Some(GroupBy::Surface) => Some(AggregationInput::Surface(surface_group(
-                sentence,
-                record.start..record.end,
-                location,
-            )?)),
-        })
+        published_group(self.policy, location, sentence, &record)
     }
 
     fn grouping_owned(

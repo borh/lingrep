@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub(crate) use lingrep_core::fsm::catalog_fingerprint;
+use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{
     CompileLimits, CompileOutput, CompiledCatalog, PatternSource, WordVectors,
     catalog_fingerprint_with_vectors, compile_catalog_selection, normalize_inline_pattern,
@@ -59,7 +60,7 @@ pub(crate) enum AuthoredDefinitionBody {
 }
 
 pub(crate) fn load_and_compile(input: &CatalogInput) -> Result<LoadedCatalog, CliError> {
-    load_and_compile_with_vectors(input, None)
+    load_and_compile_with_vectors(input, None, Overlaps::Catalog)
 }
 
 /// [`load_and_compile`] with `vectors` resolving the catalog's `near` tests.
@@ -67,6 +68,7 @@ pub(crate) fn load_and_compile(input: &CatalogInput) -> Result<LoadedCatalog, Cl
 pub(crate) fn load_and_compile_with_vectors(
     input: &CatalogInput,
     vectors: Option<&Path>,
+    overlaps: Overlaps,
 ) -> Result<LoadedCatalog, CliError> {
     let source = load(input)?;
     let table = vectors_path(vectors)
@@ -94,6 +96,7 @@ pub(crate) fn load_and_compile_with_vectors(
         table.as_ref(),
         matches!(input, CatalogInput::File(_)),
         selection,
+        overlaps,
     )
 }
 
@@ -111,7 +114,7 @@ pub(crate) fn compile(
     table: Option<&VectorTable>,
     authored_file: bool,
 ) -> Result<LoadedCatalog, CliError> {
-    compile_selected(source, table, authored_file, None)
+    compile_selected(source, table, authored_file, None, Overlaps::Catalog)
 }
 
 fn compile_selected(
@@ -119,13 +122,20 @@ fn compile_selected(
     table: Option<&VectorTable>,
     authored_file: bool,
     selection: Option<&str>,
+    overlaps: Overlaps,
 ) -> Result<LoadedCatalog, CliError> {
     let output = compile_catalog_selection(
         PatternSource::named(&source.name, &source.text),
         CompileLimits::default(),
-        selection,
+        selection.filter(|_| overlaps != Overlaps::Longest),
         table.map(|table| table as &dyn WordVectors),
     )
+    .and_then(|mut output| {
+        if let Some(name) = selection {
+            output.select_publication(name)?;
+        }
+        Ok(output)
+    })
     .map_err(|error| CliError::CatalogCompile {
         error,
         source_text: source.text.clone(),

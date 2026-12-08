@@ -663,6 +663,21 @@ impl CompiledCatalog {
         self
     }
 
+    pub(crate) fn select_published_name(&mut self, name: &str) -> bool {
+        let exists = self
+            .patterns()
+            .keys()
+            .map(CompactString::as_str)
+            .chain(self.lexicons().iter().map(CompiledLexiconDefinition::name))
+            .any(|definition| self.catalog_policy().published_name(definition) == name);
+        if exists {
+            Arc::make_mut(&mut self.shared)
+                .catalog_policy
+                .select_name(name);
+        }
+        exists
+    }
+
     /// The effective publication policy, including any [`Self::with_overlaps`]
     /// adjustment; [`crate::fsm::policy::CatalogPolicy::declared`] reports
     /// whether it contains statements.
@@ -734,7 +749,7 @@ impl CompiledCatalog {
         &self,
         tokens: &S,
     ) -> Result<Vec<Match>, crate::fsm::MatchPublicationError> {
-        let canonical = self.try_find_matches(tokens)?;
+        let mut canonical = self.try_find_matches(tokens)?;
         if self.shared.catalog_policy.declared() {
             let anchors = self.anchor_positions(tokens);
             let mut stats = crate::fsm::policy::PolicyStats::default();
@@ -750,6 +765,9 @@ impl CompiledCatalog {
             // Nothing declared means nothing synthesized, so the canonical
             // stream is already the published one — no copy, and no anchor
             // pre-pass either.
+            if self.catalog_policy().has_selection() {
+                canonical.retain(|record| self.catalog_policy().selects_name(&record.pattern));
+            }
             Ok(canonical)
         }
     }

@@ -422,14 +422,15 @@ fn host_name() -> Option<Vec<u8>> {
 /// A directory beside a destination that is removed on drop unless it was
 /// renamed into place.
 #[derive(Debug)]
-pub(crate) struct StagingDirectory {
+pub struct StagingDirectory {
     pub(crate) path: PathBuf,
     published: bool,
     _lock: StagingLock,
 }
 
 impl StagingDirectory {
-    pub(crate) fn path(&self) -> &Path {
+    /// The private directory in which to stage a complete artifact.
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
@@ -439,6 +440,28 @@ impl StagingDirectory {
 
     pub(crate) fn publish(&mut self, destination: &Path) -> Result<u64, PublicationError> {
         self.publish_with_ops(destination, &RealOps)
+    }
+
+    /// Commits a directory whose files have been synced. The caller claims
+    /// completion immediately before the atomic rename.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the destination exists or the directory cannot be synced.
+    pub fn publish_guarded(
+        &mut self,
+        destination: &Path,
+        should_continue: impl FnMut() -> bool,
+        claim_commit: impl FnOnce() -> bool,
+    ) -> Result<bool, PublicationError> {
+        commit_directory_with_ops(
+            &RealOps,
+            self,
+            destination,
+            &[],
+            should_continue,
+            claim_commit,
+        )
     }
 
     fn publish_with_ops(
@@ -485,7 +508,11 @@ impl StagingDirectory {
 
     /// Creates a new, uniquely named directory beside `destination`, or
     /// returns `None` when `destination` has no file name.
-    pub(crate) fn create_beside(destination: &Path) -> io::Result<Option<Self>> {
+    ///
+    /// # Errors
+    ///
+    /// Fails if the staging directory or its lock cannot be created.
+    pub fn create_beside(destination: &Path) -> io::Result<Option<Self>> {
         let Some(name) = destination.file_name() else {
             return Ok(None);
         };

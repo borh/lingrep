@@ -147,15 +147,25 @@ async fn submitted_overlap_overrides_control_publication() {
     let source = "wide := [text=cat] [text=is].\nnarrow := [text=is].";
     let resolved =
         format!("{source}\npolicy\n  resolve patterns rank: [longest, start, end, pattern].\nend");
-    for (source, overlaps, narrow_count) in [
-        (resolved.as_str(), None, 0),
-        (resolved.as_str(), Some("keep"), 42),
-        (source, Some("longest"), 0),
+    for (source, overlaps, pattern, counts) in [
+        (resolved.as_str(), None, None, json!({"wide":42,"narrow":0})),
+        (
+            resolved.as_str(),
+            Some("keep"),
+            None,
+            json!({"wide":42,"narrow":42}),
+        ),
+        (source, Some("longest"), None, json!({"wide":42,"narrow":0})),
+        (source, Some("longest"), Some("narrow"), json!({"narrow":0})),
+        (
+            resolved.as_str(),
+            Some("keep"),
+            Some("narrow"),
+            json!({"narrow":42}),
+        ),
     ] {
-        let mut recipe = json!({"source":source,"dataset":"default"});
-        if let Some(overlaps) = overlaps {
-            recipe["overlaps"] = json!(overlaps);
-        }
+        let recipe =
+            json!({"source":source,"dataset":"default","overlaps":overlaps,"pattern":pattern});
         let result = json_response(
             request(&app, Method::POST, "/api/questions/runs", Some(recipe)).await,
             StatusCode::OK,
@@ -165,7 +175,7 @@ async fn submitted_overlap_overrides_control_publication() {
         let _ = updates(&app, id).await;
         let result = run_snapshot(&app, id).await;
         assert_eq!(result["phase"], "complete", "{result}");
-        assert_eq!(result["counts"], json!({"wide":42,"narrow":narrow_count}));
+        assert_eq!(result["counts"], counts);
         assert_eq!(result["contract_run"]["overlaps"], json!(overlaps));
     }
     let invalid = request(

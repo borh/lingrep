@@ -266,11 +266,25 @@ pub(crate) fn finish_run<V, T>(
     finalize: impl FnOnce(&V) -> Result<Option<T>, CliError>,
     omissions: impl FnOnce() -> Option<OversizedSentenceOmissionSummary>,
 ) -> Result<Finished<(V, T)>, CliError> {
+    finish_run_with_claim(
+        || terminal.try_claim_completion(),
+        validate,
+        finalize,
+        omissions,
+    )
+}
+
+pub(super) fn finish_run_with_claim<V, T>(
+    claim: impl FnOnce() -> bool,
+    validate: impl FnOnce() -> Result<V, CliError>,
+    finalize: impl FnOnce(&V) -> Result<Option<T>, CliError>,
+    omissions: impl FnOnce() -> Option<OversizedSentenceOmissionSummary>,
+) -> Result<Finished<(V, T)>, CliError> {
     let validated = validate()?;
     let Some(finalized) = finalize(&validated)? else {
         return Ok(Finished::Cancelled);
     };
-    if !terminal.try_claim_completion() {
+    if !claim() {
         return Ok(Finished::Cancelled);
     }
     if let Some(summary) = omissions() {

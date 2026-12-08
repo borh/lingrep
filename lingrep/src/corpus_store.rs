@@ -265,48 +265,31 @@ pub(crate) fn record(
     let path = history_path(name)?;
     let artifact = std::path::absolute(artifact).map_err(CliError::Io)?;
     let analysis = analysis_of(&artifact)?;
-    if corpus_names::read::<Entry>(&path)
-        .map_err(CliError::Corpus)?
-        .and_then(|mut lines| lines.pop())
-        .is_some_and(|last| {
-            last.definition.as_ref() == definition
-                && last.analysis == analysis
-                && last.artifact == artifact
-        })
-    {
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(CliError::Io)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(&path)
+        .map_err(CliError::Io)?;
+    file.lock().map_err(CliError::Io)?;
+    let (lines, complete_bytes) =
+        corpus_names::read_open_record::<Entry>(&mut file, &path).map_err(CliError::Corpus)?;
+    if lines.last().is_some_and(|last| {
+        last.definition.as_ref() == definition
+            && last.analysis == analysis
+            && last.artifact == artifact
+    }) {
         return Ok(());
     }
     let mut line = serde_json::to_string(&Line::new(definition.cloned(), analysis, artifact))
         .map_err(|error| CliError::Io(error.into()))?;
     line.push('\n');
-    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(CliError::Io)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .open(&path)
+    file.set_len(complete_bytes).map_err(CliError::Io)?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(complete_bytes))
         .map_err(CliError::Io)?;
-    // An append that did not finish leaves text without a final newline,
-    // which readers skip. Start after it, so this line stays whole.
-    if ends_unterminated(&mut file).map_err(CliError::Io)? {
-        line.insert(0, '\n');
-    }
-    // Appended with one `write_all`. Concurrent appends usually land whole,
-    // but a short write may interleave them, which readers then report by
-    // line number.
     file.write_all(line.as_bytes()).map_err(CliError::Io)
-}
-
-/// Whether `file` is non-empty and does not end in a newline.
-fn ends_unterminated(file: &mut std::fs::File) -> std::io::Result<bool> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
-    if file.metadata()?.len() == 0 {
-        return Ok(false);
-    }
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0_u8];
-    file.read_exact(&mut last)?;
-    Ok(last[0] != b'\n')
 }
 
 /// The build `name` currently stands for.

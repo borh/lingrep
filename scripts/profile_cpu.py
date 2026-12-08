@@ -14,7 +14,6 @@ import datetime
 import hashlib
 import importlib.util
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -62,6 +61,7 @@ VOLATILE_OUTPUT = (
 STAT_EVENTS = ("cycles:u", "instructions:u", "branches:u", "branch-misses:u",
                "cache-references:u", "cache-misses:u", "L1-dcache-loads:u",
                "L1-dcache-load-misses:u")
+SAMPLE_EVENT = "cpu-clock:u"
 
 
 def parse_perf_script(text):
@@ -187,14 +187,6 @@ def is_truncated(frames):
     return not frames or not ROOT_FRAME.match(frames[-1][0])
 
 
-def share_interval(part_samples, samples):
-    """95% normal-approximation half-width, in percent, of the share of samples in a part."""
-    if samples == 0:
-        return 0.0
-    p = part_samples / samples
-    return 196.0 * math.sqrt(p * (1 - p) / samples)
-
-
 def summarize_samples(samples, top=25):
     """Aggregate period-weighted shares per phase, module, library and function."""
     total = sum(period for period, _ in samples) or 1
@@ -227,7 +219,7 @@ def summarize_samples(samples, top=25):
     def rows(table, limit):
         ordered = sorted(tables[table].items(), key=lambda item: -item[1][0])[:limit]
         return [{"name": name, "percent": 100.0 * weight / total,
-                 "interval": share_interval(hits, count), "samples": hits}
+                 "samples": hits}
                 for name, (weight, hits) in ordered]
 
     return {
@@ -263,35 +255,43 @@ def derived_counters(counters):
             "L1d misses per load": ratio("L1-dcache-load-misses:u", "L1-dcache-loads:u")}
 
 
-def corpus_tokens(binary, ling_args):
-    """Token count of the prepared corpus named by `--corpus`, or None."""
-    if "--corpus" not in ling_args:
-        return None
-    corpus = ling_args[ling_args.index("--corpus") + 1]
-    result = subprocess.run([binary, "corpus", "inspect", corpus],
-                            capture_output=True, text=True)
-    match = re.search(r"(\d+) token\(s\)", result.stdout)
-    return int(match.group(1)) if match else None
-
-
 def stable_output(output):
     for pattern, replacement in VOLATILE_OUTPUT:
         output = pattern.sub(replacement, output)
     return output
 
 
+def output_facts(output):
+    digest = hashlib.sha256()
+    scanned = None
+    for line in output:
+        digest.update(stable_output(line))
+        if b'"tokens_scanned"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(event, dict) and event.get("schema") == "lingrep.query/v2"
+                and event.get("type") == "complete"):
+            scanned = event["data"]["counters"]["tokens_scanned"]
+    return digest.hexdigest(), scanned
+
+
 def timed_run(argv, stdout_path):
-    with open(stdout_path, "wb") as stdout:
+    with open(stdout_path, "w+b") as stdout:
         start = time.perf_counter()
         process = subprocess.Popen(argv, stdout=stdout, stderr=subprocess.DEVNULL)
         _, status, usage = os.wait4(process.pid, 0)
         wall = time.perf_counter() - start
-    if os.waitstatus_to_exitcode(status) != 0:
-        sys.exit(f"command failed with status {os.waitstatus_to_exitcode(status)}: {argv}")
-    digest = hashlib.sha256(stable_output(Path(stdout_path).read_bytes())).hexdigest()
+        process.returncode = os.waitstatus_to_exitcode(status)
+        if process.returncode != 0:
+            sys.exit(f"command failed with status {process.returncode}: {argv}")
+        stdout.seek(0)
+        digest, scanned = output_facts(stdout)
     return {"wall_seconds": wall, "user_seconds": usage.ru_utime,
             "system_seconds": usage.ru_stime, "max_rss_kib": usage.ru_maxrss,
-            "stdout_sha256": digest}
+            "stdout_sha256": digest, "tokens_scanned": scanned}
 
 
 def host_description():
@@ -323,24 +323,24 @@ def build():
     environment["RUSTFLAGS"] = (environment.get("RUSTFLAGS", "") + " -C force-frame-pointers=yes").strip()
     subprocess.run(["cargo", "build", "--profile", "profiling", "-p", "lingrep", "--bin", "ling"],
                    cwd=REPO, check=True, env=environment)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
-    return target / "profiling" / "ling"
+    target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+    return REPO / target / "profiling" / "ling"
 
 
 def table(rows, header):
-    lines = [f"| {header} | Share | ±95% | Samples |", "|---|---:|---:|---:|"]
+    lines = [f"| {header} | Share | Samples |", "|---|---:|---:|"]
     for row in rows:
         name = row["name"] if len(row["name"]) <= 110 else row["name"][:107] + "..."
         name = name.replace("|", "\\|")
-        lines.append(f"| `{name}` | {row['percent']:.1f}% | {row['interval']:.1f} | {row['samples']} |")
+        lines.append(f"| `{name}` | {row['percent']:.1f}% | {row['samples']} |")
     return "\n".join(lines)
 
 
 def render(manifest, timing, counters, profile, warnings):
     walls = [run["wall_seconds"] for run in timing["runs"]]
     lines = [f"# CPU profile: `{' '.join(manifest['command'])}`", "",
-             f"Revision {manifest['git_revision']}{' (dirty)' if manifest['git_dirty'] else ''}, "
-             f"one worker pinned to CPU {manifest['cpu']} (governor {manifest['governor']}). "
+             f"Repository revision {manifest['git_revision']}{' (dirty)' if manifest['git_dirty'] else ''}, "
+             f"pinned to CPU {manifest['cpu']} (governor {manifest['governor']}). "
              f"Frame pointers: {manifest['frame_pointers']}; they make the run slightly slower "
              "than a release build.", ""]
     if warnings:
@@ -349,15 +349,15 @@ def render(manifest, timing, counters, profile, warnings):
               f"{len(walls)} runs after one warm-up: wall median {statistics.median(walls):.3f} s "
               f"(min {min(walls):.3f}, max {max(walls):.3f}); max RSS "
               f"{max(r['max_rss_kib'] for r in timing['runs']) / 1024:.0f} MiB."]
-    if timing.get("tokens"):
-        lines.append(f"{timing['tokens']} tokens: {timing['tokens'] / statistics.median(walls):,.0f} "
-                     "tokens/s per worker (median wall).")
+    if timing["tokens"] is not None:
+        lines.append(f"{timing['tokens']} {timing['token_basis']} tokens: "
+                     f"{timing['tokens'] / statistics.median(walls):,.0f} tokens/s (median wall).")
     if counters:
         lines += ["", "## Counters", "", "| Measure | Value |", "|---|---:|"]
         for name, value in counters["derived"].items():
             lines.append(f"| {name} | {'not counted' if value is None else f'{value:.3f}'} |")
     lines += ["", "## Sampled CPU time", "",
-              f"{profile['samples']} samples, weighted by period, unwound with "
+              f"{profile['samples']} `{manifest['sample_event']}` samples, weighted by period, unwound with "
               f"`{manifest['call_graph']}`. Stacks that did not reach a thread entry point: "
               f"{profile['truncated_percent']:.1f}%, of which no frames at all: "
               f"{profile['chainless_percent']:.1f}%. Unresolved leaf symbols: "
@@ -382,7 +382,7 @@ def main():
                         help="unwind with frame pointers (default; needs the profiling build) or DWARF")
     parser.add_argument("--stack-bytes", type=int, default=65528,
                         help="user stack bytes copied per sample for DWARF unwinding")
-    parser.add_argument("--tokens", type=int, help="token count; default: read from --corpus")
+    parser.add_argument("--tokens", type=int, help="workload token count; otherwise use JSON query counters when available")
     parser.add_argument("--no-counters", action="store_true")
     parser.add_argument("--out", type=Path, help="output directory; default target/profiles/<time>")
     parser.add_argument("ling_args", nargs=argparse.REMAINDER)
@@ -390,11 +390,15 @@ def main():
     ling_args = args.ling_args[1:] if args.ling_args[:1] == ["--"] else args.ling_args
     if not ling_args:
         parser.error("give the ling arguments after --")
+    if min(args.runs, args.record_runs, args.frequency, args.stack_bytes) < 1:
+        parser.error("run counts, sampling frequency, and stack bytes must be positive")
+    if args.tokens is not None and args.tokens < 0:
+        parser.error("the workload token count cannot be negative")
     for tool in ("perf", "taskset"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is not on PATH; run inside `nix develop`")
 
-    binary = Path(args.binary) if args.binary else build()
+    binary = Path(args.binary).resolve() if args.binary else build()
     out = args.out or REPO / "target/profiles" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     pin = ["taskset", "-c", str(args.cpu)]
@@ -414,10 +418,13 @@ def main():
         runs = [timed_run(pin + argv, stdout_path) for _ in range(args.runs)]
     if len({run["stdout_sha256"] for run in runs}) != 1:
         warnings.append("output differed between timed runs")
-    tokens = args.tokens or corpus_tokens(str(binary), ling_args)
+    scanned_counts = {run["tokens_scanned"] for run in runs}
+    scanned = next(iter(scanned_counts)) if len(scanned_counts) == 1 else None
+    tokens = args.tokens if args.tokens is not None else scanned
     if tokens is None:
-        warnings.append("token count unknown; pass --tokens for throughput")
-    timing = {"runs": runs, "tokens": tokens}
+        warnings.append("no consistent token count; pass --tokens or profile a JSON query")
+    timing = {"runs": runs, "tokens": tokens,
+              "token_basis": "workload" if args.tokens is not None else "scanned"}
 
     counters = None
     if not args.no_counters:
@@ -431,10 +438,11 @@ def main():
 
     call_graph = "fp" if args.call_graph == "fp" else f"dwarf,{args.stack_bytes}"
     manifest["call_graph"] = call_graph
+    manifest["sample_event"] = SAMPLE_EVENT
     samples = []
     for index in range(args.record_runs):
         data = out / f"perf-{index}.data"
-        subprocess.run(pin + ["perf", "record", "-q", "-F", str(args.frequency),
+        subprocess.run(pin + ["perf", "record", "-q", "-e", SAMPLE_EVENT, "-F", str(args.frequency),
                               "--call-graph", call_graph, "--user-callchains",
                               "-o", str(data), "--", *argv],
                        check=True, stdout=subprocess.DEVNULL)

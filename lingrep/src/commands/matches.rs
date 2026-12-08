@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use lingrep_core::execution::{
     ExecutionError, MatchSink, PolicySelection, SinkControl, cached_run_attributes,
 };
-use lingrep_core::fsm::{Match, PublishedRecord, RecordView};
+use lingrep_core::fsm::{CompiledLexiconDefinition, Match, PublishedRecord, RecordView};
 use lingrep_core::token_match::{AttributeValueRef, SentenceSpan, TokenSequence};
 use serde::{Serialize, Serializer};
 
@@ -21,7 +21,7 @@ use super::query_resolution::{
 use super::query_scope::parse_scope;
 use super::query_support::{
     Finished, QueryRunFields, attribute_key, execution_output_error, execution_output_io,
-    finish_run, match_progress, projection_keys, publication, publish_query_jsonl,
+    finish_run_with_claim, match_progress, projection_keys, publication, publish_query_jsonl,
     publish_run_and_definitions, query_run, with_run_id, write_vectors_notice,
 };
 use crate::catalog_input::load_and_compile_with_vectors;
@@ -632,13 +632,55 @@ pub fn run(
     output: OutputMode,
     color_mode: ColorMode,
 ) -> Result<CommandOutcome, CliError> {
+    run_with_writers(args, config, terminal, output, color_mode, None)
+}
+
+pub(super) struct MatchSetWriters<'a> {
+    pub records: &'a mut io::BufWriter<std::fs::File>,
+    pub groups: &'a mut io::BufWriter<std::fs::File>,
+}
+
+pub(super) fn run_with_writers(
+    args: &MatchesArgs,
+    config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
+    output: OutputMode,
+    color_mode: ColorMode,
+    mut stored: Option<MatchSetWriters<'_>>,
+) -> Result<CommandOutcome, CliError> {
     let plan = MatchesPlan::parse(args, output, color_mode, &TerminalEnv::read())?;
+    let storing = stored.is_some();
+    if storing
+        && (output != OutputMode::Jsonl
+            || plan.limit.is_some()
+            || args.retain.is_some()
+            || args.raw_matches
+            || args.plan)
+    {
+        return Err(CliError::InvalidArgs(
+            "a match set requires complete, published JSON records".into(),
+        ));
+    }
     let started = Instant::now();
-    let catalog =
-        load_and_compile_with_vectors(&args.catalog.catalog_input()?, args.vectors.as_deref())?;
+    let catalog = load_and_compile_with_vectors(
+        &args.catalog.catalog_input()?,
+        args.vectors.as_deref(),
+        args.overlaps.into(),
+    )?;
     write_vectors_notice(&catalog, config)?;
     let word_vectors = super::query_support::word_vectors_report(&catalog);
-    if output == OutputMode::Tsv && !catalog.output.matcher.lexicons().is_empty() {
+    let matcher = &catalog.output.matcher;
+    if output == OutputMode::Tsv
+        && !matcher
+            .catalog_policy()
+            .published_names(
+                matcher
+                    .lexicons()
+                    .iter()
+                    .map(CompiledLexiconDefinition::name),
+            )
+            .is_empty()
+    {
         return Err(CliError::InvalidArgs(
             "matches --tsv does not accept lexicon definitions; use --json or human output".into(),
         ));
@@ -754,7 +796,14 @@ pub fn run(
 
     with_run_id(run_id.clone(), || {
         let stdout = io::stdout();
-        let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
+        let mut stdout_writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
+        let (mut writer, groups): (&mut dyn Write, _) = match stored.as_mut() {
+            Some(stored) => (
+                &mut *stored.records,
+                Some((&mut *stored.groups, compiled.matcher.catalog_policy())),
+            ),
+            None => (&mut stdout_writer, None),
+        };
         if output == OutputMode::Jsonl {
             publish_run_and_definitions(&mut writer, &run, &descriptors)?;
         }
@@ -767,6 +816,7 @@ pub fn run(
             conllu_spacing,
             args,
         );
+        sink.stored_groups = groups;
         // The seam itself is `execute`'s; this surface only chooses.
         let selection = if args.raw_matches {
             PolicySelection::Raw
@@ -816,8 +866,14 @@ pub fn run(
         } else {
             (Coverage::Full, Termination::Eof)
         };
-        let ((complete_corpus, inventory), ()) = match finish_run(
-            terminal,
+        let ((complete_corpus, inventory), ()) = match finish_run_with_claim(
+            || {
+                if storing {
+                    !terminal.cancellation().is_cancelled()
+                } else {
+                    terminal.try_claim_completion()
+                }
+            },
             || {
                 completed.lifecycle.complete(
                     if limited {
@@ -1064,6 +1120,10 @@ struct DirectMatchSink<'a, W> {
     evidence: Option<Vec<lingrep_core::token_match::AttributeKey>>,
     endings: Option<super::ending_report::EndingReport>,
     retention: Option<MatchRetention>,
+    stored_groups: Option<(
+        &'a mut io::BufWriter<std::fs::File>,
+        &'a lingrep_core::fsm::CatalogPolicy,
+    )>,
 }
 
 struct MatchRetention {
@@ -1170,6 +1230,7 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
             retention: args
                 .retain
                 .map(|capacity| MatchRetention::new(capacity, args.retain_seed)),
+            stored_groups: None,
         }
     }
 
@@ -1308,6 +1369,21 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                             &event,
                         )
                         .map_err(execution_output_error)?;
+                        if let Some((writer, policy)) = self.stored_groups.as_mut() {
+                            let group = super::summarize::published_group(
+                                policy, location, sentence, &record,
+                            )?
+                            .map(crate::summary::AggregationInput::into_group);
+                            crate::protocol::write_jsonl_buffered(
+                                writer,
+                                &mut self.scratch,
+                                &super::match_set::MatchGrouping {
+                                    sequence: self.sequence,
+                                    group,
+                                },
+                            )
+                            .map_err(execution_output_error)?;
+                        }
                     }
                 }
                 MatchSinkOutput::Tsv if self.evidence.is_some() => {
@@ -1567,6 +1643,7 @@ mod tests {
             evidence: None,
             endings: None,
             retention: None,
+            stored_groups: None,
         }
     }
 

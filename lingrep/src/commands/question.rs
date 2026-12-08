@@ -84,6 +84,16 @@ pub fn run(
     } else {
         "matches"
     };
+    if args.save_match_set.is_some()
+        && (subcommand != "matches"
+            || question.sample.is_some()
+            || question.exclude_sentences.is_some())
+    {
+        return Err(CliError::InvalidArgs(
+            "saving a match set requires a matching question without sampling or sentence exclusions".into(),
+        ));
+    }
+    let stored_question = args.save_match_set.as_ref().map(|_| question.clone());
     reject_answer_options(subcommand, &args.options)?;
 
     // `--corpus` replaces the question's corpus and the analysis it was asked
@@ -256,7 +266,7 @@ pub fn run(
             Some(GroupBy::Metadata { key }) => command.push(format!("--by-metadata={key}").into()),
         }
     }
-    if cli.output == OutputMode::Jsonl {
+    if cli.output == OutputMode::Jsonl || stored_question.is_some() {
         command.push("--json".into());
     }
     command.extend(args.options.iter().map(OsString::from));
@@ -270,6 +280,11 @@ pub fn run(
     catalog.question_vectors = vectors;
     selection.document = document;
     let config = lowered.execution_config()?;
+    if let (Some(destination), Some(question), Command::Matches(matches)) =
+        (&args.save_match_set, stored_question, &lowered.command)
+    {
+        return super::match_set::save(destination, question, &lowered, matches, &config, terminal);
+    }
     super::dispatch(&lowered, &config, terminal)
 }
 

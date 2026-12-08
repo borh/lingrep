@@ -348,6 +348,10 @@ pub struct QuestionRunArgs {
     #[arg(long)]
     pub summarize: bool,
 
+    /// Save the complete published answer from a prepared corpus at PATH.
+    #[arg(long, value_name = "PATH", conflicts_with = "summarize")]
+    pub save_match_set: Option<PathBuf>,
+
     /// Output options passed to `matches`, `summarize` or `contrast`, after `--`.
     ///
     /// They choose how the answer is written, such as --limit, --top or
@@ -931,6 +935,11 @@ pub struct MatchesArgs {
 
 #[derive(Debug, Args)]
 pub struct SummarizeArgs {
+    /// Count the published records in a saved match set. Use --corpus to verify its artifact.
+    #[arg(long, value_name = "PATH", group = "CatalogArgs", requires = "corpus", conflicts_with_all = ["clause", "exclude_sentences", "rate", "blocks", "cache", "by_span", "by_document", "by_section", "by_metadata", "by_window", "by_token_width", "grouping_coverage", "pattern_filter", "group_patterns_by", "write_table", "plan", "trace_policy"], help_heading = "Input")]
+    #[cfg_attr(feature = "web", arg(conflicts_with_all = ["link", "serve"]))]
+    pub match_set: Option<PathBuf>,
+
     #[command(flatten)]
     pub catalog: CatalogArgs,
     /// Word2vec text file or word-vector bundle directory for the catalog's `near` tests.
