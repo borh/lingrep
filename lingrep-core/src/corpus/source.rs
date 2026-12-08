@@ -135,6 +135,7 @@ impl CorpusFormat {
 pub enum CorpusReadConfig {
     Plain,
     Jsonl,
+    JsonlReading,
     Markdown(MarkdownReaderConfig),
     Conllu,
     /// Configuration only — the distribution root is a `CorpusSource`
@@ -170,7 +171,7 @@ impl CorpusReadConfig {
     pub fn format(&self) -> CorpusFormat {
         match self {
             Self::Plain => CorpusFormat::Plain,
-            Self::Jsonl => CorpusFormat::Jsonl,
+            Self::Jsonl | Self::JsonlReading => CorpusFormat::Jsonl,
             Self::Markdown(_) => CorpusFormat::Markdown,
             Self::Conllu => CorpusFormat::Conllu,
             Self::Bccwj => CorpusFormat::Bccwj,
@@ -193,6 +194,7 @@ impl CorpusReadConfig {
         match self {
             Self::Plain => PLAIN_CONFIG_TAG,
             Self::Jsonl => JSONL_CONFIG_TAG,
+            Self::JsonlReading => 0x6d83_638b_48a9_eedd,
             Self::Markdown(config) => config.reader_tag(),
             Self::Conllu => CONLLU_CONFIG_TAG,
             Self::Bccwj => BCCWJ_CONFIG_TAG,
@@ -206,6 +208,7 @@ impl CorpusReadConfig {
         match self {
             Self::Plain => InputFormat::Plaintext,
             Self::Jsonl => InputFormat::Jsonl,
+            Self::JsonlReading => InputFormat::JsonlReading,
             Self::Markdown(config) => InputFormat::Markdown(config.clone()),
             Self::Conllu => InputFormat::Conllu,
             Self::Tei => InputFormat::Tei,
@@ -233,7 +236,9 @@ impl CorpusReadConfig {
             Self::Conllu => Some(CorpusFileKind::Conllu),
             Self::Tei => Some(CorpusFileKind::Xml),
             Self::Plain => Some(CorpusFileKind::Plaintext),
-            Self::Jsonl | Self::Bccwj | Self::Soranoha | Self::SoranohaTei => None,
+            Self::Jsonl | Self::JsonlReading | Self::Bccwj | Self::Soranoha | Self::SoranohaTei => {
+                None
+            }
         }
     }
 }

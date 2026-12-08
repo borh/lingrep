@@ -1720,6 +1720,158 @@ fn serve_starts_over_prepared_corpora_without_a_dictionary() {
 }
 
 #[test]
+fn tokenize_matches_jsonl_readings_and_reports_unmatched_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let dictionary_path = directory.path().join("reading.dic");
+    let entry = |surface: &str, kana: &str, cost: i32| {
+        let mut fields = ["*"; 21];
+        fields[0] = "名詞";
+        fields[1] = "普通名詞";
+        fields[2] = "一般";
+        fields[6] = kana;
+        fields[7] = surface;
+        fields[8] = surface;
+        fields[9] = kana;
+        fields[10] = surface;
+        fields[20] = kana;
+        format!("{surface},0,0,{cost},{}\n", fields.join(","))
+    };
+    let lexicon =
+        entry("木魂", "モッコン", 1) + &entry("木魂", "スダマ", 50) + &entry("。", "。", 1);
+    let dictionary = vibrato_rkyv::SystemDictionaryBuilder::from_readers(
+        lexicon.as_bytes(),
+        "1 1\n0 0 0".as_bytes(),
+        "DEFAULT 0 1 0\nSPACE 0 1 0\n0x0020 SPACE".as_bytes(),
+        "DEFAULT,0,0,100,名詞,普通名詞,一般,*,*,*".as_bytes(),
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    dictionary.write(&mut bytes).unwrap();
+    std::fs::write(&dictionary_path, &bytes).unwrap();
+
+    let run = lingrep_without_dictionary()
+        .args([
+            "--json",
+            "tokenize",
+            "--match-reading",
+            "--input-format",
+            "jsonl",
+            "--dict-path",
+        ])
+        .arg(&dictionary_path)
+        .arg("-")
+        .write_stdin(concat!(
+            "{\"id\":\"alternate\",\"text\":\"木魂\",\"reading\":\"すだま\"}\n",
+            "{\"id\":42,\"text\":\"木魂\",\"reading\":\"こだま\"}\n",
+            "{\"id\":\"whole\",\"text\":\"木魂。 木魂\",\"reading\":\"すだま。ﾓｯｺﾝ\"}\n",
+        ))
+        .assert()
+        .success();
+    let records = parse_jsonl(&run.get_output().stdout);
+    assert_eq!(
+        records[0]["data"]["ling_version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(records[0]["data"]["reading_constraint"], true);
+    assert_eq!(records[1]["data"]["input_id"], "alternate");
+    assert_eq!(
+        records[1]["data"]["tokens"][0]["attributes"]["unidic.kana"],
+        "スダマ"
+    );
+    assert_eq!(records[1]["data"]["reading_status"], "matched");
+    assert_eq!(records[2]["data"]["input_id"], 42);
+    assert_eq!(records[2]["data"]["reading_status"], "no_match");
+    assert_eq!(records[2]["data"]["tokens"], serde_json::json!([]));
+    assert_eq!(records[3]["data"]["input_id"], "whole");
+    let kana = records[3]["data"]["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|token| token["attributes"]["unidic.kana"].as_str().unwrap())
+        .collect::<String>();
+    assert_eq!(kana, "スダマ。モッコン");
+    assert_eq!(records[4]["data"]["sentences_emitted"], 3);
+    let diagnostics = parse_jsonl(&run.get_output().stderr);
+    assert_eq!(diagnostics[0]["data"]["code"], "reading_not_found");
+
+    let user_lexicon = directory.path().join("user.csv");
+    let custom = entry("知々夫", "チチブ", 1) + &entry("紀行", "キコウ", 1);
+    std::fs::write(&user_lexicon, &custom).unwrap();
+    let supplemented = lingrep_without_dictionary()
+        .args([
+            "--json",
+            "tokenize",
+            "--match-reading",
+            "--input-format",
+            "jsonl",
+            "--dict-path",
+        ])
+        .arg(&dictionary_path)
+        .arg("--user-lexicon")
+        .arg(&user_lexicon)
+        .arg("-")
+        .write_stdin(
+            "{\"id\":\"supplemented\",\"text\":\"知々夫紀行\",\"reading\":\"ちちぶきこう\"}\n",
+        )
+        .assert()
+        .success();
+    let supplemented = parse_jsonl(&supplemented.get_output().stdout);
+    assert_eq!(
+        supplemented[0]["data"]["dictionary_identity"],
+        records[0]["data"]["dictionary_identity"]
+    );
+    assert_eq!(
+        supplemented[0]["data"]["user_lexicon_blake3"],
+        blake3::hash(custom.as_bytes()).to_hex().as_str()
+    );
+    assert_ne!(
+        supplemented[0]["data"]["analyzer"]["semantic_identity"],
+        records[0]["data"]["analyzer"]["semantic_identity"]
+    );
+    assert_eq!(supplemented[1]["data"]["reading_status"], "matched");
+    assert_eq!(
+        supplemented[1]["data"]["tokens"][0]["attributes"]["surface"],
+        "知々夫"
+    );
+    assert_eq!(
+        supplemented[1]["data"]["tokens"][0]["attributes"]["unidic.lextype"],
+        "user"
+    );
+    assert_eq!(
+        supplemented[1]["data"]["tokens"][1]["attributes"]["surface"],
+        "紀行"
+    );
+
+    let invalid =
+        entry("知々夫", "チチブ", 1).replace("名詞,普通名詞,一般,*", "名詞,固有名詞,地名,*");
+    std::fs::write(&user_lexicon, invalid).unwrap();
+    let rejected = lingrep_without_dictionary()
+        .args([
+            "--json",
+            "tokenize",
+            "--match-reading",
+            "--input-format",
+            "jsonl",
+            "--dict-path",
+        ])
+        .arg(&dictionary_path)
+        .arg("--user-lexicon")
+        .arg(&user_lexicon)
+        .arg("-")
+        .write_stdin("{\"text\":\"知々夫\",\"reading\":\"ちちぶ\"}\n")
+        .assert()
+        .failure();
+    let diagnostics = parse_jsonl(&rejected.get_output().stderr);
+    assert_eq!(diagnostics[0]["data"]["code"], "dictionary");
+    assert!(
+        diagnostics[0]["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("名詞-固有名詞-地名")
+    );
+}
+
+#[test]
 fn dictionary_search_keeps_homographs_and_matches_stored_unidic_fields() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sample.dic");

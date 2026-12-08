@@ -87,7 +87,7 @@ pub fn run(
             },
             config,
         )?
-        .into_bound_stream(projection);
+        .into_bound_stream(projection, false)?;
 
     let limits = config.limits;
     limits.validate()?;

@@ -62,6 +62,12 @@ pub enum TokenizeEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TokenizeRun {
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ling_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_constraint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_lexicon_blake3: Option<String>,
     pub analyzer: AnalyzerRun,
     #[serde(flatten)]
     pub corpus: RunCorpus,
@@ -80,9 +86,20 @@ pub struct SentenceData {
     pub source_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_status: Option<ReadingStatus>,
     pub document_ordinal: u64,
     pub document_sentence_ordinal: u64,
     pub tokens: Vec<TokenEvidence>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingStatus {
+    Matched,
+    NoMatch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

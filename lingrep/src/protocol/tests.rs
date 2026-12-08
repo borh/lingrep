@@ -1124,6 +1124,9 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
             "tokenize-run",
             jsonl(TokenizeEnvelope::new(TokenizeEvent::Run(Box::new(
                 TokenizeRun {
+                    ling_version: None,
+                    reading_constraint: None,
+                    user_lexicon_blake3: None,
                     run_id: "run-1".into(),
                     analyzer: fixture_analyzer_run(),
                     corpus: direct_pending(),
@@ -1144,6 +1147,8 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
                     corpus_sentence_ordinal: 9,
                     source_name: "a.md".into(),
                     stream_id: None,
+                    input_id: None,
+                    reading_status: None,
                     document_ordinal: 3,
                     document_sentence_ordinal: 2,
                     tokens: vec![token()],

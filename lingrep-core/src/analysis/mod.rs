@@ -44,7 +44,7 @@ pub use text::{
     TextUnitKind,
 };
 pub use vibrato::{
-    LexiconEnumerationError, VibratoPlan, VibratoSession,
+    LexiconEnumerationError, ReadingSearchError, UserLexiconError, VibratoPlan, VibratoSession,
     for_each_feature_field as visit_unidic_fields,
 };
 pub use view::{AnalysisView, OffsetMap, SourceSpan, ViewFold, ViewSpan};

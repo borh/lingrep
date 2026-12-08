@@ -848,6 +848,36 @@ requires one containing division to satisfy both predicates. Separate
 `within` calls can use different divisions. `not within` preserves
 unknown evidence, and nested `within` is invalid.
 
+### Tokenize text with a supplied reading
+
+Use `--match-reading` with direct JSONL input and Vibrato morphology.
+Each record supplies a complete `text` and a nonempty `reading`. The
+optional `id` is echoed as `input_id` on the sentence record.
+
+```bash
+printf '%s\n' '{"id":"title-1","text":"往来","reading":"おうらい"}' |
+  ling --json tokenize --input-format jsonl --match-reading -
+```
+
+The comparison uses the concatenated `unidic.kana` of a complete path.
+It treats hiragana and katakana as equivalent, folds width variants,
+and ignores whitespace in the reading. The regular best path is used
+when its reading matches. Otherwise Lingrep selects a matching path in
+lattice order. Each token on the path must have a stored kana value.
+
+Each sentence reports `reading_status` as `matched` or `no_match`.
+A miss has an empty token array and a `reading_not_found` warning.
+Later records are still processed. Text and reading are limited to
+1024 characters each, and exhausting the lattice-state budget reports
+an error. The run record includes `ling_version` and the dictionary digest.
+
+To supply entries for readings absent from your system dictionary, pass
+`--user-lexicon entries.csv`. Each row uses Vibrato's UniDic layout
+(`surface,left_id,right_id,cost`, followed by the UniDic feature columns).
+Supply the entries for the intended token boundaries and valid UniDic parts
+of speech. The CSV replaces any user entries bundled into the dictionary.
+The run records the supplemental CSV digest as `user_lexicon_blake3`.
+
 ### Hugging Face datasets
 
 Use the [dataset adapter](../scripts/huggingface_dataset.py) to stream

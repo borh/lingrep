@@ -1870,6 +1870,19 @@ pub struct TokenizeArgs {
     #[arg(long, value_enum, conflicts_with_all = ["json", "tsv"], help_heading = "Output")]
     pub output_format: Option<TokenizeOutputFormat>,
 
+    /// Match each JSONL record's reading with a complete UniDic analysis.
+    #[arg(long, requires = "input_format", conflicts_with_all = ["corpus", "cache", "output_format", "tsv", "plan"], help_heading = "Input")]
+    pub match_reading: bool,
+
+    /// Supplement the dictionary with a UniDic CSV lexicon for reading matching.
+    #[arg(
+        long,
+        requires = "match_reading",
+        value_name = "CSV",
+        help_heading = "Input"
+    )]
+    pub user_lexicon: Option<PathBuf>,
+
     /// Publish at most N sentences (text default: 100); `all` removes the limit.
     /// JSON and TSV output are unlimited by default.
     #[arg(long, value_name = "N|all", help_heading = "Output")]

@@ -2,11 +2,14 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use compact_str::CompactString;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use unicode_normalization::UnicodeNormalization;
 use vibrato_rkyv::{
     Tokenizer,
     dictionary::{LexType, LexiconEntries},
     token::Token,
-    tokenizer::worker::Worker,
+    tokenizer::worker::{LatticeSnapshot, Worker},
 };
 
 use crate::token_match::{
@@ -16,7 +19,7 @@ use crate::token_match::{
 
 use super::batch::analyze_inputs;
 use super::{
-    AnalysisError, AnalyzerDescriptor, AnalyzerFamily, AnalyzerPlan, AnalyzerSession,
+    AnalysisError, AnalysisView, AnalyzerDescriptor, AnalyzerFamily, AnalyzerPlan, AnalyzerSession,
     CodePointCursor, ExtractionProfile, NormalizationPolicy, SegmentationMode, TEXT_KEY_REVISION,
     TextUnit, UNPROTECTED, ValidatedAnalysisBatch, ViewFold, ViewSpan, analyzer::sealed,
     declared_token_schema, text_key,
@@ -169,6 +172,45 @@ impl VibratoPlan {
         }
     }
 
+    /// Sets the plan’s UniDic CSV user lexicon and includes its bytes in the resource identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the lexicon cannot be loaded or contains an unsupported UniDic POS.
+    pub fn with_user_lexicon(self, path: &Path, csv: &[u8]) -> Result<Self, UserLexiconError> {
+        let resource = digest(&[
+            b"lingrep.vibrato-user-lexicon/v1",
+            self.descriptor.resource_manifest_digest(),
+            blake3::hash(csv).as_bytes(),
+        ]);
+        let tokenizer = self.tokenizer.with_user_lexicon(csv)?;
+        if let Some(lexicon) = tokenizer.user_lexicon() {
+            for entry in lexicon.entries()?.iter() {
+                let mut tag = CompactString::default();
+                for_each_feature_field(entry.feature(), 4, |_, part| {
+                    if !part.is_empty() && part != "*" {
+                        append_pos_part(&mut tag, part);
+                    }
+                });
+                if !TAG_MAP.contains_key(tag.as_str()) {
+                    return Err(UserLexiconError::UnsupportedPos {
+                        surface: entry.surface().to_owned(),
+                        tag,
+                    });
+                }
+            }
+        }
+        Ok(Self::configured(
+            tokenizer,
+            path,
+            resource,
+            self.descriptor.profile(),
+            self.segmentation,
+            self.descriptor.normalization(),
+        )
+        .map_err(|error| error.source)?)
+    }
+
     /// Tokenizes one sentence, as a session of this plan analyzes it, with
     /// every attribute.
     #[must_use]
@@ -194,6 +236,15 @@ pub struct LexiconEnumerationError {
     pub dictionary: PathBuf,
     #[source]
     pub source: vibrato_rkyv::errors::VibratoError,
+}
+
+/// A supplemental UniDic lexicon that cannot supply usable Vibrato entries.
+#[derive(Debug, thiserror::Error)]
+pub enum UserLexiconError {
+    #[error(transparent)]
+    Vibrato(#[from] vibrato_rkyv::errors::VibratoError),
+    #[error("unsupported UniDic POS {tag:?} for {surface:?}")]
+    UnsupportedPos { surface: String, tag: CompactString },
 }
 
 fn dictionary_fold(
@@ -253,6 +304,213 @@ pub struct VibratoSession {
     schema: TokenSchema,
     segmentation: SegmentationMode,
     normalization: NormalizationPolicy,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReadingSearchError {
+    #[error("reading-constrained analysis accepts at most 1024 characters per text and reading")]
+    InputTooLong,
+    #[error("reading-constrained analysis exceeded its lattice-state budget")]
+    StateLimit,
+    #[error(transparent)]
+    Projection(#[from] BoundTokenError),
+}
+
+impl VibratoSession {
+    /// Returns a complete analysis whose stored token kana match the supplied reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a search limit is exceeded or the tokens cannot be projected.
+    pub fn tokenize_with_reading(
+        &mut self,
+        source: &str,
+        reading: &str,
+        projection: &BoundProjection,
+    ) -> Result<Option<BoundTokenSentence>, ReadingSearchError> {
+        const MAX_CHARACTERS: usize = 1024;
+        let too_long = |text: &str| text.chars().take(MAX_CHARACTERS + 1).count() > MAX_CHARACTERS;
+        if too_long(source) || too_long(reading) {
+            return Err(ReadingSearchError::InputTooLong);
+        }
+        let view = self.fold.fold(source);
+        let reading = kana_key(reading);
+        if too_long(view.text()) || too_long(&reading) {
+            return Err(ReadingSearchError::InputTooLong);
+        }
+        if reading.is_empty() {
+            return Ok(None);
+        }
+        self.worker.reset_sentence(view.text());
+        self.worker.tokenize();
+        let mut requested = [false; TokenAttributeIndex::COUNT];
+        for attribute in projection.attributes() {
+            requested[*attribute as usize] = true;
+        }
+        let field_count = feature_field_count(&requested);
+        let mut values = Vec::new();
+        let mut source_bytes = CodePointCursor::new(source);
+        let unchanged = view.text() == source;
+        let mut visit = |feature: &str,
+                         lex_type,
+                         analyzed_surface: &str,
+                         next_feature: Option<&str>,
+                         bytes,
+                         chars| {
+            let range = if unchanged {
+                bytes
+            } else {
+                folded_source_range(&view, &mut source_bytes, chars)
+            };
+            let mut word = featurize_selected(
+                feature,
+                lex_type,
+                analyzed_surface,
+                || next_feature,
+                &requested,
+                field_count,
+                source
+                    .get(range)
+                    .expect("mapped token ranges lie on character boundaries"),
+            );
+            values.extend(
+                projection
+                    .attributes()
+                    .iter()
+                    .map(|key| word[*key as usize].take()),
+            );
+        };
+
+        let best_reading =
+            self.worker
+                .token_iter()
+                .try_fold(reading.as_str(), |remaining, token| {
+                    let kana = stored_kana(token.feature())?;
+                    remaining.strip_prefix(&kana)
+                });
+        let token_count = if best_reading == Some("") {
+            let n = self.worker.num_tokens();
+            for i in 0..n {
+                let token = self.worker.token(i);
+                let next = (i + 1 < n).then(|| self.worker.token(i + 1));
+                visit(
+                    token.feature(),
+                    token.lex_type(),
+                    token.surface(),
+                    next.as_ref().map(Token::feature),
+                    token.range_byte(),
+                    token.range_char(),
+                );
+            }
+            n
+        } else {
+            let Some(snapshot) = self.worker.lattice_snapshot() else {
+                return Ok(None);
+            };
+            let Some(path) = matching_path(&snapshot, &reading)? else {
+                return Ok(None);
+            };
+            for (i, &candidate) in path.iter().enumerate() {
+                let node = &snapshot.nodes[candidate];
+                let next = path
+                    .get(i + 1)
+                    .map(|&index| snapshot.nodes[index].feature.as_str());
+                visit(
+                    &node.feature,
+                    node.word_idx.lex_type,
+                    view.text()
+                        .get(node.range_byte.clone())
+                        .expect("lattice byte ranges lie on character boundaries"),
+                    next,
+                    node.range_byte.clone(),
+                    node.range_char.clone(),
+                );
+            }
+            path.len()
+        };
+        Ok(Some(BoundTokenSentence::from_projected_values(
+            projection,
+            token_count,
+            values,
+        )?))
+    }
+}
+
+fn kana_key(text: &str) -> String {
+    text.nfkc()
+        .filter(|character| !character.is_whitespace())
+        .map(|character| match character {
+            '\u{3041}'..='\u{3096}' | '\u{309d}'..='\u{309e}' => {
+                char::from_u32(u32::from(character) + 0x60).unwrap_or(character)
+            }
+            _ => character,
+        })
+        .collect()
+}
+
+fn stored_kana(feature: &str) -> Option<String> {
+    let column = TokenAttributeIndex::Kana as usize;
+    let mut kana = None;
+    for_each_feature_field(feature, column + 1, |index, value| {
+        if index == column && !value.is_empty() && value != "*" {
+            let value = kana_key(value);
+            if !value.is_empty() {
+                kana = Some(value);
+            }
+        }
+    });
+    kana
+}
+
+fn matching_path(
+    snapshot: &LatticeSnapshot,
+    reading: &str,
+) -> Result<Option<Vec<usize>>, ReadingSearchError> {
+    const MAX_STATES: usize = 65_536;
+    let Some(&last) = snapshot.best_path.last() else {
+        return Ok(None);
+    };
+    let end = snapshot.nodes[last].range_char.end;
+    let mut paths = vec![BTreeMap::new(); end + 1];
+    paths[0].insert(0, None);
+    let mut states = 1;
+
+    // Candidates arrive in source end order. Every continuation from a source
+    // boundary can follow any lattice candidate ending at that boundary.
+    for (index, node) in snapshot.nodes.iter().enumerate() {
+        let (prior, current) = paths.split_at_mut(node.range_char.end);
+        let from = &prior[node.start_node];
+        if from.is_empty() {
+            continue;
+        }
+        let Some(kana) = stored_kana(&node.feature) else {
+            continue;
+        };
+        for &offset in from.keys() {
+            if reading
+                .get(offset..)
+                .is_some_and(|remaining| remaining.starts_with(&kana))
+                && let std::collections::btree_map::Entry::Vacant(state) =
+                    current[0].entry(offset + kana.len())
+            {
+                if states == MAX_STATES {
+                    return Err(ReadingSearchError::StateLimit);
+                }
+                state.insert(Some((index, offset)));
+                states += 1;
+            }
+        }
+    }
+    let Some(mut step) = paths[end].get(&reading.len()).copied() else {
+        return Ok(None);
+    };
+    let mut path = Vec::new();
+    while let Some((index, offset)) = step {
+        path.push(index);
+        step = paths[snapshot.nodes[index].start_node][&offset];
+    }
+    path.reverse();
+    Ok(Some(path))
 }
 
 impl sealed::Session for VibratoSession {}
@@ -411,8 +669,10 @@ fn next_feature_field(rest: &str) -> (Cow<'_, str>, Option<&str>) {
 /// Featurizes a token whose surface is its own analyzed text.
 pub fn featurize(token: &Token, next_token: Option<&Token>) -> TokenInfo {
     TokenInfo::from_values(featurize_selected(
-        token,
-        next_token,
+        token.feature(),
+        token.lex_type(),
+        token.surface(),
+        || next_token.map(Token::feature),
         &[true; TokenAttributeIndex::COUNT],
         LEMMA_ID_COLUMN + 1,
         token.surface(),
@@ -424,19 +684,25 @@ pub fn featurize(token: &Token, next_token: Option<&Token>) -> TokenInfo {
 fn push_pos_tag<'a>(parts: impl IntoIterator<Item = &'a str>) -> CompactString {
     let mut tag = CompactString::default();
     for part in parts {
-        if !tag.is_empty() {
-            tag.push('-');
-        }
-        tag.push_str(part);
+        append_pos_part(&mut tag, part);
     }
     tag
 }
 
+fn append_pos_part(tag: &mut CompactString, part: &str) {
+    if !tag.is_empty() {
+        tag.push('-');
+    }
+    tag.push_str(part);
+}
+
 /// `surface` is the source slice that produced `token`, which the analyzer
 /// read in its folded view.
-fn featurize_selected(
-    token: &Token,
-    next_token: Option<&Token>,
+fn featurize_selected<'a>(
+    feature: &str,
+    lex_type: LexType,
+    analyzed_surface: &str,
+    next_feature: impl FnOnce() -> Option<&'a str>,
     requested: &[bool; TokenAttributeIndex::COUNT],
     field_count: usize,
     surface: &str,
@@ -453,12 +719,12 @@ fn featurize_selected(
     let needs_tag = requested[Tag as usize] || needs_pos;
     let needs_lemma = requested[Lemma as usize] || requested[Norm as usize];
 
-    for_each_feature_field(token.feature(), field_count, |i, field| {
+    for_each_feature_field(feature, field_count, |i, field| {
         let index = match i {
             0..=LAST_ATTRIBUTE_COLUMN => TokenAttributeIndex::ALL[i],
             // UniDic's feature record ends with the entry ID (lid) and lemma ID.
             LEMMA_ID_COLUMN
-                if token.lex_type() != LexType::Unknown
+                if lex_type != LexType::Unknown
                     && !field.is_empty()
                     && field.bytes().all(|byte| byte.is_ascii_digit()) =>
             {
@@ -501,7 +767,7 @@ fn featurize_selected(
         Some(
             values[Orth as usize]
                 .take()
-                .unwrap_or_else(|| CompactString::from(token.surface())),
+                .unwrap_or_else(|| CompactString::from(analyzed_surface)),
         )
     } else {
         None
@@ -513,12 +779,12 @@ fn featurize_selected(
         values[Surface as usize] = Some(CompactString::from(surface));
     }
 
-    if token.lex_type() == LexType::Unknown {
+    if lex_type == LexType::Unknown {
         for attribute in [OrthBase, Lemma] {
             if values[attribute as usize].is_none()
                 && (requested[attribute as usize] || (attribute == Lemma && needs_lemma))
             {
-                values[attribute as usize] = Some(CompactString::from(token.surface()));
+                values[attribute as usize] = Some(CompactString::from(analyzed_surface));
             }
         }
     }
@@ -529,12 +795,12 @@ fn featurize_selected(
     // local convention the fallback generalises, not a new one.
     if requested[Norm as usize] {
         values[Norm as usize] = Some(match values[Lemma as usize].as_ref() {
-            None => CompactString::from(token.surface()),
+            None => CompactString::from(analyzed_surface),
             Some(lemma) => normalized_lemma(lemma),
         });
     }
     if requested[LexTypeAttr as usize] {
-        values[LexTypeAttr as usize] = Some(match token.lex_type() {
+        values[LexTypeAttr as usize] = Some(match lex_type {
             LexType::System => CompactString::const_new("system"),
             LexType::User => CompactString::const_new("user"),
             LexType::Unknown => CompactString::const_new("unknown"),
@@ -542,8 +808,8 @@ fn featurize_selected(
     }
 
     if needs_pos {
-        let next_tag =
-            next_token.map(|t| push_pos_tag(t.feature().split(',').take(4).filter(|&s| s != "*")));
+        let next_tag = next_feature()
+            .map(|feature| push_pos_tag(feature.split(',').take(4).filter(|&s| s != "*")));
         let orth = orth_for_pos
             .as_deref()
             .expect("orth_for_pos is computed whenever needs_pos is true");
@@ -553,8 +819,7 @@ fn featurize_selected(
         let (pos, _) = resolve_pos(orth, tag, next_tag.as_deref());
         assert!(
             !pos.is_empty(),
-            "Empty 'pos' field encountered for surface {:?}",
-            token.surface()
+            "Empty 'pos' field encountered for surface {analyzed_surface:?}"
         );
         values[Pos as usize] = Some(pos);
     }
@@ -656,25 +921,39 @@ fn for_each_folded_token(
         let range = if unchanged {
             token.range_byte()
         } else {
-            let to_source = |position: usize| {
-                let position = u32::try_from(position).expect("a view fits u32 code points");
-                view.map()
-                    .to_source(ViewSpan::new(position, position))
-                    .end()
-            };
-            let chars = token.range_char();
-            let start = source_bytes.byte_at(to_source(chars.start));
-            let end = source_bytes.byte_at(to_source(chars.end));
-            start..end
+            folded_source_range(&view, &mut source_bytes, token.range_char())
         };
         let next_token = (index + 1 < token_count).then(|| worker.token(index + 1));
         let surface = source
             .get(range.clone())
             .expect("mapped token ranges lie on character boundaries");
-        let token_values =
-            featurize_selected(&token, next_token.as_ref(), requested, field_count, surface);
+        let token_values = featurize_selected(
+            token.feature(),
+            token.lex_type(),
+            token.surface(),
+            || next_token.as_ref().map(Token::feature),
+            requested,
+            field_count,
+            surface,
+        );
         visit(range, token_values);
     }
+}
+
+fn folded_source_range(
+    view: &AnalysisView,
+    source_bytes: &mut CodePointCursor<'_>,
+    chars: Range<usize>,
+) -> Range<usize> {
+    let to_source = |position: usize| {
+        let position = u32::try_from(position).expect("a view fits u32 code points");
+        view.map()
+            .to_source(ViewSpan::new(position, position))
+            .end()
+    };
+    let start = source_bytes.byte_at(to_source(chars.start));
+    let end = source_bytes.byte_at(to_source(chars.end));
+    start..end
 }
 
 #[cfg(test)]

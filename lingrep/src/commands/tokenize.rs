@@ -23,7 +23,7 @@ use crate::protocol::query::{
     TemporaryStorageLimits, Termination, TokenEvidence,
 };
 use crate::protocol::tokenize::{
-    SentenceData, TokenizeComplete, TokenizeEnvelope, TokenizeEvent, TokenizeRun,
+    ReadingStatus, SentenceData, TokenizeComplete, TokenizeEnvelope, TokenizeEvent, TokenizeRun,
 };
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
 use crate::terminal::{PresentationProgress, TerminalArbiter};
@@ -44,6 +44,7 @@ struct SentencePublisher<'a, W> {
     stream_id: Option<String>,
     limit: Option<u64>,
     conllu: Option<&'a mut ConlluExport>,
+    reading: Option<(&'a ExecutionCliConfig, &'a str)>,
 }
 
 impl<W: Write> SentencePublisher<'_, W> {
@@ -98,6 +99,34 @@ impl<W: Write> SentencePublisher<'_, W> {
                 if let Some(export) = self.conllu.as_mut() {
                     export.sentence(self.writer, &sentence, self.projection.attributes())?;
                 } else {
+                    let input_id = self.reading.and_then(|_| {
+                        super::tokenize_reading::document_field(&sentence.location, "id").cloned()
+                    });
+                    let reading_status = if let Some((config, run_id)) = self.reading {
+                        if token_count == 0 {
+                            super::query_support::write_warning(
+                                &config.stderr,
+                                config.diagnostic_format,
+                                crate::protocol::diagnostic::DiagnosticStage::Input,
+                                "reading_not_found",
+                                format!(
+                                    "No UniDic path matches the reading for {} record {}",
+                                    sentence.location.source_name,
+                                    sentence.location.document_ordinal + 1
+                                ),
+                                Some(run_id),
+                                Vec::new(),
+                            )
+                            .map_err(execution_output_io)?;
+                        }
+                        Some(if token_count == 0 {
+                            ReadingStatus::NoMatch
+                        } else {
+                            ReadingStatus::Matched
+                        })
+                    } else {
+                        None
+                    };
                     publish_projection_buffered(
                         self.writer,
                         &mut self.scratch,
@@ -105,6 +134,8 @@ impl<W: Write> SentencePublisher<'_, W> {
                             corpus_sentence_ordinal: sentence.location.corpus_sentence_ordinal,
                             source_name: sentence.location.source_name.to_string(),
                             stream_id: self.stream_id.clone(),
+                            input_id,
+                            reading_status,
                             document_ordinal: sentence.location.document_ordinal,
                             document_sentence_ordinal: sentence.location.document_sentence_ordinal,
                             tokens: token_evidence(
@@ -142,6 +173,21 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    if args.match_reading && output != OutputMode::Jsonl {
+        return Err(CliError::InvalidArgs(
+            "--match-reading requires --json".into(),
+        ));
+    }
+    if args.match_reading
+        && (args.input.input_format != Some(lingrep_core::corpus::CorpusFormat::Jsonl)
+            || !matches!(config.analyzer, crate::cli::AnalyzerCliConfig::Vibrato)
+            || config.segmentation != lingrep_core::analysis::SegmentationMode::Input
+            || config.profile != lingrep_core::analysis::ExtractionProfile::Morphology)
+    {
+        return Err(CliError::InvalidArgs(
+            "--match-reading requires --input-format jsonl with Vibrato morphology and input segmentation".into(),
+        ));
+    }
     let conllu = args.output_format.is_some();
     let limit = resolve_match_limit(output, args.limit);
     let resolved_corpus = crate::corpus_mode::resolve(
@@ -154,20 +200,38 @@ pub fn run(
     )?;
 
     let started = Instant::now();
-    let opened = OpenedCorpus::open(
+    let mut opened = OpenedCorpus::open(
         &args.input,
         resolved_corpus.corpus.as_deref(),
         config,
         terminal,
     )?;
+    let user_lexicon_blake3 = args
+        .user_lexicon
+        .as_deref()
+        .map(|path| {
+            let csv =
+                super::tokenize_reading::read_lexicon(path, config.limits.max_input_record_bytes)?;
+            opened.apply_reading_lexicon(path, &csv)?;
+            Ok::<_, CliError>(blake3::hash(&csv).to_hex().to_string())
+        })
+        .transpose()?;
     let bound_projection = opened.full_projection()?;
     // `tokenize` publishes the tokenizer's own output, so every attribute is
     // in scope by definition. Built once for the selected schema.
     let full_projection = PublishedProjection::new(opened.schema().keys());
-    let metadata = conllu.then(conllu_export::metadata).transpose()?;
+    let metadata = if args.match_reading {
+        Some(lingrep_core::corpus::SourceMetadataProjection::new(vec![
+            "@document.id".into(),
+            "@document.reading".into(),
+        ])?)
+    } else {
+        conllu.then(conllu_export::metadata).transpose()?
+    };
     let resolved = opened.into_source(
         CorpusSourceSpec {
             sentences: SourceSentences::All(metadata),
+            reading_constraint: args.match_reading,
             ..CorpusSourceSpec::new(SourceProfile::TokenStream, bound_projection.clone())
         },
         config,
@@ -183,7 +247,7 @@ pub fn run(
     } else {
         None
     };
-    let mut stream = resolved.into_bound_stream(bound_projection);
+    let mut stream = resolved.into_bound_stream(bound_projection, args.match_reading)?;
 
     let presentation_progress = PresentationProgress::stderr(
         &config.stderr,
@@ -217,6 +281,9 @@ pub fn run(
     let run_id = random_id();
     let run = TokenizeEnvelope::new(TokenizeEvent::Run(Box::new(TokenizeRun {
         run_id: run_id.clone(),
+        ling_version: Some(env!("CARGO_PKG_VERSION").into()),
+        reading_constraint: args.match_reading.then_some(true),
+        user_lexicon_blake3,
         analyzer: stream.run.analyzer,
         corpus: run_corpus,
         dictionary_identity: stream.run.dictionary_identity,
@@ -260,6 +327,7 @@ pub fn run(
             stream_id: sentence_stream_id,
             limit,
             conllu: export.as_mut(),
+            reading: args.match_reading.then_some((config, &run_id)),
         })
         .stream(
             stream.source.as_mut(),
@@ -489,6 +557,7 @@ mod tests {
             stream_id: Some("test-stream".into()),
             limit: None,
             conllu: None,
+            reading: None,
         }
         .stream(
             source,

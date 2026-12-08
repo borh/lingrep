@@ -798,6 +798,12 @@ impl ArtifactCorpusEvents {
         let format = match &self.config {
             CorpusReadConfig::Plain => InputFormat::Plaintext,
             CorpusReadConfig::Jsonl => InputFormat::Jsonl,
+            CorpusReadConfig::JsonlReading => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "reading-constrained JSONL is supported by ling tokenize",
+                ));
+            }
             // Rejected at declaration validation. Raw CoNLL-U must not pass
             // through this worker's configured analyzer; lingrep-web accepts the
             // prepared artifact produced by ling instead.

@@ -281,6 +281,7 @@ pub(crate) enum SourceSentences<'a> {
 /// Options governing how an [`OpenedCorpus`] opens its sentence stream.
 pub(crate) struct CorpusSourceSpec<'a> {
     pub(crate) profile: SourceProfile,
+    pub(crate) reading_constraint: bool,
     pub(crate) projection: BoundProjection,
     pub(crate) scope_clause: Option<&'a ScopeClause>,
     pub(crate) document: Option<u64>,
@@ -302,6 +303,7 @@ impl CorpusSourceSpec<'_> {
     pub(crate) fn new(profile: SourceProfile, projection: BoundProjection) -> Self {
         Self {
             profile,
+            reading_constraint: false,
             projection,
             scope_clause: None,
             document: None,
@@ -355,8 +357,30 @@ impl ResolvedCorpusSource {
     /// Wraps a direct native analyzer in [`NativeAnalysisSource`] so callers
     /// that read tokens directly (`tokenize`, `attributes`) always consume
     /// `ExecutionBatch::BoundTokenized`.
-    pub(crate) fn into_bound_stream(self, projection: BoundProjection) -> BoundTokenStream {
+    pub(crate) fn into_bound_stream(
+        self,
+        projection: BoundProjection,
+        reading_constraint: bool,
+    ) -> Result<BoundTokenStream, CliError> {
         let source: Box<dyn QuerySentenceSource> = match self.analysis {
+            ResolvedAnalysis::Direct(plan) if reading_constraint => {
+                use lingrep_core::analysis::{AnalyzerPlan, NativeAnalyzerPlan};
+                let CliAnalyzerPlan::Native(plan) = plan.as_ref() else {
+                    return Err(CliError::InvalidArgs(
+                        "--match-reading requires Vibrato".into(),
+                    ));
+                };
+                let NativeAnalyzerPlan::Vibrato(plan) = plan.as_ref() else {
+                    return Err(CliError::InvalidArgs(
+                        "--match-reading requires Vibrato".into(),
+                    ));
+                };
+                Box::new(super::tokenize_reading::ReadingSource::new(
+                    self.source,
+                    plan.create_session(),
+                    projection,
+                ))
+            }
             ResolvedAnalysis::Direct(plan) => {
                 let segmentation = plan.descriptor().segmentation();
                 Box::new(NativeAnalysisSource::new(
@@ -368,14 +392,14 @@ impl ResolvedCorpusSource {
             }
             ResolvedAnalysis::Tokenized(_) => self.source,
         };
-        BoundTokenStream {
+        Ok(BoundTokenStream {
             source,
             lifecycle: self.lifecycle,
             schema: self.schema,
             run: self.run,
             scope: self.scope,
             is_prepared: self.is_prepared,
-        }
+        })
     }
 }
 
@@ -415,6 +439,43 @@ impl<'a> OpenedCorpus<'a> {
                 analyzer_name,
             })))
         }
+    }
+
+    pub(super) fn apply_reading_lexicon(
+        &mut self,
+        path: &Path,
+        csv: &[u8],
+    ) -> Result<(), CliError> {
+        use lingrep_core::analysis::NativeAnalyzerPlan;
+
+        let Self::Direct(direct) = self else {
+            return Err(CliError::InvalidArgs(
+                "--user-lexicon requires direct input".into(),
+            ));
+        };
+        let ResolvedInputAnalyzer::Native(resolved) = &mut direct.resolved else {
+            return Err(CliError::InvalidArgs(
+                "--user-lexicon requires Vibrato".into(),
+            ));
+        };
+        let CliAnalyzerPlan::Native(plan) = &mut resolved.plan else {
+            return Err(CliError::InvalidArgs(
+                "--user-lexicon requires Vibrato".into(),
+            ));
+        };
+        let NativeAnalyzerPlan::Vibrato(plan) = plan.as_mut() else {
+            return Err(CliError::InvalidArgs(
+                "--user-lexicon requires Vibrato".into(),
+            ));
+        };
+        *plan = plan.clone().with_user_lexicon(path, csv).map_err(|error| {
+            CliError::Dictionary(format!(
+                "Cannot load user lexicon {}: {error}",
+                path.display()
+            ))
+        })?;
+        direct.analyzer_record = AnalyzerRecord::from_descriptor(plan.descriptor());
+        Ok(())
     }
 
     pub(crate) fn schema(&self) -> &TokenSchema {
@@ -686,6 +747,11 @@ impl OpenedDirectCorpus<'_> {
 
         let (reader_config, policy) =
             build_direct_reader_config(format, root, stdin, &input.markdown, config)?;
+        let reader_config = if spec.reading_constraint {
+            CorpusReadConfig::JsonlReading
+        } else {
+            reader_config
+        };
         if let Some(clause) = spec.scope_clause {
             refuse_unanswerable(
                 clause,
@@ -964,6 +1030,7 @@ impl MatchingQuerySession {
         };
         let resolved = opened.into_source(
             CorpusSourceSpec {
+                reading_constraint: false,
                 profile: spec.profile,
                 projection: bound.projection().clone(),
                 scope_clause: spec.scope_clause,

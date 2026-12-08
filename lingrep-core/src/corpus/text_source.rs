@@ -11,6 +11,7 @@ use std::io::{self, BufRead};
 #[derive(Debug, Clone)]
 pub enum InputFormat {
     Jsonl,
+    JsonlReading,
     Plaintext,
     Markdown(MarkdownReaderConfig),
     Conllu,
@@ -163,6 +164,7 @@ impl<R: BufRead> Iterator for JsonLines<R> {
     }
 }
 struct JsonlEvents<R> {
+    reading: bool,
     lines: JsonLines<R>,
     pending: VecDeque<CorpusEvent>,
     line_num: usize,
@@ -251,7 +253,7 @@ impl<R: BufRead> Iterator for JsonlEvents<R> {
                     )));
                 }
             };
-            match jsonl_document_events(document, &context) {
+            match jsonl_document_events(document, &context, self.reading) {
                 Ok(events) => {
                     self.pending.extend(events);
                     if let Some(event) = self.pending.pop_front() {
@@ -267,6 +269,7 @@ impl<R: BufRead> Iterator for JsonlEvents<R> {
 fn jsonl_document_events(
     mut document: Map<String, Value>,
     source_name: &str,
+    reading: bool,
 ) -> io::Result<Vec<CorpusEvent>> {
     let structure = document.remove("structure");
     let sentences = document.remove("sentences");
@@ -289,6 +292,19 @@ fn jsonl_document_events(
         ));
     }
     let metadata = take_flexible_metadata(&mut document, source_name)?;
+    if reading {
+        let has_reading = metadata.iter().any(|(key, value)| {
+            key == "reading"
+                && matches!(value, MetadataValue::Scalar(MetadataScalar::String(value)) if !value.trim().is_empty())
+        });
+        if !matches!(&text, Some(Value::String(value)) if !value.is_empty()) || !has_reading {
+            return Err(invalid_jsonl(
+                source_name,
+                "reading-constrained records require nonempty string `text` and `reading`",
+            ));
+        }
+    }
+
     let mut events = vec![CorpusEvent::DocumentStart {
         source_name: source_name.to_owned(),
         metadata,
@@ -300,7 +316,12 @@ fn jsonl_document_events(
             return Err(invalid_jsonl(source_name, "`text` must be a string"));
         };
 
-        for text in split_sentence_ja(&text) {
+        let texts = if reading {
+            vec![text]
+        } else {
+            split_sentence_ja(&text)
+        };
+        for text in texts {
             events.push(CorpusEvent::Sentence {
                 text,
                 words: None,
@@ -433,7 +454,8 @@ where
             Ok(events) => Box::new(events),
             Err(error) => Box::new(std::iter::once(Err(error))),
         },
-        InputFormat::Jsonl => Box::new(JsonlEvents {
+        InputFormat::Jsonl | InputFormat::JsonlReading => Box::new(JsonlEvents {
+            reading: matches!(format, InputFormat::JsonlReading),
             lines: JsonLines {
                 reader,
                 failed: false,
@@ -516,7 +538,8 @@ mod tests {
             let document =
                 serde_json::json!({"sentences":["one"],"structure":{"divisions":divisions}});
             assert!(
-                jsonl_document_events(document.as_object().unwrap().clone(), "invalid").is_err(),
+                jsonl_document_events(document.as_object().unwrap().clone(), "invalid", false)
+                    .is_err(),
                 "{document}"
             );
         }
@@ -738,8 +761,9 @@ mod tests {
             serde_json::json!({"text":"x", "metadata":{"large":"x".repeat(65537)}}),
         ] {
             let value = serde_json::json!({"sentences":[sentence]});
-            let error = jsonl_document_events(value.as_object().unwrap().clone(), "captions.jsonl")
-                .unwrap_err();
+            let error =
+                jsonl_document_events(value.as_object().unwrap().clone(), "captions.jsonl", false)
+                    .unwrap_err();
             assert!(
                 error.to_string().contains("captions.jsonl sentence 1"),
                 "{error}"
@@ -750,7 +774,7 @@ mod tests {
             .collect::<Map<_, _>>();
         let value = serde_json::json!({"sentences":[{"text":"x","metadata":metadata}]});
         assert!(
-            jsonl_document_events(value.as_object().unwrap().clone(), "captions.jsonl")
+            jsonl_document_events(value.as_object().unwrap().clone(), "captions.jsonl", false)
                 .unwrap_err()
                 .to_string()
                 .contains("256 fields")
@@ -764,7 +788,7 @@ mod tests {
             serde_json::json!({"paragraphs":[{"sentences":[sentence, "犬"]}]}),
         ] {
             let events =
-                jsonl_document_events(value.as_object().unwrap().clone(), "captions.jsonl")
+                jsonl_document_events(value.as_object().unwrap().clone(), "captions.jsonl", false)
                     .unwrap();
             let CorpusEvent::DocumentStart { .. } = &events[0] else {
                 panic!("missing document start");

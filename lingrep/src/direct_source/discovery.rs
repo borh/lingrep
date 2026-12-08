@@ -422,6 +422,7 @@ pub(crate) fn input_format(config: &CorpusReadConfig) -> InputFormat {
     match config {
         CorpusReadConfig::Plain => InputFormat::Plaintext,
         CorpusReadConfig::Jsonl => InputFormat::Jsonl,
+        CorpusReadConfig::JsonlReading => InputFormat::JsonlReading,
         CorpusReadConfig::Conllu => InputFormat::Conllu,
         CorpusReadConfig::Tei => InputFormat::Tei,
         CorpusReadConfig::Markdown(config) => InputFormat::Markdown(config.clone()),
