@@ -4,13 +4,13 @@ use lingrep_core::token_match::AttributeKey;
 use lingrep_corpus::CorpusArtifact;
 use lingrep_corpus::mining::{
     ClassProjection, LexicalProjection, MiningCorpus, MiningError, MiningShape, MiningTopology,
-    PooledMiningRequest, stage_mining_shapes,
+    MiningWindowPositionBasis, MiningWindows, PooledMiningRequest, stage_mining_with_windows,
 };
 
 use crate::cli::{MineArgs, MineSignificanceArgs};
 use crate::error::{CliError, FailureCode};
 use crate::presentation::OutputMode;
-use crate::protocol::write_jsonl;
+use crate::protocol::{window_counts::WindowPositionBasis, write_jsonl};
 use crate::terminal::TerminalArbiter;
 
 use super::CommandOutcome;
@@ -96,7 +96,7 @@ pub(super) fn run(
         include_units: args.include_units.as_deref(),
         max_temp_bytes: args.max_temp_bytes,
     };
-    let staged = stage_mining_shapes(
+    let staged = stage_mining_with_windows(
         &inputs,
         request,
         MiningShape {
@@ -109,6 +109,15 @@ pub(super) fn run(
                 MiningTopology::Contiguous
             },
         },
+        args.by_window.map(|size| MiningWindows {
+            size,
+            position_basis: match args.window_position_basis {
+                Some(WindowPositionBasis::AllTokens) => MiningWindowPositionBasis::AllTokens,
+                Some(WindowPositionBasis::AdmittedTokens) | None => {
+                    MiningWindowPositionBasis::AdmittedTokens
+                }
+            },
+        }),
         build_worker_pool(args.workers)?,
         terminal.cancellation(),
     );
@@ -139,12 +148,21 @@ pub(super) fn run(
         } else {
             "sequence"
         };
-        match writeln!(
-            writer,
-            "{action} {} {shape}(s) across {} support unit(s)",
-            manifest.pattern_count(),
-            manifest.unit_count(),
-        ) {
+        let result = if args.by_window.is_some() {
+            writeln!(
+                writer,
+                "{action} {} {shape}(s) by document window",
+                manifest.pattern_count()
+            )
+        } else {
+            writeln!(
+                writer,
+                "{action} {} {shape}(s) across {} support unit(s)",
+                manifest.pattern_count(),
+                manifest.unit_count(),
+            )
+        };
+        match result {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 return Ok(CommandOutcome::DisplayClosed);

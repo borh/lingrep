@@ -8,7 +8,7 @@ use lingrep_core::execution::{
 };
 use lingrep_core::fsm::{CompileOutput, Match, PublishedRecord};
 use lingrep_core::token_match::TokenSequence;
-use lingrep_corpus::PreparedTokenReader;
+use lingrep_corpus::SentenceWindows;
 
 use super::CommandOutcome;
 use super::query_completion::FilesystemCompletion;
@@ -96,14 +96,9 @@ pub(super) fn run(
     let mut sink = WindowSink {
         writer: BufWriter::with_capacity(256 * 1024, io::stdout().lock()),
         scratch: Vec::new(),
-        size,
+        windows: SentenceWindows::new(size, token_reader),
         by_token_width: args.by_token_width,
         current: None,
-        document_tokens: 0,
-        original_positions: token_reader.map(|reader| OriginalPositions {
-            reader,
-            next_sentence: 0,
-        }),
         windows_emitted: 0,
     };
     sink.write(WindowCountsEvent::Run(WindowCountsRun {
@@ -173,43 +168,10 @@ pub(super) fn run(
 struct WindowSink<W> {
     writer: W,
     scratch: Vec<u8>,
-    size: NonZeroU64,
+    windows: SentenceWindows,
     by_token_width: bool,
     current: Option<WindowCountsData>,
-    document_tokens: u64,
-    original_positions: Option<OriginalPositions>,
     windows_emitted: u64,
-}
-
-struct OriginalPositions {
-    reader: PreparedTokenReader,
-    next_sentence: u64,
-}
-
-impl OriginalPositions {
-    fn skipped_tokens(
-        &mut self,
-        location: &SentenceLocation,
-        same_document: bool,
-    ) -> Result<u64, ExecutionError> {
-        let ordinal = location.corpus_sentence_ordinal;
-        let first = if same_document {
-            self.next_sentence
-        } else {
-            ordinal
-                .checked_sub(location.document_sentence_ordinal)
-                .ok_or(ExecutionError::ResourceAccounting)?
-        };
-        let skipped = self
-            .reader
-            .count_tokens_in_sentences(first..ordinal)
-            .map_err(|error| ExecutionError::Source {
-                ordinal: first,
-                message: error.to_string(),
-            })?;
-        self.next_sentence = add(ordinal, 1)?;
-        Ok(skipped)
-    }
 }
 
 impl<W: Write> WindowSink<W> {
@@ -238,26 +200,11 @@ impl<W: Write> WindowSink<W> {
         records: impl ExactSizeIterator<Item = (&'a str, usize)>,
     ) -> Result<SinkControl, ExecutionError> {
         let document_ordinal = location.document_ordinal;
-        let same_document = self
-            .current
-            .as_ref()
-            .is_some_and(|window| window.document_ordinal == document_ordinal);
-        if !same_document {
-            self.publish_window()?;
-            self.document_tokens = 0;
-        }
-        if let Some(positions) = &mut self.original_positions {
-            self.document_tokens = add(
-                self.document_tokens,
-                positions.skipped_tokens(location, same_document)?,
-            )?;
-        }
-        let window_ordinal = self.document_tokens / self.size;
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|window| window.window_ordinal != window_ordinal)
-        {
+        let words = u64::try_from(words).map_err(|_| ExecutionError::ResourceAccounting)?;
+        let window_ordinal = self.windows.assign(location, words)?;
+        if self.current.as_ref().is_some_and(|window| {
+            window.document_ordinal != document_ordinal || window.window_ordinal != window_ordinal
+        }) {
             self.publish_window()?;
         }
         let window = self.current.get_or_insert_with(|| WindowCountsData {
@@ -266,10 +213,8 @@ impl<W: Write> WindowSink<W> {
             token_width_counts: self.by_token_width.then(BTreeMap::new),
             ..WindowCountsData::default()
         });
-        let words = u64::try_from(words).map_err(|_| ExecutionError::ResourceAccounting)?;
         window.tokens = add(window.tokens, words)?;
         window.sentences = add(window.sentences, 1)?;
-        self.document_tokens = add(self.document_tokens, words)?;
         let records_emitted = records.len();
         for (name, width) in records {
             increment(&mut window.counts, name)?;

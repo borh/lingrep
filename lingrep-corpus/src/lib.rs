@@ -72,6 +72,8 @@ pub use reading::{
 };
 mod scratch;
 mod sentence_walk;
+mod sentence_windows;
+pub use sentence_windows::SentenceWindows;
 mod siblings;
 mod sidecar;
 mod tokens;

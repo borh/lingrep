@@ -1797,3 +1797,91 @@ fn dependency_subtrees_match_connected_subsets_and_authored_graph_patterns() {
 
     check_mined_significance(temp.path(), &bundle);
 }
+
+#[test]
+fn fixed_mining_uses_summary_windows_and_preserves_document_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (artifact, identity) = build_classed_corpus(root);
+    let exclusions = root.join("exclusions.json");
+    fs::write(
+        &exclusions,
+        json!({"analysis_identity": identity, "sentence_ordinals": [0, 2]}).to_string(),
+    )
+    .unwrap();
+    let patterns = root.join("patterns.lx");
+    fs::write(&patterns, "dogs := [lemma=dog] [lemma=dog].\n").unwrap();
+    let sequences = root.join("sequences.jsonl");
+    fs::write(&sequences, "{\"values\":[\"dog\",\"dog\"]}\n").unwrap();
+
+    for (basis, second_window) in [("admitted-tokens", 0), ("all-tokens", 2)] {
+        let summarize = lingrep_without_dictionary()
+            .args(["--json", "summarize", "--corpus"])
+            .arg(&artifact)
+            .args(["--patterns"])
+            .arg(&patterns)
+            .args(["--exclude-sentences"])
+            .arg(&exclusions)
+            .args(["--by-window", "2", "--window-position-basis", basis])
+            .output()
+            .unwrap();
+        assert_success(&summarize);
+        let windows = parse_jsonl(&summarize.stdout)
+            .into_iter()
+            .filter(|row| row["type"] == "window")
+            .map(|row| row["data"].clone())
+            .collect::<Vec<_>>();
+
+        let run = |bundle: &Path, flags: &[&str]| {
+            assert_success(
+                &lingrep_without_dictionary()
+                    .args(["--json", "mine", "--corpus"])
+                    .arg(&artifact)
+                    .args(["--attribute", "lemma", "--sequences"])
+                    .arg(&sequences)
+                    .arg("--exclude-sentences")
+                    .arg(&exclusions)
+                    .args(flags)
+                    .arg("--output")
+                    .arg(bundle)
+                    .output()
+                    .unwrap(),
+            );
+        };
+        let by_document = root.join(format!("docs-{basis}"));
+        let by_window = root.join(format!("windows-{basis}"));
+        run(&by_document, &[]);
+        run(
+            &by_window,
+            &["--by-window", "2", "--window-position-basis", basis],
+        );
+
+        let rows = |bundle: &Path, file| parse_jsonl(&fs::read(bundle.join(file)).unwrap());
+        let totals = rows(&by_window, "windows.jsonl");
+        assert_eq!(totals.len(), windows.len());
+        for (mining, summary) in totals.iter().zip(&windows) {
+            for field in ["document_ordinal", "window_ordinal", "tokens", "sentences"] {
+                assert_eq!(mining[field], summary[field], "{basis}: {field}");
+            }
+        }
+        let counts = rows(&by_window, "window_counts.jsonl");
+        assert_eq!(
+            counts,
+            [
+                json!({"sequence_id":0, "document_ordinal":1, "window_ordinal":second_window, "count":1})
+            ],
+        );
+        assert_eq!(
+            rows(&by_document, "unit_counts.jsonl"),
+            [json!({"sequence_id":0, "unit":1, "count":1})],
+        );
+        assert_eq!(
+            windows
+                .iter()
+                .filter(|row| row["counts"]["dogs"] == 1)
+                .map(|row| (&row["document_ordinal"], &row["window_ordinal"]))
+                .collect::<Vec<_>>(),
+            [(&counts[0]["document_ordinal"], &counts[0]["window_ordinal"])],
+        );
+    }
+}

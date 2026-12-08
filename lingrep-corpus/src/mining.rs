@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::publication::StagingDirectory;
-use crate::{CorpusArtifact, CorpusError, PublicationError};
+use crate::{CorpusArtifact, CorpusError, PublicationError, SentenceWindows};
 
 mod dependency;
 mod gaps;
@@ -32,6 +33,8 @@ pub const DEFAULT_WIDTH: u8 = 5;
 const MAX_SUBTREE_WIDTH: u8 = 5;
 const MAX_MASKED_WIDTH: u8 = f64::MANTISSA_DIGITS as u8;
 const UNIT_COUNTS: &str = "unit_counts.jsonl";
+const WINDOW_COUNTS: &str = "window_counts.jsonl";
+const WINDOWS: &str = "windows.jsonl";
 const PATTERNS: &str = "patterns.jsonl";
 const BITMAPS: &str = "support.roaring";
 const UNITS: &str = "units.u32le";
@@ -95,6 +98,19 @@ pub struct PooledMiningRequest<'a> {
     pub max_temp_bytes: u64,
 }
 
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+pub struct MiningWindows {
+    pub size: NonZeroU64,
+    pub position_basis: MiningWindowPositionBasis,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MiningWindowPositionBasis {
+    AdmittedTokens,
+    AllTokens,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MiningError {
     #[error("{0}")]
@@ -145,6 +161,8 @@ struct MiningManifest {
     patterns: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     unit_count_rows: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_count_rows: Option<u64>,
     peak_temp_bytes: u64,
     spill: MiningSpill,
 }
@@ -165,6 +183,8 @@ struct Selection {
     class_projection: Option<ClassSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sequence_list: Option<InputList>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    windows: Option<MiningWindows>,
     scope: &'static str,
     max_width: u8,
     min_support: u64,
@@ -403,6 +423,11 @@ enum MiningKey {
     Selected(u64),
     Subtree(PackedKey),
     PackedSequence(PackedKey),
+    SelectedWindow {
+        sequence_id: u64,
+        document_ordinal: u32,
+        window_ordinal: u64,
+    },
 }
 
 #[derive(PartialEq)]
@@ -419,6 +444,47 @@ struct UnitCount {
     sequence_id: u64,
     unit: u32,
     count: u64,
+}
+
+#[derive(Serialize)]
+struct WindowCount {
+    sequence_id: u64,
+    document_ordinal: u32,
+    window_ordinal: u64,
+    count: u64,
+}
+
+#[derive(Serialize)]
+struct WindowTotals {
+    document_ordinal: u32,
+    window_ordinal: u64,
+    tokens: u64,
+    sentences: u64,
+}
+
+impl WindowTotals {
+    fn record(
+        current: &mut Option<Self>,
+        output: &mut ComponentWriter,
+        document_ordinal: u32,
+        window_ordinal: u64,
+        words: u64,
+    ) -> io::Result<()> {
+        if current.as_ref().is_some_and(|window| {
+            window.document_ordinal != document_ordinal || window.window_ordinal != window_ordinal
+        }) && let Some(window) = current.take()
+        {
+            write_json_line(output, &window)?;
+        }
+        let window = current.get_or_insert(Self {
+            document_ordinal,
+            window_ordinal,
+            tokens: 0,
+            sentences: 0,
+        });
+        add_count(&mut window.tokens, words)?;
+        add_count(&mut window.sentences, 1)
+    }
 }
 
 #[derive(Deserialize)]
@@ -546,6 +612,22 @@ pub fn stage_mining_shapes(
     pool: Arc<rayon::ThreadPool>,
     cancellation: &CancellationFlag,
 ) -> Result<StagedMining, MiningError> {
+    stage_mining_with_windows(corpora, request, shape, None, pool, cancellation)
+}
+
+pub fn stage_mining_with_windows(
+    corpora: &[MiningCorpus<'_>],
+    request: PooledMiningRequest<'_>,
+    shape: MiningShape<'_>,
+    windows: Option<MiningWindows>,
+    pool: Arc<rayon::ThreadPool>,
+    cancellation: &CancellationFlag,
+) -> Result<StagedMining, MiningError> {
+    if windows.is_some() && request.sequences.is_none() {
+        return Err(MiningError::Argument(
+            "window counts require a fixed sequence list".into(),
+        ));
+    }
     let graph = matches!(shape.topology, MiningTopology::DependencySubtree);
     let width_limit = if graph {
         MAX_SUBTREE_WIDTH
@@ -862,6 +944,7 @@ pub fn stage_mining_shapes(
         lexical_projection: lexical_selection,
         class_projection: class_selection,
         sequence_list,
+        windows,
         scope: if pooled {
             "prepared_corpora"
         } else {
@@ -904,6 +987,10 @@ pub fn stage_mining_shapes(
     let mut key_encoder = KeyEncoder::default();
     let (mut sentences, mut tokens, mut classified) = (0u64, 0u64, 0u64);
     let limits = ExecutionLimits::default();
+    let mut window_output = windows
+        .map(|_| ComponentWriter::create(&staging.join(WINDOWS)))
+        .transpose()?;
+    let mut window_totals = None;
     for ((input, corpus), (projection, ordinals)) in
         corpora.iter().zip(&corpus_selections).zip(&projections)
     {
@@ -939,6 +1026,17 @@ pub fn stage_mining_shapes(
                 cancellation,
             )?);
         }
+        let mut sentence_windows = windows
+            .map(|windows| {
+                let original_positions =
+                    matches!(windows.position_basis, MiningWindowPositionBasis::AllTokens)
+                        && input.exclusions.is_some();
+                let reader = original_positions
+                    .then(|| input.artifact.token_reader())
+                    .transpose()?;
+                Ok::<_, CorpusError>(SentenceWindows::new(windows.size, reader))
+            })
+            .transpose()?;
         while let Some(batch) = source.next_batch(&limits)? {
             let ExecutionBatch::BoundTokenized {
                 sentences: batch, ..
@@ -961,6 +1059,29 @@ pub fn stage_mining_shapes(
                     None => document,
                 };
                 let words = sentence.value.words();
+                let window_ordinal = if let (Some(windows), Some(output)) =
+                    (&mut sentence_windows, &mut window_output)
+                {
+                    let ordinal = windows.assign(&sentence.location, words.len() as u64)?;
+                    WindowTotals::record(
+                        &mut window_totals,
+                        output,
+                        document,
+                        ordinal,
+                        words.len() as u64,
+                    )?;
+                    Some(ordinal)
+                } else {
+                    None
+                };
+                let selected_key = |sequence_id| match window_ordinal {
+                    Some(window_ordinal) => MiningKey::SelectedWindow {
+                        sequence_id,
+                        document_ordinal: document,
+                        window_ordinal,
+                    },
+                    None => MiningKey::Selected(sequence_id),
+                };
                 if graph {
                     let [head, relation] = replacement_ordinals else {
                         return Err(io::Error::other("missing basic dependency projection").into());
@@ -990,7 +1111,7 @@ pub fn stage_mining_shapes(
                                 let Some(&id) = selected.get(&tree) else {
                                     return Ok(());
                                 };
-                                MiningKey::Selected(id)
+                                selected_key(id)
                             } else {
                                 MiningKey::Subtree(key_encoder.tree(&tree))
                             };
@@ -1006,7 +1127,7 @@ pub fn stage_mining_shapes(
                         let Some(&id) = selected.get(window) else {
                             return Ok(());
                         };
-                        MiningKey::Selected(id)
+                        selected_key(id)
                     } else if tuple || max_gap > 0 {
                         MiningKey::PackedSequence(key_encoder.sequence(window))
                     } else {
@@ -1080,6 +1201,12 @@ pub fn stage_mining_shapes(
     }
     check_cancelled(cancellation)?;
     drop(interner);
+    if let Some(mut output) = window_output {
+        if let Some(window) = window_totals {
+            write_json_line(&mut output, &window)?;
+        }
+        components.insert(WINDOWS, output.finish()?);
+    }
     if pooled {
         selection.corpora = Some(corpus_selections);
     } else if let Some(corpus) = corpus_selections.pop() {
@@ -1093,24 +1220,43 @@ pub fn stage_mining_shapes(
 
     let mut drain = counts.into_sorted_drain()?;
     let (patterns, unit_count_rows) = if let Some(sequences) = &selection.sequence_list {
-        let mut output = ComponentWriter::create(&staging.join(UNIT_COUNTS))?;
+        let path = if windows.is_some() {
+            WINDOW_COUNTS
+        } else {
+            UNIT_COUNTS
+        };
+        let mut output = ComponentWriter::create(&staging.join(path))?;
         let mut rows = 0;
         while let Some(((key, unit), count)) = drain.next_entry()? {
             check_cancelled(cancellation)?;
-            let MiningKey::Selected(sequence_id) = key else {
-                return Err(io::Error::other("expected a selected sequence ID").into());
-            };
-            write_json_line(
-                &mut output,
-                &UnitCount {
+            let count = count as u64;
+            match key {
+                MiningKey::Selected(sequence_id) => write_json_line(
+                    &mut output,
+                    &UnitCount {
+                        sequence_id,
+                        unit,
+                        count,
+                    },
+                )?,
+                MiningKey::SelectedWindow {
                     sequence_id,
-                    unit,
-                    count: count as u64,
-                },
-            )?;
+                    document_ordinal,
+                    window_ordinal,
+                } => write_json_line(
+                    &mut output,
+                    &WindowCount {
+                        sequence_id,
+                        document_ordinal,
+                        window_ordinal,
+                        count,
+                    },
+                )?,
+                _ => return Err(io::Error::other("expected a selected sequence ID").into()),
+            }
             add_count(&mut rows, 1)?;
         }
-        components.insert(UNIT_COUNTS, output.finish()?);
+        components.insert(path, output.finish()?);
         (sequences.count, Some(rows))
     } else {
         let mut patterns_output = ComponentWriter::create(&staging.join(PATTERNS))?;
@@ -1126,7 +1272,7 @@ pub fn stage_mining_shapes(
                 MiningKey::Discovered(sequence) => DiscoveredPattern::Sequence(sequence),
                 MiningKey::Subtree(tree) => DiscoveredPattern::Subtree(tree),
                 MiningKey::PackedSequence(sequence) => DiscoveredPattern::PackedSequence(sequence),
-                MiningKey::Selected(_) => {
+                MiningKey::Selected(_) | MiningKey::SelectedWindow { .. } => {
                     return Err(io::Error::other("expected a discovered pattern").into());
                 }
             };
@@ -1190,7 +1336,8 @@ pub fn stage_mining_shapes(
             tokens,
             classified_tokens: class_labels.is_some().then_some(classified),
             patterns,
-            unit_count_rows,
+            unit_count_rows: unit_count_rows.filter(|_| windows.is_none()),
+            window_count_rows: unit_count_rows.filter(|_| windows.is_some()),
             peak_temp_bytes: budget.peak_used_bytes(),
             spill,
         }),

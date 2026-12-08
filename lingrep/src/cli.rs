@@ -1380,6 +1380,14 @@ pub struct MineArgs {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["bitmaps", "min_support"])]
     pub sequences: Option<PathBuf>,
 
+    /// Count fixed sequences in sentence-aligned windows of this many tokens.
+    #[arg(long, value_name = "TOKENS", requires = "sequences")]
+    pub by_window: Option<std::num::NonZeroU64>,
+
+    /// Token positions used to assign sentences to windows.
+    #[arg(long, value_enum, requires = "by_window")]
+    pub window_position_basis: Option<crate::protocol::window_counts::WindowPositionBasis>,
+
     /// Optional byte limit for the input file supplied with --sequences.
     #[arg(long, requires = "sequences", value_parser = positive_u64)]
     pub max_sequence_list_bytes: Option<u64>,

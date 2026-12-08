@@ -397,6 +397,23 @@ corpus is scanned. Each row may be up to 8 MiB. Use
 list to fit available memory, add the number of rows in preceding chunks to
 each chunk's `sequence_id` and keep the same mining options and corpus order.
 
+#### Count selected sequences by document window
+
+Add `--by-window N` to `ling mine --sequences`. Window assignments follow
+[windowed summaries](#counting-per-sentence-aligned-token-window), including
+`--window-position-basis` and `--exclude-sentences`. A sequence belongs to
+the window containing its sentence's first token.
+
+- `window_counts.jsonl` lists nonzero counts by `sequence_id`,
+  `document_ordinal`, and `window_ordinal`. Sequence IDs are zero-based
+  input line numbers.
+- `windows.jsonl` lists `tokens` and `sentences` for every window with an
+  admitted sentence, including windows with no sequence counts.
+
+With multiple corpora, document ordinals are global in corpus argument
+order. If you supply unit maps, use the document-to-unit mapping in
+`units.u32le` to sum window counts by support unit.
+
 #### Mine basic dependency subtrees
 
 Use `--dependency-subtrees` on a prepared CoNLL-U corpus. Set

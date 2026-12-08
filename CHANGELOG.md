@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a user file. Contiguous and gapped sequences support up to 255
   positions, or 53 when using lexical values or class labels.
   [Mining sequences](docs/cli-usage-guide.md#discovering-contiguous-token-sequences)
+- Count selected sequences in sentence-aligned document windows with
+  `ling mine --sequences --by-window`. The bundle includes token totals
+  for each window.
+  [Windowed mining](docs/cli-usage-guide.md#count-selected-sequences-by-document-window)
 - Inspect installed UniDic dictionaries and search their entries by surface,
   lemma, reading, or pronunciation. Use `ling tokenize --match-reading`
   to find a complete UniDic analysis for a supplied reading in JSONL input.
