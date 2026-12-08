@@ -212,54 +212,7 @@ impl Entry {
     }
 }
 
-/// The directory holding one file per named corpus: `LINGREP_CORPUS_HOME`,
-/// else `lingrep/corpora` under `XDG_DATA_HOME` or `~/.local/share`.
-pub(crate) fn directory() -> Option<PathBuf> {
-    let non_empty = |name| std::env::var_os(name).filter(|value| !value.is_empty());
-    non_empty("LINGREP_CORPUS_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let data_home = non_empty("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
-                non_empty("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })?;
-            Some(data_home.join("lingrep").join("corpora"))
-        })
-}
-
-/// A `--corpus` value that names a corpus: `NAME`, or `NAME@ANALYSIS` for the
-/// artifact the name resolved to under that analysis identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Reference {
-    pub name: String,
-    /// A hexadecimal prefix of the analysis identity.
-    pub analysis: Option<String>,
-}
-
-impl Reference {
-    /// Reads `value` as a reference by its spelling alone: 1 to 64 letters or
-    /// digits of any script, `_` or `-`, optionally followed by `@` and
-    /// hexadecimal digits. Anything else, including every value with `/` or
-    /// `.`, is a path. The name is NFC-normalized, so one name typed in two
-    /// Unicode forms selects one record.
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        let (name, analysis) = match value.split_once('@') {
-            Some((name, analysis)) => (name, Some(analysis)),
-            None => (value, None),
-        };
-        let name = lingrep_core::analysis::NormalizationPolicy::Nfc.apply(name.to_owned());
-        let named = (1..=64).contains(&name.chars().count())
-            && name
-                .chars()
-                .all(|letter| letter.is_alphanumeric() || letter == '_' || letter == '-');
-        let pinned = analysis.is_none_or(|analysis| {
-            !analysis.is_empty() && analysis.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-        (named && pinned).then(|| Self {
-            name,
-            analysis: analysis.map(str::to_ascii_lowercase),
-        })
-    }
-}
+pub(crate) use lingrep_cli_common::corpus_names::{Reference, directory};
 
 /// One line of a name's file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,7 +357,7 @@ pub(crate) fn resolve(
     output: OutputMode,
 ) -> Result<Option<EnsuredArtifact>, CliError> {
     let name = &reference.name;
-    let Some(prefix) = &reference.analysis else {
+    if reference.analysis.is_none() {
         let Some(last) = history(name)?.pop() else {
             return Err(CliError::Corpus(format!(
                 "corpus '{name}' has an empty record"
@@ -444,34 +397,11 @@ pub(crate) fn resolve(
             record(name, Some(definition), path)?;
         }
         return Ok(found);
-    };
-    let mut matching = history(name)?
-        .into_iter()
-        .filter(|resolution| resolution.analysis.starts_with(prefix.as_str()))
-        .collect::<Vec<_>>();
-    let Some(last) = matching.pop() else {
-        return Err(CliError::InvalidArgs(format!(
-            "corpus '{name}' has never resolved to an analysis beginning {prefix}"
-        )));
-    };
-    if matching.iter().any(|other| other.analysis != last.analysis) {
-        return Err(CliError::InvalidArgs(format!(
-            "'{prefix}' begins more than one analysis identity of corpus '{name}'; write more digits"
-        )));
     }
-    if !last.artifact.exists() {
-        return Err(CliError::Corpus(format!(
-            "corpus '{name}' resolved to analysis {} at {}, which is no longer there",
-            last.analysis,
-            last.artifact.display()
-        )));
-    }
-    if analysis_of(&last.artifact)? != last.analysis {
-        return Err(CliError::Corpus(format!(
-            "{} no longer holds analysis {}",
-            last.artifact.display(),
-            last.analysis
-        )));
-    }
-    Ok(Some(EnsuredArtifact::Reused(last.artifact)))
+    let directory = history_path(name)?
+        .parent()
+        .map_or_else(PathBuf::new, Path::to_path_buf);
+    lingrep_cli_common::corpus_names::recorded_artifact(&directory, reference)
+        .map(|artifact| Some(EnsuredArtifact::Reused(artifact)))
+        .map_err(CliError::Corpus)
 }

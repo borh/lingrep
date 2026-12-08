@@ -1,0 +1,24 @@
+{
+  "format": "lingrep.question/v2",
+  "catalog": {
+    "source": "near := [text near 猫 >= 0.9].\nnoun := [upos=NOUN].",
+    "pattern": "near"
+  },
+  "corpus": {
+    "name": "aozora",
+    "analysis": "0586af49",
+    "document": 3
+  },
+  "where": "@document.year >= 1900",
+  "vectors_blake3": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "presentation": {
+    "evidence": "",
+    "view": "{\"kind\":\"concordance\",\"scopeDocument\":null,\"returnAfter\":-1,\"pattern\":\"\",\"document\":null,\"after\":-1,\"filter\":\"\"}",
+    "question": "",
+    "sections": "[]",
+    "metadata": "{}",
+    "raw": "@document.year >= 1900",
+    "context": 8,
+    "lines": 20
+  }
+}

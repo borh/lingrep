@@ -1,7 +1,7 @@
 import { serviceURL, ServiceError, expiredSearch, workbenchLinkRequest, workbenchHref } from './service.js';
 import { parseSections, restoreSections, searchRequest } from './sections.js';
 import { addCondition, patternSource } from './composer.js';
-import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, savedQuestion, seedParams, catalogParams, resolveCatalog, parseOccurrence, parseEntryLines, frequencyReturn, entryContext } from './location.js';
+import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, questionFile, savedQuestion, seedParams, catalogParams, resolveCatalog, parseOccurrence, parseEntryLines, frequencyReturn, entryContext } from './location.js';
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
 import { boundOutside, dependencyView, evidenceWords, hasDependencies, annotatedBunsetsu, bunsetsuStarts, dependencyUnits, focusLayout, verticalArcs, headLabel, valueName, tokenDetails as detailsOf } from './dependency.js';
@@ -2366,7 +2366,7 @@ function limitFields() { const limit = activeLimit(); return { ...(limit?.patter
 function openQuestion(doc) {
     questionSettings(new URLSearchParams(Object.entries(doc).map(([key, value]) => [key, String(value)])));
     const links = parseSections(typeof doc.sections === 'string' ? doc.sections : null);
-    const dataset = Object.entries(config.datasets).find(([, value]) => value.analysis_identity === doc.analysis)?.[0] ?? doc.corpus;
+    const dataset = Object.entries(config.datasets).find(([, value]) => value.analysis_identity === doc.analysis)?.[0] ?? (doc.corpus || $('#corpus').value);
     const { question: _question, ...settings } = doc;
     const params = { ...settings, corpus: dataset, fresh: '1', run: doc.evidence || links.length ? '0' : '1' };
     const url = new URL(location.href);
@@ -2374,7 +2374,7 @@ function openQuestion(doc) {
     window.open(url.href, '_blank', 'noopener');
 }
 $('#remix').addEventListener('click', () => openQuestion(questionDocument()));
-$('#save-question').addEventListener('click', () => { const url = URL.createObjectURL(new Blob([JSON.stringify(questionDocument(), null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = 'question.lingview.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('#save-question').addEventListener('click', () => { const url = URL.createObjectURL(new Blob([JSON.stringify(questionFile(questionDocument()), null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = 'question.lingview.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
 $('#open-question').addEventListener('change', async (event) => { try {
     const file = event.target.files?.[0];
     if (!file)

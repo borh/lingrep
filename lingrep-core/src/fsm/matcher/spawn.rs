@@ -582,7 +582,7 @@ mod spawn_table_tests {
     use crate::fsm::types::{PositionAssertion, TransitionLabel};
     use crate::fsm::{CompileLimits, PatternSource, compile_catalog};
     use crate::token_match::{TokenAttributeIndex, TokenInfo};
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::HashMap;
 
     /// Differential patterns: anchors, previous-token assertions, nullable
     /// prefixes, quantifiers, alternation, set membership, and regex — the
@@ -632,117 +632,17 @@ tail := [unidic.pos1=VERB] $.
             .count()
     }
 
+    /// Each tracked catalog's `(referenced assertion conditions, spawn groups,
+    /// unconditional spawn groups)`, and under `bench-instrumentation` its
+    /// candidate-set census as `(spawn groups, zero-safe, one-safe,
+    /// multiple-safe, scheme A indexed attributes, scheme B indexed
+    /// attributes)`. A catalog the tree evaluator executes whole has no spawn
+    /// groups.
     #[test]
     fn tracked_catalog_spawn_group_classification() {
-        let mut expected = BTreeMap::from([
-            ("patterns/alternation.lx", (0x0, 8, 8)),
-            // The two れる/られる patterns share one lookaround body at
-            // opposite polarity, so the catalog references two assertion
-            // conditions and the third spawn group is the conditional one.
-            ("patterns/collexeme.lx", (0x3, 3, 2)),
-            ("patterns/concord.lx", (0x0, 6, 6)),
-            ("patterns/counting.lx", (0x0, 1, 1)),
-            // Both any-token definitions share one unconditional spawn group.
-            ("patterns/distributions.lx", (0x0, 1, 1)),
-            // Mixed catalog: the nine relation-free definitions classify into
-            // spawn groups, the four `where` ones are tree-evaluated. Two
-            // assertion conditions, both `dash_aside`'s, which asks for a
-            // non-punctuation neighbour on each side; that is also why one
-            // group fewer is unconditional than there are relation-free
-            // definitions minus the shared ones.
-            ("patterns/comment-register.lx", (0x3, 9, 5)),
-            // Every pattern carries a `where` clause: whole-catalog tree
-            // evaluation, the ud-dependency precedent.
-            ("patterns/double-wo-dep.lx", (0x0, 0, 0)),
-            ("patterns/double-wo.lx", (0x1f, 1, 0)),
-            ("patterns/ngrams.lx", (0x0, 1, 1)),
-            ("patterns/npv-collocation.lx", (0x0, 0, 0)),
-            ("patterns/passive-agent-dep.lx", (0x0, 0, 0)),
-            ("patterns/passive-oblique-realization.lx", (0x0, 0, 0)),
-            ("patterns/portable-content-words.lx", (0x0, 2, 2)),
-            // Both patterns carry `same_as`, so the whole catalog is
-            // recognized by the tree evaluator and the dense machine spawns
-            // nothing.
-            ("patterns/reduplication.lx", (0x0, 0, 0)),
-            ("patterns/sentence-final.lx", (0x1, 28, 27)),
-            ("patterns/sf-experimental.lx", (0x1, 43, 42)),
-            ("patterns/sfe.lx", (0x0, 23, 23)),
-            ("patterns/sketch-grammar.lx", (0x0, 7, 7)),
-            ("patterns/psycholinguistics.lx", (0x0, 8, 8)),
-            ("patterns/test-simple.lx", (0x0, 1, 1)),
-            // Every pattern carries a `where` clause, so the whole catalog is
-            // recognized by the tree evaluator — the reduplication precedent
-            // with `Relations` in place of `SpanEquality`.
-            ("patterns/ud-dependency.lx", (0x0, 0, 0)),
-            ("patterns/ud-enhanced-argument.lx", (0x0, 0, 0)),
-            ("patterns/ud-enhanced-consistency.lx", (0x0, 0, 0)),
-            ("patterns/ud-enhanced-propagation.lx", (0x0, 0, 0)),
-            ("patterns/ud-nonprojectivity.lx", (0x0, 0, 0)),
-            ("patterns/ud-object-realization.lx", (0x0, 0, 0)),
-            ("patterns/ud-subtree-profile.lx", (0x0, 0, 0)),
-            ("patterns/ud-valency.lx", (0x0, 0, 0)),
-            ("patterns/wo-predicate-dep.lx", (0x0, 1, 1)),
-        ]);
+        let mut classification = Vec::new();
         #[cfg(feature = "bench-instrumentation")]
-        let mut expected_candidates = BTreeMap::from([
-            // Scheme A indexes two attributes here and on sketch-grammar,
-            // not one, since `cad29b50` gave a safe atom an `AttributeKey` in
-            // place of a `TokenAttributeIndex`: `finite_atoms` sorts by key
-            // string rather than by UniDic column ordinal, and `scheme_a` is
-            // `finite_atoms.first()`. It moves a group only where the two
-            // orders disagree, which is why eleven catalogs did not move.
-            // `al_quotative_verb` is this catalog's one such group —
-            // `[unidic.pos1=動詞 & lemma in {言う, …}]` sorted `Pos1, Lemma`
-            // by column and sorts `lemma, unidic.pos1` by key — so its
-            // discriminating atom moved to `lemma` while the other seven
-            // groups kept `unidic.pos1`. Prefilter selection only; no
-            // catalog's text changed.
-            ("patterns/alternation.lx", (8, 0, 6, 2, 2, 3)),
-            ("patterns/collexeme.lx", (3, 0, 3, 0, 1, 1)),
-            ("patterns/concord.lx", (6, 0, 6, 0, 1, 1)),
-            ("patterns/counting.lx", (1, 0, 0, 1, 1, 3)),
-            ("patterns/distributions.lx", (1, 1, 0, 0, 0, 0)),
-            ("patterns/double-wo-dep.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/double-wo.lx", (1, 0, 0, 1, 1, 3)),
-            ("patterns/ngrams.lx", (1, 1, 0, 0, 0, 0)),
-            ("patterns/npv-collocation.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/passive-agent-dep.lx", (0, 0, 0, 0, 0, 0)),
-            (
-                "patterns/passive-oblique-realization.lx",
-                (0, 0, 0, 0, 0, 0),
-            ),
-            ("patterns/portable-content-words.lx", (2, 0, 2, 0, 1, 1)),
-            ("patterns/sfe.lx", (23, 1, 19, 3, 7, 7)),
-            ("patterns/reduplication.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/sentence-final.lx", (28, 1, 25, 2, 3, 5)),
-            ("patterns/sf-experimental.lx", (43, 0, 38, 5, 4, 6)),
-            // The second catalog the key-order sort moved, same cause as
-            // alternation above: `[unidic.pos1 & unidic.cform]` sorted
-            // `Pos1, CForm` by column — UniDic puts pos1 before cForm — and
-            // sorts `unidic.cform, unidic.pos1` by key, so that group's
-            // discriminating atom moved to `unidic.cform`.
-            ("patterns/sketch-grammar.lx", (7, 0, 5, 2, 2, 3)),
-            ("patterns/psycholinguistics.lx", (8, 7, 1, 0, 1, 1)),
-            ("patterns/test-simple.lx", (1, 0, 1, 0, 1, 1)),
-            // Counted candidate work for the mixed catalog: only the nine
-            // relation-free definitions reach the spawn table at all.
-            ("patterns/comment-register.lx", (9, 1, 6, 2, 3, 3)),
-            ("patterns/ud-dependency.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-argument.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-consistency.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-propagation.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-nonprojectivity.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-object-realization.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-subtree-profile.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-valency.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/wo-predicate-dep.lx", (1, 1, 0, 0, 0, 0)),
-        ]);
-        // Every moved catalog is reported, rather than the first stopping the
-        // run: these tuples move together when an attribute-identity or
-        // classification change lands, and repinning them one rerun at a time
-        // hides how wide the move was. The counted-work pin in
-        // `lingrep_perf::work` collects the same way, for the same reason.
-        let mut moved: Vec<String> = Vec::new();
+        let mut candidates = Vec::new();
         for (name, source) in crate::testing::catalogs::tracked_catalog_sources()
             .into_iter()
             .filter(|(name, _)| name.starts_with("patterns/"))
@@ -750,7 +650,7 @@ tail := [unidic.pos1=VERB] $.
             let (dense, _) = dense_for(&source);
             let table = &dense.spawn_table;
             assert!(!table.is_declined(), "{name} spawn table declined");
-            let actual = match table {
+            let (conditions, groups, unconditional) = match table {
                 SpawnTable::Active(active) => (
                     active.referenced_conditions,
                     active.predicate_groups.len(),
@@ -758,28 +658,23 @@ tail := [unidic.pos1=VERB] $.
                 ),
                 SpawnTable::Empty | SpawnTable::Declined(_) => (0, 0, 0),
             };
-            let pinned = expected.remove(name.as_str());
-            if pinned != Some(actual) {
-                moved.push(format!("  {name}: pinned {pinned:?}, measured {actual:?}"));
-            }
+            classification.push(format!(
+                "{name}: ({conditions:#x}, {groups}, {unconditional})"
+            ));
             #[cfg(feature = "bench-instrumentation")]
             {
                 let metrics = table.spawn_candidate_catalog_metrics();
-                let actual_candidates = (
-                    metrics.spawn_groups,
-                    metrics.zero_safe_groups,
-                    metrics.one_safe_groups,
-                    metrics.multiple_safe_groups,
-                    metrics.scheme_a_indexed_attributes,
-                    metrics.scheme_b_indexed_attributes,
-                );
-                let pinned_candidates = expected_candidates.remove(name.as_str());
-                if pinned_candidates != Some(actual_candidates) {
-                    moved.push(format!(
-                        "  {name} candidates: pinned {pinned_candidates:?}, measured \
-                         {actual_candidates:?}"
-                    ));
-                }
+                candidates.push(format!(
+                    "{name}: {:?}",
+                    (
+                        metrics.spawn_groups,
+                        metrics.zero_safe_groups,
+                        metrics.one_safe_groups,
+                        metrics.multiple_safe_groups,
+                        metrics.scheme_a_indexed_attributes,
+                        metrics.scheme_b_indexed_attributes,
+                    )
+                ));
                 assert_eq!(
                     metrics.scheme_a_undiscriminated_groups, metrics.zero_safe_groups,
                     "{name} Scheme A"
@@ -808,20 +703,11 @@ tail := [unidic.pos1=VERB] $.
                 );
             }
         }
-        assert!(
-            moved.is_empty(),
-            "tracked catalog spawn classification moved:\n{}",
-            moved.join("\n")
-        );
-        assert!(
-            expected.is_empty(),
-            "missing tracked catalogs: {expected:?}"
-        );
-        #[cfg(feature = "bench-instrumentation")]
-        assert!(
-            expected_candidates.is_empty(),
-            "missing tracked candidate catalogs: {expected_candidates:?}"
-        );
+        insta::with_settings!({description => crate::testing::catalogs::CATALOG_PIN_HINT}, {
+            insta::assert_snapshot!(classification.join("\n"));
+            #[cfg(feature = "bench-instrumentation")]
+            insta::assert_snapshot!("tracked_catalog_spawn_candidates", candidates.join("\n"));
+        });
     }
 
     fn with_forced_fallback(dense: &DenseMachine) -> DenseMachine {

@@ -58,7 +58,9 @@ fn tracked_catalog_compiler_stats_are_pinned() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    insta::assert_snapshot!(report);
+    insta::with_settings!({description => lingrep_core::testing::catalogs::CATALOG_PIN_HINT}, {
+        insta::assert_snapshot!(report);
+    });
 }
 
 #[test]

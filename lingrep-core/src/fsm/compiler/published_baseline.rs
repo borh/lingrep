@@ -114,5 +114,7 @@ fn repository_catalog_published_records() {
         })
         .collect::<BTreeMap<_, _>>();
 
-    insta::assert_debug_snapshot!(baseline);
+    insta::with_settings!({description => crate::testing::catalogs::CATALOG_PIN_HINT}, {
+        insta::assert_debug_snapshot!(baseline);
+    });
 }

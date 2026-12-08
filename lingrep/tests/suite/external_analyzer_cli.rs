@@ -78,7 +78,7 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
             "--analyzer-config",
             "analyzer.toml",
             "--output",
-            "artifact",
+            "./artifact",
             "input.txt",
         ])
         .output()
@@ -104,7 +104,7 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
                 "--probe-text",
                 "hello",
                 "--corpus",
-                "artifact",
+                "./artifact",
                 "--patterns",
                 "query.lx",
             ])
@@ -151,7 +151,7 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
         .args([
             "matches",
             "--corpus",
-            "artifact",
+            "./artifact",
             "--patterns",
             "query.lx",
             "--json",
@@ -810,7 +810,7 @@ fn tei_source_annotations_compose_with_external_tokens_and_change_analysis_ident
                     "--input-format",
                     "tei",
                     "--output",
-                    "artifact",
+                    "./artifact",
                     "input.xml",
                 ])
                 .output()
@@ -830,7 +830,7 @@ fn tei_source_annotations_compose_with_external_tokens_and_change_analysis_ident
             "matches",
             "--json",
             "--corpus",
-            "artifact",
+            "./artifact",
             "--pattern",
             "p := (?<whole> [tei.ruby has hello]).",
         ])
@@ -960,7 +960,7 @@ fn graph_norm_keys_group_orthographic_variants_in_direct_and_prepared_summaries(
         "--normalization",
         "none",
         "--output",
-        "artifact",
+        "./artifact",
         "input.txt",
     ]);
     std::fs::remove_file(root.join("adapter.py")).unwrap();
@@ -969,7 +969,7 @@ fn graph_norm_keys_group_orthographic_variants_in_direct_and_prepared_summaries(
         "--patterns",
         "query.lx",
         "--corpus",
-        "artifact",
+        "./artifact",
         "--json",
     ]));
     assert_eq!(prepared, direct);
@@ -1126,7 +1126,7 @@ fn an_adapter_reads_the_folded_view_and_tokens_carry_the_exact_source_surface() 
         "--analyzer-config",
         "analyzer.toml",
         "--output",
-        "artifact",
+        "./artifact",
         "input.txt",
     ]);
     std::fs::remove_file(root.join("adapter.py")).unwrap();
@@ -1134,7 +1134,7 @@ fn an_adapter_reads_the_folded_view_and_tokens_carry_the_exact_source_surface() 
         "--json",
         "matches",
         "--corpus",
-        "artifact",
+        "./artifact",
         "--patterns",
         "query.lx",
     ]));

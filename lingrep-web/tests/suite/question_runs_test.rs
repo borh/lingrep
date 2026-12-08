@@ -1591,3 +1591,15 @@ async fn a_completed_run_snapshot_is_the_question_ui_fixture() {
     assert_eq!(snapshot, fixture, "{snapshot:#}");
     store.coordinators.shutdown().await;
 }
+
+#[test]
+fn the_page_saves_a_question_file_equal_to_its_v1_record_once_read() {
+    use lingrep_cli_common::protocol::question::Question;
+    let saved = Question::from_json(include_bytes!("../../question-ui/question-v2.json")).unwrap();
+    let v1 = Question::from_json(include_bytes!("../../question-ui/question-v1.json")).unwrap();
+    assert_eq!(saved, v1);
+    assert_eq!(saved.catalog.pattern.as_deref(), Some("near"));
+    assert_eq!(saved.corpus.unwrap().document, Some(3));
+    assert_eq!(saved.vectors_blake3, Some("a".repeat(64)));
+    assert_eq!(saved.presentation.unwrap()["lines"], 20);
+}

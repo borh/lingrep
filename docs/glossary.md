@@ -43,8 +43,9 @@ either as a source, which it analyzes during the run, or as an artifact.
 A corpus name, given with `ling corpus build --name essays`, records the
 source and its build options; `--corpus essays` resolves the name to the
 artifact for the current source and release.
-Not the `NAME` in `ling serve --corpus NAME=PATH`, which labels a corpus in
-the links of that server only.
+Not the `KEY` in `ling serve --corpus KEY=PATH`, which labels a corpus in
+the links of that server only. `ling serve --corpus KEY=essays` serves the
+named corpus under that key.
 
 **artifact**, also **prepared corpus**: a `.lingcorpus` directory that holds
 the stored analysis of one source under one set of reader and analyzer
@@ -77,8 +78,7 @@ or metadata.
 **catalog**: the definitions that are compiled together, usually one `.lx`
 file. References resolve inside one catalog. `--pattern TEXT` is a catalog
 of one pattern.
-Not `catalog.csv` in a Soranoha archive, which is document metadata. The
-`catalogue` field of a saved question holds a catalog.
+Not `catalog.csv` in a Soranoha archive, which is document metadata.
 
 **example**: a sentence that a definition declares it matches, under the
 `examples:` annotation. `ling check --verify-examples` tests the claim.

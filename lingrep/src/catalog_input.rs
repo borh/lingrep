@@ -20,6 +20,8 @@ pub(crate) const VECTORS_PATH_ENV: &str = "LINGREP_VECTORS_PATH";
 pub(crate) enum CatalogInput {
     File(PathBuf),
     Inline(String),
+    /// A complete catalog's text, which may publish several patterns.
+    Catalog(String),
 }
 
 pub(crate) struct CatalogSource {
@@ -136,6 +138,10 @@ pub(crate) fn load(input: &CatalogInput) -> Result<CatalogSource, CliError> {
                 text,
             })
         }
+        CatalogInput::Catalog(text) => Ok(CatalogSource {
+            name: "inline.lx".into(),
+            text: text.clone(),
+        }),
     }
 }
 

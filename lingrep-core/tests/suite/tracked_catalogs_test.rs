@@ -16,10 +16,10 @@ use lingrep_core::fsm::{
     CompileLimits, ExpandedDefinitionKind, PatternSource, compile_catalog,
     expand_pattern_definition, format_pattern_source, render_pattern_error,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lingrep_core::testing::catalogs::{
-    GuardrailRole, RuntimeRegime, catalog_campaign_descriptors, repository_root,
+    CATALOG_PIN_HINT, GuardrailRole, RuntimeRegime, catalog_campaign_descriptors, repository_root,
     tracked_catalog_sources, tracked_catalogs,
 };
 
@@ -204,244 +204,34 @@ fn every_tracked_definition_expands_to_compilable_pattern() {
     );
 }
 
+/// The attributes each catalog under `patterns/` reads when it executes:
+/// those its predicates test, and those its `key:` and `by=` projections and
+/// `where` clauses read.
 #[test]
 fn tracked_pattern_execution_attributes_are_pinned() {
-    let expected: BTreeMap<&str, &[&str]> = BTreeMap::from([
-        // `norm` enters through the `key:` projections alone, exactly as
-        // `reduplication.lx`'s `kana` enters through `by=`: what a catalog
-        // reads to build its records is part of what it executes.
-        (
-            "patterns/alternation.lx",
-            &[
-                "lemma",
-                "norm",
-                "unidic.cform",
-                "unidic.orthbase",
-                "unidic.pos1",
-                "unidic.pos2",
-                "unidic.pos3",
-            ][..],
-        ),
-        (
-            "patterns/collexeme.lx",
-            &[
-                "lemma",
-                "norm",
-                "unidic.cform",
-                "unidic.orthbase",
-                "unidic.pos1",
-                "unidic.pos2",
-            ][..],
-        ),
-        (
-            "patterns/concord.lx",
-            &[
-                "lemma",
-                "text",
-                "unidic.cform",
-                "unidic.pos1",
-                "unidic.pos2",
-            ][..],
-        ),
-        (
-            "patterns/counting.lx",
-            &["unidic.orthbase", "unidic.pos1", "unidic.pos2"][..],
-        ),
-        (
-            "patterns/distributions.lx",
-            &[
-                "unidic.pos1",
-                "unidic.pos2",
-                "unidic.pos3",
-                "unidic.pos4",
-                "upos",
-            ][..],
-        ),
-        // The `where` clauses contribute `dep.head`/`dep.rel`; the skeleton's
-        // predicates contribute `text` and `upos`.
-        (
-            "patterns/double-wo-dep.lx",
-            &["dep.head", "dep.rel", "text", "upos"][..],
-        ),
-        (
-            "patterns/double-wo.lx",
-            &["text", "unidic.orthbase", "unidic.pos1", "unidic.pos2"][..],
-        ),
-        ("patterns/ngrams.lx", &["text", "upos"][..]),
-        (
-            "patterns/npv-collocation.lx",
-            &["dep.head", "dep.rel", "lemma", "text", "upos"][..],
-        ),
-        (
-            "patterns/passive-agent-dep.lx",
-            &["dep.head", "dep.rel", "lemma", "upos"][..],
-        ),
-        (
-            "patterns/passive-oblique-realization.lx",
-            &["dep.head", "dep.rel", "feat.Voice", "lemma", "upos"][..],
-        ),
-        ("patterns/portable-content-words.lx", &["upos"][..]),
-        // `kana` and `orthbase` enter through `by=` projections alone — the
-        // SpanEquality catalog's execution attributes must include what its
-        // comparisons read, not only what its predicates test.
-        (
-            "patterns/reduplication.lx",
-            &[
-                "text",
-                "unidic.cform",
-                "unidic.kana",
-                "unidic.orthbase",
-                "unidic.pos1",
-            ][..],
-        ),
-        (
-            "patterns/sentence-final.lx",
-            &[
-                "lemma",
-                "norm",
-                "text",
-                "unidic.cform",
-                "unidic.orthbase",
-                "unidic.pos1",
-                "unidic.pos2",
-                "unidic.pos3",
-                "upos",
-            ][..],
-        ),
-        (
-            "patterns/sf-experimental.lx",
-            &[
-                "lemma",
-                "text",
-                "unidic.cform",
-                "unidic.orthbase",
-                "unidic.pos1",
-                "unidic.pos2",
-                "unidic.pos3",
-                "upos",
-            ][..],
-        ),
-        (
-            "patterns/sfe.lx",
-            &[
-                "lemma",
-                "text",
-                "unidic.cform",
-                "unidic.pos1",
-                "unidic.pos2",
-                "unidic.pos3",
-                "upos",
-            ][..],
-        ),
-        (
-            "patterns/sketch-grammar.lx",
-            &[
-                "lemma",
-                "norm",
-                "unidic.cform",
-                "unidic.orthbase",
-                "unidic.pos1",
-                "unidic.pos2",
-                "unidic.pos3",
-            ][..],
-        ),
-        // The English register catalog: `dep.head`/`dep.rel` from the `where`
-        // clauses, `feat.VerbForm` and `feat.Tense` from the gerund test, and
-        // the portable lemma/text/upos trio. `feat.Tense` is there because the
-        // gerund test carries two spellings — UD's `VerbForm=Ger` and spaCy's
-        // `VerbForm=Part` with `Tense=Pres` — and the tense is what keeps the
-        // second from also admitting a past participle. No provider-namespaced
-        // key appears, which is what lets one catalog read any CoNLL-U
-        // treebank.
-        (
-            "patterns/comment-register.lx",
-            &[
-                "dep.head",
-                "dep.rel",
-                "feat.Tense",
-                "feat.VerbForm",
-                "lemma",
-                "text",
-                "upos",
-            ][..],
-        ),
-        (
-            "patterns/psycholinguistics.lx",
-            &["dep.head", "dep.rel", "lemma", "surface", "upos"][..],
-        ),
-        ("patterns/test-simple.lx", &["text"][..]),
-        (
-            "patterns/ud-dependency.lx",
-            &["dep.head", "dep.rel", "text", "upos"][..],
-        ),
-        (
-            "patterns/ud-enhanced-argument.lx",
-            &["dep.enhanced", "lemma", "upos"][..],
-        ),
-        (
-            "patterns/ud-enhanced-consistency.lx",
-            &["dep.enhanced", "dep.head", "dep.rel", "lemma", "upos"][..],
-        ),
-        (
-            "patterns/ud-enhanced-propagation.lx",
-            &["dep.enhanced", "lemma", "upos"][..],
-        ),
-        (
-            "patterns/ud-nonprojectivity.lx",
-            &["dep.head", "dep.rel", "upos"][..],
-        ),
-        (
-            "patterns/ud-object-realization.lx",
-            &["dep.head", "dep.rel", "lemma", "upos"][..],
-        ),
-        (
-            "patterns/ud-subtree-profile.lx",
-            &["dep.head", "dep.rel", "upos"][..],
-        ),
-        (
-            "patterns/ud-valency.lx",
-            &["dep.head", "dep.rel", "lemma", "upos"][..],
-        ),
-        // The linear arm predicates on `xpos` prefixes and `lemma`; the
-        // dependency arm's `where` clause contributes `dep.head`/`dep.rel`.
-        (
-            "patterns/wo-predicate-dep.lx",
-            &["dep.head", "dep.rel", "lemma", "text", "upos", "xpos"][..],
-        ),
-    ]);
-
-    let observed: BTreeMap<String, Vec<lingrep_core::token_match::AttributeKey>> =
-        tracked_catalog_sources()
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("patterns/"))
-            .map(|(name, source)| {
-                let matcher = compile_catalog(
-                    PatternSource::named(&name, &source),
-                    CompileLimits::default(),
-                )
-                .unwrap_or_else(|error| panic!("{name} must compile: {error:?}"))
-                .matcher;
-                (name, matcher.execution_attributes())
-            })
-            .collect();
-
-    assert_eq!(
-        observed.len(),
-        expected.len(),
-        "every pattern catalog needs a pinned projection"
-    );
-    for (name, attributes) in &observed {
-        let observed_keys = attributes
-            .iter()
-            .map(lingrep_core::token_match::AttributeKey::as_str)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            observed_keys.as_slice(),
-            *expected
-                .get(name.as_str())
-                .unwrap_or_else(|| panic!("{name} needs a pinned projection"))
-        );
-    }
+    let observed = tracked_catalog_sources()
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("patterns/"))
+        .map(|(name, source)| {
+            let matcher = compile_catalog(
+                PatternSource::named(&name, &source),
+                CompileLimits::default(),
+            )
+            .unwrap_or_else(|error| panic!("{name} must compile: {error:?}"))
+            .matcher;
+            let attributes = matcher
+                .execution_attributes()
+                .iter()
+                .map(|key| key.as_str().to_owned())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{name}: {attributes}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::with_settings!({description => CATALOG_PIN_HINT}, {
+        insta::assert_snapshot!(observed);
+    });
 }
 
 /// The stratified performance suite must cover every catalog under `patterns/`.
@@ -600,48 +390,28 @@ fn a_regime_scoped_campaign_selects_exactly_the_catalogs_that_exercise_it() {
             .collect()
     };
 
-    // Seven catalogs compile lookaround. Two independent readings agree: the
-    // constructs in their sources, and the assertion row traffic the
-    // counted-work screen reports for them and for no other catalog.
-    //
-    // `comment-register` is the newest and the only English one. Its
-    // `dash_aside` requires a non-punctuation neighbour on each side, which
-    // is a zero-width assertion precisely so the definition stays one token
-    // wide and keeps projecting its own spelling.
-    assert_eq!(
-        selected(&[RuntimeRegime::Lookaround]),
-        [
-            "patterns/collexeme.lx",
-            "patterns/comment-register.lx",
-            "patterns/concord.lx",
-            "patterns/double-wo.lx",
-            "patterns/npv-collocation.lx",
-            "patterns/sentence-final.lx",
-            "patterns/sf-experimental.lx",
-        ]
-    );
-
-    // The transform seam had no tracked user before this catalog, which is
-    // why the tag exists: a campaign naming it selected nothing.
-    assert_eq!(
-        selected(&[RuntimeRegime::RecordTransform]),
-        ["patterns/npv-collocation.lx"]
-    );
-
-    assert_eq!(
-        selected(&[RuntimeRegime::SameAs]),
-        ["patterns/reduplication.lx"]
-    );
-    assert_eq!(
-        selected(&[RuntimeRegime::Intersection]),
-        ["patterns/double-wo.lx"]
-    );
+    let regimes: BTreeSet<RuntimeRegime> = descriptors
+        .iter()
+        .flat_map(|descriptor| descriptor.regimes.iter().copied())
+        .collect();
+    let selections = regimes
+        .iter()
+        .map(|regime| format!("{regime:?}: {}", selected(&[*regime]).join(", ")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::with_settings!({description => CATALOG_PIN_HINT}, {
+        insta::assert_snapshot!(selections);
+    });
 
     // A campaign naming several regimes takes the union, and a catalog in two
     // of them is selected once.
+    let union: BTreeSet<&str> = selected(&[RuntimeRegime::Lookaround])
+        .into_iter()
+        .chain(selected(&[RuntimeRegime::Capture]))
+        .collect();
     assert_eq!(
-        selected(&[RuntimeRegime::Intersection, RuntimeRegime::SameAs]),
-        ["patterns/double-wo.lx", "patterns/reduplication.lx"]
+        selected(&[RuntimeRegime::Lookaround, RuntimeRegime::Capture]),
+        union.into_iter().collect::<Vec<_>>()
     );
 
     // A regime nothing exercises selects nothing rather than everything, which

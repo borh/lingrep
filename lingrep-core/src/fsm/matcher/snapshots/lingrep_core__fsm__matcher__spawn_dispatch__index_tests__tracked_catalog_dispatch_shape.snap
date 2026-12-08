@@ -1,0 +1,34 @@
+---
+source: lingrep-core/src/fsm/matcher/spawn_dispatch.rs
+description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
+expression: shapes
+---
+patterns/alternation.lx: Some((2, 10, 1, 0))
+patterns/collexeme.lx: Some((1, 1, 1, 0))
+patterns/comment-register.lx: Some((3, 18, 1, 1))
+patterns/concord.lx: Some((1, 6, 1, 0))
+patterns/counting.lx: None
+patterns/distributions.lx: None
+patterns/double-wo-dep.lx: None
+patterns/double-wo.lx: None
+patterns/ngrams.lx: None
+patterns/npv-collocation.lx: None
+patterns/passive-agent-dep.lx: None
+patterns/passive-oblique-realization.lx: None
+patterns/portable-content-words.lx: Some((1, 3, 1, 0))
+patterns/psycholinguistics.lx: Some((1, 1, 1, 7))
+patterns/reduplication.lx: None
+patterns/sentence-final.lx: Some((3, 32, 1, 1))
+patterns/sf-experimental.lx: Some((4, 55, 1, 0))
+patterns/sfe.lx: Some((7, 26, 1, 1))
+patterns/sketch-grammar.lx: Some((2, 6, 1, 0))
+patterns/test-simple.lx: None
+patterns/ud-dependency.lx: None
+patterns/ud-enhanced-argument.lx: None
+patterns/ud-enhanced-consistency.lx: None
+patterns/ud-enhanced-propagation.lx: None
+patterns/ud-nonprojectivity.lx: None
+patterns/ud-object-realization.lx: None
+patterns/ud-subtree-profile.lx: None
+patterns/ud-valency.lx: None
+patterns/wo-predicate-dep.lx: None

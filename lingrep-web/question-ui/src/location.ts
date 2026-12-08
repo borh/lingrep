@@ -36,7 +36,22 @@ export function locationURL(base: string, params: Record<string,string|number>, 
   return url.href;
 }
 
+/** The `lingrep.question/v2` file for `doc`: what is asked in the places `ling question run` reads, every other entry under `presentation`. */
+export function questionFile(doc: SavedQuestion): Record<string,unknown> {
+  const {format:_format,source,corpus,analysis,where,vectors_blake3,pattern,document,...presentation}=doc;
+  return {format:'lingrep.question/v2',catalog:{source,...(pattern!==undefined?{pattern}:{})},corpus:{name:corpus,...(analysis?{analysis}:{}),...(document!==undefined?{document}:{})},...(where.trim()?{where}:{}),...(vectors_blake3!==undefined?{vectors_blake3}:{}),presentation};
+}
+/** The record `questionFile` wrote `value` from, with an empty `corpus` when the question names none. Throws for a field this reader does not define, and for `overlaps`, which a search here cannot apply. */
+function questionRecord(value: Record<string,unknown>): Record<string,unknown> {
+  const {catalog,corpus={},presentation={}}=value;
+  if(!record(catalog)||!record(corpus)||!record(presentation)||typeof catalog.source!=='string'||(value.corpus===undefined?false:typeof corpus.name!=='string')||catalog.pattern!==undefined&&typeof catalog.pattern!=='string'||corpus.document!==undefined&&!ordinal(corpus.document))throw new Error('Choose a saved lingrep question document.');
+  const asked=['format','source','corpus','analysis','where','vectors_blake3','pattern','document'];
+  const undefinedField=Object.keys(value).find(key=>!['format','catalog','corpus','where','vectors_blake3','presentation'].includes(key))??Object.keys(catalog).find(key=>!['source','pattern'].includes(key))?.replace(/^/,'catalog.')??Object.keys(corpus).find(key=>!['name','analysis','document'].includes(key))?.replace(/^/,'corpus.')??Object.keys(presentation).find(key=>asked.includes(key))?.replace(/^/,'presentation.');
+  if(undefinedField!==undefined)throw new Error(`This question document sets \`${undefinedField}\`, which this version cannot apply. Opening it would ask a different question.`);
+  return {question:'',...presentation,format:'lingrep.question/v1',source:catalog.source,corpus:corpus.name??'',analysis:corpus.analysis??'',where:value.where??'',...(catalog.pattern!==undefined?{pattern:catalog.pattern}:{}),...(corpus.document!==undefined?{document:corpus.document}:{}),...(value.vectors_blake3!==undefined?{vectors_blake3:value.vectors_blake3}:{})};
+}
 export function savedQuestion(value: unknown): SavedQuestion {
+  if(record(value)&&value.format==='lingrep.question/v2')value=questionRecord(value);
   if(!record(value)||!['lingrep.question/v1','lingrep.question-probe/v1'].includes(String(value.format))||!['question','source','corpus','analysis','where'].every(key=>typeof value[key]==='string'))throw new Error('Choose a saved lingrep question document.');
   if(!Object.values(value).every(field=>typeof field==='string'||typeof field==='number'&&Number.isFinite(field)))throw new Error('The question document contains invalid settings.');
   if(value.vectors_blake3!==undefined&&!validVectorDigest(value.vectors_blake3))throw new Error('The saved word-vector digest is invalid.');

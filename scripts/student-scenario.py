@@ -2,13 +2,17 @@
 """Run the class 6 workflow against a ling binary started with a macOS login shell's soft
 open-file limit, 256, and the inherited hard limit, to which ling raises the soft limit.
 
-usage: student-scenario.py PATH_TO_LING WORK_DIRECTORY [--downloads DIRECTORY]
+usage: student-scenario.py PATH_TO_LING WORK_DIRECTORY [--downloads DIRECTORY] [--write-expected]
 
 The binary must find the cwj dictionary the way a student's does: through
 `ling dictionary install`, or LINGREP_DICTIONARY_PATH. WORK_DIRECTORY must be
 absent or empty. The Soranoha author archives are downloaded into
 --downloads (default WORK_DIRECTORY/downloads) unless a copy with the pinned
 SHA-256 is already there.
+
+The expected counts are in student-scenario.expected.json. --write-expected
+replaces them with the counts this binary produces and then runs every later
+step against the new counts. Review the difference before committing it.
 """
 
 import argparse
@@ -59,24 +63,8 @@ npv_adjacent := (?<n> [upos in @NOMINAL]) (?<p> [lemma in @CASE]) (?<v> [upos=VE
 
 # Counts for the pinned Soranoha archives analyzed by Vibrato with unidic-cwj-202512.
 # `pos` and `tags` match every token, so their totals are the token count.
-EXPECTED = {
-    "natsume": {
-        "documents": 112,
-        "sentences": 126687,
-        "tokens": 2630593,
-        "matches": 6019720,
-        "nouns": 655427,
-        "npv_adjacent": 103107,
-    },
-    "mori": {
-        "documents": 139,
-        "sentences": 108290,
-        "tokens": 2020981,
-        "matches": 4756645,
-        "nouns": 639260,
-        "npv_adjacent": 75423,
-    },
-}
+EXPECTED_FILE = Path(__file__).resolve().with_name("student-scenario.expected.json")
+EXPECTED = json.loads(EXPECTED_FILE.read_text(encoding="utf-8"))
 QUESTION_CORPUS = "natsume"
 QUESTION_PATTERN = "npv_adjacent"
 COMPOUND_LIMIT_MESSAGES = ["Derive compounds", "Too many results to retain"]
@@ -145,7 +133,7 @@ def extract_works(archive, directory):
                 (directory / name).write_bytes(works.read(name))
 
 
-def prepare(binary, work, archives):
+def prepare(binary, work, archives, write_expected):
     started = step("1. ling corpus build --input-format plain, one directory per author")
     for corpus, archive in archives.items():
         extract_works(archive, work / "texts" / corpus)
@@ -176,9 +164,12 @@ def prepare(binary, work, archives):
             "matches": counters["matches_found"],
         }
         print(f"    {corpus}: {observed}", flush=True)
+        if write_expected:
+            expected.update(observed)
         check(
             observed == {key: expected[key] for key in observed},
-            f"{corpus}: summarize counted {observed}, expected {expected}",
+            f"{corpus}: summarize counted {observed}, expected {expected}. "
+            "If the change is intended, rerun with --write-expected.",
         )
     done(started)
 
@@ -341,16 +332,19 @@ def frequencies(server):
     for corpus, expected in EXPECTED.items():
         totals = frequency_totals(expected)
         for pattern, total in totals.items():
-            query = urllib.parse.urlencode(
-                {"corpus": corpus, "catalog": "class6.lx", "pattern": pattern}
-            )
-            answer = server.json(f"/api/frequency?{query}")
-            check(answer["status"] == "ok", f"{corpus} {pattern}: {answer}")
+            occurrences = frequency(server, corpus, pattern)
             check(
-                answer["occurrences"] == total,
-                f"{corpus} {pattern}: {answer['occurrences']} occurrences, expected {total}",
+                occurrences == total,
+                f"{corpus} {pattern}: {occurrences} occurrences, expected {total}",
             )
     done(started)
+
+
+def frequency(server, corpus, pattern):
+    query = urllib.parse.urlencode({"corpus": corpus, "catalog": "class6.lx", "pattern": pattern})
+    answer = server.json(f"/api/frequency?{query}")
+    check(answer["status"] == "ok", f"{corpus} {pattern}: {answer}")
+    return answer["occurrences"]
 
 
 def frequency_totals(expected):
@@ -417,10 +411,16 @@ def read_workbook(workbook):
     return sheets
 
 
-def serve(binary, work):
+def serve(binary, work, write_expected):
     started = step("3. ling serve --corpus --count-table, without a dictionary")
     server = Server(binary, work)
     try:
+        if write_expected:
+            for corpus, expected in EXPECTED.items():
+                for pattern in ["nouns", "npv_adjacent"]:
+                    expected[pattern] = frequency(server, corpus, pattern)
+            EXPECTED_FILE.write_text(json.dumps(EXPECTED, indent=2) + "\n", encoding="utf-8")
+            print(f"    wrote {EXPECTED_FILE}", flush=True)
         for path in ["/", "/workbench", "/workbench?d=1", "/frequencies", "/api/frequency/meta"]:
             check(server.read(path), f"{path}: empty response")
         datasets = server.json("/api/questions/config")["datasets"]
@@ -451,6 +451,7 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("work", type=Path)
     parser.add_argument("--downloads", type=Path)
+    parser.add_argument("--write-expected", action="store_true")
     args = parser.parse_args()
     binary = str(Path(args.binary).resolve())
     work = args.work.resolve()
@@ -462,8 +463,8 @@ def main():
     print(ling(binary, "--version").strip(), flush=True)
     started = time.monotonic()
     try:
-        prepare(binary, work, fetch_texts(downloads))
-        serve(binary, work)
+        prepare(binary, work, fetch_texts(downloads), args.write_expected)
+        serve(binary, work, args.write_expected)
     except ScenarioError as error:
         sys.exit(f"student scenario failed: {error}")
     print(f"student scenario passed in {time.monotonic() - started:.1f} s", flush=True)

@@ -1,0 +1,19 @@
+---
+source: lingrep-core/tests/suite/tracked_catalogs_test.rs
+description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
+expression: selections
+---
+Lookaround: patterns/collexeme.lx, patterns/comment-register.lx, patterns/concord.lx, patterns/double-wo.lx, patterns/npv-collocation.lx, patterns/sentence-final.lx, patterns/sf-experimental.lx
+Capture: patterns/alternation.lx, patterns/collexeme.lx, patterns/comment-register.lx, patterns/double-wo-dep.lx, patterns/ngrams.lx, patterns/npv-collocation.lx, patterns/passive-agent-dep.lx, patterns/passive-oblique-realization.lx, patterns/psycholinguistics.lx, patterns/reduplication.lx, patterns/sfe.lx, patterns/sketch-grammar.lx, patterns/ud-dependency.lx, patterns/ud-enhanced-argument.lx, patterns/ud-enhanced-consistency.lx, patterns/ud-enhanced-propagation.lx, patterns/ud-nonprojectivity.lx, patterns/ud-object-realization.lx, patterns/ud-subtree-profile.lx, patterns/ud-valency.lx, patterns/wo-predicate-dep.lx
+CaptureKeyedPublication: patterns/alternation.lx, patterns/collexeme.lx, patterns/comment-register.lx, patterns/ngrams.lx, patterns/npv-collocation.lx, patterns/passive-agent-dep.lx, patterns/passive-oblique-realization.lx, patterns/psycholinguistics.lx, patterns/sketch-grammar.lx, patterns/ud-enhanced-argument.lx, patterns/ud-enhanced-consistency.lx, patterns/ud-enhanced-propagation.lx, patterns/ud-nonprojectivity.lx, patterns/ud-object-realization.lx, patterns/ud-subtree-profile.lx, patterns/ud-valency.lx, patterns/wo-predicate-dep.lx
+AttributeKeyedPublication: patterns/distributions.lx, patterns/ngrams.lx, patterns/portable-content-words.lx, patterns/psycholinguistics.lx
+SameAs: patterns/reduplication.lx
+Relations: patterns/comment-register.lx, patterns/double-wo-dep.lx, patterns/npv-collocation.lx, patterns/passive-agent-dep.lx, patterns/passive-oblique-realization.lx, patterns/psycholinguistics.lx, patterns/ud-dependency.lx, patterns/ud-enhanced-argument.lx, patterns/ud-enhanced-consistency.lx, patterns/ud-enhanced-propagation.lx, patterns/ud-nonprojectivity.lx, patterns/ud-object-realization.lx, patterns/ud-subtree-profile.lx, patterns/ud-valency.lx, patterns/wo-predicate-dep.lx
+EnhancedRelations: patterns/ud-enhanced-argument.lx, patterns/ud-enhanced-consistency.lx, patterns/ud-enhanced-propagation.lx
+Intersection: patterns/double-wo.lx
+BoundedRepeat: patterns/collexeme.lx, patterns/comment-register.lx, patterns/counting.lx, patterns/double-wo-dep.lx, patterns/double-wo.lx, patterns/psycholinguistics.lx, patterns/sketch-grammar.lx, patterns/wo-predicate-dep.lx
+RegexPredicate: patterns/alternation.lx, patterns/collexeme.lx, patterns/comment-register.lx, patterns/psycholinguistics.lx, patterns/sfe.lx, patterns/wo-predicate-dep.lx
+PublicationVolume: patterns/distributions.lx, patterns/ngrams.lx
+PolicyProgram: patterns/alternation.lx, patterns/sentence-final.lx, patterns/sf-experimental.lx
+RecordTransform: patterns/npv-collocation.lx
+DecodeFloor: patterns/test-simple.lx

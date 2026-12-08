@@ -1,0 +1,44 @@
+---
+source: lingrep-core/tests/suite/pattern_compiler_contract.rs
+description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
+expression: "definition_counts.join(\"\\n\")"
+---
+examples/occurrence-measures.lx: 4
+lingrep/tests/fixtures/lexicon-research-mix.lx: 6
+lingrep/tests/fixtures/lexicon-semantic.lx: 2
+lingrep/tests/fixtures/one.lx: 1
+lingrep/tests/fixtures/pron-complement.lx: 1
+lingrep/tests/fixtures/pron-exclusion.lx: 1
+lingrep/tests/fixtures/sentence-final.lx: 1
+lingrep-core/tests/fixtures/catalogs/apparatus-depth2.lx: 9
+patterns/alternation.lx: 15
+patterns/collexeme.lx: 19
+patterns/comment-register.lx: 13
+patterns/concord.lx: 16
+patterns/counting.lx: 12
+patterns/distributions.lx: 2
+patterns/double-wo-dep.lx: 2
+patterns/double-wo.lx: 25
+patterns/ngrams.lx: 5
+patterns/npv-collocation.lx: 2
+patterns/passive-agent-dep.lx: 2
+patterns/passive-oblique-realization.lx: 6
+patterns/portable-content-words.lx: 2
+patterns/psycholinguistics.lx: 14
+patterns/reduplication.lx: 2
+patterns/sentence-final.lx: 61
+patterns/sf-experimental.lx: 104
+patterns/sfe.lx: 27
+patterns/sketch-grammar.lx: 22
+patterns/test-simple.lx: 1
+patterns/ud-dependency.lx: 5
+patterns/ud-enhanced-argument.lx: 2
+patterns/ud-enhanced-consistency.lx: 4
+patterns/ud-enhanced-propagation.lx: 7
+patterns/ud-nonprojectivity.lx: 4
+patterns/ud-object-realization.lx: 5
+patterns/ud-subtree-profile.lx: 4
+patterns/ud-valency.lx: 7
+patterns/wo-predicate-dep.lx: 7
+scripts/test/test_metadata.lx: 1
+tests/fixtures/selective-patterns.lx: 10

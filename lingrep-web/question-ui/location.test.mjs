@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultView, locationHash, locationURL, parseView, savedQuestion } from './location.js';
+import { readFileSync } from 'node:fs';
+import { defaultView, locationHash, locationURL, parseView, questionFile, savedQuestion } from './location.js';
 import { questionSettings, scopeClause, metadataValueLabel } from './document.js';
 
 test('reader locations preserve their document, occurrence and return page through a URL',()=>{
@@ -204,4 +205,33 @@ test('a fingerprint in the address replaces the seeded source',async()=>{
   const {seedParams}=await import('./location.js');
   const params=seedParams({source:'seed := [].',run:'0',pattern:'seed'},'#catalog='+'a'.repeat(64));
   assert.equal(params.get('source'),null);assert.equal(params.get('catalog'),'a'.repeat(64));
+});
+
+const fixture=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
+
+test('a question is saved as lingrep.question/v2 and opens the same from either version',()=>{
+  const v1=fixture('./question-v1.json'),v2=fixture('./question-v2.json');
+  assert.deepEqual(questionFile(v1),v2);
+  assert.deepEqual(savedQuestion(v2),savedQuestion(v1));
+  const bare={format:'lingrep.question/v1',question:'',source:'p := 猫.',corpus:'sample',analysis:'',where:' '};
+  assert.deepEqual(questionFile(bare),{format:'lingrep.question/v2',catalog:{source:bare.source},corpus:{name:'sample'},presentation:{question:''}});
+  assert.deepEqual(savedQuestion({format:'lingrep.question/v2',catalog:{source:bare.source},corpus:{name:'sample'}}),{...bare,where:''});
+});
+
+test('a question that names no corpus opens with an empty corpus for the page to fill',()=>{
+  const portable=savedQuestion({format:'lingrep.question/v2',catalog:{source:'a := [upos=NOUN].'}});
+  assert.equal(portable.corpus,'');
+  assert.equal(portable.analysis,'');
+  assert.throws(()=>savedQuestion({format:'lingrep.question/v2',catalog:{source:'a.'},corpus:{analysis:'05'}}),/question document/);
+});
+test('a lingrep.question/v2 file this reader cannot answer in full is rejected by field name',()=>{
+  const v2=fixture('./question-v2.json');
+  assert.throws(()=>savedQuestion({...v2,sample:{rate:0.1}}),/`sample`/);
+  assert.throws(()=>savedQuestion({...v2,catalog:{...v2.catalog,path:'a.lx'}}),/`catalog\.path`/);
+  assert.throws(()=>savedQuestion({...v2,corpus:{...v2.corpus,revision:2}}),/`corpus\.revision`/);
+  assert.throws(()=>savedQuestion({...v2,overlaps:'longest'}),/`overlaps`/);
+  assert.throws(()=>savedQuestion({...v2,presentation:{...v2.presentation,pattern:'noun'}}),/`presentation\.pattern`/);
+  assert.throws(()=>savedQuestion({...v2,corpus:{...v2.corpus,document:-1}}),/question document/);
+  assert.throws(()=>savedQuestion({...v2,catalog:{pattern:'near'}}),/question document/);
+  assert.throws(()=>savedQuestion({...v2,vectors_blake3:12}),/digest/);
 });

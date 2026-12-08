@@ -181,9 +181,13 @@ pub struct Args {
     #[arg(long = "pattern-root")]
     pub pattern_root: Option<PathBuf>,
 
-    /// Additional corpus, as `NAME=PATH`. Repeatable. `NAME` is the URL key used
-    /// by shareable links and must match `[A-Za-z0-9_-]{1,64}`; `default` is
-    /// reserved for `--input`. All declared corpora share one dictionary and one
+    /// Additional corpus, as `KEY=PATH`, `KEY=NAME` or `NAME`. Repeatable. `KEY`
+    /// is the URL key used by shareable links and must match
+    /// `[A-Za-z0-9_-]{1,64}`; `default` is reserved for `--input`. A value
+    /// without `/` or `.` is a corpus name from `ling corpus build --name` or
+    /// `ling corpus name`: the service reads the artifact the name last
+    /// resolved to and does not rebuild it. `NAME@ANALYSIS` selects the
+    /// artifact of one recorded analysis identity. All declared corpora share one dictionary and one
     /// reader configuration. `PATH` is a corpus source, or a prepared
     /// `.lingcorpus` artifact — read directly, and so unaffected by that shared
     /// reader configuration. Preparing an artifact with `ling corpus build` allows
@@ -229,6 +233,21 @@ pub struct Args {
 pub fn declared_corpora(
     args: &Args,
 ) -> Result<Vec<(crate::corpus_set::CorpusName, PathBuf, String)>, String> {
+    declared_corpora_in(
+        args,
+        lingrep_cli_common::corpus_names::directory().as_deref(),
+    )
+}
+
+/// [`declared_corpora`], reading corpus names from the record in `names`.
+///
+/// # Errors
+///
+/// As [`declared_corpora`].
+pub fn declared_corpora_in(
+    args: &Args,
+    names: Option<&Path>,
+) -> Result<Vec<(crate::corpus_set::CorpusName, PathBuf, String)>, String> {
     let mut declared = Vec::new();
     if let Some(input) = args.input.input.as_ref() {
         declared.push((
@@ -238,9 +257,14 @@ pub fn declared_corpora(
         ));
     }
     for entry in &args.corpus {
-        let Some((name, path)) = entry.split_once('=') else {
-            return Err(format!("--corpus expects NAME=PATH; got {entry:?}"));
-        };
+        // A bare `NAME` is `NAME=NAME`: the URL key is the corpus name.
+        let (name, path) = entry.split_once('=').unwrap_or((entry, entry));
+        let named = lingrep_cli_common::corpus_names::Reference::parse(path);
+        if named.is_none() && !entry.contains('=') {
+            return Err(format!(
+                "--corpus expects KEY=PATH, KEY=NAME or NAME; got {entry:?}"
+            ));
+        }
         // parse_declared, not parse: this is operator input, so the reserved
         // `default` key is rejected here. The wire parser uses `parse`, which
         // admits it, because `k=default` is an ordinary permalink.
@@ -256,7 +280,18 @@ pub fn declared_corpora(
                 key.as_str()
             ));
         }
-        declared.push((key, PathBuf::from(path), name.to_owned()));
+        let path = match named {
+            None => PathBuf::from(path),
+            Some(reference) => names
+                .ok_or_else(|| "no home directory to look for named corpora in".to_owned())
+                .and_then(|directory| {
+                    lingrep_cli_common::corpus_names::recorded_artifact(directory, &reference)
+                })
+                .map_err(|error| {
+                    format!("--corpus {entry:?}: {error}; write ./{path} to serve a path")
+                })?,
+        };
+        declared.push((key, path, name.to_owned()));
     }
     if declared.len() > 1 && args.input.input_format.is_some() {
         return Err(
@@ -633,13 +668,13 @@ mod tests {
             "--dict-path",
             "/tmp/d",
             "--corpus",
-            "no-equals-sign",
+            "no/equals/sign",
         ])
         .unwrap();
         assert!(
             super::declared_corpora(&args)
                 .unwrap_err()
-                .contains("NAME=PATH")
+                .contains("KEY=PATH")
         );
     }
 

@@ -17,7 +17,7 @@ use lingrep_core::fsm::{
     GRAMMAR_SEMANTICS_REVISION, MATCHER_SEMANTICS_IDENTITY, Match, POLICY_SEMANTICS_IDENTITY,
     PatternSource, PredicateDigest, compile_catalog, compile_catalog_pattern, report_catalog_drift,
 };
-use lingrep_core::testing::catalogs::tracked_catalog_sources;
+use lingrep_core::testing::catalogs::{CATALOG_PIN_HINT, tracked_catalog_sources};
 use lingrep_core::token_match::{
     AttributeKey, AttributeValueRef, BoundProjection, BoundTokenSentence, ProjectedAttributeValue,
     TokenAttributeIndex, TokenInfo, TokenInfoTrait, TokenSequence,
@@ -916,7 +916,9 @@ fn repository_catalog_fingerprints() -> Vec<CatalogFingerprint> {
 
 #[test]
 fn repository_catalog_fingerprints_are_stable_across_cst_normalization() {
-    insta::assert_debug_snapshot!(repository_catalog_fingerprints());
+    insta::with_settings!({description => CATALOG_PIN_HINT}, {
+        insta::assert_debug_snapshot!(repository_catalog_fingerprints());
+    });
 }
 
 /// The fingerprint guards the compiled program, so a change that reorders
@@ -1061,150 +1063,28 @@ fn parse_with_pinned_grammar(source: &str) -> tree_sitter::Tree {
         .expect("pinned lingrep patterns grammar returned no tree")
 }
 
-/// How many `pattern_definition` nodes the pinned grammar must find in each
-/// tracked catalog.
-///
-/// The *set* is discovered; only the numbers are written here. A new catalog
-/// therefore fails this test with "no pinned definition count" until someone
-/// states its number, rather than being skipped by not appearing in a list.
-///
-/// These are grammar-level CST node counts, not the compiler's definition
-/// stats, and the two legitimately differ — `patterns/sfe.lx` parses 27 and
-/// compiles to 27, but the numbers answer different questions and a future
-/// catalog may separate them.
-const PINNED_DEFINITION_COUNTS: &[(&str, usize)] = &[
-    // An executable fixture for the anchor nesting claim, not a research
-    // catalog — but it is a catalog, and this list exists so none goes
-    // unverified.
-    (
-        "lingrep-core/tests/fixtures/catalogs/apparatus-depth2.lx",
-        9,
-    ),
-    // 9 emitting patterns (three alternation families) and 6 predicate
-    // fragments; the derived `group` declaration is not a definition and does
-    // not parse as one, the same way `counting.lx`'s `set` does not.
-    ("examples/occurrence-measures.lx", 4),
-    ("patterns/alternation.lx", 15),
-    // 13 emitting constructions and 6 predicate fragments; the one `test` is a
-    // value, not a definition.
-    ("patterns/collexeme.lx", 19),
-    // 12 emitting patterns (six 呼応 constructions, two spellings each) and 4
-    // predicate fragments.
-    ("patterns/concord.lx", 16),
-    // 9 unrolled counting cost probes and 3 predicate fragments; the one
-    // `set` is a value, not a definition, and does not parse as one.
-    ("patterns/counting.lx", 12),
-    // Two exact-width-one any-token distributions; their key projections do
-    // not add definition CST nodes.
-    ("patterns/distributions.lx", 2),
-    ("patterns/double-wo.lx", 25),
-    // One emitting head-sharing pattern and the shared skeleton fragment;
-    // the `test` and the `set` are values, not definitions. Eight emitting
-    // patterns until the 2026-08-29 re-validation collapsed the observed
-    // label pairs into two per-edge label sets.
-    ("patterns/double-wo-dep.lx", 2),
-    // Five emitting fixed-width patterns; keys and captures add no definitions.
-    // 13 emitting patterns and no fragments: the register layers, plus the
-    // `token` denominator. Keys and captures add no definitions.
-    ("patterns/comment-register.lx", 13),
-    ("patterns/ngrams.lx", 5),
-    ("patterns/npv-collocation.lx", 2),
-    // Two emitting surface orders over one passive-agent relation.
-    ("patterns/passive-agent-dep.lx", 2),
-    // Three mutually exclusive evidence arms, each split into a
-    // candidate-present and candidate-absent population. Sets and tests are
-    // values rather than definition CST nodes.
-    ("patterns/passive-oblique-realization.lx", 6),
-    // 2 emitting patterns, same_as's first tracked user; no fragments.
-    ("patterns/reduplication.lx", 2),
-    // Two portable content-word patterns and no provider-specific fragments.
-    ("patterns/portable-content-words.lx", 2),
-    // 49 emitting sentence-final patterns and 12 shared fragments; the set is
-    // a value rather than a definition.
-    ("patterns/sentence-final.lx", 61),
-    // 86 emitting patterns and 18 fragments, including the `NEG` policy operand.
-    ("patterns/sf-experimental.lx", 104),
-    ("patterns/sfe.lx", 27),
-    ("patterns/sketch-grammar.lx", 22),
-    ("patterns/psycholinguistics.lx", 14),
-    ("patterns/test-simple.lx", 1),
-    // Five emitting where-clause patterns; constraints add no definitions, and
-    // the one `set` is a value, not a definition, whether a relation bracket
-    // or an `in` test is what references it.
-    ("patterns/ud-dependency.lx", 5),
-    // Two emitting graph-assignment patterns; enhanced node and edge binders
-    // are observable bindings, not definition CST nodes.
-    ("patterns/ud-enhanced-argument.lx", 2),
-    // Four consistency instruments; derived endpoints, graph bindings, and
-    // edge bindings are not definition CST nodes.
-    ("patterns/ud-enhanced-consistency.lx", 4),
-    // Seven fixed enhanced-graph motifs; named graph nodes and edges are
-    // observable assignments rather than definitions.
-    ("patterns/ud-enhanced-propagation.lx", 7),
-    // Four dependency-direction combinations for crossing intervals.
-    ("patterns/ud-nonprojectivity.lx", 4),
-    // Five one-token head classifiers; anonymous edge targets and their
-    // token predicates add no definition CST node.
-    ("patterns/ud-object-realization.lx", 5),
-    // Three fork linearizations and one order-independent chain definition.
-    ("patterns/ud-subtree-profile.lx", 4),
-    // Seven positive frames, including two transitive surface orders and the
-    // observed relative- and adverbial-clause argument chains.
-    ("patterns/ud-valency.lx", 7),
-    // Four linear-rule fragments and the two arms of the ヲ格 comparison; the
-    // two sets add no definition CST node.
-    ("patterns/wo-predicate-dep.lx", 7),
-    ("scripts/test/test_metadata.lx", 1),
-    ("tests/fixtures/selective-patterns.lx", 10),
-    ("lingrep/tests/fixtures/one.lx", 1),
-    ("lingrep/tests/fixtures/lexicon-research-mix.lx", 6),
-    ("lingrep/tests/fixtures/lexicon-semantic.lx", 2),
-    ("lingrep/tests/fixtures/pron-complement.lx", 1),
-    ("lingrep/tests/fixtures/pron-exclusion.lx", 1),
-    ("lingrep/tests/fixtures/sentence-final.lx", 1),
-];
-
+/// Pins how many `pattern_definition` and `lexicon_definition` nodes the
+/// pinned grammar finds in each tracked catalog. These are CST node counts,
+/// not the compiler's definition statistics.
 #[test]
 fn pinned_tree_sitter_parses_repository_catalogs() {
     let mut quantified_patterns = 0;
-    let mut checked = 0;
+    let mut definition_counts = Vec::new();
     for (path, source) in tracked_catalog_sources() {
-        let expected_definitions = PINNED_DEFINITION_COUNTS
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map_or_else(
-                || {
-                    panic!(
-                        "{path} has no pinned definition count — add one to \
-                     PINNED_DEFINITION_COUNTS so the new catalog is verified \
-                     rather than silently skipped"
-                    )
-                },
-                |(_, count)| *count,
-            );
-        checked += 1;
         let tree = parse_with_pinned_grammar(&source);
         let root = tree.root_node();
         assert!(
             !root.has_error(),
             "pinned lingrep patterns grammar recovered while parsing {path}: {root}"
         );
-        assert_eq!(
-            count_named_nodes(root, "pattern_definition")
-                + count_named_nodes(root, "lexicon_definition"),
-            expected_definitions,
-            "pinned lingrep patterns grammar parsed an incomplete definition catalog for {path}"
-        );
+        let definitions = count_named_nodes(root, "pattern_definition")
+            + count_named_nodes(root, "lexicon_definition");
+        definition_counts.push(format!("{path}: {definitions}"));
         quantified_patterns += count_named_nodes(root, "quantified_pattern");
     }
-    // Catches the stale half: an entry left behind for a catalog that was
-    // deleted or renamed. Without this the map only ever grows, and a name
-    // that no longer exists reads as coverage.
-    assert_eq!(
-        checked,
-        PINNED_DEFINITION_COUNTS.len(),
-        "PINNED_DEFINITION_COUNTS names a catalog the repository no longer has"
-    );
+    insta::with_settings!({description => CATALOG_PIN_HINT}, {
+        insta::assert_snapshot!(definition_counts.join("\n"));
+    });
     assert!(
         quantified_patterns > 0,
         "repository catalogs must exercise normalized quantifiers"

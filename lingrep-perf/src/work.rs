@@ -698,6 +698,7 @@ pub fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lingrep_core::testing::catalogs::CATALOG_PIN_HINT;
     use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 
     fn report(name: &str, digest: &str, sentences: usize, work: CatalogWork) -> WorkReport {
@@ -846,292 +847,49 @@ mod tests {
     /// on this repository, and is better than crediting a guard that does not
     /// guard.
     ///
-    /// Every discovered catalog needs an explicit pin. Sentence counts are in
-    /// the tuple so fixture changes cannot appear as work regressions.
-    ///
-    /// That provision is what the 2026-09-07 repin rests on: every
-    /// Vibrato-bound catalog's sentence count rose by exactly six, because
-    /// `r7_natsume_tokens.jsonl` grew from probe P1's six doctest rows to all
-    /// twelve of natsume-simple's `NORMALIZATION_CASES` and
-    /// `COMMITTED_FIXTURE_SENTENCES` went 11 -> 17. The CoNLL-U-bound
-    /// catalogs, which read their own witnesses, did not move. No matcher
-    /// change is in that repin.
+    /// Sentence counts are pinned with the counters so that a fixture change
+    /// cannot appear as a work regression. `candidates` is the tree
+    /// evaluator's `produced/retained` volume.
     #[test]
     fn counted_matcher_work_per_catalog_is_pinned() {
-        let mut expected = std::collections::BTreeMap::from([
-            ("patterns/alternation.lx", (33, 1105, 570, 0, 0, 0)),
-            ("patterns/collexeme.lx", (42, 1717, 1089, 490, 84, 442)),
-            ("patterns/concord.lx", (41, 472, 422, 24, 24, 368)),
-            ("patterns/counting.lx", (26, 8316, 234, 0, 0, 0)),
-            ("patterns/distributions.lx", (17, 51, 51, 0, 0, 0)),
-            // ConlluSyntax-bound like ud-dependency: the committed dependency
-            // witnesses, every pattern tree-evaluated. 1584 -> 198 calls with
-            // the 2026-08-29 label-set collapse: the eight head-sharing
-            // patterns each walked one shared skeleton over every sentence,
-            // and one pattern walks it once.
-            //
-            // 198 -> 267 with the fifth witness, the 二重ヲ格 sentence that
-            // gave this catalog its first published record here. Before it,
-            // the four sentences matched nothing and the whole publication
-            // row was zero, so the screen watched this catalog match nothing
-            // and called it a pin.
-            ("patterns/double-wo-dep.lx", (5, 239, 226, 0, 0, 0)),
-            ("patterns/double-wo.lx", (24, 1664, 1388, 485, 240, 2030)),
-            ("patterns/ngrams.lx", (17, 226, 226, 0, 0, 0)),
-            ("patterns/npv-collocation.lx", (5, 171, 168, 14, 4, 0)),
-            // Direct-edge constraints plus matching dependent token
-            // predicates prune impossible assignments before relation checks.
-            ("patterns/passive-agent-dep.lx", (5, 24, 24, 0, 0, 0)),
-            // The committed dependency witnesses carry neither `Voice=Pass`,
-            // `aux:pass`, nor the Japanese passive auxiliary lemma. The six
-            // relation-bearing arms still walk their one-token heads here;
-            // corpus behavior is characterized separately against the
-            // Markdown/GiNZA and UD artifacts.
-            (
-                "patterns/passive-oblique-realization.lx",
-                (5, 284, 284, 0, 0, 0),
-            ),
-            ("patterns/portable-content-words.lx", (17, 34, 17, 0, 0, 0)),
-            ("patterns/reduplication.lx", (21, 146, 146, 0, 0, 0)),
-            (
-                "patterns/sf-experimental.lx",
-                (133, 9538, 4302, 867, 133, 0),
-            ),
-            ("patterns/sentence-final.lx", (17, 261, 202, 51, 17, 0)),
-            ("patterns/sfe.lx", (19, 2941, 550, 0, 0, 0)),
-            ("patterns/sketch-grammar.lx", (35, 855, 395, 0, 0, 0)),
-            ("patterns/psycholinguistics.lx", (5, 447, 399, 0, 0, 0)),
-            ("patterns/test-simple.lx", (17, 53, 51, 0, 0, 0)),
-            // The first ConlluSyntax-bound catalog: the committed dependency
-            // witnesses rather than the eleven morphology fixtures, and every
-            // pattern tree-evaluated, so calls equal evaluations and the
-            // dense-machine columns stay zero. 184 -> 283 with the fifth
-            // pattern, `verbal_argument`: a label set is one bracket, but the
-            // `[upos=NOUN] []* [upos=VERB]` skeleton it hangs on is the widest
-            // in the catalog, so the added walk and not the added terms is
-            // what the counters see. 283 -> 367 with the fifth witness, which
-            // this catalog reads incidentally — it was committed for
-            // double-wo-dep.
-            // English CoNLL-U catalog measured against the same Japanese
-            // screen corpus as every other row: it matches almost nothing
-            // there, and that is the point — the row exists so a work
-            // regression in the mixed dense/tree path still shows up.
-            // 449 -> 478 when `dash_aside` gained its two neighbour
-            // assertions: the extra walk is the boundary sweep, paid on the
-            // catalog's cheapest definition.
-            ("patterns/comment-register.lx", (5, 382, 352, 0, 0, 0)),
-            ("patterns/ud-dependency.lx", (5, 134, 130, 0, 0, 0)),
-            // Enhanced-graph execution uses the same five committed CoNLL-U
-            // witnesses. They exercise assignment enumeration without
-            // publishing a catalog record on this Japanese fixture.
-            ("patterns/ud-enhanced-argument.lx", (5, 68, 68, 0, 0, 0)),
-            (
-                "patterns/ud-enhanced-consistency.lx",
-                (5, 136, 136, 0, 0, 0),
-            ),
-            (
-                "patterns/ud-enhanced-propagation.lx",
-                (5, 238, 238, 0, 0, 0),
-            ),
-            ("patterns/ud-nonprojectivity.lx", (5, 0, 0, 0, 0, 0)),
-            // Two one-token head classifiers over anonymous positive/negative
-            // edge existence. The five fixture verbs partition one-for-one.
-            ("patterns/ud-object-realization.lx", (5, 181, 179, 0, 0, 0)),
-            // Three fork and six chain linearizations are the deliberate
-            // workload for a future dependency-join execution plan.
-            ("patterns/ud-subtree-profile.lx", (5, 181, 139, 0, 0, 0)),
-            ("patterns/ud-valency.lx", (5, 98, 96, 0, 0, 0)),
-            ("patterns/wo-predicate-dep.lx", (5, 101, 101, 0, 0, 0)),
-        ]);
-        let mut expected_publication = std::collections::BTreeMap::from([
-            ("patterns/alternation.lx", (54, 25, 25, 23, 23)),
-            ("patterns/collexeme.lx", (28, 28, 28, 28, 28)),
-            ("patterns/concord.lx", (48, 0, 0, 48, 0)),
-            ("patterns/counting.lx", (90, 0, 0, 90, 0)),
-            ("patterns/distributions.lx", (102, 0, 0, 102, 102)),
-            ("patterns/double-wo-dep.lx", (1, 1, 5, 1, 0)),
-            ("patterns/double-wo.lx", (7, 0, 0, 7, 0)),
-            ("patterns/ngrams.lx", (116, 65, 175, 116, 116)),
-            ("patterns/npv-collocation.lx", (7, 7, 35, 7, 0)),
-            ("patterns/passive-agent-dep.lx", (0, 0, 0, 0, 0)),
-            ("patterns/passive-oblique-realization.lx", (0, 0, 0, 0, 0)),
-            ("patterns/portable-content-words.lx", (17, 0, 0, 17, 0)),
-            ("patterns/reduplication.lx", (4, 4, 4, 4, 0)),
-            ("patterns/sf-experimental.lx", (405, 0, 0, 325, 0)),
-            ("patterns/sentence-final.lx", (10, 0, 0, 8, 0)),
-            ("patterns/sfe.lx", (110, 0, 0, 110, 0)),
-            ("patterns/sketch-grammar.lx", (21, 21, 42, 21, 21)),
-            ("patterns/psycholinguistics.lx", (53, 5, 5, 53, 0)),
-            ("patterns/test-simple.lx", (2, 0, 0, 2, 0)),
-            // 11 -> 17: `verbal_argument` adds two records per argument-order
-            // witness and one for each verb of the shadow sentence, where 犬
-            // is an argument of 走る and not of 鳴く. 17 -> 20 with the fifth
-            // witness: 政策 and 社会的 are both `obj` of 掲げる, and 理想 is a
-            // compound dependent rather than an argument, so the sentence
-            // contributes three of the four noun/verb pairs it spans.
-            ("patterns/comment-register.lx", (34, 0, 0, 34, 0)),
-            ("patterns/ud-dependency.lx", (20, 20, 42, 20, 0)),
-            ("patterns/ud-enhanced-argument.lx", (0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-consistency.lx", (0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-propagation.lx", (0, 0, 0, 0, 0)),
-            ("patterns/ud-nonprojectivity.lx", (0, 0, 0, 0, 0)),
-            ("patterns/ud-object-realization.lx", (11, 11, 11, 11, 11)),
-            ("patterns/ud-subtree-profile.lx", (31, 31, 93, 31, 31)),
-            ("patterns/ud-valency.lx", (8, 8, 19, 8, 8)),
-            ("patterns/wo-predicate-dep.lx", (3, 3, 9, 3, 0)),
-        ]);
-        // Candidate volume inside the tree evaluator, as (produced, retained).
-        // Zero for a catalog the dense machine executes whole; the evaluator
-        // runs for captures, `same_as`, `&` and `where`, which is nine of the
-        // sixteen. This is the row a candidate-growth regression moves.
-        //
-        // The two numbers are **equal on every catalog today**, which is the
-        // measurement and not a redundancy: under the wide key deduplication
-        // removes nothing these witnesses reach. Divergence is the signal.
-        let mut expected_candidates = std::collections::BTreeMap::from([
-            ("patterns/alternation.lx", (159, 159)),
-            ("patterns/collexeme.lx", (140, 140)),
-            ("patterns/concord.lx", (0, 0)),
-            ("patterns/counting.lx", (0, 0)),
-            ("patterns/distributions.lx", (0, 0)),
-            ("patterns/double-wo-dep.lx", (339, 339)),
-            ("patterns/double-wo.lx", (85, 85)),
-            ("patterns/ngrams.lx", (415, 415)),
-            ("patterns/npv-collocation.lx", (187, 187)),
-            ("patterns/passive-agent-dep.lx", (0, 0)),
-            ("patterns/passive-oblique-realization.lx", (40, 40)),
-            ("patterns/portable-content-words.lx", (0, 0)),
-            ("patterns/reduplication.lx", (34, 34)),
-            ("patterns/sf-experimental.lx", (0, 0)),
-            ("patterns/sentence-final.lx", (0, 0)),
-            ("patterns/sfe.lx", (0, 0)),
-            ("patterns/sketch-grammar.lx", (217, 217)),
-            ("patterns/psycholinguistics.lx", (40, 40)),
-            ("patterns/test-simple.lx", (0, 0)),
-            ("patterns/comment-register.lx", (233, 233)),
-            ("patterns/ud-dependency.lx", (67, 67)),
-            ("patterns/ud-enhanced-argument.lx", (44, 44)),
-            ("patterns/ud-enhanced-consistency.lx", (232, 232)),
-            ("patterns/ud-enhanced-propagation.lx", (476, 476)),
-            ("patterns/ud-nonprojectivity.lx", (0, 0)),
-            ("patterns/ud-object-realization.lx", (50, 50)),
-            ("patterns/ud-subtree-profile.lx", (32, 32)),
-            ("patterns/ud-valency.lx", (8, 8)),
-            ("patterns/wo-predicate-dep.lx", (63, 63)),
-        ]);
-        let mut expected_pressure_and_policy = std::collections::BTreeMap::from([
-            ("patterns/alternation.lx", (0, 0, 72, 2, 0, 0)),
-            ("patterns/comment-register.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/collexeme.lx", (1718, 9, 0, 0, 0, 0)),
-            ("patterns/concord.lx", (764, 8, 0, 0, 0, 0)),
-            ("patterns/counting.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/distributions.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/double-wo-dep.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/double-wo.lx", (4892, 22, 0, 0, 0, 0)),
-            ("patterns/ngrams.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/npv-collocation.lx", (58, 1, 0, 0, 0, 0)),
-            ("patterns/passive-agent-dep.lx", (0, 0, 0, 0, 0, 0)),
-            (
-                "patterns/passive-oblique-realization.lx",
-                (0, 0, 0, 0, 0, 0),
-            ),
-            ("patterns/portable-content-words.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/reduplication.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/sf-experimental.lx", (2030, 2, 2043, 22, 23, 0)),
-            ("patterns/sentence-final.lx", (136, 2, 20, 2, 0, 0)),
-            ("patterns/sfe.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/sketch-grammar.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/psycholinguistics.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/test-simple.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-dependency.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-argument.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-consistency.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-enhanced-propagation.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-nonprojectivity.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-object-realization.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-subtree-profile.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/ud-valency.lx", (0, 0, 0, 0, 0, 0)),
-            ("patterns/wo-predicate-dep.lx", (0, 0, 0, 0, 0, 0)),
-        ]);
-
         let report = measure(&ScopeSelection::CampaignSuite).expect("the campaign suite measures");
-        // Report every moved catalog so one run exposes the complete repin.
-        let mut moved = Vec::new();
+        let mut pinned = Vec::new();
         for (name, measurement) in &report.catalogs {
             let work = &measurement.work;
-            let actual = (
+            pinned.push(format!(
+                "{name}\n  \
+                 work: sentences={} predicate_calls={} predicate_evaluations={} row_queries={} \
+                 row_materializations={} edge_inspections={}\n  \
+                 publication: canonical_records={} canonical_capture_boxes={} \
+                 canonical_capture_elements={} published_records={} records_unkeyed={}\n  \
+                 candidates: {}/{}\n  \
+                 assertion: state_visits={} max_frontier_states={}\n  \
+                 policy: candidate_visits={} records_dropped={} records_narrowed={} \
+                 captures_dropped={}",
                 measurement.sentences,
                 work.predicate_calls,
                 work.predicate_evaluations,
                 work.row_queries,
                 work.row_materializations,
                 work.edge_inspections,
-            );
-            let pinned = expected.remove(name.as_str());
-            if pinned != Some(actual) {
-                moved.push(format!("  {name}: pinned {pinned:?}, measured {actual:?}"));
-            }
-            let actual_publication = (
                 work.canonical_records,
                 work.canonical_capture_boxes,
                 work.canonical_capture_elements,
                 work.published_records,
                 work.records_unkeyed,
-            );
-            let pinned_publication = expected_publication.remove(name.as_str());
-            if pinned_publication != Some(actual_publication) {
-                moved.push(format!(
-                    "  {name} publication: pinned {pinned_publication:?}, measured \
-                     {actual_publication:?}"
-                ));
-            }
-            let actual_candidates = (work.candidates_produced, work.candidates_retained);
-            let pinned_candidates = expected_candidates.remove(name.as_str());
-            if pinned_candidates != Some(actual_candidates) {
-                moved.push(format!(
-                    "  {name} candidates: pinned {pinned_candidates:?}, measured \
-                     {actual_candidates:?}"
-                ));
-            }
-            let actual_pressure_and_policy = (
+                work.candidates_produced,
+                work.candidates_retained,
                 work.assertion_state_visits,
                 work.assertion_max_frontier_states,
                 work.policy_candidate_visits,
                 work.policy_records_dropped,
                 work.policy_records_narrowed,
                 work.policy_captures_dropped,
-            );
-            let pinned_pressure_and_policy = expected_pressure_and_policy.remove(name.as_str());
-            if pinned_pressure_and_policy != Some(actual_pressure_and_policy) {
-                moved.push(format!(
-                    "  {name} pressure/policy: pinned {pinned_pressure_and_policy:?}, measured \
-                     {actual_pressure_and_policy:?}"
-                ));
-            }
+            ));
         }
-        assert!(
-            moved.is_empty(),
-            "counted work moved. If this is a deliberate optimization, each new tuple is \
-             the evidence for it; if it is not, it is a work regression.\n{}",
-            moved.join("\n")
-        );
-        assert!(
-            expected.is_empty(),
-            "tracked catalogs the screen did not measure: {expected:?}"
-        );
-        assert!(
-            expected_publication.is_empty(),
-            "tracked catalogs the publication screen did not measure: {expected_publication:?}"
-        );
-        assert!(
-            expected_candidates.is_empty(),
-            "tracked catalogs the candidate screen did not measure: {expected_candidates:?}"
-        );
-        assert!(
-            expected_pressure_and_policy.is_empty(),
-            "tracked catalogs the pressure/policy screen did not measure: \
-             {expected_pressure_and_policy:?}"
-        );
+        insta::with_settings!({description => CATALOG_PIN_HINT}, {
+            insta::assert_snapshot!(pinned.join("\n"));
+        });
     }
 
     #[test]

@@ -194,7 +194,6 @@ impl SpawnAtomOperator {
 mod index_tests {
     use super::*;
     use crate::fsm::{CompileLimits, PatternSource, compile_catalog};
-    use std::collections::BTreeMap;
 
     fn dispatch_for(source: &str) -> Option<SpawnDispatch> {
         let compiled = compile_catalog(
@@ -212,86 +211,33 @@ mod index_tests {
 
     /// The tracked catalogs' index shapes, as
     /// `(indexed attributes, distinct indexed values, words, always population)`.
+    /// `None` is a catalog that builds no index.
     ///
-    /// `double-wo` and `test-simple` have one spawn group each, so they build
-    /// no index at all and keep the per-group scan.
-    ///
-    /// The attribute and always-population columns are not free parameters:
-    /// they must equal the spawn candidate-set census's `A attributes` and
-    /// `Zero safe` columns, which they do — `sf-experimental` 4 and 0, `sfe` 6
-    /// and 2, `sketch-grammar` 1 and 0. A disagreement means the production
-    /// index and the measured scheme have diverged, and is a defect rather
-    /// than an expectation to update.
+    /// The attribute and always-population columns must equal the `A
+    /// attributes` and `Zero safe` columns of the spawn candidate-set census
+    /// pinned by `tracked_catalog_spawn_group_classification`.
     #[test]
     fn tracked_catalog_dispatch_shape() {
-        let mut expected: BTreeMap<&str, Option<(usize, usize, usize, usize)>> = BTreeMap::from([
-            ("patterns/alternation.lx", Some((2, 10, 1, 0))),
-            ("patterns/collexeme.lx", Some((1, 1, 1, 0))),
-            ("patterns/concord.lx", Some((1, 6, 1, 0))),
-            ("patterns/counting.lx", None),
-            ("patterns/distributions.lx", None),
-            ("patterns/double-wo-dep.lx", None),
-            ("patterns/double-wo.lx", None),
-            ("patterns/ngrams.lx", None),
-            ("patterns/npv-collocation.lx", None),
-            ("patterns/passive-agent-dep.lx", None),
-            ("patterns/passive-oblique-realization.lx", None),
-            ("patterns/portable-content-words.lx", Some((1, 3, 1, 0))),
-            // Every reduplication pattern is SpanEquality-recognized, so the
-            // dense machine has no spawn groups and builds no index.
-            ("patterns/reduplication.lx", None),
-            ("patterns/sentence-final.lx", Some((3, 32, 1, 1))),
-            ("patterns/psycholinguistics.lx", Some((1, 1, 1, 7))),
-            ("patterns/test-simple.lx", None),
-            // 54 -> 55 with the `form` -> `text` rename. `scheme_a` is
-            // `finite_atoms.first()` after sorting by attribute, so renaming
-            // the portable surface key moves it from the front of that order
-            // to the back and a predicate with several finite atoms picks a
-            // different discriminator. Prefilter shape only: the claim-count
-            // and baseline pins did not move.
-            // The first tracked catalog to MIX relation-bearing and
-            // relation-free definitions. Its four `where` patterns are
-            // tree-evaluated while the other nine reach the dense machine, so
-            // unlike ud-dependency it does build an index.
-            ("patterns/comment-register.lx", Some((3, 18, 1, 1))),
-            ("patterns/sf-experimental.lx", Some((4, 55, 1, 0))),
-            ("patterns/sfe.lx", Some((7, 26, 1, 1))),
-            ("patterns/sketch-grammar.lx", Some((2, 6, 1, 0))),
-            // Every ud-dependency pattern is Relations-recognized, so the
-            // dense machine has no spawn groups and builds no index.
-            ("patterns/ud-dependency.lx", None),
-            ("patterns/ud-enhanced-argument.lx", None),
-            ("patterns/ud-enhanced-consistency.lx", None),
-            ("patterns/ud-enhanced-propagation.lx", None),
-            ("patterns/ud-nonprojectivity.lx", None),
-            ("patterns/ud-object-realization.lx", None),
-            ("patterns/ud-subtree-profile.lx", None),
-            ("patterns/ud-valency.lx", None),
-            ("patterns/wo-predicate-dep.lx", None),
-        ]);
-        for (name, source) in crate::testing::catalogs::tracked_catalog_sources()
+        let shapes = crate::testing::catalogs::tracked_catalog_sources()
             .into_iter()
             .filter(|(name, _)| name.starts_with("patterns/"))
-        {
-            let actual = dispatch_for(&source).as_ref().map(|dispatch| {
-                let shape = dispatch.shape_for_test();
-                (
-                    shape.indexed_attributes,
-                    shape.indexed_values,
-                    shape.words,
-                    shape.always_population,
-                )
-            });
-            assert_eq!(
-                Some(actual),
-                expected.remove(name.as_str()),
-                "{name} dispatch shape"
-            );
-        }
-        assert!(
-            expected.is_empty(),
-            "missing tracked catalogs: {expected:?}"
-        );
+            .map(|(name, source)| {
+                let shape = dispatch_for(&source).as_ref().map(|dispatch| {
+                    let shape = dispatch.shape_for_test();
+                    (
+                        shape.indexed_attributes,
+                        shape.indexed_values,
+                        shape.words,
+                        shape.always_population,
+                    )
+                });
+                format!("{name}: {shape:?}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        insta::with_settings!({description => crate::testing::catalogs::CATALOG_PIN_HINT}, {
+            insta::assert_snapshot!(shapes);
+        });
     }
 
     /// A group whose predicate has no finite-positive atom cannot be

@@ -524,13 +524,13 @@ compacts ordinals as it admits sentences.
 
 ## Saved questions: `ling question run`
 
-A question is a JSON value holding a catalog's source text, a corpus
-name, and optionally a scope clause and an overlap choice.
+A question is a JSON value holding a catalog's source text and optionally
+a corpus name, a scope clause and an overlap choice.
 
 ```json
 {
   "format": "lingrep.question/v2",
-  "catalogue": {"source": "pattern noun := [upos=NOUN]."},
+  "catalog": {"source": "pattern noun := [upos=NOUN]."},
   "corpus": {"name": "essays", "analysis": "0586af49…"},
   "where": "@document.year >= 2010"
 }
@@ -539,18 +539,51 @@ name, and optionally a scope clause and an overlap choice.
 ```bash
 ling question run question.json
 ling --json question run question.json --summarize -- --top 20
+ling question run question.json --corpus novels
 ```
 
 The corpus is resolved [by name](#name-a-corpus). When `corpus.analysis`
 is present and the corpus now has a different analysis identity, the run
 fails without output: the question records what it was asked of. Omit the
-field to ask the corpus as it is now. Options after `--` go to `matches`
+field to ask the corpus as it is now.
+
+A question without `corpus` can be asked of any corpus: give one with
+`--corpus`, by name or path. `--corpus` also replaces the corpus and the
+analysis a question records. A question with `exclude_sentences` is the
+exception, because its ordinals count one analysis: the corpus given must
+have that analysis. The question interface opens a question without
+`corpus` against the corpus selected on the page.
+
+Options after `--` go to `matches`
 or `summarize` and choose only how the answer is written.
 
-A `lingrep.question/v1` file saved by the question interface is accepted.
-A v2 file with a field this release does not define is rejected, so a
-later field that changes the answer cannot be ignored. `presentation` is
-the exception: readers keep it and do not interpret it.
+Three optional fields narrow or regroup what is asked. Only
+`ling question run` applies them; the question interface rejects a question
+that sets one.
+
+| Field | Meaning | Equivalent option |
+|---|---|---|
+| `sample` | `{"rate_per_million": 100000, "seed": 7}`, optionally `"blocks": true` | `--sample`, `--sample-seed`, `--sample-blocks` |
+| `exclude_sentences` | Sentence ordinals to leave out; requires `corpus.analysis` | `--exclude-sentences` |
+| `group_by` | `{"kind": "document"}`, `"section"`, `"token_width"`, `{"kind": "span", "span": KIND}`, `{"kind": "window", "sentences": N}` or `{"kind": "metadata", "key": "@document.year"}` | `summarize --by-*` |
+| `contrast` | `{"versus": CLAUSE}`: compare the documents `where` selects with those `versus` selects; an absent clause selects every document | `ling contrast --where --versus` |
+
+A question with `group_by` is answered by `summarize`. A question with
+`contrast` is answered by `ling contrast` over a count table that the run
+writes to a temporary directory; it cannot also set `group_by`, `sample` or
+`exclude_sentences`, because a count table counts every sentence.
+
+The question interface saves this format and opens it. Three further
+fields record limits that only the interface applies: `catalog.pattern`
+asks for one pattern of the source, `corpus.document` asks one document by
+its ordinal, and `vectors_blake3` is the digest of the word-vector table
+that answered `near` tests. `ling question run` rejects a question that
+sets any of them. The interface rejects a question that sets `overlaps`.
+
+A `lingrep.question/v1` file saved by an earlier question interface is
+accepted. A v2 file with a field this release does not define is rejected,
+so a later field that changes the answer cannot be ignored. `presentation`
+is the exception: readers keep it and do not interpret it.
 
 ## Sampling a corpus with `--sample`
 
@@ -845,6 +878,13 @@ source has since gone: the name reads the last artifact it recorded. When
 that artifact cannot be read, for example after a release changes the
 artifact format, the error gives the `corpus build` command to run where
 the source is.
+
+`ling serve --corpus essays`, or `--corpus KEY=essays` to choose the key in
+links, serves the artifact the name last resolved to. The service reads the
+record and does not rebuild: after the source changes, run a `ling` command
+on the name, or `ling corpus build --name`, and restart the service.
+`KEY=essays@0586af49` serves one recorded analysis. A relative path without
+`/` or `.` is read as a name, so write `./essays` for such a path.
 
 `ling corpus prune --name essays` selects the current artifact with the
 recorded options, so none are passed again.

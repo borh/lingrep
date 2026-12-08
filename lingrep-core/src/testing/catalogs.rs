@@ -14,6 +14,11 @@ pub fn repository_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The `description` of every snapshot that pins a value per tracked catalog.
+/// insta prints it when the snapshot differs.
+pub const CATALOG_PIN_HINT: &str = "A per-catalog pin. After a reviewed change to a catalog under \
+     patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`.";
+
 /// Every `.lx` file the repository ships, found rather than listed.
 ///
 /// Walks the filesystem rather than running `git ls-files`, so the inventory

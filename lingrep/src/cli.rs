@@ -334,6 +334,13 @@ pub struct QuestionRunArgs {
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
 
+    /// Ask this corpus, by name or path, instead of the one the question names.
+    ///
+    /// Required when the question names none. A question that excludes
+    /// sentences can only be asked of the analysis it records.
+    #[arg(long, value_name = "CORPUS")]
+    pub corpus: Option<String>,
+
     /// Answer with `summarize` instead of `matches`.
     #[arg(long)]
     pub summarize: bool,
@@ -1792,12 +1799,20 @@ pub struct CatalogArgs {
     /// Accepts an expression or a complete catalog. For syntax, run `ling check --help`.
     #[arg(long, value_name = "PATTERN", help_heading = "Catalog")]
     pub pattern: Option<String>,
+
+    /// A complete catalog's text, which `ling question run` sets in place of
+    /// `pattern`.
+    #[arg(skip)]
+    pub catalog_text: Option<String>,
 }
 
 impl CatalogArgs {
     pub(crate) fn catalog_input(
         &self,
     ) -> Result<crate::catalog_input::CatalogInput, crate::error::CliError> {
+        if let Some(text) = &self.catalog_text {
+            return Ok(crate::catalog_input::CatalogInput::Catalog(text.clone()));
+        }
         match (&self.patterns, &self.pattern) {
             (Some(path), None) => Ok(crate::catalog_input::CatalogInput::File(path.clone())),
             (None, Some(pattern)) => {

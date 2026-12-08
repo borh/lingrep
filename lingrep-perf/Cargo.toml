@@ -41,6 +41,7 @@ lingrep = { path = "../lingrep", optional = true }
 lingrep-corpus = { path = "../lingrep-corpus", optional = true }
 
 [dev-dependencies]
+insta = "1.40"
 tempfile = { workspace = true }
 
 [lints]

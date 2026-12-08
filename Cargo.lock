@@ -2815,6 +2815,7 @@ version = "0.11.0"
 dependencies = [
  "blake3",
  "clap",
+ "insta",
  "lingrep",
  "lingrep-core",
  "lingrep-corpus",
@@ -2856,6 +2857,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "indexmap",
+ "insta",
  "jiff",
  "lingrep-cli-common",
  "lingrep-core",

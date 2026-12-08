@@ -36,12 +36,65 @@ fn corpus_flag_now_declares_additional_corpora() {
     assert_eq!(args.corpus, vec!["sci=c.jsonl".to_string()]);
 
     let malformed = Args::try_parse_from(["lingrep-web", "-d", "d", "--corpus", "c.jsonl"])
-        .expect("clap admits any string; the NAME=PATH shape is validated separately");
+        .expect("clap admits any string; the shape is validated separately");
     assert!(
         lingrep_web::cli::declared_corpora(&malformed)
             .unwrap_err()
-            .contains("NAME=PATH")
+            .contains("KEY=PATH")
     );
+}
+
+/// A value spelled as a corpus name is served from the record `ling` keeps,
+/// and a name without a record is an error, not a path.
+#[test]
+fn corpus_flag_reads_named_corpora_from_the_record() {
+    use lingrep_core::token_match::TokenInfo;
+
+    let fixture = crate::v6_support::build_artifact(vec![(
+        "a.md",
+        0,
+        false,
+        vec![vec![TokenInfo::default().with_orth("猫")]],
+    )]);
+    let analysis = lingrep_corpus::format_identity(
+        crate::v6_support::open_artifact(&fixture)
+            .analysis_identity()
+            .as_bytes(),
+    );
+    let names = tempdir().unwrap();
+    fs::write(
+        names.path().join("猫の本.jsonl"),
+        serde_json::json!({
+            "schema": "lingrep.corpus-resolution/v1",
+            "at_unix_seconds": 0,
+            "analysis": analysis,
+            "artifact": fixture.path,
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let declare = |value: &str| {
+        let args = Args::try_parse_from(["lingrep-web", "-d", "d", "--corpus", value]).unwrap();
+        lingrep_web::cli::declared_corpora_in(&args, Some(names.path()))
+    };
+
+    let pinned = format!(
+        "books=猫の本@{}",
+        analysis.chars().take(12).collect::<String>()
+    );
+    for value in ["books=猫の本", pinned.as_str()] {
+        let declared = declare(value).unwrap();
+        assert_eq!(declared[0].0.as_str(), "books");
+        assert_eq!(declared[0].1, fixture.path);
+    }
+
+    let unknown = declare("essays").unwrap_err();
+    assert!(
+        unknown.contains("'essays' has no record") && unknown.contains("./essays"),
+        "{unknown}"
+    );
+    assert!(declare("猫の本").unwrap_err().contains("猫の本"));
 }
 
 /// A two-file Markdown directory is a first-class corpus input: with no

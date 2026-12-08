@@ -3901,6 +3901,56 @@ async fn an_expired_question_search_retains_its_pattern_and_document() -> WebDri
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn a_saved_question_is_a_v2_file_that_opens_like_its_v1_record() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver
+            .goto(format!("{}&document=0", limited_question(&served.base, ENTRY_CATALOG, true)))
+            .await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete'", "the limited search").await?;
+        let observed = driver.execute(
+            "return (async () => { \
+               const input = document.querySelector('#open-question'), error = document.querySelector('#error'), opened = []; \
+               window.open = url => { opened.push(url); return null; }; \
+               const open = async doc => { \
+                 const before = opened.length, transfer = new DataTransfer(); \
+                 error.hidden = true; \
+                 transfer.items.add(new File([JSON.stringify(doc)], 'question.json', {type: 'application/json'})); \
+                 input.files = transfer.files; input.dispatchEvent(new Event('change')); \
+                 for (let wait = 0; wait < 200 && opened.length === before && error.hidden; wait++) await new Promise(resolve => setTimeout(resolve, 10)); \
+                 return opened.length > before ? [...new URLSearchParams(new URL(opened.at(-1)).hash.slice(1))].sort() : error.textContent; \
+               }; \
+               let blob; const native = URL.createObjectURL; \
+               URL.createObjectURL = value => { blob = value; return native.call(URL, value); }; \
+               document.querySelector('#save-question').click(); \
+               const text = await blob.text(), saved = JSON.parse(text); \
+               return [text, await open(saved), await open(window.__probe.questionDocument()), await open({...saved, sample: {rate: 0.1}})]; \
+             })();",
+            Vec::new(),
+        ).await?.json().clone();
+        let question = lingrep_cli_common::protocol::question::Question::from_json(
+            observed[0].as_str().unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(question.catalog.source, ENTRY_CATALOG);
+        assert_eq!(question.catalog.pattern.as_deref(), Some("noun"));
+        assert_eq!(question.corpus.as_ref().unwrap().document, Some(0));
+        assert!(question.corpus.as_ref().unwrap().analysis.is_some());
+        assert!(question.presentation.unwrap().contains_key("view"));
+        assert!(observed[1].as_array().unwrap().contains(&json!(["pattern", "noun"])), "{}", observed[1]);
+        assert_eq!(observed[1], observed[2], "the v2 file and the v1 record open the same address");
+        assert!(observed[3].as_str().unwrap().contains("`sample`"), "{}", observed[3]);
+        Ok(())
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
