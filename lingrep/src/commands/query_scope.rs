@@ -11,6 +11,26 @@ use crate::protocol::query::{ScopeBasis, ScopeReport};
 use crate::section_diagnostics::refuse_unanswerable;
 use lingrep_corpus::{PreparedScopeError, ScopeResolution};
 
+pub(super) fn warn_unavailable_metadata(
+    scope: &ScopeResolution,
+    config: &crate::cli::ExecutionCliConfig,
+    run_id: Option<&str>,
+) -> Result<(), CliError> {
+    if scope.unavailable_metadata_keys.is_empty() {
+        return Ok(());
+    }
+    let keys = scope.unavailable_metadata_keys.join(", ");
+    super::query_support::write_warning(
+        &config.stderr,
+        config.diagnostic_format,
+        crate::protocol::diagnostic::DiagnosticStage::Input,
+        "scope_field_unavailable",
+        format!("corpus does not supply scope fields {keys}. Run `ling corpus inspect --metadata CORPUS` to see available fields."),
+        run_id,
+        vec!["Run ling corpus inspect --metadata CORPUS".into()],
+    ).map_err(CliError::Io)
+}
+
 /// Parses a `--where` clause, reporting the offending byte.
 pub(crate) fn parse_scope(clause: Option<&str>) -> Result<Option<ScopeClause>, CliError> {
     parse_scope_flag("--where", clause)
@@ -75,6 +95,7 @@ pub(crate) fn resolve_document(
                     excluded_by_predicate: reader.view().sentence_count() - row.sentence_count,
                     ..ScopeUniverse::default()
                 },
+                unavailable_metadata_keys: Vec::new(),
             });
         }
     }

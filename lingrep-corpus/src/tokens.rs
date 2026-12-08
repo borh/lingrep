@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{File, OpenOptions},
     io::{Seek, SeekFrom, Write},
     ops::Range,
@@ -908,7 +908,66 @@ pub struct PreparedTokenReader {
     sentence_ranges: Option<(u64, Vec<Range<usize>>)>,
 }
 
+#[derive(Debug, Default)]
+pub struct SpanKindCounts {
+    pub kinds: BTreeMap<String, u64>,
+    pub unlisted_spans: u64,
+}
+
 impl PreparedTokenReader {
+    /// Counts the first 256 span kinds after the cursor in lexical order.
+    /// Decodes one block at a time and counts spans belonging to later kinds.
+    pub fn span_kind_counts(
+        &self,
+        after: Option<&str>,
+        cancel: &CancellationFlag,
+    ) -> Result<Option<SpanKindCounts>, CorpusError> {
+        const MAX_KINDS: usize = 256;
+        let projection = self
+            .reader
+            .schema
+            .bind_projection(std::iter::empty::<lingrep_core::token_match::AttributeKey>())
+            .map_err(|error| invalid(error.to_string()))?;
+        let mut page = SpanKindCounts::default();
+        for block in 0..self.reader.block_count {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            let block = self.reader.directory_entry(block)?;
+            let ordinals = (block.first_sentence..block.first_sentence + block.sentence_count)
+                .collect::<Vec<_>>();
+            for sentence in
+                self.reader
+                    .decode_bound_ordinals(&ordinals, &projection, false, None)?
+            {
+                for span in sentence.spans() {
+                    if after.is_some_and(|after| span.kind.as_str() <= after) {
+                        continue;
+                    }
+                    if let Some(count) = page.kinds.get_mut(&span.kind) {
+                        *count += 1;
+                        continue;
+                    }
+                    if page.kinds.len() == MAX_KINDS {
+                        if page
+                            .kinds
+                            .last_key_value()
+                            .is_some_and(|(last, _)| span.kind > *last)
+                        {
+                            page.unlisted_spans += 1;
+                            continue;
+                        }
+                        if let Some((_, count)) = page.kinds.pop_last() {
+                            page.unlisted_spans += count;
+                        }
+                    }
+                    page.kinds.insert(span.kind.clone(), 1);
+                }
+            }
+        }
+        Ok(Some(page))
+    }
+
     pub(crate) fn new(reader: TokenReader) -> Self {
         Self {
             reader,

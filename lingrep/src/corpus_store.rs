@@ -242,8 +242,8 @@ fn history(name: &str) -> Result<Vec<Line<Entry>>, CliError> {
         .map_err(CliError::Corpus)?
         .ok_or_else(|| {
             CliError::InvalidArgs(format!(
-                "--corpus '{name}' is not a corpus named in {}; name one with \
-                 `ling corpus build --name {name} ROOT`, or write a path as './{name}'",
+                "'{name}' is not a corpus named in {}. Run `ling corpus list` to see saved names, \
+                 register one with `ling corpus build --name {name} ROOT`, or write a path as './{name}'",
                 path.parent().unwrap_or(Path::new(".")).display()
             ))
         })
@@ -379,14 +379,14 @@ pub(crate) fn recorded(reference: &Reference) -> Result<PathBuf, CliError> {
 
 /// Every artifact a corpus name in the store stands for, by its canonical
 /// path, with the names that stand for it.
-pub(crate) fn named_artifacts() -> Result<BTreeMap<PathBuf, Vec<String>>, CliError> {
-    let mut named = BTreeMap::<PathBuf, Vec<String>>::new();
+fn name_records() -> Result<BTreeMap<String, PathBuf>, CliError> {
+    let mut records = BTreeMap::new();
     let Some(directory) = corpus_names::directory() else {
-        return Ok(named);
+        return Ok(records);
     };
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(named),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(records),
         Err(source) => {
             return Err(CliError::InputIo {
                 path: directory,
@@ -408,11 +408,49 @@ pub(crate) fn named_artifacts() -> Result<BTreeMap<PathBuf, Vec<String>>, CliErr
         else {
             continue;
         };
+        records.insert(name.to_owned(), path);
+    }
+    Ok(records)
+}
+
+pub(crate) fn listed_names() -> Result<Vec<crate::protocol::inventory::CorpusNameData>, CliError> {
+    use crate::protocol::inventory::CorpusNameData;
+
+    Ok(name_records()?
+        .into_iter()
+        .map(|(name, path)| {
+            let mut item = CorpusNameData {
+                name,
+                artifact: None,
+                analysis: None,
+                available: false,
+                problem: None,
+            };
+            match corpus_names::read::<serde::de::IgnoredAny>(&path)
+                .map(|lines| lines.and_then(|mut lines| lines.pop()))
+            {
+                Ok(Some(last)) => {
+                    item.problem = last.verify(&item.name).err();
+                    item.available = item.problem.is_none();
+                    item.artifact = Some(last.artifact);
+                    item.analysis = Some(last.analysis);
+                }
+                Ok(None) => item.problem = Some("no complete record".to_owned()),
+                Err(error) => item.problem = Some(error),
+            }
+            item
+        })
+        .collect())
+}
+
+pub(crate) fn named_artifacts() -> Result<BTreeMap<PathBuf, Vec<String>>, CliError> {
+    let mut named = BTreeMap::<PathBuf, Vec<String>>::new();
+    for (name, path) in name_records()? {
         let last = corpus_names::read::<serde::de::IgnoredAny>(&path)
             .map_err(CliError::Corpus)?
             .and_then(|mut lines| lines.pop());
         if let Some(artifact) = last.and_then(|last| std::fs::canonicalize(last.artifact).ok()) {
-            named.entry(artifact).or_default().push(name.to_owned());
+            named.entry(artifact).or_default().push(name);
         }
     }
     for names in named.values_mut() {

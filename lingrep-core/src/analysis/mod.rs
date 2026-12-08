@@ -43,7 +43,10 @@ pub use text::{
     InputUnitId, NormalizationPolicy, SourceRange, TextUnit, TextUnitError, TextUnitIdentity,
     TextUnitKind,
 };
-pub use vibrato::{LexiconEnumerationError, VibratoPlan, VibratoSession};
+pub use vibrato::{
+    LexiconEnumerationError, VibratoPlan, VibratoSession,
+    for_each_feature_field as visit_unidic_fields,
+};
 pub use view::{AnalysisView, OffsetMap, SourceSpan, ViewFold, ViewSpan};
 pub(crate) use view::{
     CodePointCursor, SourceBoundaries, TEXT_KEY_REVISION, UNPROTECTED, text_key,

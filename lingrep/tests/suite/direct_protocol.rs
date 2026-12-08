@@ -33,7 +33,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::support::{event_types, lingrep, lingrep_std, parse_jsonl};
+use crate::support::{event_types, lingrep, lingrep_std, lingrep_without_dictionary, parse_jsonl};
 
 fn orths(tokens: &[TokenInfo]) -> Vec<&str> {
     tokens.iter().map(|token| token.orth().unwrap()).collect()
@@ -1717,6 +1717,143 @@ fn serve_starts_over_prepared_corpora_without_a_dictionary() {
     stream.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
     assert!(response.contains("ling dictionary install"), "{response}");
+}
+
+#[test]
+fn dictionary_search_keeps_homographs_and_matches_stored_unidic_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sample.dic");
+    let lexicon = concat!(
+        "はし,0,0,1,名詞,普通名詞,一般,*,*,*,ハシ,橋,はし,ハシ\n",
+        "はし,0,0,5,名詞,普通名詞,一般,*,*,*,ハシ,箸,はし,ハシ\n",
+        "橋脚,0,0,1,名詞,普通名詞,一般,*,*,*,キョウキャク,橋脚\n",
+        "行っ,0,0,1,動詞,一般,*,*,五段-ワア行,連用形,オコナウ,行う,行っ,オコナッ\n",
+        "行う,0,0,1,動詞,一般,*,*,五段-ワア行,終止形,オコナウ,行う,行う,オコナウ\n",
+        "区切り,0,0,1,名詞,普通名詞,一般,*,*,*,クギリ,\"区,切り\"\n",
+    );
+    let dictionary = vibrato_rkyv::SystemDictionaryBuilder::from_readers(
+        lexicon.as_bytes(),
+        "1 1\n0 0 0".as_bytes(),
+        "DEFAULT 0 1 0\nSPACE 0 1 0\n0x0020 SPACE".as_bytes(),
+        "DEFAULT,0,0,100,*".as_bytes(),
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    dictionary.write(&mut bytes).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    let search = |query: &[&str]| {
+        let result = lingrep_without_dictionary()
+            .args(["--json", "dictionary", "search", "--dict-path"])
+            .arg(&path)
+            .args(query)
+            .assert()
+            .success();
+        parse_jsonl(&result.get_output().stdout)
+    };
+    let rows = search(&["はし"]);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows[0]["data"]["dictionary"]["blake3"],
+        blake3::hash(&bytes).to_hex().as_str()
+    );
+    assert_eq!(rows[1]["data"]["features"]["lemma"], "橋");
+    assert_eq!(rows[1]["data"]["features"]["pos4"], "*");
+    assert_eq!(rows[2]["data"]["features"]["lemma"], "箸");
+    assert_ne!(rows[1]["data"]["word_id"], rows[2]["data"]["word_id"]);
+    assert_eq!(rows[3]["data"]["limited"], false);
+
+    let forms = search(&["行う", "--field", "lemma"]);
+    assert_eq!(forms[1]["data"]["surface"], "行っ");
+    assert_eq!(forms[2]["data"]["surface"], "行う");
+
+    let limited = search(&[
+        "ハ", "--field", "reading", "--match", "prefix", "--limit", "1",
+    ]);
+    assert_eq!(limited[1]["data"]["surface"], "はし");
+    assert_eq!(limited[2]["data"]["limited"], true);
+    assert_eq!(
+        search(&["区,切り", "--field", "lemma"])[1]["data"]["surface"],
+        "区切り"
+    );
+    assert_eq!(
+        search(&["脚", "--match", "contains"])[1]["data"]["surface"],
+        "橋脚"
+    );
+    let empty = search(&["未知語"]);
+    assert_eq!(empty.len(), 2);
+    assert_eq!(empty[1]["data"]["returned"], 0);
+}
+
+#[test]
+fn dictionary_inspection_resolves_named_installs_and_reports_the_actual_digest() {
+    use lingrep_cli_common::packaged_dictionaries::DEFAULT;
+
+    let data_home = tempfile::tempdir().unwrap();
+    let dictionary = MiniDictionary::new();
+    let directory = data_home.path().join("lingrep/dictionaries");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::copy(dictionary.path(), directory.join(DEFAULT.file_name)).unwrap();
+    let ling = || {
+        let mut cmd = lingrep_without_dictionary();
+        cmd.env("XDG_DATA_HOME", data_home.path());
+        cmd
+    };
+    let listed = ling()
+        .args(["--json", "dictionary", "list"])
+        .assert()
+        .success();
+    let rows = parse_jsonl(&listed.get_output().stdout);
+    assert_eq!(rows[0]["data"]["name"], "cwj");
+    assert_eq!(
+        rows[0]["data"]["installed_path"],
+        directory.join(DEFAULT.file_name).to_string_lossy().as_ref()
+    );
+    assert!(rows[1]["data"].get("installed_path").is_none());
+
+    let inspected = ling()
+        .args(["--json", "dictionary", "inspect", "--name", "cwj"])
+        .assert()
+        .success();
+    let rows = parse_jsonl(&inspected.get_output().stdout);
+    let digest = blake3::hash(&std::fs::read(dictionary.path()).unwrap());
+    assert_eq!(rows[0]["data"]["blake3"], digest.to_hex().as_str());
+    assert!(rows[0]["data"].get("edition").is_none());
+    ling()
+        .args(["dictionary", "inspect", "--name", "novel"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn dictionary_list_shows_the_install_editions_without_a_local_dictionary() {
+    use clap::ValueEnum as _;
+    use lingrep_cli_common::packaged_dictionaries::{DEFAULT, DictionaryName};
+
+    let output = lingrep_without_dictionary()
+        .env_remove("HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("LINGREP_DICTIONARY_PATH")
+        .args(["dictionary", "list"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&output.get_output().stdout);
+    let names = stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        DictionaryName::value_variants()
+            .iter()
+            .map(|name| name.0.name)
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with(&format!("{} (default)", DEFAULT.name)))
+    );
 }
 
 #[test]

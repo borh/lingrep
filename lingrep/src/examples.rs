@@ -65,6 +65,32 @@ static ROOT_EXAMPLES: &[CommandExample] = &[CommandExample {
     argv: &["check", "--pattern", "[]."],
     placeholders: &[],
 }];
+static DICTIONARY_LIST_EXAMPLES: &[CommandExample] = &[CommandExample {
+    id: "dictionary/list",
+    purpose: "See the available UniDic editions and their licenses.",
+    argv: &["dictionary", "list"],
+    placeholders: &[],
+}];
+static DICTIONARY_INSPECT_EXAMPLES: &[CommandExample] = &[CommandExample {
+    id: "dictionary/inspect",
+    purpose: "Identify the dictionary used for analysis.",
+    argv: &["dictionary", "inspect", "--dict-path", "{dictionary}"],
+    placeholders: &[DICTIONARY],
+}];
+static DICTIONARY_SEARCH_EXAMPLES: &[CommandExample] = &[CommandExample {
+    id: "dictionary/search",
+    purpose: "Look up stored forms of a UniDic lemma.",
+    argv: &[
+        "dictionary",
+        "search",
+        "行う",
+        "--field",
+        "lemma",
+        "--dict-path",
+        "{dictionary}",
+    ],
+    placeholders: &[DICTIONARY],
+}];
 static CHECK_EXAMPLES: &[CommandExample] = &[
     CommandExample {
         id: "check/inline-pattern",
@@ -250,6 +276,16 @@ static SEMANTICS: &[CommandSemantics] = &[
         },
     },
     CommandSemantics {
+        command: "corpus list",
+        input_modes: &[],
+        examples: ExamplePublication::Published(&[CommandExample {
+            id: "corpus/list",
+            purpose: "See saved corpus names and their last recorded artifacts.",
+            argv: &["corpus", "list"],
+            placeholders: &[],
+        }]),
+    },
+    CommandSemantics {
         command: "corpus build",
         input_modes: &["direct"],
         examples: ExamplePublication::Published(CORPUS_BUILD_EXAMPLES),
@@ -325,8 +361,18 @@ static SEMANTICS: &[CommandSemantics] = &[
         command: "question",
         input_modes: &[],
         examples: ExamplePublication::Omitted {
-            reason: "examples belong to question run",
+            reason: "examples belong to the question leaf commands",
         },
+    },
+    CommandSemantics {
+        command: "question init",
+        input_modes: &[],
+        examples: ExamplePublication::Published(&[CommandExample {
+            id: "question/init",
+            purpose: "Write a starter saved question.",
+            argv: &["question", "init"],
+            placeholders: &[],
+        }]),
     },
     CommandSemantics {
         command: "question run",
@@ -364,8 +410,18 @@ static SEMANTICS: &[CommandSemantics] = &[
         command: "analyzer",
         input_modes: &[],
         examples: ExamplePublication::Omitted {
-            reason: "examples belong to analyzer prepare",
+            reason: "examples belong to the analyzer leaf commands",
         },
+    },
+    CommandSemantics {
+        command: "analyzer packages",
+        input_modes: &[],
+        examples: ExamplePublication::Published(&[CommandExample {
+            id: "analyzer/packages",
+            purpose: "Show the packaged GiNZA model.",
+            argv: &["analyzer", "packages", "ginza"],
+            placeholders: &[],
+        }]),
     },
     CommandSemantics {
         command: "analyzer prepare",
@@ -394,6 +450,21 @@ static SEMANTICS: &[CommandSemantics] = &[
         examples: ExamplePublication::Omitted {
             reason: "examples belong to the dictionary leaf commands",
         },
+    },
+    CommandSemantics {
+        command: "dictionary list",
+        input_modes: &[],
+        examples: ExamplePublication::Published(DICTIONARY_LIST_EXAMPLES),
+    },
+    CommandSemantics {
+        command: "dictionary inspect",
+        input_modes: &[],
+        examples: ExamplePublication::Published(DICTIONARY_INSPECT_EXAMPLES),
+    },
+    CommandSemantics {
+        command: "dictionary search",
+        input_modes: &[],
+        examples: ExamplePublication::Published(DICTIONARY_SEARCH_EXAMPLES),
     },
     CommandSemantics {
         command: "dictionary install",

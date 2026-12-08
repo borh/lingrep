@@ -16,10 +16,12 @@ use lingrep_corpus::{
 use roaring::RoaringTreemap;
 
 use super::CommandOutcome;
-use super::query_scope::{document_values, parse_scope_flag, resolve_prepared_scope};
+use super::query_scope::{
+    document_values, parse_scope_flag, resolve_prepared_scope, warn_unavailable_metadata,
+};
 use super::query_support::{execution_output_error, execution_output_io};
 use crate::catalog_input::load_and_compile;
-use crate::cli::TableArgs;
+use crate::cli::{ExecutionCliConfig, TableArgs};
 use crate::direct_source::encode_digest;
 use crate::error::CliError;
 use crate::output::sanitize_terminal;
@@ -86,8 +88,10 @@ pub(super) fn document_admission(
     reader: &BlockingProvenance,
     clause: &ScopeClause,
     option: &str,
+    config: &ExecutionCliConfig,
 ) -> Result<RoaringTreemap, CliError> {
     let (resolution, _) = resolve_prepared_scope(reader, clause)?;
+    warn_unavailable_metadata(&resolution, config, None)?;
     let SentenceAdmission::Documents(admitted) = resolution.admission else {
         return Err(only_documents(option));
     };
@@ -179,6 +183,7 @@ impl<'a> TableMode<'a> {
 
 pub fn run(
     args: &TableArgs,
+    config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
@@ -199,7 +204,7 @@ pub fn run(
             let reader = artifact.provenance_reader()?;
             let admitted = clause
                 .as_ref()
-                .map(|clause| document_admission(&reader, clause, "table --where"))
+                .map(|clause| document_admission(&reader, clause, "table --where", config))
                 .transpose()?;
             export_documents(
                 table_path,
@@ -226,7 +231,7 @@ pub fn run(
             let reader = artifact.provenance_reader()?;
             let admitted = clause
                 .as_ref()
-                .map(|clause| document_admission(&reader, clause, "table --where"))
+                .map(|clause| document_admission(&reader, clause, "table --where", config))
                 .transpose()?;
             let admits = |id: u64| {
                 admitted
@@ -325,7 +330,7 @@ pub fn run(
                 .as_ref()
                 .map(|clause| {
                     let reader = artifact.provenance_reader()?;
-                    document_admission(&reader, clause, "table --where")
+                    document_admission(&reader, clause, "table --where", config)
                 })
                 .transpose()?;
             let admits = |id: u64| {

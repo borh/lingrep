@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use clap::ValueEnum;
@@ -22,6 +22,8 @@ struct Request {
     language: Option<String>,
     packages: Vec<String>,
     probe_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    python: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -193,6 +195,79 @@ fn symbolic_link_failure(root: &Path, error: std::io::Error) -> CliError {
     }
 }
 
+fn install_runtime(
+    root: &Path,
+    request: &Request,
+    provider: AnalyzerProvider,
+    requirements: &Path,
+) -> Result<(), CliError> {
+    let runtime = root.join("runtime");
+    let python = runtime.join("bin/python");
+    let torch_cpu = provider == AnalyzerProvider::Stanza && !cfg!(target_os = "macos");
+
+    if let Some(base_python) = &request.python {
+        checked(
+            Command::new(base_python)
+                .args(["-I", "-m", "venv", "--copies"])
+                .arg(&runtime),
+        )?;
+        let pip = || {
+            let mut command = Command::new(&python);
+            command.args(["-I", "-m", "pip", "--isolated"]);
+            command
+        };
+        let mut install = pip();
+        install.args(["install", "--index-url", "https://pypi.org/simple"]);
+        if torch_cpu {
+            install.args(["--extra-index-url", "https://download.pytorch.org/whl/cpu"]);
+        }
+        checked(
+            install
+                .args([
+                    "--require-hashes",
+                    "--no-deps",
+                    "--only-binary",
+                    ":all:",
+                    "-r",
+                ])
+                .arg(requirements),
+        )?;
+        return checked(pip().arg("check"));
+    }
+
+    checked(uv(root).args(["python", "install", "--no-bin", MANAGED_PYTHON]))?;
+    checked(
+        uv(root)
+            .args(["venv", "--managed-python", "--python", MANAGED_PYTHON])
+            .arg(&runtime),
+    )?;
+    let mut install = uv(root);
+    install
+        .args([
+            "pip",
+            "install",
+            "--link-mode",
+            "copy",
+            "--require-hashes",
+            "--no-deps",
+            "--only-binary",
+            ":all:",
+            "--python",
+        ])
+        .arg(&python)
+        .arg("--requirements")
+        .arg(requirements);
+    if torch_cpu {
+        install.args(["--torch-backend", "cpu"]);
+    }
+    checked(&mut install)?;
+    checked(uv(root).args(["pip", "check", "--python"]).arg(&python))?;
+    if !python.canonicalize()?.starts_with(root.join("python")) {
+        return Err(failed("prepared Python is outside the analyzer directory"));
+    }
+    Ok(())
+}
+
 fn provision(
     root: &Path,
     args: &AnalyzerPrepareArgs,
@@ -203,12 +278,6 @@ fn provision(
     #[cfg(unix)]
     require_symbolic_links(root)?;
     let wheels = acquire_wheels(root, args)?;
-    checked(uv(root).args(["python", "install", "--no-bin", MANAGED_PYTHON]))?;
-    checked(
-        uv(root)
-            .args(["venv", "--managed-python", "--python", MANAGED_PYTHON])
-            .arg(root.join("runtime")),
-    )?;
     let locked = match args.provider {
         AnalyzerProvider::Ginza => {
             include_str!("../../../python/spacy-adapter/requirements-ginza.txt")
@@ -227,35 +296,7 @@ fn provision(
     }
     let requirements_path = root.join("requirements.txt");
     fs::write(&requirements_path, requirements)?;
-    let mut install = uv(root);
-    install
-        .args([
-            "pip",
-            "install",
-            "--link-mode",
-            "copy",
-            "--require-hashes",
-            "--no-deps",
-            "--only-binary",
-            ":all:",
-            "--python",
-        ])
-        .arg(root.join("runtime/bin/python"))
-        .arg("--requirements")
-        .arg(&requirements_path);
-    if args.provider == AnalyzerProvider::Stanza && !cfg!(target_os = "macos") {
-        install.args(["--torch-backend", "cpu"]);
-    }
-    checked(&mut install)?;
-    checked(
-        uv(root)
-            .args(["pip", "check", "--python"])
-            .arg(root.join("runtime/bin/python")),
-    )?;
-    let python = root.join("runtime/bin/python").canonicalize()?;
-    if !python.starts_with(root.join("python")) {
-        return Err(failed("prepared Python is outside the analyzer directory"));
-    }
+    install_runtime(root, &request, args.provider, &requirements_path)?;
     let downloads = tempfile::Builder::new()
         .prefix("downloads-")
         .tempdir_in(root)?;
@@ -280,7 +321,7 @@ fn provision(
         root.join("analyzer.toml"),
         toml::to_string(&file).map_err(|error| failed(error.to_string()))?,
     )?;
-    let semantic_identity = verify_config(root, config)?;
+    let semantic_identity = verify_config(root, config, &request)?;
     fs::write(
         root.join("prepare.json"),
         serde_json::to_vec(&Prepared {
@@ -323,6 +364,29 @@ pub(crate) fn run(
             "GiNZA has a fixed Japanese model; --language and --package apply to stanza".into(),
         ));
     }
+    if args.provider == AnalyzerProvider::Stanza
+        && (processors
+            .iter()
+            .any(|name| !super::analyzer_packages::STANZA_PROCESSORS.contains(name))
+            || !processors.contains("tokenize")
+            || processors.contains("pos") != processors.contains("lemma"))
+    {
+        return Err(CliError::InvalidArgs(format!(
+            "Stanza requires tokenize, with optional mwt and a pos/lemma pair. Run `ling analyzer packages stanza --language {}` to list choices",
+            args.language.as_deref().unwrap_or_default()
+        )));
+    }
+    let python = args.python.as_ref().map(|path| {
+        let executable = path.canonicalize().map_err(|source| CliError::InputIo {
+            path: path.clone(),
+            source,
+        })?;
+        checked(Command::new(&executable).args([
+            "-I", "-c",
+            "import sys; sys.exit(0 if sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 14) else 'analyzer preparation needs CPython 3.14')",
+        ]))?;
+        Ok::<_, CliError>(executable)
+    }).transpose()?;
     let request = Request {
         release: env!("CARGO_PKG_VERSION").to_owned(),
         provider: args
@@ -333,6 +397,7 @@ pub(crate) fn run(
             .to_owned(),
         language: args.language.clone(),
         packages,
+        python,
         probe_text: args
             .probe_text
             .clone()
@@ -403,7 +468,7 @@ pub(crate) fn run(
                 verify_wheel(&output.join("wheels").join(name), &digest)?;
             }
             checked(&mut setup_command(&output, args, &request))?;
-            if verify_config(&output, config)? != prepared.semantic_identity {
+            if verify_config(&output, config, &request)? != prepared.semantic_identity {
                 return Err(failed(
                     "prepared analyzer files changed; choose a new --output",
                 ));
@@ -414,10 +479,12 @@ pub(crate) fn run(
     let mut stderr = std::io::stderr().lock();
     writeln!(stderr, "Analyzer files: {}", output.display())?;
     writeln!(stderr, "Delete that directory to remove the analyzer.")?;
-    writeln!(
-        stderr,
-        "Shared downloads: `uv cache dir` locates them; `uv cache clean` clears them."
-    )?;
+    if args.python.is_none() {
+        writeln!(
+            stderr,
+            "Shared downloads: `uv cache dir` locates them; `uv cache clean` clears them."
+        )?;
+    }
     writeln!(
         std::io::stdout().lock(),
         "{}",
@@ -426,15 +493,29 @@ pub(crate) fn run(
     Ok(CommandOutcome::Success)
 }
 
-fn verify_config(root: &Path, config: &ExecutionCliConfig) -> Result<[u8; 32], CliError> {
+fn verify_config(
+    root: &Path,
+    config: &ExecutionCliConfig,
+    request: &Request,
+) -> Result<[u8; 32], CliError> {
     #[cfg(unix)]
-    let verified = crate::external_analyzer::ExternalPlan::load(
-        &root.join("analyzer.toml"),
-        config,
-        &lingrep_core::execution::CancellationFlag::default(),
-    )?;
-    #[cfg(unix)]
-    return Ok(*verified.descriptor.semantic_identity().as_bytes());
+    {
+        let mut config = config.clone();
+        if request.provider == "stanza"
+            && !request
+                .packages
+                .iter()
+                .any(|package| package.starts_with("pos="))
+        {
+            config.profile = lingrep_core::analysis::ExtractionProfile::Tokenize;
+        }
+        let verified = crate::external_analyzer::ExternalPlan::load(
+            &root.join("analyzer.toml"),
+            &config,
+            &lingrep_core::execution::CancellationFlag::default(),
+        )?;
+        Ok(*verified.descriptor.semantic_identity().as_bytes())
+    }
     #[cfg(not(unix))]
     Err(failed("external analyzer preparation requires Unix"))
 }

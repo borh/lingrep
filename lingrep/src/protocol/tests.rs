@@ -1193,6 +1193,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
             jsonl(SourcesEnvelope::new(SourcesEvent::Complete(
                 SourcesComplete {
                     metadata: None,
+                    annotations: None,
                     coverage: Coverage::Full,
                     inventory: inventory(),
                     traversal_high_water: TraversalHighWater {

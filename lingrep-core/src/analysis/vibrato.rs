@@ -358,7 +358,12 @@ fn feature_field_count(requested: &[bool; TokenAttributeIndex::COUNT]) -> usize 
 
 // Vibrato retains UniDic's CSV quoting, including comma fields such as
 // `","` and lexemes such as `1,2-ジクロロエタン`.
-fn for_each_feature_field(feature: &str, field_count: usize, mut visit: impl FnMut(usize, &str)) {
+/// Visits physical UniDic CSV columns in order, preserving quoted field values.
+pub fn for_each_feature_field(
+    feature: &str,
+    field_count: usize,
+    mut visit: impl FnMut(usize, &str),
+) {
     if !feature.contains('"') {
         for (i, field) in feature.split(',').take(field_count).enumerate() {
             visit(i, field);

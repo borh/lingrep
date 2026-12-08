@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from lingrep_stanza_adapter.adapter import (
     ADAPTER_SEMANTICS_REVISION,
     ProjectionAttribute,
+    _initialize_backend,
     analyze_text,
     iter_analyzed_sentences,
     load_stanza_pipeline,
@@ -74,6 +77,45 @@ def mwt_document() -> object:
             )
         sentences.append(tokens)
     return document(value["text"], sentences)
+
+
+class AcceleratorTests(unittest.TestCase):
+    def test_uses_public_driver_api_with_torch_gpu_builds(self) -> None:
+        def get_version(pointer):
+            ctypes.cast(pointer, ctypes.POINTER(ctypes.c_int))[0] = 70253211
+            return 0
+
+        for backend, library, symbol in (
+            ("rocm", "libamdhip64.so", "hipDriverGetVersion"),
+            ("cuda", "libcuda.so.1", "cuDriverGetVersion"),
+        ):
+            with self.subTest(backend=backend):
+                torch = types.SimpleNamespace(
+                    _C=types.SimpleNamespace(),
+                    cuda=types.SimpleNamespace(
+                        is_available=lambda: True, get_device_name=lambda _: "GPU"
+                    ),
+                    version=types.SimpleNamespace(hip="7.2", cuda="12.6"),
+                )
+                stanza = object()
+                modules = {"torch": torch, "stanza": stanza}
+                driver = types.SimpleNamespace(**{symbol: get_version})
+                with (
+                    patch("platform.system", return_value="Linux"),
+                    patch("ctypes.CDLL", return_value=driver) as load,
+                    patch("importlib.import_module", side_effect=modules.__getitem__),
+                ):
+                    self.assertEqual(
+                        _initialize_backend(backend),
+                        (
+                            stanza,
+                            torch,
+                            "GPU",
+                            "7.2" if backend == "rocm" else "12.6",
+                            "70253211",
+                        ),
+                    )
+                load.assert_called_once_with(library)
 
 
 class AdapterMappingTests(unittest.TestCase):

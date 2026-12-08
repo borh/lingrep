@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures::TryStreamExt as _;
 use lingrep_core::corpus::document_relations::{
@@ -191,6 +191,70 @@ async fn has_table(pool: &SqlitePool, table: &str) -> Result<bool, CorpusError> 
     .fetch_one(pool)
     .await
     .map_err(format_error)
+}
+
+#[derive(Debug, Default)]
+pub struct RelationLayerCoverage {
+    pub observed_sentences: u64,
+    pub edges: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct DocumentAnnotationCoverage {
+    pub relation_layers: BTreeMap<RelationLayer, RelationLayerCoverage>,
+    pub entity_memberships: u64,
+}
+
+pub(super) async fn annotation_coverage(
+    pool: &SqlitePool,
+    cancel: &lingrep_core::execution::CancellationFlag,
+) -> Result<Option<DocumentAnnotationCoverage>, CorpusError> {
+    let mut coverage = DocumentAnnotationCoverage::default();
+    if has_table(pool, "document_relations").await? {
+        let mut rows = sqlx::query(
+            "SELECT r.sentence, r.observed, d.edge -> '$.layer' AS layer
+             FROM relation_sentences r LEFT JOIN document_relations d ON d.source=r.sentence
+             ORDER BY r.sentence, d.id",
+        )
+        .fetch(pool);
+        let mut previous = None;
+        let mut seen = BTreeSet::new();
+        while let Some(row) = rows.try_next().await.map_err(format_error)? {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            let sentence: i64 = row.try_get("sentence").map_err(format_error)?;
+            if previous != Some(sentence) {
+                previous = Some(sentence);
+                let observed: &str = row.try_get("observed").map_err(format_error)?;
+                seen = serde_json::from_str(observed).map_err(format_error)?;
+                for &layer in &seen {
+                    coverage
+                        .relation_layers
+                        .entry(layer)
+                        .or_default()
+                        .observed_sentences += 1;
+                }
+            }
+            if let Some(layer) = row
+                .try_get::<Option<&str>, _>("layer")
+                .map_err(format_error)?
+            {
+                let layer = serde_json::from_str(layer).map_err(format_error)?;
+                let count = coverage.relation_layers.entry(layer).or_default();
+                count.observed_sentences += u64::from(seen.insert(layer));
+                count.edges += 1;
+            }
+        }
+    }
+    if has_table(pool, "entity_memberships").await? {
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM entity_memberships")
+            .fetch_one(pool)
+            .await
+            .map_err(format_error)?;
+        coverage.entity_memberships = row_ordinal(count)?;
+    }
+    Ok(Some(coverage))
 }
 
 pub(super) async fn observation(

@@ -16,14 +16,14 @@ fn contract_ids_are_complete_unique_and_back_existing_schema_constants() {
         doctor, invocation, neighbors, prune, query, sources, status, table, tokenize, variants,
     };
 
-    assert_eq!(ContractId::ALL.len(), 31);
+    assert_eq!(ContractId::ALL.len(), 36);
     let mut ids = ContractId::ALL
         .iter()
         .map(|id| id.as_str())
         .collect::<Vec<_>>();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 31);
+    assert_eq!(ids.len(), 36);
     assert_eq!(query::SCHEMA, ContractId::Query.as_str());
     assert_eq!(check::SCHEMA, ContractId::Check.as_str());
     assert_eq!(tokenize::SCHEMA, ContractId::Tokenize.as_str());
@@ -55,7 +55,7 @@ fn contract_ids_are_complete_unique_and_back_existing_schema_constants() {
 #[test]
 fn registry_is_complete_unique_and_summary_sorted() {
     let summaries = lingrep::protocol::registry::summaries();
-    assert_eq!(summaries.len(), 31);
+    assert_eq!(summaries.len(), 36);
     assert!(
         summaries
             .windows(2)
@@ -182,7 +182,12 @@ fn every_json_contract_builds_a_draft_2020_12_schema_with_its_exact_wire_id() {
             schema["$schema"],
             "https://json-schema.org/draft/2020-12/schema"
         );
-        assert_eq!(schema["properties"]["schema"]["const"], summary.id.as_str());
+        let key = if summary.id == ContractId::Question {
+            "format"
+        } else {
+            "schema"
+        };
+        assert_eq!(schema["properties"][key]["const"], summary.id.as_str());
     }
 }
 
@@ -540,7 +545,7 @@ fn schema_json_distinguishes_compact_index_from_one_detail() {
     assert_eq!(records[0]["schema"], "lingrep.protocol-contract/v1");
     assert_eq!(records[0]["type"], "contract_index");
     let summaries = records[0]["data"]["contracts"].as_array().unwrap();
-    assert_eq!(summaries.len(), 31);
+    assert_eq!(summaries.len(), 36);
     assert!(
         summaries
             .iter()

@@ -113,6 +113,8 @@ pub struct SourceData {
 pub struct SourcesComplete {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<MetadataReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<AnnotationReport>,
     pub coverage: Coverage,
     #[serde(flatten)]
     pub inventory: InventoryStats,
@@ -122,6 +124,23 @@ pub struct SourcesComplete {
     pub termination: Termination,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<ArtifactVerification>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AnnotationReport {
+    pub span_kinds: std::collections::BTreeMap<String, u64>,
+    pub unlisted_spans: u64,
+    pub relation_layers: std::collections::BTreeMap<
+        lingrep_core::corpus::document_relations::RelationLayer,
+        RelationCoverage,
+    >,
+    pub entity_memberships: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RelationCoverage {
+    pub observed_sentences: u64,
+    pub edges: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

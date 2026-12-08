@@ -107,8 +107,8 @@ fn default_workers() -> usize {
     permitted.min(num_cpus::get_physical()).max(1)
 }
 
-/// Search Japanese text and CoNLL-U treebanks for token patterns over surface
-/// form, lemma, part of speech, morphological features and dependency relations.
+/// Search and analyze text and annotated corpora with patterns over words,
+/// phrases, and linguistic relations.
 #[derive(Debug, Parser)]
 #[command(
     name = "ling", version, after_help = ROOT_AFTER_HELP,
@@ -221,14 +221,16 @@ fn configure_help(command: clap::Command) -> clap::Command {
 const ROOT_AFTER_HELP: &str = "\
 Examples:
   ling check --pattern '[upos=VERB].'
+  ling dictionary list
   ling dictionary install
   ling matches --pattern '[lemma=走る].' novel.txt
   ling summarize --patterns catalog.lx novel.txt
   ling matches --pattern '[upos=NOUN] [dep.rel=case].' treebank.conllu
 
-Japanese text is analyzed with the dictionary installed by
-`ling dictionary install`, or one specified by --dict-path or
-LINGREP_DICTIONARY_PATH.
+Vibrato, the default analyzer for raw text, uses a Japanese UniDic dictionary.
+Install one with `ling dictionary install` or specify one with --dict-path or
+LINGREP_DICTIONARY_PATH. Use --analyzer-config for external analyzers, or
+search annotated corpora such as CoNLL-U treebanks directly.
 Pattern syntax: ling check --help. Command details: ling <COMMAND> --help.";
 
 /// Top-level public operation.
@@ -296,7 +298,7 @@ pub enum Command {
     /// compared over the sentences both runs completed; the report states
     /// the sentences compared and never that the definitions are equivalent.
     Diff(DiffArgs),
-    /// Download a UniDic dictionary for Japanese analysis.
+    /// List and install UniDic dictionaries for Japanese analysis.
     Dictionary(DictionaryArgs),
     /// Prepare a Python analyzer in a directory you choose.
     Analyzer(AnalyzerArgs),
@@ -321,6 +323,8 @@ pub struct QuestionArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum QuestionCommand {
+    /// Write a starter question document to standard output.
+    Init(QuestionInitArgs),
     /// Answer a `lingrep.question/v2` or v1 document with `matches`, `summarize`
     /// or `contrast`.
     ///
@@ -329,6 +333,13 @@ pub enum QuestionCommand {
     /// otherwise the corpus is resolved by name, as for `--corpus NAME`. The
     /// run fails when the corpus has another analysis.
     Run(QuestionRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct QuestionInitArgs {
+    /// Inline catalog source to embed in the question.
+    #[arg(long, value_name = "SOURCE", default_value = "noun := [upos=NOUN].")]
+    pub pattern: String,
 }
 
 #[derive(Debug, Args)]
@@ -509,6 +520,12 @@ pub struct DictionaryArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DictionaryCommand {
+    /// List packaged UniDic editions and their local installation status.
+    List,
+    /// Inspect the selected Vibrato dictionary file.
+    Inspect(DictionarySelection),
+    /// Search stored UniDic entries by surface, lemma, reading or pronunciation.
+    Search(DictionarySearchArgs),
     /// Download a UniDic dictionary, check its digest, and install it.
     ///
     /// Dictionaries are installed in `$XDG_DATA_HOME/lingrep/dictionaries`
@@ -516,6 +533,33 @@ pub enum DictionaryCommand {
     /// The installed `cwj` dictionary is used when neither `--dict-path` nor
     /// `LINGREP_DICTIONARY_PATH` names one; pass any other with `--dict-path`.
     Install(DictionaryInstallArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DictionarySelection {
+    #[command(flatten)]
+    pub dictionary: lingrep_cli_common::DictArgs,
+    /// Select an installed UniDic edition by name.
+    #[arg(long, value_enum, conflicts_with = "dict_path")]
+    pub name: Option<crate::packaged_dictionaries::DictionaryName>,
+}
+
+#[derive(Debug, Args)]
+pub struct DictionarySearchArgs {
+    #[command(flatten)]
+    pub selection: DictionarySelection,
+    /// Literal text to find in the selected field.
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub query: String,
+    /// Stored field to search. Reading is the UniDic lemma reading (lForm).
+    #[arg(long, value_enum, default_value_t = crate::protocol::dictionary::SearchField::Surface)]
+    pub field: crate::protocol::dictionary::SearchField,
+    /// Match the whole field, its prefix, or a substring.
+    #[arg(long = "match", value_enum, default_value_t = crate::protocol::dictionary::SearchMatch::Exact)]
+    pub comparison: crate::protocol::dictionary::SearchMatch,
+    /// Maximum entries to return, or all.
+    #[arg(long, default_value = "25", value_name = "COUNT|all")]
+    pub limit: ExplicitLimit<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -542,11 +586,30 @@ pub struct AnalyzerArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AnalyzerCommand {
+    /// List language and package choices for an analyzer.
+    ///
+    /// Stanza requires tokenize, adds mwt where the tokenizer needs it,
+    /// and uses pos and lemma together for morphology. Pass --resources
+    /// to read a local catalog without fetching metadata.
+    Packages(AnalyzerPackagesArgs),
     /// Download Python, dependencies and a model for CPU analysis.
     #[command(
         after_help = "Each output contains a separate Python runtime and model. Delete that directory to remove the analyzer. Locate shared downloads with `uv cache dir`; clear them with `uv cache clean`."
     )]
     Prepare(AnalyzerPrepareArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AnalyzerPackagesArgs {
+    /// Analyzer whose choices to show.
+    #[arg(value_enum)]
+    pub provider: AnalyzerProvider,
+    /// Language code. Omit to list languages.
+    #[arg(long, value_name = "LANGUAGE")]
+    pub language: Option<String>,
+    /// Existing Stanza resources.json to read instead of fetching the versioned catalog.
+    #[arg(long, value_name = "FILE")]
+    pub resources: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -594,6 +657,9 @@ pub struct AnalyzerPrepareArgs {
         required_if_eq("provider", "stanza")
     )]
     pub packages: Vec<String>,
+    /// Use this CPython 3.14 executable with venv and pip instead of uv.
+    #[arg(long, value_name = "EXECUTABLE")]
+    pub python: Option<PathBuf>,
     /// Text used to verify model preparation.
     #[arg(long, value_name = "TEXT")]
     pub probe_text: Option<String>,
@@ -1429,6 +1495,8 @@ pub struct CorpusArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum CorpusCommand {
+    /// List saved corpus names and their last recorded artifacts.
+    List,
     /// Analyze a corpus once and save it for repeated searches.
     Build(Box<CorpusBuildArgs>),
     /// Show the contents of a saved, analyzed corpus.
@@ -1552,6 +1620,13 @@ pub struct CorpusInspectArgs {
     #[arg(long)]
     pub metadata: bool,
 
+    /// List observed span kinds and document annotations.
+    #[arg(long)]
+    pub annotations: bool,
+    /// Continue the span kind inventory after KIND.
+    #[arg(long, value_name = "KIND", requires = "annotations")]
+    pub after_span_kind: Option<String>,
+
     /// Hash and cross-check all content stored in the artifact.
     #[arg(long)]
     pub verify: bool,
@@ -1560,8 +1635,8 @@ pub struct CorpusInspectArgs {
     #[arg(long)]
     pub documents: bool,
 
-    /// Prepared artifact directory to inspect.
-    #[arg(value_name = "ARTIFACT")]
+    /// Prepared artifact directory or saved corpus name to inspect.
+    #[arg(value_name = "CORPUS")]
     pub artifact: PathBuf,
 
     /// Validate inputs and print the execution plan without opening corpus data.
@@ -2816,7 +2891,8 @@ impl Cli {
             | Command::Question(_)
             | Command::Corpus(CorpusArgs {
                 command:
-                    CorpusCommand::Inspect(_)
+                    CorpusCommand::List
+                    | CorpusCommand::Inspect(_)
                     | CorpusCommand::Variants(_)
                     | CorpusCommand::Render(_)
                     | CorpusCommand::Name(_),

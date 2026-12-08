@@ -1,5 +1,6 @@
 //! The saved question: a catalog asked of a corpus under a scope.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const QUESTION_V1: &str = "lingrep.question/v1";
@@ -8,7 +9,7 @@ pub const QUESTION_V2: &str = "lingrep.question/v2";
 /// What is asked. Two equal questions over the same corpus analysis have the
 /// same answer, so nothing here may name a file or depend on the reader's
 /// machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Question {
     pub format: String,
@@ -47,7 +48,7 @@ pub struct Question {
     pub presentation: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
     /// The complete `.lx` source text.
@@ -58,7 +59,7 @@ pub struct Catalog {
     pub pattern: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CorpusReference {
     /// The corpus name, which a reader resolves to an artifact.
@@ -75,7 +76,7 @@ pub struct CorpusReference {
 
 /// The second set of documents of a contrast; the question's `where` selects
 /// the first. Both select documents by their metadata only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Contrast {
     /// A clause in `--where` syntax; absent selects every document.
@@ -84,7 +85,7 @@ pub struct Contrast {
 }
 
 /// A sentence sample that depends only on the corpus, the rate and the seed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
     /// Sentences kept per million, from 1 to 1,000,000.
@@ -97,7 +98,7 @@ pub struct Sample {
 }
 
 /// What a count is grouped by; each is one `summarize --by-*` option.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupBy {
     Document,

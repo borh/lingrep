@@ -982,9 +982,9 @@ fn a_relative_corpus_home_is_ignored() {
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "error[invalid_invocation]: Invalid arguments: --corpus 'birds' is not a corpus named \
-             in {}; name one with `ling corpus build --name birds ROOT`, or write a path as \
-             './birds'\n",
+            "error[invalid_invocation]: Invalid arguments: 'birds' is not a corpus named \
+             in {}. Run `ling corpus list` to see saved names, register one with \
+             `ling corpus build --name birds ROOT`, or write a path as './birds'\n",
             directory
                 .path()
                 .join(".local/share/lingrep/corpora")

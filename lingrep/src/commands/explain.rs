@@ -24,7 +24,8 @@ pub fn requested(cli: &Cli) -> bool {
             CorpusCommand::Inspect(args) => args.plan,
             CorpusCommand::Sources(args) => args.plan,
             CorpusCommand::Variants(args) => args.plan,
-            CorpusCommand::Render(_)
+            CorpusCommand::List
+            | CorpusCommand::Render(_)
             | CorpusCommand::Disk(_)
             | CorpusCommand::Name(_)
             | CorpusCommand::Prune(_) => false,
@@ -179,11 +180,17 @@ fn resolve(cli: &Cli, config: &ExecutionCliConfig) -> Result<Plan, CliError> {
                 Ok(plan)
             }
             CorpusCommand::Inspect(args) => {
-                read_manifest(&args.artifact)?;
+                read_manifest(&super::corpus::inspect_path(&args.artifact)?)?;
                 Ok(Plan {
                     command: "corpus inspect",
                     input_kind: "prepared",
-                    limits: serde_json::json!({"verify": args.verify, "documents": args.documents}),
+                    limits: serde_json::json!({
+                        "verify": args.verify,
+                        "documents": args.documents,
+                        "metadata": args.metadata,
+                        "annotations": args.annotations,
+                        "after_span_kind": args.after_span_kind,
+                    }),
                     ..Plan::default()
                 })
             }
@@ -208,7 +215,8 @@ fn resolve(cli: &Cli, config: &ExecutionCliConfig) -> Result<Plan, CliError> {
                     ..Plan::default()
                 })
             }
-            CorpusCommand::Render(_)
+            CorpusCommand::List
+            | CorpusCommand::Render(_)
             | CorpusCommand::Disk(_)
             | CorpusCommand::Name(_)
             | CorpusCommand::Prune(_) => Err(CliError::InvalidArgs(
@@ -371,7 +379,8 @@ fn progress(cli: &Cli) -> String {
         Command::Corpus(args) => match &args.command {
             CorpusCommand::Build(args) => args.resources.progress,
             CorpusCommand::Sources(args) => args.progress,
-            CorpusCommand::Inspect(_)
+            CorpusCommand::List
+            | CorpusCommand::Inspect(_)
             | CorpusCommand::Variants(_)
             | CorpusCommand::Render(_)
             | CorpusCommand::Disk(_)

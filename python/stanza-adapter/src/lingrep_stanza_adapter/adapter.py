@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import importlib
 import importlib.metadata
 import platform
@@ -445,6 +446,24 @@ def _value_size(value: Any) -> int:
     return 24 + sum(len(member.encode("utf-8")) + 16 for member in value)
 
 
+def _accelerator_driver_version(backend: str) -> str:
+    if backend == "rocm":
+        get_version = ctypes.CDLL("libamdhip64.so").hipDriverGetVersion
+    elif platform.system() == "Windows":
+        get_version = ctypes.WinDLL("nvcuda.dll").cuDriverGetVersion
+    else:
+        get_version = ctypes.CDLL("libcuda.so.1").cuDriverGetVersion
+    get_version.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    get_version.restype = ctypes.c_int
+    version = ctypes.c_int()
+    status = get_version(ctypes.byref(version))
+    if status != 0 or version.value <= 0:
+        raise RuntimeError(
+            f"{backend} driver version probe failed with status {status}"
+        )
+    return str(version.value)
+
+
 def _initialize_backend(
     backend: str,
 ) -> tuple[Any, Any, str | None, str | None, str | None]:
@@ -464,10 +483,7 @@ def _initialize_backend(
         runtime_version = str(
             torch.version.hip if backend == "rocm" else torch.version.cuda
         )
-        driver_getter = getattr(torch._C, "_cuda_getDriverVersion", None)
-        if driver_getter is None:
-            raise RuntimeError("accelerator backend cannot report its driver version")
-        driver_version = str(driver_getter())
+        driver_version = _accelerator_driver_version(backend)
         device = torch.cuda.get_device_name(0)
     stanza = importlib.import_module("stanza")
     return stanza, torch, device, runtime_version, driver_version

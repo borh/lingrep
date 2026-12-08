@@ -14,6 +14,7 @@ pub struct ScopeResolution {
     pub admission: SentenceAdmission,
     pub documents: ScopeUniverse,
     pub sentences: ScopeUniverse,
+    pub unavailable_metadata_keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +48,23 @@ pub fn resolve_scope(
     let index = LabelIndex::build(spans);
     let reads_sentence_metadata = clause.requires_sentence_values();
     let by_sentence = clause.names_sections() || reads_sentence_metadata;
-    let mut sentence_metadata = sentence_metadata.into_iter().peekable();
+    let keys = clause.metadata_keys();
+    let mut document_keys = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix("@document."))
+        .collect::<BTreeSet<_>>();
+    let mut sentence_keys = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix("@sentence."))
+        .collect::<BTreeSet<_>>();
+    let mut sentence_metadata = sentence_metadata
+        .into_iter()
+        .inspect(|row| {
+            if let Ok((_, metadata, _)) = row {
+                observe_fields(&mut sentence_keys, metadata);
+            }
+        })
+        .peekable();
     let mut admitted = RoaringTreemap::new();
     let mut admitted_documents = RoaringTreemap::new();
     let mut documents = ScopeUniverse::default();
@@ -66,6 +83,7 @@ pub fn resolve_scope(
                 message: "document sentence range overflowed".to_owned(),
             })?;
         let metadata = document_metadata(&row)?;
+        observe_fields(&mut document_keys, &metadata);
         match clause.evaluate_document(&metadata) {
             DocumentOutcome::Decided(verdict) => {
                 documents.record(verdict, 1).map_err(overflow)?;
@@ -127,7 +145,24 @@ pub fn resolve_scope(
         },
         documents,
         sentences,
+        unavailable_metadata_keys: document_keys
+            .into_iter()
+            .map(|key| format!("@document.{key}"))
+            .chain(
+                sentence_keys
+                    .into_iter()
+                    .map(|key| format!("@sentence.{key}")),
+            )
+            .collect(),
     })
+}
+
+fn observe_fields(pending: &mut BTreeSet<&str>, metadata: &Metadata) {
+    if !pending.is_empty() {
+        for (key, _) in metadata {
+            pending.remove(key.as_str());
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -279,8 +314,19 @@ pub fn resolve_prepared_scope(
             })),
         }
     });
-    let resolution = resolve_scope(clause, documents, &spans, sentence_metadata)
+    let mut resolution = resolve_scope(clause, documents, &spans, sentence_metadata)
         .map_err(PreparedScopeError::Resolution)?;
+    if resolution
+        .unavailable_metadata_keys
+        .iter()
+        .any(|key| key.starts_with("@sentence."))
+    {
+        let declared = runtime.block_on(view.sentence_metadata_keys())?;
+        resolution.unavailable_metadata_keys.retain(|key| {
+            key.strip_prefix("@sentence.")
+                .is_none_or(|key| !declared.contains(key))
+        });
+    }
     Ok((resolution, labels))
 }
 

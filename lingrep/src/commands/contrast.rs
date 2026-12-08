@@ -17,7 +17,7 @@ use super::table::{
     document_admission, document_clause, group_data, group_display, open_table, table_error,
 };
 use crate::catalog_input::load_and_compile;
-use crate::cli::ContrastArgs;
+use crate::cli::{ContrastArgs, ExecutionCliConfig};
 use crate::error::CliError;
 use crate::output::sanitize_terminal;
 use crate::presentation::{OutputMode, resolve_summary_top};
@@ -36,12 +36,13 @@ fn scope_mask(
     reader: Option<&BlockingProvenance>,
     flag: &str,
     clause: Option<&str>,
+    config: &ExecutionCliConfig,
 ) -> Result<DocumentMask, CliError> {
     let option = format!("contrast {flag}");
     let (Some(clause), Some(reader)) = (document_clause(&option, clause)?, reader) else {
         return Ok(table.mask(|_| true));
     };
-    let admitted = document_admission(reader, &clause, &option)?;
+    let admitted = document_admission(reader, &clause, &option, config)?;
     Ok(table.mask(|id| admitted.contains(id)))
 }
 
@@ -89,10 +90,17 @@ impl Iterator for Ranking<'_> {
 
 pub fn run(
     args: &ContrastArgs,
+    config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    answer(args, args.table.display().to_string(), terminal, output)
+    answer(
+        args,
+        args.table.display().to_string(),
+        config,
+        terminal,
+        output,
+    )
 }
 
 /// Answers as [`run`] does, naming the count table `table_name` in the run
@@ -100,6 +108,7 @@ pub fn run(
 pub(super) fn answer(
     args: &ContrastArgs,
     table_name: String,
+    config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
@@ -112,12 +121,19 @@ pub(super) fn answer(
         .then(|| artifact.provenance_reader())
         .transpose()?;
     let masks = [
-        scope_mask(&table, reader.as_deref(), "--where", args.clause.as_deref())?,
+        scope_mask(
+            &table,
+            reader.as_deref(),
+            "--where",
+            args.clause.as_deref(),
+            config,
+        )?,
         scope_mask(
             &table,
             reader.as_deref(),
             "--versus",
             args.versus.as_deref(),
+            config,
         )?,
     ];
 

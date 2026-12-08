@@ -5,6 +5,245 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::support::{dict_path, lingrep_without_dictionary, parse_jsonl};
 
+#[test]
+fn discover_names_annotations_and_question_documents() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("sample.conllu");
+    let artifact = directory.path().join("sample.lingcorpus");
+    std::fs::write(
+        &source,
+        concat!(
+            "# sent_id = first\n",
+            "# lingrep_spans = [{\"kind\":\"knp.base_phrase\",\"start\":0,\"end\":1,\"head\":0}]\n",
+            "# lingrep_relations = {\"version\":1,\"observed\":[\"pas\"],\"edges\":[]}\n",
+            "1\tAlice\tAlice\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+            "# sent_id = second\n",
+            r#"# lingrep_spans = [{"kind":"knp.base_phrase","start":0,"end":1,"head":0}]"#,
+            "\n",
+            r#"# lingrep_relations = {"version":1,"edges":[{"layer":"coreference","label":"=","source_span":0,"target":{"kind":"span","sentence":"first","span":0}}],"entities":[{"entity":1,"span":0,"membership":"identity"}]}"#,
+            "\n1\tBeans\tbean\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+        ),
+    )
+    .unwrap();
+    let ling = || {
+        let mut cmd = lingrep_without_dictionary();
+        cmd.env("LINGREP_CORPUS_HOME", directory.path().join("names"));
+        cmd
+    };
+    ling()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&source)
+        .assert()
+        .success();
+    ling()
+        .args(["corpus", "name", "sample"])
+        .arg(&artifact)
+        .assert()
+        .success();
+    let names = ling().args(["--json", "corpus", "list"]).assert().success();
+    let names = parse_jsonl(&names.get_output().stdout);
+    assert_eq!(names[0]["data"]["name"], "sample");
+    assert_eq!(names[0]["data"]["available"], true);
+    let inspected = ling()
+        .args(["--json", "corpus", "inspect", "sample", "--annotations"])
+        .assert()
+        .success();
+    let events = parse_jsonl(&inspected.get_output().stdout);
+    let annotations = &events.last().unwrap()["data"]["annotations"];
+    assert_eq!(annotations["span_kinds"]["knp.base_phrase"], 2);
+    assert_eq!(
+        annotations["relation_layers"]["pas"]["observed_sentences"],
+        1
+    );
+    assert_eq!(annotations["relation_layers"]["pas"]["edges"], 0);
+    assert_eq!(
+        annotations["relation_layers"]["coreference"],
+        serde_json::json!({"observed_sentences": 1, "edges": 1})
+    );
+    assert!(annotations["relation_layers"].get("discourse").is_none());
+    assert_eq!(annotations["entity_memberships"], 1);
+
+    let query = |key: &str| {
+        let result = ling()
+            .args([
+                "--json",
+                "matches",
+                "--pattern",
+                "noun := [upos=NOUN].",
+                "--corpus",
+                "sample",
+                "--where",
+            ])
+            .arg(format!("@sentence.{key} = first"))
+            .assert()
+            .success();
+        parse_jsonl(&result.get_output().stderr)
+    };
+    assert!(query("sent_id").is_empty());
+    let warnings = query("snet_id");
+    assert_eq!(warnings[0]["data"]["code"], "scope_field_unavailable");
+
+    let starter = ling()
+        .args(["question", "init", "--pattern", "noun := [upos=NOUN]."])
+        .assert()
+        .success();
+    let schema = lingrep::protocol::registry::get(lingrep::protocol::ContractId::Question)
+        .to_detail()
+        .unwrap()
+        .json_schema
+        .unwrap();
+    let starter_value: serde_json::Value =
+        serde_json::from_slice(&starter.get_output().stdout).unwrap();
+    assert!(
+        jsonschema::validator_for(&schema)
+            .unwrap()
+            .is_valid(&starter_value)
+    );
+    let question = directory.path().join("starter.json");
+    std::fs::write(&question, &starter.get_output().stdout).unwrap();
+    let answer = ling()
+        .args(["question", "run"])
+        .arg(question)
+        .args(["--corpus", "sample"])
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&answer.get_output().stdout).contains("Alice"));
+
+    std::fs::remove_file(source).unwrap();
+    ling()
+        .args(["corpus", "inspect", "sample"])
+        .assert()
+        .success();
+    std::fs::remove_dir_all(artifact).unwrap();
+    let listed = ling().args(["--json", "corpus", "list"]).assert().success();
+    let missing = parse_jsonl(&listed.get_output().stdout);
+    assert_eq!(missing[0]["data"]["name"], "sample");
+    assert_eq!(missing[0]["data"]["available"], false);
+    assert!(missing[0]["data"]["problem"].is_string());
+}
+
+#[test]
+fn annotation_inventory_pages_large_span_vocabularies_in_kind_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("sample.conllu");
+    let artifact = directory.path().join("sample.lingcorpus");
+    let spans = (0..=256)
+        .rev()
+        .map(|index| serde_json::json!({"kind": format!("custom.kind_{index:03}"), "start": 0, "end": 1}))
+        .collect::<Vec<_>>();
+    let sentence = |spans: &[serde_json::Value]| {
+        format!(
+            "# lingrep_spans = {}\n1\tA\ta\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+            serde_json::to_string(spans).unwrap()
+        )
+    };
+    std::fs::write(&source, sentence(&spans) + &sentence(&spans[..1])).unwrap();
+    lingrep_without_dictionary()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&source)
+        .assert()
+        .success();
+    let inspect = |after: Option<&str>| {
+        let mut command = lingrep_without_dictionary();
+        command
+            .args(["--json", "corpus", "inspect", "--annotations"])
+            .arg(&artifact);
+        if let Some(after) = after {
+            command.args(["--after-span-kind", after]);
+        }
+        let output = command.assert().success();
+        parse_jsonl(&output.get_output().stdout).last().unwrap()["data"]["annotations"].clone()
+    };
+    let first = inspect(None);
+    assert_eq!(first["span_kinds"].as_object().unwrap().len(), 256);
+    assert_eq!(first["span_kinds"]["custom.kind_255"], 1);
+    assert_eq!(first["unlisted_spans"], 2);
+    let next = inspect(Some("custom.kind_255"));
+    assert_eq!(
+        next["span_kinds"],
+        serde_json::json!({"custom.kind_256": 2})
+    );
+    assert_eq!(next["unlisted_spans"], 0);
+}
+
+#[test]
+fn stanza_package_inventory_uses_the_selected_metadata() {
+    let directory = tempfile::tempdir().unwrap();
+    let resources = directory.path().join("resources.json");
+    std::fs::write(
+        &resources,
+        r#"{
+          "fr": {
+            "lang_name": "French",
+            "tokenize": {"gsd_nocharlm": {}, "combined": {}},
+            "mwt": {"gsd": {}},
+            "ner": {"wikiner": {}},
+            "default_processors": {"tokenize": "gsd_nocharlm", "mwt": "gsd", "ner": "wikiner"}
+          },
+          "fr-ca": {"alias": "fr"},
+          "url": "https://example.com/models"
+        }"#,
+    )
+    .unwrap();
+    let inventory = |language: Option<&str>| {
+        let mut cmd = lingrep_without_dictionary();
+        cmd.args(["--json", "analyzer", "packages", "stanza", "--resources"])
+            .arg(&resources);
+        if let Some(language) = language {
+            cmd.args(["--language", language]);
+        }
+        cmd
+    };
+    let listed = inventory(None).assert().success();
+    let languages = parse_jsonl(&listed.get_output().stdout);
+    assert_eq!(languages.len(), 2);
+    assert_eq!(languages[0]["data"]["language"], "fr");
+    assert_eq!(languages[1]["data"]["language"], "fr-ca");
+    let french = inventory(Some("fr-ca")).assert().success();
+    let details = parse_jsonl(&french.get_output().stdout);
+    let french = &details[0]["data"];
+    assert_eq!(french["name"], "French");
+    assert_eq!(
+        french["packages"]["tokenize"],
+        serde_json::json!(["combined", "gsd_nocharlm"])
+    );
+    assert_eq!(
+        french["defaults"],
+        serde_json::json!({"tokenize": "gsd_nocharlm", "mwt": "gsd"})
+    );
+    assert!(french["packages"].get("ner").is_none());
+    inventory(Some("missing")).assert().code(2);
+}
+
+#[test]
+fn stanza_rejects_unsupported_processors_before_provisioning() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("bundle");
+    let rejected = lingrep_without_dictionary()
+        .args([
+            "analyzer",
+            "prepare",
+            "stanza",
+            "--language",
+            "fr",
+            "--package",
+            "tokenize=gsd",
+            "--package",
+            "ner=wikiner",
+            "--output",
+        ])
+        .arg(&output)
+        .assert()
+        .code(2);
+    assert!(
+        String::from_utf8_lossy(&rejected.get_output().stderr)
+            .contains("analyzer packages stanza --language fr")
+    );
+    assert!(!output.exists());
+}
+
 #[cfg(feature = "web")]
 #[test]
 fn serve_capabilities_report_successful_signal_shutdown() {

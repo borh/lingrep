@@ -820,6 +820,8 @@ async fn report_artifact(
             verify: false,
             documents: false,
             metadata: false,
+            annotations: false,
+            after_span_kind: None,
             artifact,
             plan: false,
         },
@@ -938,6 +940,39 @@ fn analyze_window(
     Ok(analyzed)
 }
 
+/// List stored names without reopening their sources.
+pub fn run_list(output: OutputMode) -> Result<CommandOutcome, CliError> {
+    use crate::protocol::inventory::CorpusNamesEnvelope;
+
+    let items = crate::corpus_store::listed_names()?;
+    let mut writer = io::stdout().lock();
+    if items.is_empty() && output == OutputMode::Human {
+        writeln!(writer, "No saved corpus names.").map_err(CliError::stdout)?;
+    }
+    for item in items {
+        if output == OutputMode::Jsonl {
+            crate::protocol::write_jsonl(&mut writer, &CorpusNamesEnvelope::new(item))?;
+        } else {
+            write!(writer, "{}", SafeText::from_untrusted(&item.name)).map_err(CliError::stdout)?;
+            if let (Some(artifact), Some(analysis)) = (&item.artifact, &item.analysis) {
+                write!(
+                    writer,
+                    "  {}  {analysis}",
+                    SafeText::from_untrusted(&artifact.display().to_string())
+                )
+                .map_err(CliError::stdout)?;
+            }
+            if let Some(problem) = &item.problem {
+                write!(writer, "  {}", SafeText::from_untrusted(problem))
+                    .map_err(CliError::stdout)?;
+            }
+            writeln!(writer).map_err(CliError::stdout)?;
+        }
+    }
+    writer.flush().map_err(CliError::stdout)?;
+    Ok(CommandOutcome::Success)
+}
+
 /// Inspect a stored artifact without reopening any source root.
 pub fn run_inspect(
     args: &CorpusInspectArgs,
@@ -949,17 +984,33 @@ pub fn run_inspect(
     runtime.block_on(inspect_artifact(args, terminal, output))
 }
 
+pub(super) fn inspect_path(path: &Path) -> Result<PathBuf, CliError> {
+    let reference = path
+        .to_str()
+        .and_then(crate::corpus_store::Reference::parse);
+    match reference {
+        Some(reference) if !path.exists() => crate::corpus_store::recorded(&reference),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 async fn inspect_artifact(
     args: &CorpusInspectArgs,
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
     let started = Instant::now();
-    let artifact = CorpusArtifact::open(&args.artifact)?;
-    if args.metadata && output == OutputMode::Tsv {
-        return Err(CliError::InvalidArgs(
-            "corpus inspect --metadata requires human or JSONL output".into(),
-        ));
+    let path = inspect_path(&args.artifact)?;
+    let artifact = CorpusArtifact::open(&path)?;
+    if (args.metadata || args.annotations) && output == OutputMode::Tsv {
+        let flag = if args.metadata {
+            "--metadata"
+        } else {
+            "--annotations"
+        };
+        return Err(CliError::InvalidArgs(format!(
+            "corpus inspect {flag} requires human or JSONL output"
+        )));
     }
     let verification = if args.verify {
         let report = artifact.verify_integrity().await?;
@@ -984,6 +1035,39 @@ async fn inspect_artifact(
     } else {
         None
     };
+    let annotations = if args.annotations {
+        use crate::protocol::sources::{AnnotationReport, RelationCoverage};
+        let cancel = terminal.cancellation();
+        let Some(spans) = artifact
+            .token_reader()?
+            .span_kind_counts(args.after_span_kind.as_deref(), cancel)?
+        else {
+            return Ok(CommandOutcome::Cancelled);
+        };
+        let Some(document) = view.document_annotation_coverage(cancel).await? else {
+            return Ok(CommandOutcome::Cancelled);
+        };
+        Some(AnnotationReport {
+            span_kinds: spans.kinds,
+            unlisted_spans: spans.unlisted_spans,
+            relation_layers: document
+                .relation_layers
+                .into_iter()
+                .map(|(layer, count)| {
+                    (
+                        layer,
+                        RelationCoverage {
+                            observed_sentences: count.observed_sentences,
+                            edges: count.edges,
+                        },
+                    )
+                })
+                .collect(),
+            entity_memberships: document.entity_memberships,
+        })
+    } else {
+        None
+    };
     if terminal.cancellation().is_cancelled() {
         return Ok(CommandOutcome::Cancelled);
     }
@@ -1005,7 +1089,7 @@ async fn inspect_artifact(
             writeln!(
                 writer,
                 "prepared corpus: {}",
-                SafeText::from_untrusted(&args.artifact.display().to_string())
+                SafeText::from_untrusted(&path.display().to_string())
             )
             .map_err(CliError::stdout)?;
             writeln!(
@@ -1026,6 +1110,56 @@ async fn inspect_artifact(
                 record.semantic_identity
             )
             .map_err(CliError::stdout)?;
+            if let Some(annotations) = &annotations {
+                writeln!(writer, "Declared token attributes").map_err(CliError::stdout)?;
+                for field in &analyzer.schema {
+                    writeln!(
+                        writer,
+                        "  {}  {}",
+                        SafeText::from_untrusted(&field.key),
+                        field.kind
+                    )
+                    .map_err(CliError::stdout)?;
+                }
+                writeln!(writer, "Observed span kinds").map_err(CliError::stdout)?;
+                for (kind, count) in &annotations.span_kinds {
+                    writeln!(
+                        writer,
+                        "  {}  {count} spans",
+                        SafeText::from_untrusted(kind)
+                    )
+                    .map_err(CliError::stdout)?;
+                }
+                if annotations.unlisted_spans > 0
+                    && let Some((last, _)) = annotations.span_kinds.last_key_value()
+                {
+                    writeln!(
+                        writer,
+                        "  {} more spans. Continue with --after-span-kind={}",
+                        annotations.unlisted_spans,
+                        SafeText::from_untrusted(&lingrep_cli_common::quote_posix(last))
+                    )
+                    .map_err(CliError::stdout)?;
+                }
+                writeln!(writer, "Observed document relation layers").map_err(CliError::stdout)?;
+                for (layer, count) in &annotations.relation_layers {
+                    let label = serde_json::to_value(layer)
+                        .map_err(|error| CliError::Parse(error.to_string()))?;
+                    let label = label.as_str().unwrap_or_default();
+                    writeln!(
+                        writer,
+                        "  {label}  {} sentences, {} edges",
+                        count.observed_sentences, count.edges
+                    )
+                    .map_err(CliError::stdout)?;
+                }
+                writeln!(
+                    writer,
+                    "{} entity memberships",
+                    annotations.entity_memberships
+                )
+                .map_err(CliError::stdout)?;
+            }
         }
         publish_projected(
             &mut writer,
@@ -1038,7 +1172,7 @@ async fn inspect_artifact(
                 aggregate_state: AggregateState::Known {
                     inventory: protocol_inventory(report.inventory),
                 },
-                artifact_path: Some(args.artifact.display().to_string()),
+                artifact_path: Some(path.display().to_string()),
                 analyzer: Some(analyzer),
             })),
             output,
@@ -1085,6 +1219,7 @@ async fn inspect_artifact(
                 termination: Termination::Eof,
                 verification,
                 metadata,
+                annotations,
             })),
             output,
         )?;
@@ -1370,6 +1505,7 @@ fn protocol_complete(report: DiscoveryReport, elapsed_millis: u64) -> SourcesCom
         termination: Termination::Eof,
         verification: None,
         metadata: None,
+        annotations: None,
     }
 }
 

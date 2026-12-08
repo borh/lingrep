@@ -1,6 +1,7 @@
 //! Command dispatch boundaries.
 
 mod analyzer;
+mod analyzer_packages;
 pub(crate) mod attributes;
 pub mod check;
 mod check_diagram;
@@ -125,10 +126,14 @@ pub fn dispatch(
     }
     match &cli.command {
         Command::Analyzer(args) => match &args.command {
+            AnalyzerCommand::Packages(args) => analyzer_packages::run(args, output),
             AnalyzerCommand::Prepare(args) => analyzer::run(args, config, output),
         },
         Command::Doctor(args) => doctor::run(args, config, terminal, output),
         Command::Dictionary(args) => match &args.command {
+            DictionaryCommand::List => dictionary::run_list(output),
+            DictionaryCommand::Inspect(args) => dictionary::run_inspect(args, output),
+            DictionaryCommand::Search(args) => dictionary::run_search(args, terminal, output),
             DictionaryCommand::Install(args) => dictionary::run_install(args, output),
         },
         Command::Neighbors(args) => neighbors::run(args, output),
@@ -145,14 +150,16 @@ pub fn dispatch(
         Command::Fmt(args) => fmt::run(args, output),
         Command::Matches(args) => matches::run(args, config, terminal, output, cli.color),
         Command::Summarize(args) => summarize::run(args, config, terminal, output),
-        Command::Table(args) => table::run(args, terminal, output),
-        Command::Contrast(args) => contrast::run(args, terminal, output),
+        Command::Table(args) => table::run(args, config, terminal, output),
+        Command::Contrast(args) => contrast::run(args, config, terminal, output),
         Command::Mine(args) => mine::run(args, terminal, output),
         Command::Question(args) => match &args.command {
+            crate::cli::QuestionCommand::Init(args) => question::init(args, output),
             crate::cli::QuestionCommand::Run(args) => question::run(args, cli, config, terminal),
         },
         Command::MineSignificance(args) => mine::significance(args, terminal, output),
         Command::Corpus(args) => match &args.command {
+            CorpusCommand::List => corpus::run_list(output),
             CorpusCommand::Sources(args) => corpus::run_sources(args, config, terminal, output),
             CorpusCommand::Build(args) => corpus::run_build(args, config, terminal, output),
             CorpusCommand::Inspect(args) => corpus::run_inspect(args, config, terminal, output),

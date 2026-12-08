@@ -28,6 +28,7 @@ pub mod diff;
 pub mod discovery;
 pub mod disk;
 pub mod doctor;
+pub mod inventory;
 pub mod invocation;
 pub mod manpages;
 pub mod mining;

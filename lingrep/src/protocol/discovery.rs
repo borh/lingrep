@@ -42,15 +42,19 @@ macro_rules! contract_ids {
 contract_ids! {
     Attributes => "lingrep.attributes/v1",
     AttributesTsv => "lingrep.attributes-tsv/v1",
+    AnalyzerPackages => "lingrep.analyzer-packages/v1",
     Capabilities => "lingrep.capabilities/v1",
     Check => "lingrep.check/v1",
     Completions => "lingrep.completions/v1",
     Conllu => "lingrep.conllu/v1",
     Contrast => "lingrep.contrast/v1",
+    CorpusNames => "lingrep.corpus-names/v1",
     Diagnostic => super::diagnostic::SCHEMA,
     Diff => super::diff::SCHEMA,
     Disk => "lingrep.disk/v1",
     Dictionary => "lingrep.dictionary/v1",
+    DictionaryCatalog => "lingrep.dictionary-catalog/v1",
+    DictionarySearch => "lingrep.dictionary-search/v1",
     Doctor => "lingrep.doctor/v1",
     EvidenceTsv => "lingrep.evidence-tsv/v1",
     Invocation => "lingrep.invocation/v1",
@@ -62,6 +66,7 @@ contract_ids! {
     ProtocolContract => "lingrep.protocol-contract/v1",
     Prune => "lingrep.prune/v1",
     Query => super::query::SCHEMA,
+    Question => lingrep_cli_common::protocol::question::QUESTION_V2,
     Sources => "lingrep.sources/v1",
     SourcesTsv => "lingrep.sources-tsv/v1",
     Status => "lingrep.status/v1",
@@ -157,7 +162,7 @@ pub enum StreamShape {
 pub enum ContractBuildError {
     #[error("failed to serialize derived JSON Schema: {0}")]
     Serialize(#[from] serde_json::Error),
-    #[error("derived schema for {0:?} has no unique top-level schema property")]
+    #[error("derived schema for {0:?} has no unique top-level version property")]
     MissingSchemaProperty(ContractId),
 }
 
@@ -165,8 +170,12 @@ pub fn envelope_schema<T: JsonSchema>(
     id: ContractId,
 ) -> Result<serde_json::Value, ContractBuildError> {
     let mut schema = serde_json::to_value(schemars::schema_for!(T))?;
+    let version_property = match id {
+        ContractId::Question => "/properties/format",
+        _ => "/properties/schema",
+    };
     let property = schema
-        .pointer_mut("/properties/schema")
+        .pointer_mut(version_property)
         .ok_or(ContractBuildError::MissingSchemaProperty(id))?;
     *property = serde_json::json!({"type": "string", "const": id.as_str()});
     Ok(schema)

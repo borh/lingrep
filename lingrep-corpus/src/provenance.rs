@@ -1317,6 +1317,14 @@ macro_rules! input_columns_query {
 type TextBlock = Arc<[candidate::CandidateSentence]>;
 
 impl ProvenanceView {
+    /// Counts observed document relation layers and stored edges.
+    pub async fn document_annotation_coverage(
+        &self,
+        cancel: &lingrep_core::execution::CancellationFlag,
+    ) -> Result<Option<crate::DocumentAnnotationCoverage>, CorpusError> {
+        crate::document_relations::annotation_coverage(&self.pool, cancel).await
+    }
+
     /// Returns the declared relation layers for a sentence with an observation record.
     pub async fn relation_observation(
         &self,

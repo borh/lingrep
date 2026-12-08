@@ -9,10 +9,42 @@ use lingrep_cli_common::corpus_names::{Reference, recorded_artifact};
 use lingrep_cli_common::protocol::question::Question;
 
 use super::CommandOutcome;
-use crate::cli::{Cli, Command, ExecutionCliConfig, QuestionRunArgs};
+use crate::cli::{Cli, Command, ExecutionCliConfig, QuestionInitArgs, QuestionRunArgs};
 use crate::error::CliError;
 use crate::presentation::OutputMode;
 use crate::terminal::TerminalArbiter;
+
+pub fn init(args: &QuestionInitArgs, mode: OutputMode) -> Result<CommandOutcome, CliError> {
+    use lingrep_cli_common::protocol::question::{Catalog, QUESTION_V2};
+    use std::io::{self, Write as _};
+
+    let question = Question {
+        format: QUESTION_V2.into(),
+        catalog: Catalog {
+            source: args.pattern.clone(),
+            pattern: None,
+        },
+        corpus: None,
+        scope: None,
+        overlaps: None,
+        vectors_blake3: None,
+        sample: None,
+        exclude_sentences: None,
+        group_by: None,
+        contrast: None,
+        presentation: None,
+    };
+    let mut writer = io::stdout().lock();
+    if mode == OutputMode::Jsonl {
+        crate::protocol::write_jsonl(&mut writer, &question)?;
+    } else {
+        let json = serde_json::to_string_pretty(&question)
+            .map_err(|error| CliError::Parse(error.to_string()))?;
+        writeln!(writer, "{json}").map_err(CliError::stdout)?;
+    }
+    writer.flush().map_err(CliError::stdout)?;
+    Ok(CommandOutcome::Success)
+}
 
 pub fn run(
     args: &QuestionRunArgs,
@@ -223,6 +255,7 @@ pub fn run(
             args,
             cli,
             &color,
+            config,
             terminal,
         );
     }
@@ -408,6 +441,7 @@ fn contrast_answer(
     args: &QuestionRunArgs,
     cli: &Cli,
     color: &str,
+    config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
     // The catalog is compiled here first, so that its errors are reported as
@@ -486,5 +520,5 @@ fn contrast_answer(
     }
     // The table is deleted with `directory` when the answer is written, so
     // the run record names none.
-    super::contrast::answer(contrast, String::new(), terminal, lowered.output)
+    super::contrast::answer(contrast, String::new(), config, terminal, lowered.output)
 }

@@ -635,7 +635,11 @@ Prepared sentence ordinals stay fixed under a scope. Direct input
 compacts ordinals as it admits sentences.
 [Output lookup](#machine-output)
 
-## Saved questions: `ling question run`
+## Saved questions
+
+Use `ling question init > question.json` to generate an editable starter.
+Pass `--pattern SOURCE` to put your own catalog source in the file. Run
+`ling --json contracts lingrep.question/v2` for the JSON Schema.
 
 A question is a JSON value holding a catalog's source text and optionally
 a corpus name, a scope clause and an overlap choice.
@@ -868,8 +872,10 @@ dictionary, or segmentation selects a different prepared artifact.
 
 ### Use Vibrato with UniDic
 
-Run `ling dictionary install` for the default CWJ edition. For another
-edition, install it and pass the resulting path with `--dict-path`.
+Run `ling dictionary list` to see the available editions and their licenses.
+Install the default CWJ edition with `ling dictionary install`. To use
+another edition, install it by name and pass the resulting path with
+`--dict-path`.
 [Dictionary editions and lookup order](../DICTIONARIES.md)
 
 ### Use native Sudachi
@@ -882,6 +888,15 @@ Use a dictionary in the `SudachiBinaryDic` container. The earlier
 version-header container is rejected. Mode A supplies `sudachi.b`
 and `sudachi.c` spans, and mode B supplies `sudachi.c` spans.
 See `ling tokenize --help-all` for split modes and resources.
+
+### Inspect or search a UniDic dictionary
+
+Use `ling dictionary list` to see packaged editions and local install
+status. `ling dictionary inspect` reports the selected file and its
+digest. `ling dictionary search WORD` shows the stored morphological
+entries for a surface. Use `--field lemma` to find its inflected forms.
+See the [dictionary guide](../DICTIONARIES.md#inspect-and-search) for
+reading search, name selection, and JSONL output.
 
 ### Use an external protocol adapter
 
@@ -896,11 +911,17 @@ ling corpus build --analyzer-config "$CFG" --output corpus.lingcorpus source.txt
 ling matches --corpus corpus.lingcorpus --patterns catalog.lx
 ```
 
-For Stanza, specify packages for the language and include POS and lemma
-together for morphology. Include `mwt` when the selected tokenizer
-requires it.
+List the available Stanza languages, then look up the packages and defaults
+for the target language. The inventory reads the current Lingrep release's
+versioned Stanza resource catalog without downloading model weights. Use
+`--resources FILE` to read a local copy of that catalog.
+`ling analyzer packages ginza` shows the fixed GiNZA model.
+For Stanza, include POS and lemma together for morphology and include
+`mwt` when the selected tokenizer requires it.
 
 ```bash
+ling analyzer packages stanza
+ling analyzer packages stanza --language fr
 ling analyzer prepare stanza --output ./analyzers/stanza-fr \
   --language fr --package tokenize=gsd_nocharlm --package mwt=gsd \
   --package pos=gsd_nocharlm --package lemma=gsd_nocharlm \
@@ -914,6 +935,46 @@ stops when the analyzer returns more sentences for one batch than
 `--batch-sentences` allows. Raise `--batch-sentences` if that happens.
 `--adapter-workers` can speed up supported CPU builds. Each worker
 loads a model, so choose a count that fits available memory.
+
+#### Python environments and accelerators
+
+`ling analyzer prepare` is the release-based setup for GiNZA and Stanza.
+It uses uv to provision a pinned Python and install hash-locked wheels into
+the output directory. Repeating the command verifies the existing bundle.
+To use an existing CPython 3.14 with `venv` and `pip`, supply its executable.
+This installs the same CPU wheel set and keeps the supplied base Python as a
+runtime dependency.
+
+```bash
+ling analyzer prepare ginza --output ./analyzers/ginza-pip \
+  --python "$(command -v python3.14)"
+```
+
+For a source checkout, use `uv run --locked` to synchronize the adapter
+environment from its project lock and run setup in one command. Set
+`UV_PROJECT_ENVIRONMENT` to an absolute path so the generated analyzer
+configuration can keep using that interpreter. Use a separate environment
+and bundle for each backend.
+
+```bash
+UV_PROJECT_ENVIRONMENT="$PWD/analyzers/stanza-fr/runtime" \
+  uv run --project python/stanza-adapter --locked --no-dev --python 3.14 \
+  --extra cpu lingrep-stanza-setup --output ./analyzers/stanza-fr/bundle \
+  --backend cpu --language fr --package tokenize=gsd_nocharlm --package mwt=gsd \
+  --probe-text 'Je mange du pain.'
+ling tokenize --profile text --analyzer-config ./analyzers/stanza-fr/bundle/analyzer.toml source.txt
+```
+
+For GiNZA, use `python/spacy-adapter` with `--extra spacy --extra ginza`
+and run `lingrep-spacy-setup --model ja_ginza` with the same output and
+probe-text options. Use `--backend cpu` to select CPU explicitly. For
+compatible GPU hosts, select `--extra cuda` with `--backend cuda` or
+`--extra rocm` with `--backend rocm`. The lockfiles select the matching wheel
+sources. The host supplies the driver and a supported GPU. Stanza's ROCm
+extra targets Linux x86-64. The spaCy adapter also supports `mps` on
+supported Apple Silicon hosts with the `cpu` extra for Torch.
+An isolated uv run is suitable for a one-off command such as setup help.
+A prepared bundle needs its environment to persist across invocations.
 
 A handmade configuration for a sealed spaCy bundle uses the following
 fields. Paths resolve relative to the TOML file. Choose a configuration
@@ -943,7 +1004,9 @@ adapter's schema.
 ### Use CaboCha, KyTea, or KNP
 
 Run the optional adapter helper from a Lingrep source checkout with Python
-3.10 or newer. Put the analyzer executable on PATH or pass `--binary`.
+3.10 or newer. Live CaboCha, KyTea and KNP adapters use the Python standard
+library, so you can use the system interpreter directly. Put the analyzer
+executable on PATH or pass `--binary`. Vibrato, Sudachi and CoNLL-U need no Python.
 The commands write an analyzer configuration that records the installed
 executables and resources. Keep the checkout and the specified resources
 available when analyzing raw text.
@@ -1051,6 +1114,16 @@ queries. Use [document relation constraints](pattern-language-reference.md#docum
 for directed links, [shared entity constraints](pattern-language-reference.md#shared-entities)
 for resolved mention peers, and ordinary span patterns for NER and clauses.
 
+For a non-uv import, create a venv, install the same rhoknp version and
+invoke the helper with that interpreter.
+
+```bash
+python3 -m venv ./analyzers/rhoknp
+./analyzers/rhoknp/bin/python -m pip install rhoknp==1.8.2
+./analyzers/rhoknp/bin/python "$adapter" \
+  import-knp parsed.knp --semantic-relations > parsed.conllu
+```
+
 `ling tokenize --output-format conllu` retains inline span and relation
 annotations from files and prepared corpora. With `--limit N`, it retains
 links between exported sentences and records each excluded target's
@@ -1138,8 +1211,23 @@ under a name, and a query then names the corpus instead of a path.
 
 ```bash
 ling corpus build --name essays --md-recover-conversion-artifacts essays/
+ling corpus list
+ling corpus inspect essays --metadata --annotations
 ling matches --corpus essays --patterns catalog.lx
 ```
+
+The list shows the last recorded artifact and analysis identity for each
+saved name, including names whose artifacts need attention. Inspection
+reads the recorded artifact without reading the source. An existing path
+takes precedence when inspecting a bare name. `--metadata` lists fields
+available for `--where`. Prepared queries warn with
+`scope_field_unavailable` when their document or sentence fields are
+missing. `--annotations` lists the token attributes, span-kind counts, and
+stored document-relation layers with counts for edges and observed
+sentences. It also counts resolved entity memberships. A layer with an
+observed sentence and zero edges was explicitly observed. For inventories
+with more than 256 span kinds, pass `--after-span-kind KIND` with the last
+kind shown to see the next page.
 
 A query by name reads the source to derive its identity, reuses the
 artifact beside the source when one matches, and otherwise prepares one. A

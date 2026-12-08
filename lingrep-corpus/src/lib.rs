@@ -33,6 +33,7 @@
 //! ```
 
 mod document_relations;
+pub use document_relations::{DocumentAnnotationCoverage, RelationLayerCoverage};
 pub use lingrep_core::corpus::document_relations::StoredRelation;
 mod artifact;
 pub mod build_window;
@@ -109,7 +110,7 @@ pub use siblings::{
     finish_prune_leftover, foreign_entries, is_newer_format, is_older_format, prune_leftovers,
     recorded_source_identity, remove_older_format, remove_realization,
 };
-pub use tokens::{PreparedSentenceSource, PreparedTokenReader};
+pub use tokens::{PreparedSentenceSource, PreparedTokenReader, SpanKindCounts};
 pub use verify::{ComponentVerification, VerificationReport};
 
 /// Executes `work` inside `pool` when a caller-owned pool is supplied, or

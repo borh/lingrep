@@ -94,6 +94,9 @@ impl QueryScope {
             warn_read_time_excluded, warn_self_label_no_ops, warn_unused_labels,
         };
         warn_self_label_no_ops(self_labels, config, run_id)?;
+        if let Some(scope) = &self.prepared_scope {
+            super::query_scope::warn_unavailable_metadata(scope, config, Some(run_id))?;
+        }
         if let Some(clause) = clause {
             if let Some(policy) = &self.read_time_policy {
                 warn_read_time_excluded(clause, policy, config, run_id)?;

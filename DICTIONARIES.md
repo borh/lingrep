@@ -7,6 +7,7 @@ for Vibrato and published on the
 ## Install
 
 ```bash
+ling dictionary list               # available editions, licenses and install status
 ling dictionary install            # cwj, the default
 ling dictionary install novel      # any name from the table below
 ```
@@ -36,6 +37,32 @@ rather than editing them in place, especially while a process has them mapped.
 | `kindai-bungo` | `unidic-kindai-bungo-202512.dic` | 785 MB | 2.49 GB | CC BY-NC-SA 4.0 |
 | `kinsei-edo` | `unidic-kinsei-edo-202512.dic` | 726 MB | 2.65 GB | CC BY-NC-SA 4.0 |
 | `kinsei-bungo` | `unidic-kinsei-bungo-202512.dic` | 779 MB | 2.87 GB | CC BY-NC-SA 4.0 |
+
+## Inspect and search
+
+`ling dictionary list` shows the editions present in the install directory.
+Use `ling --json dictionary list` for the install paths and pinned digests.
+`ling dictionary inspect` reads the selected dictionary and identifies a
+packaged edition by its digest. Inspection reports the digest over the
+uncompressed dictionary and the size of the file on disk.
+
+```bash
+ling dictionary inspect
+ling dictionary inspect --name novel
+ling dictionary search はし
+ling dictionary search 行う --field lemma --limit all
+ling dictionary search ハシ --field reading --match prefix
+ling --json dictionary search 猫 --dict-path /path/to/unidic.dic
+```
+
+Search returns stored UniDic entries in dictionary row order. Homographs
+have separate word IDs. The default field is the exact surface. The
+`reading` field is the lexeme reading (`lForm`), and `pronunciation` is
+the pronunciation of the stored form (`pron`). Prefix and substring
+search use literal characters from the selected field. Search reads the
+Vibrato lexicon directly. Results include the dictionary digest in JSONL
+and retain the original UniDic feature names. A search shows up to 25
+entries by default. Use `--limit all` to stream every matching entry.
 
 ## Licenses
 
