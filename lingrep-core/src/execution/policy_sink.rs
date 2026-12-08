@@ -629,9 +629,7 @@ impl<'a> BlockMatcher<'a> {
         for (index, sentence) in sentences.iter().enumerate() {
             let matches = match self.catalog.find_matches_with_output(sentence, &lease) {
                 Ok(matches) => matches,
-                Err(BoundExecutionError::Resource(MatchResourceError::BatchOutput { .. }))
-                    if sentences.len() > 1 =>
-                {
+                Err(BoundExecutionError::Resource(MatchResourceError::BatchOutput { .. })) => {
                     let standalone = OutputBudget::default().with_cancellation(Some(self.cancel));
                     self.catalog
                         .find_matches_with_output(sentence, &standalone)

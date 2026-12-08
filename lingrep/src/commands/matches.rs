@@ -1588,6 +1588,8 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
     }
 }
 
+const MAX_RENDERED_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
 struct RenderedRecords {
     lines: Vec<u8>,
     /// For each sentence rendered completely: where its lines end in `lines`,
@@ -1667,11 +1669,14 @@ impl<W: Write> DirectMatchSink<'_, W> {
                                 &view(record),
                             ) {
                                 Ok(offsets_missing) => {
-                                    offsets_omitted += u64::from(offsets_missing)
+                                    if rendered.lines.len() > MAX_RENDERED_CHUNK_BYTES {
+                                        return None;
+                                    }
+                                    offsets_omitted += u64::from(offsets_missing);
                                 }
                                 Err(error) => {
                                     rendered.error = Some(error);
-                                    return rendered;
+                                    return Some(rendered);
                                 }
                             }
                         }
@@ -1679,20 +1684,34 @@ impl<W: Write> DirectMatchSink<'_, W> {
                             .sentences
                             .push((rendered.lines.len(), offsets_omitted));
                     }
-                    rendered
+                    Some(rendered)
                 })
                 .collect::<Vec<_>>()
         });
 
         let mut controls = Vec::with_capacity(locations.len());
-        let mut unpublished = locations.iter().zip(records);
-        for rendered in rendered {
+        let mut unpublished = locations.iter().zip(sentences).zip(records);
+        for (rendered, chunk_locations) in rendered.into_iter().zip(locations.chunks(chunk)) {
+            let Some(rendered) = rendered else {
+                let (streamed, cancelled) = publish_ordered(
+                    unpublished.by_ref().take(chunk_locations.len()),
+                    cancel,
+                    |((location, sentence), records)| {
+                        self.publish(location, sentence, records.iter().map(view), Instant::now)
+                    },
+                )?;
+                controls.extend(streamed);
+                if cancelled {
+                    return Ok((controls, true));
+                }
+                continue;
+            };
             let mut written = 0;
             for (end, offsets_omitted) in rendered.sentences {
                 if cancel.is_cancelled() {
                     return Ok((controls, true));
                 }
-                let (location, records) = unpublished
+                let ((location, _), records) = unpublished
                     .next()
                     .expect("a rendered sentence has a location");
                 self.writer
@@ -1983,6 +2002,48 @@ mod tests {
             8,
             "one line per record still reaches the destination"
         );
+    }
+
+    #[test]
+    fn oversized_rendered_chunks_stream_in_sentence_order() {
+        let mut large = sink_test_location();
+        large.source_name = Arc::from("x".repeat(64 * 1024));
+        let locations = [large, sink_test_location()];
+        let sentences = [sink_test_sentence(), sink_test_sentence()];
+        let records = [sink_test_matches(80), sink_test_matches(3)];
+        let mut serial = CountingWriter::default();
+        {
+            let mut sink = sink_over(&mut serial, MatchSinkOutput::Jsonl);
+            for ((location, sentence), records) in locations.iter().zip(&sentences).zip(&records) {
+                sink.push(location, sentence, records).unwrap();
+            }
+        }
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let mut parallel = CountingWriter::default();
+        let mut sink = sink_over(&mut parallel, MatchSinkOutput::Jsonl);
+        let (controls, cancelled) = sink
+            .push_partition(
+                &pool,
+                &locations,
+                &sentences,
+                &records,
+                &CancellationFlag::default(),
+            )
+            .unwrap();
+
+        assert!(!cancelled);
+        assert_eq!(
+            controls,
+            records.each_ref().map(|records| SinkControl::Continue {
+                records_emitted: records.len(),
+            }),
+        );
+        assert_eq!(parallel.bytes, serial.bytes);
+        assert_eq!(parallel.writes, records[0].len() + 1);
     }
 
     #[test]

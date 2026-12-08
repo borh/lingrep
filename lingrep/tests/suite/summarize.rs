@@ -4839,3 +4839,52 @@ fn summarize_reports_published_token_widths_for_span_keys_and_windows() {
         serde_json::json!({"1":2,"2":2})
     );
 }
+
+#[test]
+fn prepared_summary_retries_a_single_sentence_block_after_batch_output_exhaustion() {
+    let dictionary = MiniDictionary::new();
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("sentences.txt");
+    let artifact = temp.path().join("sentences.lingcorpus");
+    fs::write(&input, "猫。\n".repeat(257)).unwrap();
+    assert_success(
+        &lingrep()
+            .args(["corpus", "build", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--output")
+            .arg(&artifact)
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+
+    let run = |options: &[&str]| {
+        let result = lingrep()
+            .env("LINGREP_TEST_MATCH_OUTPUT_BYTES", "4096")
+            .args([
+                "--json",
+                "summarize",
+                "--workers",
+                "1",
+                "--batch-sentences",
+                "257",
+                "--by-document",
+                "--pattern",
+                "cats := [text=猫]+.",
+                "--corpus",
+            ])
+            .arg(&artifact)
+            .args(options)
+            .output()
+            .unwrap();
+        assert_success(&result);
+        parse_jsonl(&result.stdout)
+    };
+
+    let reference = run(&["--trace-policy", "1"]);
+    let wave = run(&[]);
+    assert_eq!(event(&wave, "document"), event(&reference, "document"));
+    let counters = |rows: &[serde_json::Value]| event(rows, "complete")["data"]["counters"].clone();
+    assert_eq!(counters(&wave), counters(&reference));
+    assert_eq!(counters(&wave)["matches_found"], 257);
+}

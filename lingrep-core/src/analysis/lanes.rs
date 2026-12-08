@@ -9,10 +9,9 @@ use super::{
     AnalysisError, AnalyzerPlan, AnalyzerSession, TextUnit, ValidatedAnalysisBatch,
     analyzer::sealed,
 };
+
 /// An [`AnalyzerSession`] that analyzes bounded batches on a caller-owned
 /// Rayon pool and returns results in input order.
-/// large it is. The bounds that govern it are unchanged and still
-/// [`ExecutionLimits`](crate::execution::ExecutionLimits)'.
 pub struct AnalyzerLanes<'pool, P: AnalyzerPlan> {
     plan: &'pool P,
     schema: TokenSchema,
