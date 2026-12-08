@@ -3,7 +3,7 @@
 use super::assertion::AssertionLookup;
 #[cfg(test)]
 use super::assertion::NoAssertions;
-use super::dense::DenseMachine;
+use super::dense::{DenseMachine, ResolvedClosure};
 use super::emit::{DenseSpan, MatchSink};
 use super::predicate::{CompiledPositionAssertion, PREDICATE_SITE_DENSE_MAIN, PredicateSession};
 use super::resource::{MatchResourceError, OutputBudget};
@@ -196,6 +196,49 @@ pub(crate) fn find_matches_with_transitions_dense<S: TokenSequence + ?Sized>(
     (matches, transitions)
 }
 
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn advance_frontier<S: TokenSequence + ?Sized, T>(
+    dense: &DenseMachine,
+    predicates: &PredicateSession<'_>,
+    tokens: &S,
+    index: usize,
+    index_u32: u32,
+    current_states: &[ActiveState],
+    next_states: &mut Vec<ActiveState>,
+    on_transition: &mut T,
+) where
+    T: FnMut(usize, usize, usize),
+{
+    for &current_state in current_states {
+        let state = current_state.state as usize;
+        let start_token = if state == 0 {
+            index_u32
+        } else {
+            current_state.start_token
+        };
+        for &edge in dense.consume_edges(state) {
+            let matched = match edge.predicate() {
+                None => true,
+                Some(predicate_id) => predicates.matches_at_site::<PREDICATE_SITE_DENSE_MAIN, _>(
+                    predicate_id,
+                    tokens,
+                    index,
+                ),
+            };
+            if !matched {
+                continue;
+            }
+            debug!("Transition: {}→{} ✓", state, edge.next_state);
+            on_transition(state, index, edge.next_state as usize);
+            next_states.push(ActiveState {
+                state: edge.next_state,
+                start_token,
+            });
+        }
+    }
+}
+
 fn find_matches_internal<S: TokenSequence + ?Sized, A: AssertionLookup, T>(
     output: &OutputBudget,
     dense: &DenseMachine,
@@ -244,59 +287,69 @@ where
     current_states.clear();
     closed_buf.clear();
     for index in 0..tokens.len() {
-        spawn::inject_spawns(
-            dense,
-            predicates,
-            tokens,
-            index,
-            &mut current_states,
-            &mut scratch,
-            assertion_holds,
-        );
-        if current_states.is_empty() {
-            continue;
-        }
-
-        if log::log_enabled!(log::Level::Trace) {
-            let token = SequenceToken::new(tokens, index)
-                .expect("matching index is inside the token sequence");
-            trace!(
-                "Processing token[{}]: {:?} with {} active states",
-                index,
-                token.scalar_key(form_key()).unwrap_or("<no-text>"),
-                current_states.len()
-            );
-        }
-
-        next_states.clear();
         let index_u32 = u32::try_from(index).expect("sentence token count fits u32");
+        next_states.clear();
 
-        for &current_state in &current_states {
-            let state = current_state.state as usize;
-            let start_token = if state == 0 {
-                index_u32
-            } else {
-                current_state.start_token
-            };
-            for &edge in dense.consume_edges(state) {
-                let matched = match edge.predicate() {
-                    None => true,
-                    Some(predicate_id) => predicates
-                        .matches_at_site::<PREDICATE_SITE_DENSE_MAIN, _>(
-                            predicate_id,
-                            tokens,
-                            index,
-                        ),
-                };
-                if !matched {
+        match &dense.spawn_table {
+            spawn::SpawnTable::Empty => {
+                current_states.clear();
+                continue;
+            }
+            spawn::SpawnTable::Declined(_) => {
+                inject_declined_spawn(
+                    dense,
+                    index,
+                    &mut scratch,
+                    assertion_holds,
+                    &mut current_states,
+                );
+                if current_states.is_empty() {
                     continue;
                 }
-                debug!("Transition: {}→{} ✓", state, edge.next_state);
-                on_transition(state, index, edge.next_state as usize);
-                next_states.push(ActiveState {
-                    state: edge.next_state,
-                    start_token,
-                });
+                advance_frontier(
+                    dense,
+                    predicates,
+                    tokens,
+                    index,
+                    index_u32,
+                    &current_states,
+                    &mut next_states,
+                    on_transition,
+                );
+            }
+            spawn::SpawnTable::Active(table) => {
+                if !current_states.is_empty() {
+                    if log::log_enabled!(log::Level::Trace) {
+                        let token = SequenceToken::new(tokens, index)
+                            .expect("matching index is inside the token sequence");
+                        trace!(
+                            "Processing token[{}]: {:?} with {} carried states",
+                            index,
+                            token.scalar_key(form_key()).unwrap_or("<no-text>"),
+                            current_states.len()
+                        );
+                    }
+                    advance_frontier(
+                        dense,
+                        predicates,
+                        tokens,
+                        index,
+                        index_u32,
+                        &current_states,
+                        &mut next_states,
+                        on_transition,
+                    );
+                }
+                spawn::inject_active_spawns(
+                    table,
+                    predicates,
+                    tokens,
+                    index,
+                    &mut next_states,
+                    &mut scratch,
+                    assertion_holds,
+                    on_transition,
+                );
             }
         }
 
@@ -321,49 +374,185 @@ where
                 group_end += 1;
             }
 
+            if group_end == group_start + 1 {
+                let state = next_states[group_start].state as usize;
+                match dense.resolve_closure(state) {
+                    ResolvedClosure::Inline {
+                        final_pattern,
+                        consume_state,
+                    } => {
+                        if let Some(fs_name) = final_pattern {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        if let Some(target) = consume_state {
+                            closed_buf.push(ActiveState {
+                                state: target,
+                                start_token,
+                            });
+                        }
+                        group_start = group_end;
+                        continue;
+                    }
+                    ResolvedClosure::Expanded {
+                        finals,
+                        consumes,
+                        asserts: [],
+                    } => {
+                        for &fs_name in finals {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        for &target in consumes {
+                            closed_buf.push(ActiveState {
+                                state: target,
+                                start_token,
+                            });
+                        }
+                        group_start = group_end;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
             scratch.begin_generation();
             work.clear();
             for &seed in &next_states[group_start..group_end] {
-                let state = seed.state as usize;
+                let state_u32 = seed.state;
+                let state = state_u32 as usize;
                 if !scratch.mark_visited(state) {
                     continue;
                 }
-                if let Some(fs_name) = dense.final_pattern(state) {
-                    sink.emit(fs_name, start_token as usize, end_pos)?;
-                }
-                if dense.has_consume_edges(state) {
-                    closed_buf.push(seed);
-                }
-                if !dense.epsilon_edges(state).is_empty() {
-                    work.push(seed.state);
+                match dense.resolve_closure(state) {
+                    ResolvedClosure::Inline {
+                        final_pattern,
+                        consume_state,
+                    } => {
+                        if let Some(fs_name) = final_pattern {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        if let Some(target) = consume_state
+                            && (target == state_u32 || scratch.mark_visited(target as usize))
+                        {
+                            closed_buf.push(ActiveState {
+                                state: target,
+                                start_token,
+                            });
+                        }
+                    }
+                    ResolvedClosure::Expanded {
+                        finals,
+                        consumes,
+                        asserts,
+                    } => {
+                        for &fs_name in finals {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        for &target in consumes {
+                            if target == state_u32 || scratch.mark_visited(target as usize) {
+                                closed_buf.push(ActiveState {
+                                    state: target,
+                                    start_token,
+                                });
+                            }
+                        }
+                        for &edge in asserts {
+                            if let Some(assertion_index) = edge.assertion_index()
+                                && !assertion_holds(
+                                    dense.assertion_by_index(assertion_index),
+                                    end_pos,
+                                )
+                            {
+                                continue;
+                            }
+                            let next_state = edge.next_state as usize;
+                            if scratch.mark_visited(next_state) {
+                                work.push(edge.next_state);
+                            }
+                        }
+                    }
+                    ResolvedClosure::Fallback => {
+                        work.push(state_u32);
+                    }
                 }
             }
 
             let mut cursor = 0usize;
             while cursor < work.len() {
-                let state = work[cursor] as usize;
+                let state_u32 = work[cursor];
+                let state = state_u32 as usize;
                 cursor += 1;
-                for &edge in dense.epsilon_edges(state) {
-                    if let Some(assertion_index) = edge.assertion_index()
-                        && !assertion_holds(dense.assertion_by_index(assertion_index), end_pos)
-                    {
-                        continue;
+                match dense.resolve_closure(state) {
+                    ResolvedClosure::Inline {
+                        final_pattern,
+                        consume_state,
+                    } => {
+                        if let Some(fs_name) = final_pattern {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        if let Some(target) = consume_state
+                            && (target == state_u32 || scratch.mark_visited(target as usize))
+                        {
+                            closed_buf.push(ActiveState {
+                                state: target,
+                                start_token,
+                            });
+                        }
                     }
-                    let next_state = edge.next_state as usize;
-                    if !scratch.mark_visited(next_state) {
-                        continue;
+                    ResolvedClosure::Expanded {
+                        finals,
+                        consumes,
+                        asserts,
+                    } => {
+                        for &fs_name in finals {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        for &target in consumes {
+                            if target == state_u32 || scratch.mark_visited(target as usize) {
+                                closed_buf.push(ActiveState {
+                                    state: target,
+                                    start_token,
+                                });
+                            }
+                        }
+                        for &edge in asserts {
+                            if let Some(assertion_index) = edge.assertion_index()
+                                && !assertion_holds(
+                                    dense.assertion_by_index(assertion_index),
+                                    end_pos,
+                                )
+                            {
+                                continue;
+                            }
+                            let next_state = edge.next_state as usize;
+                            if scratch.mark_visited(next_state) {
+                                work.push(edge.next_state);
+                            }
+                        }
                     }
-                    if let Some(fs_name) = dense.final_pattern(next_state) {
-                        sink.emit(fs_name, start_token as usize, end_pos)?;
-                    }
-                    if dense.has_consume_edges(next_state) {
-                        closed_buf.push(ActiveState {
-                            state: edge.next_state,
-                            start_token,
-                        });
-                    }
-                    if !dense.epsilon_edges(next_state).is_empty() {
-                        work.push(edge.next_state);
+                    ResolvedClosure::Fallback => {
+                        if let Some(fs_name) = dense.final_pattern(state) {
+                            sink.emit(fs_name, start_token as usize, end_pos)?;
+                        }
+                        if dense.has_consume_edges(state) {
+                            closed_buf.push(ActiveState {
+                                state: state_u32,
+                                start_token,
+                            });
+                        }
+                        for &edge in dense.epsilon_edges(state) {
+                            if let Some(assertion_index) = edge.assertion_index()
+                                && !assertion_holds(
+                                    dense.assertion_by_index(assertion_index),
+                                    end_pos,
+                                )
+                            {
+                                continue;
+                            }
+                            let next_state = edge.next_state as usize;
+                            if scratch.mark_visited(next_state) {
+                                work.push(edge.next_state);
+                            }
+                        }
                     }
                 }
             }
@@ -538,5 +727,67 @@ mod filter_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pure_epsilon_closure_matches_fallback_bfs() {
+        use crate::fsm::matcher::predicate::PredicateSession;
+        use crate::fsm::{CompileLimits, PatternSource, compile_catalog};
+        use crate::token_match::{TokenAttributeIndex, TokenInfo};
+
+        let source = "\
+            fragment F := ([text=a] | [text=b]) [text=c]?.
+            pattern seq := @F [text=d]+.
+            pattern opt := [text=a] ([text=b] | [text=c])* [text=c]? [text=d].
+            pattern end_anchor := [text=a] [text=b]? $.
+            pattern prev_mid := [text=a] preceded_by([text=a]) [text=b].
+            pattern multi := [text=a] ([text=b] | [text=b] [text=c]).
+            pattern nested := (([text=a]+ | [text=b]+) [text=c]?)+.
+        ";
+        let compiled = compile_catalog(
+            PatternSource::named("closure-diff.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        let predicates = compiled.matcher.predicates_for_test().clone();
+        let dense = compiled.matcher.dense_for_test().clone();
+        let mut fallback = dense.clone();
+        fallback.force_closure_fallback_for_test();
+
+        let orths = ["a", "b", "c", "d", "x"];
+        let mut seed = 0x1234_5678_9abc_def0_u64;
+        let mut next_u = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let mut total_matches = 0usize;
+        for _ in 0..300 {
+            let len = next_u() % 14;
+            let tokens: Vec<TokenInfo> = (0..len)
+                .map(|_| {
+                    let mut t = TokenInfo::default();
+                    t.set(
+                        TokenAttributeIndex::Orth,
+                        orths[next_u() % orths.len()].into(),
+                    );
+                    t
+                })
+                .collect();
+            let s1 = PredicateSession::new_unmemoized(&predicates);
+            let (expected_matches, mut expected_t) =
+                super::find_matches_with_transitions_dense(&fallback, &s1, &tokens);
+            drop(s1);
+            let s2 = PredicateSession::new_unmemoized(&predicates);
+            let (actual_matches, mut actual_t) =
+                super::find_matches_with_transitions_dense(&dense, &s2, &tokens);
+            assert_eq!(actual_matches, expected_matches, "tokens: {tokens:?}");
+            expected_t.sort_unstable();
+            actual_t.sort_unstable();
+            assert_eq!(actual_t, expected_t, "tokens: {tokens:?}");
+            total_matches += actual_matches.len();
+        }
+        assert!(total_matches > 200, "vacuous test: {total_matches}");
     }
 }

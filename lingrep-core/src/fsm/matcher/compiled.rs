@@ -2083,6 +2083,7 @@ mod tests {
                 "execution-metrics.lx",
                 concat!(
                     "pattern captured := (?<x> a).\n",
+                    "pattern pair := a a.\n",
                     "pattern equal := (?<u> a) same_as($u).",
                 ),
             ),
@@ -2192,11 +2193,19 @@ mod tests {
     #[cfg(feature = "bench-instrumentation")]
     #[test]
     fn instrumentation_execution_metrics_dense_single_token_signature() {
-        let metrics = metrics_for("pattern plain := [text=a].", vec![token("a", "X")]);
+        let single = metrics_for("pattern plain := [text=a].", vec![token("a", "X")]);
 
-        assert_eq!(metrics.dense_main_transition_predicate_calls, 1);
-        assert_eq!(metrics.dense_predicate_calls, 1);
-        assert_eq!(metrics.spawn_predicate_calls, 1);
+        assert_eq!(single.dense_main_transition_predicate_calls, 0);
+        assert_eq!(single.dense_predicate_calls, 0);
+        assert_eq!(single.spawn_predicate_calls, 1);
+
+        let two = metrics_for(
+            "pattern pair := [text=a] [text=b].",
+            vec![token("a", "X"), token("b", "X")],
+        );
+        assert_eq!(two.dense_main_transition_predicate_calls, 1);
+        assert_eq!(two.dense_predicate_calls, 1);
+        assert_eq!(two.spawn_predicate_calls, 2);
     }
 
     #[cfg(feature = "bench-instrumentation")]

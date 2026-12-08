@@ -34,11 +34,36 @@ pub(crate) struct Program {
     variable_attributes: Box<[AttributeLocator]>,
     relations: Box<[RuntimeRelation]>,
     enhanced_relations: Box<[RuntimeEnhancedRelation]>,
+    /// Whether any positive graph relation requires an empty node (`node.kind=empty`),
+    /// so sentences whose enhanced graph carries no empty nodes can exit immediately.
+    requires_empty_node: bool,
+    /// Indices of positive `RuntimeLayer::Enhanced` relations with a finite
+    /// `RelationLabels::Listed` set, ordered from smallest label set to largest
+    /// so rare labels reject non-matching sentences before indexing or token scanning.
+    required_enhanced_labels: Box<[usize]>,
+    /// Fast path for programs whose surface expression is a single one-token
+    /// capture `(?<x> P)` with no interpretation recipe.
+    single_capture: Option<SingleCapture>,
     basic_binder_names: Box<[compact_str::CompactString]>,
     basic_surface_captures: Box<[CaptureId]>,
     node_constraints: Box<[NodeConstraint<RuntimeEnhancedEndpoint>]>,
     /// The negation of [`ExecutionDefinition::publishes_nested_matches`].
     drops_nested: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SingleCapture {
+    /// `None` for unconstrained `[]`, `Some(predicate)` otherwise.
+    predicate: Option<PredicateId>,
+    /// Most-selective positive `RuntimeLayer::Enhanced` `Edge` relation with a
+    /// listed label set whose head or dependent is `Surface(capture)`.
+    anchor_relation: Option<(usize, AnchorRole)>,
+}
+
+#[derive(Clone, Copy)]
+enum AnchorRole {
+    Head,
+    Dependent,
 }
 
 #[derive(Clone)]
@@ -357,6 +382,82 @@ impl Program {
                 }
             }
         }
+        let requires_empty_node = enhanced_relations.iter().any(|relation| {
+            relation.polarity == RelationPolarity::Positive
+                && [&relation.head, &relation.dependent]
+                    .into_iter()
+                    .any(endpoint_requires_empty_node)
+        });
+        let mut required_enhanced_labels: Vec<(usize, usize)> = enhanced_relations
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, relation)| {
+                if relation.polarity == RelationPolarity::Positive
+                    && matches!(relation.layer, RuntimeLayer::Enhanced)
+                    && matches!(relation.extent, RelationExtent::Edge | RelationExtent::Path)
+                    && let RelationLabels::Listed(labels) = &relation.labels
+                {
+                    Some((labels.len(), idx))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        required_enhanced_labels.sort_unstable();
+        let required_enhanced_labels: Box<[usize]> = required_enhanced_labels
+            .into_iter()
+            .map(|(_, idx)| idx)
+            .collect();
+
+        let single_capture = if captures.len() == 1
+            && definition.interpretation.is_none()
+            && let (
+                ExecutionExpr::Capture {
+                    expr: raw_inner, ..
+                },
+                RuntimeExpr::Capture {
+                    id,
+                    expr: rt_inner,
+                    relations: cap_relations,
+                },
+            ) = (&definition.expr, &runtime)
+            && cap_relations.is_empty()
+            && id.index() == 0
+            && let (ExecutionExpr::Token(raw_pred), RuntimeExpr::Token(predicate)) =
+                (&**raw_inner, &**rt_inner)
+        {
+            let anchor_relation = enhanced_relations
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, relation)| {
+                    if relation.polarity != RelationPolarity::Positive
+                        || !matches!(relation.layer, RuntimeLayer::Enhanced)
+                        || relation.extent != RelationExtent::Edge
+                    {
+                        return None;
+                    }
+                    let RelationLabels::Listed(labels) = &relation.labels else {
+                        return None;
+                    };
+                    let role = match (&relation.head, &relation.dependent) {
+                        (RuntimeEnhancedEndpoint::Surface(c), _) if *c == *id => AnchorRole::Head,
+                        (_, RuntimeEnhancedEndpoint::Surface(c)) if *c == *id => {
+                            AnchorRole::Dependent
+                        }
+                        _ => return None,
+                    };
+                    Some((labels.len(), idx, role))
+                })
+                .min_by_key(|&(len, idx, _)| (len, idx))
+                .map(|(_, idx, role)| (idx, role));
+            Some(SingleCapture {
+                predicate: (!raw_pred.is_empty()).then_some(*predicate),
+                anchor_relation,
+            })
+        } else {
+            None
+        };
+
         let node_constraints = definition
             .node_constraints
             .iter()
@@ -382,6 +483,9 @@ impl Program {
             variable_attributes: variable_attributes.into_boxed_slice(),
             relations,
             enhanced_relations,
+            requires_empty_node,
+            required_enhanced_labels,
+            single_capture,
             basic_binder_names: basic_binders.into_iter().collect(),
             basic_surface_captures: basic_surface.into_iter().collect(),
             node_constraints,
@@ -603,6 +707,32 @@ impl Program {
         if enhanced_graph.is_none() && self.has_enhanced_relations() {
             return Ok(Vec::new());
         }
+        #[cfg(test)]
+        let use_oracle = tests::UNPRUNED_ORACLE.get();
+        #[cfg(not(test))]
+        let use_oracle = false;
+        if !use_oracle {
+            if self.requires_empty_node
+                && enhanced_graph.is_none_or(|graph| graph.empty_nodes().is_empty())
+            {
+                return Ok(Vec::new());
+            }
+            if !self.required_enhanced_labels.is_empty() {
+                let Some(graph) = enhanced_graph else {
+                    return Ok(Vec::new());
+                };
+                let edges = graph.edges();
+                for &rel_idx in &self.required_enhanced_labels {
+                    let labels = &self.enhanced_relations[rel_idx].labels;
+                    if !edges.iter().any(|edge| {
+                        matches!(edge.head(), EnhancedHead::Node(_))
+                            && relation_label_matches(labels, edge.relation())
+                    }) {
+                        return Ok(Vec::new());
+                    }
+                }
+            }
+        }
         let spans = tokens.spans();
         let constraint_count = self
             .definition
@@ -646,6 +776,24 @@ impl Program {
                 .is_some_and(SpanSearch::covers_all_spans);
         let graph_index = (!self.enhanced_relations.is_empty())
             .then(|| SentenceGraphIndex::build(self, tokens, enhanced_graph));
+        if !HAS_VALUES
+            && !use_oracle
+            && directed.is_none()
+            && span_search.is_none()
+            && let Some(sc) = self.single_capture
+        {
+            return self.matches_single_capture(
+                sc,
+                budget,
+                predicates,
+                tokens,
+                enhanced_graph,
+                graph_index.as_ref(),
+                alternate_projection.as_ref(),
+                check_span_constraints,
+                span_probes,
+            );
+        }
         let mut span_cursor = 0usize;
         for start in 0..tokens.len() {
             let candidates = if let Some(span_search) = &span_search {
@@ -897,6 +1045,180 @@ impl Program {
                         graph_bindings,
                     });
                 }
+            }
+        }
+        Ok(matches)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matches_single_capture<S: TokenSequence + ?Sized>(
+        &self,
+        sc: SingleCapture,
+        budget: &mut MatchBudget<'_>,
+        predicates: &PredicateSession<'_>,
+        tokens: &S,
+        enhanced_graph: Option<&EnhancedGraph>,
+        graph_index: Option<&SentenceGraphIndex<'_>>,
+        alternate_projection: Option<&AttributeKey>,
+        check_span_constraints: bool,
+        span_probes: usize,
+    ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
+        let spans = tokens.spans();
+        let links = tokens.document_links();
+        let mut matches = Vec::new();
+        let mut observations = measure::Observations::default();
+        let mut basic_observation_usable = None;
+        let mut earlier = EarlierStarts::default();
+        let mut candidate = Candidate {
+            position: 0,
+            slots: vec![None; 1],
+            any_order_branches: Vec::new(),
+        };
+        let mut counts = Vec::new();
+        for start in 0..tokens.len() {
+            let end = start + 1;
+            if self.drops_nested && earlier.extends_past(end) {
+                continue;
+            }
+            if let Some((rel_idx, role)) = sc.anchor_relation {
+                let gi = graph_index.expect("graph index built when enhanced relations exist");
+                let node = EnhancedNodeId::Word { token_index: start };
+                let edges = match role {
+                    AnchorRole::Head => gi.enh_edges_for_head(node),
+                    AnchorRole::Dependent => gi.enh_edges_for_dep(node),
+                };
+                let labels = &self.enhanced_relations[rel_idx].labels;
+                if !edges.iter().any(|&edge_idx| {
+                    relation_label_matches(labels, gi.enhanced_edges[edge_idx as usize].relation())
+                }) {
+                    continue;
+                }
+            }
+            if let Some(predicate) = sc.predicate
+                && !predicates
+                    .matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(predicate, tokens, start)
+            {
+                continue;
+            }
+            candidate.position = end;
+            candidate.slots[0] = Some((start, end));
+            counts.clear();
+            if !self.relations_hold(
+                predicates,
+                &candidate,
+                tokens,
+                &mut basic_observation_usable,
+                &mut counts,
+            ) {
+                continue;
+            }
+            if check_span_constraints {
+                budget.work(&self.definition.name, span_probes)?;
+                if !self.span_constraints_hold(&candidate, start, spans) {
+                    continue;
+                }
+            }
+            if let Some(misc) = alternate_projection
+                && !self.alternate_constraints_hold(&candidate, tokens, misc, budget)?
+            {
+                continue;
+            }
+            let assignments =
+                self.enhanced_assignments(budget, &candidate, tokens, enhanced_graph, graph_index)?;
+            let assignments = document::extend_assignments(
+                budget,
+                &self.definition,
+                &candidate,
+                start,
+                spans,
+                links,
+                assignments,
+            )?;
+            if assignments.is_empty() {
+                continue;
+            }
+            if !counts.is_empty() {
+                let bytes = counts
+                    .iter()
+                    .map(|binding| size_of::<GraphBinding>() + binding.name().len())
+                    .sum();
+                budget.allocate(&self.definition.name, bytes)?;
+                counts.sort();
+            }
+            earlier.publish(end);
+            let measures = if self.measures.is_empty() {
+                None
+            } else {
+                budget.work(&self.definition.name, 1)?;
+                Some(self.measure(
+                    &candidate,
+                    start,
+                    &mut observations,
+                    predicates,
+                    tokens,
+                    budget,
+                )?)
+            };
+            for assignment in &assignments {
+                let graph_bytes =
+                    if self.enhanced_relations.is_empty() && assignment.document.is_empty() {
+                        0
+                    } else {
+                        self.public_graph_bytes(budget, assignment, tokens, enhanced_graph)?
+                    };
+                if !self.enhanced_relations.is_empty() {
+                    budget.allocate(
+                        self.definition.name.as_str(),
+                        graph_bytes
+                            .saturating_add(self.definition.name.len())
+                            .saturating_add(
+                                self.captures
+                                    .iter()
+                                    .map(|capture| 128 + capture.name.len() + capture.path.len())
+                                    .sum::<usize>(),
+                            ),
+                    )?;
+                }
+                budget.output.reserve_vec(&mut matches, 1)?;
+                if !assignment.nodes.is_empty()
+                    || !assignment.edges.is_empty()
+                    || !assignment.document.is_empty()
+                {
+                    budget.output.reserve(graph_bytes)?;
+                }
+                let captures = self.public_captures(&candidate, budget.output)?;
+                let mut graph_bindings =
+                    self.public_graph_bindings(assignment, tokens, enhanced_graph);
+                if !counts.is_empty() {
+                    budget
+                        .output
+                        .reserve_buffer::<GraphBinding>(counts.len() + graph_bindings.len())?;
+                    budget
+                        .output
+                        .reserve(counts.iter().map(|binding| binding.name().len()).sum())?;
+                    let mut bindings = graph_bindings.into_vec();
+                    bindings.extend(counts.iter().cloned());
+                    graph_bindings = bindings.into_boxed_slice();
+                }
+                if let Some(measures) = measures.as_ref() {
+                    budget
+                        .output
+                        .reserve_buffer::<GraphBinding>(measures.len() + graph_bindings.len())?;
+                    budget
+                        .output
+                        .reserve(measures.iter().map(|m| m.name().len()).sum())?;
+                    let mut bindings = graph_bindings.into_vec();
+                    bindings.extend(measures.iter().cloned());
+                    bindings.sort();
+                    graph_bindings = bindings.into_boxed_slice();
+                }
+                matches.push(ProgramMatch {
+                    interpretations: Box::default(),
+                    start,
+                    end,
+                    captures,
+                    graph_bindings,
+                });
             }
         }
         Ok(matches)
@@ -1876,6 +2198,29 @@ pub(crate) fn dependency_relation_key() -> AttributeKey {
 
 pub(crate) fn enhanced_graph_key() -> AttributeKey {
     AttributeKey::new("dep.enhanced").expect("dep.enhanced is a canonical attribute key")
+}
+
+fn endpoint_requires_empty_node(endpoint: &RuntimeEnhancedEndpoint) -> bool {
+    let RuntimeEnhancedEndpoint::Graph {
+        symbolic, members, ..
+    } = endpoint
+    else {
+        return false;
+    };
+    !symbolic.is_empty()
+        && symbolic.iter().zip(members).all(|(predicate, members)| {
+            predicate.iter().zip(members).any(|(atom, members)| {
+                if atom.attr.as_str() != "node.kind" {
+                    return false;
+                }
+                let word_matches = match (&atom.value, members) {
+                    (AttrValueType::OneOf(_), Some(members)) => members.contains("word"),
+                    (AttrValueType::NotIn(_), Some(members)) => !members.contains("word"),
+                    _ => scalar_value_matches("word", &atom.value),
+                };
+                word_matches == atom.complement
+            })
+        })
 }
 
 fn compile_enhanced_endpoint(endpoint: &ExecutionEnhancedEndpoint) -> RuntimeEnhancedEndpoint {
@@ -4761,5 +5106,84 @@ mod tests {
                 && directed.iter().any(|m| m.pattern == "later_dep"),
             "every span-directed shape must produce matches: {directed:?}"
         );
+    }
+
+    #[test]
+    fn enhanced_preconditions_and_single_capture_match_unpruned_oracle() {
+        let source = r#"
+            pattern empty_gapping :=
+                (?<overt> [])
+                where $overt -[enhanced * as $link]-> (?<elided> [node.kind=empty]),
+                      $elided -[enhanced nsubj|obj as $role]-> (?<arg> []).
+
+            pattern relcl_head_anchor :=
+                (?<antecedent> [])
+                where $antecedent -[enhanced acl:relcl as $clause]-> (?<pred> []),
+                      $pred -[enhanced nsubj|obj as $role]-> $antecedent.
+
+            pattern ref_dep_anchor :=
+                (?<dep> [dep.head!=0 & dep.rel~/.+/])
+                where not basic_head($dep) -[enhanced *]-> $dep,
+                      (?<antecedent> []) -[enhanced ref]-> $dep.
+
+            pattern basic_pair :=
+                (?<dep> [dep.head!=0 & dep.rel~/.+/])
+                where basic_head($dep) -[enhanced * as $e]-> $dep.
+        "#;
+        let compiled = compile_catalog(
+            PatternSource::named("enhanced-fastpath.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher;
+        let bound = compiled
+            .bind(&crate::corpus::conllu::token_schema())
+            .unwrap();
+
+        let conllu = concat!(
+            "# sent_id = no_empty_no_relcl\n",
+            "1\tDogs\tdog\tNOUN\tNNS\t_\t2\tnsubj\t2:nsubj\t_\n",
+            "2\trun\trun\tVERB\tVBP\t_\t0\troot\t0:root\t_\n",
+            "\n",
+            "# sent_id = relcl_and_ref\n",
+            "1\tThe\tthe\tDET\tDT\t_\t2\tdet\t2:det\t_\n",
+            "2\tbook\tbook\tNOUN\tNN\t_\t0\troot\t0:root|5:obj\t_\n",
+            "3\tthat\tthat\tPRON\tWDT\t_\t5\tobj\t2:ref\t_\n",
+            "4\tshe\tshe\tPRON\tPRP\t_\t5\tnsubj\t5:nsubj\t_\n",
+            "5\tread\tread\tVERB\tVBD\t_\t2\tacl:relcl\t2:acl:relcl\t_\n",
+            "\n",
+            "# sent_id = gapping_empty\n",
+            "1\tSue\tSue\tPROPN\tNNP\t_\t2\tnsubj\t2:nsubj\t_\n",
+            "2\tlikes\tlike\tVERB\tVBZ\t_\t0\troot\t0:root\t_\n",
+            "3\tcoffee\tcoffee\tNOUN\tNN\t_\t2\tobj\t2:obj\t_\n",
+            "4\tand\tand\tCCONJ\tCC\t_\t5\tcc\t5.1:cc\t_\n",
+            "5\tBill\tBill\tPROPN\tNNP\t_\t2\tconj\t5.1:nsubj\t_\n",
+            "5.1\tlikes\tlike\tVERB\tVBZ\t_\t_\t_\t2:conj:and\t_\n",
+            "6\ttea\ttea\tNOUN\tNN\t_\t5\torphan\t5.1:obj\t_\n",
+            "\n",
+        );
+
+        let mut total_matches = Vec::new();
+        for read in crate::corpus::conllu::Reader::new(conllu.as_bytes(), "test") {
+            let read = read.unwrap();
+            let input = BoundSentenceInput::new(
+                read.project(bound.projection()).unwrap(),
+                EnhancedGraphInput::Observation(read.enhanced_graph().clone()),
+            );
+            let fast = bound.find_matches_input(&input).unwrap();
+            UNPRUNED_ORACLE.set(true);
+            let oracle = bound.find_matches_input(&input).unwrap();
+            UNPRUNED_ORACLE.set(false);
+            assert_eq!(fast, oracle);
+            total_matches.extend(fast);
+        }
+        assert!(total_matches.iter().any(|m| m.pattern == "empty_gapping"));
+        assert!(
+            total_matches
+                .iter()
+                .any(|m| m.pattern == "relcl_head_anchor")
+        );
+        assert!(total_matches.iter().any(|m| m.pattern == "ref_dep_anchor"));
+        assert!(total_matches.iter().any(|m| m.pattern == "basic_pair"));
     }
 }

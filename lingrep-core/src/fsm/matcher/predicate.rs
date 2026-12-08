@@ -1115,6 +1115,26 @@ impl PredicateCatalog {
         }
     }
 
+    /// Whether a `SpawnDispatch` candidate hit proves `id` holds with no
+    /// further attribute evaluation.
+    ///
+    /// True for an empty predicate (`[]`, unconditionally true) or a single
+    /// uncomplemented `Single`/`OneOf` atom (which `SpawnDispatch` indexes
+    /// directly under `scheme_a` without placing the group in `always`).
+    pub(crate) fn is_proved_by_dispatch(&self, id: PredicateId) -> bool {
+        match &self.predicates[id.index()] {
+            CompiledPredicate::Empty => true,
+            CompiledPredicate::Single(attribute) => {
+                !attribute.complement
+                    && matches!(
+                        attribute.value,
+                        CompiledValue::Single(_) | CompiledValue::OneOf(_)
+                    )
+            }
+            CompiledPredicate::Multiple(_) => false,
+        }
+    }
+
     pub(crate) fn intern(&mut self, attrs: &[SymbolicAttrValue]) -> PredicateId {
         if let Some(index) = self.predicates.iter().position(|predicate| {
             predicate.definition_eq(attrs, &self.regexes, &self.regex_literals)
