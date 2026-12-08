@@ -569,7 +569,7 @@ impl Program {
 
     pub(crate) fn extract<S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
         predicates: &PredicateSession<'_>,
         tokens: &S,
         start: usize,
@@ -1712,7 +1712,7 @@ impl Program {
     fn public_captures(
         &self,
         candidate: &Candidate,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
     ) -> Result<Box<[Capture]>, MatchResourceError> {
         let count = self
             .captures

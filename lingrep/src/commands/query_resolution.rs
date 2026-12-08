@@ -1064,6 +1064,27 @@ impl MatchingQuerySession {
         ))
     }
 
+    pub(crate) fn has_sentence_sample(&self) -> bool {
+        self.sentence_sample.is_some()
+    }
+
+    pub(crate) fn into_completed(
+        self,
+        report: ExecutionReport,
+        max_tokenized_bytes: usize,
+    ) -> MatchingRunOutcome {
+        MatchingRunOutcome::Completed(Box::new(CompletedMatchingQuery {
+            lifecycle: self.lifecycle,
+            metrics: QueryCompletionMetrics {
+                report,
+                max_tokenized_bytes,
+                source_stats: self.source.into_stats(),
+                scope: self.scope,
+                run_id: self.run_id,
+            },
+        }))
+    }
+
     /// Runs `execute_observed` over the session's bound catalog and corpus,
     /// tracking tokenized-batch high-water bytes and honoring scope admission.
     pub(crate) fn execute<S>(

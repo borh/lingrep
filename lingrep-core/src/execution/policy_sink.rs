@@ -10,14 +10,19 @@ use rayon::prelude::*;
 use super::runner::publish_ordered;
 
 use crate::execution::{
-    CancellationFlag, ExecutionError, MatchSink, SentenceLocation, SinkControl,
+    CancellationFlag, ExecutionError, ExecutionReport, MatchSink, SentenceLocation, SinkControl,
 };
 use crate::fsm::AnchorEvaluator;
+use crate::fsm::BoundCatalog;
+use crate::fsm::BoundExecutionError;
+use crate::fsm::MatchResourceError;
 use crate::fsm::ProgramStats;
+use crate::fsm::PublishedRecord;
+use crate::fsm::matcher::resource::{OutputBudget, SharedOutputBudget};
 use crate::fsm::policy::{CatalogPolicy, PolicyStats, apply_policy_records, strip_hidden};
 use crate::fsm::policy_trace::PolicyTrace;
 use crate::fsm::types::Match;
-use crate::token_match::TokenSequence;
+use crate::token_match::{BoundTokenSentence, TokenSequence};
 
 /// Applies a catalog's declared result policy to everything an inner sink
 /// receives.
@@ -468,5 +473,217 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
 
     fn finish_batch(&mut self) -> Result<(), ExecutionError> {
         self.inner.finish_batch().map_err(Into::into)
+    }
+}
+
+/// Shared batch-level matcher output budget used by worker-local block
+/// evaluation.
+pub struct BatchOutputBudget(SharedOutputBudget);
+
+/// Post-policy records produced for one sentence during worker-local block
+/// evaluation.
+pub enum BlockSentenceRecords {
+    /// Raw or synthetic-stripped matches (for policy-free or `--raw-matches` runs).
+    Raw(Vec<Match>),
+    /// Derived records produced by applying a declared publication policy.
+    Published(Vec<PublishedRecord>),
+}
+
+/// Aggregated counters, policy tallies, and span observations produced by
+/// evaluating one decoded token block on a single worker.
+pub struct EvaluatedBlockSummary {
+    pub sentences_matched: usize,
+    pub tokens_scanned: usize,
+    pub matches_found: usize,
+    pub policy_stats: PolicyStats,
+    pub program_stats: ProgramStats,
+    pub span_kinds_observed: Vec<bool>,
+}
+
+/// Worker-local matcher and policy evaluator for lookaround-free prepared
+/// blocks.
+///
+/// Runs matching and policy application on the same worker that decoded each
+/// token block so intermediate matches and published records stay in L1/L2
+/// cache and never cross threads or cache domains.
+pub struct BlockMatcher<'a> {
+    catalog: &'a BoundCatalog,
+    policy: CatalogPolicy,
+    anchors: AnchorEvaluator<'a>,
+    mode: PolicyMode,
+    span_kinds: Box<[String]>,
+    cancel: &'a CancellationFlag,
+}
+
+impl<'a> BlockMatcher<'a> {
+    /// Constructs a block matcher for `catalog` and `publication`, or returns
+    /// `None` when the catalog requires cross-sentence lookaround windows,
+    /// enhanced graphs, out-of-set label tracking, or policy tracing.
+    #[must_use]
+    pub fn new(
+        catalog: &'a BoundCatalog,
+        publication: Publication,
+        cancel: &'a CancellationFlag,
+    ) -> Option<Self> {
+        let compiled = &catalog.compiled;
+        if publication.trace_capacity().is_some()
+            || !compiled.lookaround_reach().is_empty()
+            || compiled.requires_enhanced_graph()
+            || !compiled.label_declarations().is_empty()
+        {
+            return None;
+        }
+        let policy = compiled.catalog_policy().clone();
+        let mode = match publication.selection() {
+            PolicySelection::Apply => {
+                if policy.declared() {
+                    PolicyMode::Apply
+                } else if policy.has_selection() {
+                    PolicyMode::Raw
+                } else {
+                    PolicyMode::Passthrough
+                }
+            }
+            PolicySelection::Raw => {
+                if policy.hidden().is_empty() && !policy.has_selection() {
+                    PolicyMode::Passthrough
+                } else {
+                    PolicyMode::Raw
+                }
+            }
+        };
+        let span_kinds = compiled.span_constraint_kinds().keys().cloned().collect();
+        Some(Self {
+            catalog,
+            policy,
+            anchors: compiled.anchor_evaluator(),
+            mode,
+            span_kinds,
+            cancel,
+        })
+    }
+
+    /// Creates a fresh batch-scoped output budget wired to this matcher's
+    /// cancellation flag.
+    #[must_use]
+    pub fn new_batch_budget(&self) -> BatchOutputBudget {
+        BatchOutputBudget(SharedOutputBudget::default().with_cancellation(Some(self.cancel)))
+    }
+
+    /// Initializes the [`ExecutionReport`] whose policy-program slots match
+    /// this catalog's policy.
+    #[must_use]
+    pub fn initial_report(&self) -> ExecutionReport {
+        ExecutionReport {
+            program_stats: ProgramStats::for_program(self.policy.program()),
+            ..ExecutionReport::default()
+        }
+    }
+
+    /// Merges one block's policy tallies and span observations into `report`.
+    pub fn merge_block_summary(
+        &self,
+        report: &mut ExecutionReport,
+        summary: EvaluatedBlockSummary,
+    ) {
+        report.policy_stats.merge_from(summary.policy_stats);
+        report.program_stats.merge_from(summary.program_stats);
+        if !summary.span_kinds_observed.is_empty() {
+            report
+                .span_kinds_observed
+                .resize(summary.span_kinds_observed.len(), false);
+            for (slot, observed) in report
+                .span_kinds_observed
+                .iter_mut()
+                .zip(summary.span_kinds_observed)
+            {
+                *slot = *slot || observed;
+            }
+        }
+    }
+
+    /// Matches and applies policy to every sentence in `sentences` on the
+    /// calling worker, handing each sentence's records to `on_sentence` before
+    /// advancing to the next sentence.
+    pub fn evaluate_block<E>(
+        &self,
+        sentences: &[BoundTokenSentence],
+        budget: &BatchOutputBudget,
+        mut on_sentence: impl FnMut(usize, &BoundTokenSentence, BlockSentenceRecords) -> Result<(), E>,
+    ) -> Result<EvaluatedBlockSummary, E>
+    where
+        E: From<ExecutionError>,
+    {
+        let lease = budget.0.lease();
+        let mut sentences_matched = 0usize;
+        let mut tokens_scanned = 0usize;
+        let mut matches_found = 0usize;
+        let mut policy_stats = PolicyStats::default();
+        let mut program_stats = ProgramStats::for_program(self.policy.program());
+        let mut span_kinds_observed = if self.span_kinds.is_empty() {
+            Vec::new()
+        } else {
+            vec![false; self.span_kinds.len()]
+        };
+
+        for (index, sentence) in sentences.iter().enumerate() {
+            let matches = match self.catalog.find_matches_with_output(sentence, &lease) {
+                Ok(matches) => matches,
+                Err(BoundExecutionError::Resource(MatchResourceError::BatchOutput { .. }))
+                    if sentences.len() > 1 =>
+                {
+                    let standalone = OutputBudget::default().with_cancellation(Some(self.cancel));
+                    self.catalog
+                        .find_matches_with_output(sentence, &standalone)
+                        .map_err(ExecutionError::Matching)?
+                }
+                Err(error) => return Err(ExecutionError::Matching(error).into()),
+            };
+            tokens_scanned = tokens_scanned
+                .checked_add(sentence.len())
+                .ok_or(ExecutionError::ResourceAccounting)?;
+            matches_found = matches_found
+                .checked_add(matches.len())
+                .ok_or(ExecutionError::ResourceAccounting)?;
+            sentences_matched += usize::from(!matches.is_empty());
+
+            if !self.span_kinds.is_empty() {
+                let spans = sentence.spans();
+                for (kind, observed) in self.span_kinds.iter().zip(&mut span_kinds_observed) {
+                    if !*observed {
+                        *observed = spans.iter().any(|span| span.kind == *kind);
+                    }
+                }
+            }
+
+            let records = match self.mode {
+                PolicyMode::Passthrough => BlockSentenceRecords::Raw(matches),
+                PolicyMode::Raw => BlockSentenceRecords::Raw(strip_hidden(&self.policy, &matches)),
+                PolicyMode::Apply => {
+                    let positions = self.anchors.positions(sentence);
+                    let records = apply_policy_records(
+                        &self.policy,
+                        &matches,
+                        sentence,
+                        &positions,
+                        &mut policy_stats,
+                        &mut program_stats,
+                        None,
+                    )
+                    .map_err(ExecutionError::PolicyAnchor)?;
+                    BlockSentenceRecords::Published(records)
+                }
+            };
+            on_sentence(index, sentence, records)?;
+        }
+
+        Ok(EvaluatedBlockSummary {
+            sentences_matched,
+            tokens_scanned,
+            matches_found,
+            policy_stats,
+            program_stats,
+            span_kinds_observed,
+        })
     }
 }

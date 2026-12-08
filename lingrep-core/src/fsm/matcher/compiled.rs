@@ -413,7 +413,7 @@ fn catalog_match_key(matched: &Match) -> (usize, usize, &str, Option<&str>) {
 fn merge_catalog_matches(
     ordinary: Vec<Match>,
     lexical: Vec<Match>,
-    output_budget: &OutputBudget,
+    output_budget: &OutputBudget<'_>,
 ) -> Result<Vec<Match>, MatchResourceError> {
     if lexical.is_empty() {
         return Ok(ordinary);
@@ -1072,7 +1072,7 @@ impl CompiledCatalog {
         tokens: &'t S,
         graph: Option<&EnhancedGraph>,
         context: Option<&'t super::LookaroundContext<'t, S>>,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
     ) -> Result<Vec<Match>, MatchResourceError> {
         self.try_find_matches_core(tokens, graph, context, output, &mut NoObserver)
     }
@@ -1083,7 +1083,7 @@ impl CompiledCatalog {
         tokens: &'t S,
         graph: Option<&EnhancedGraph>,
         context: Option<&'t super::LookaroundContext<'t, S>>,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
         observer: &mut O,
     ) -> Result<Vec<Match>, MatchResourceError>
     where
@@ -1319,7 +1319,7 @@ impl CompiledCatalog {
         &self,
         tokens: &S,
         ordinary: Vec<Match>,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
     ) -> Result<Vec<Match>, MatchResourceError> {
         let Some(lexicons) = &self.shared.lexicons else {
             return Ok(ordinary);

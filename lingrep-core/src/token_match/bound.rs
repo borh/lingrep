@@ -49,11 +49,133 @@ pub enum DenseStorageKind {
     Mixed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Immutable string table and flat row-major `u32` cell array shared across
+/// scalar-only sentences decoded from one V1 token block.
+///
+/// Cell value `0` represents an absent scalar (`None`); any non-zero `id`
+/// indexes `strings[id as usize - 1]`.
+#[derive(Debug, Eq, PartialEq)]
+pub struct SharedScalarBlock {
+    keys: Box<[AttributeKey]>,
+    strings: Box<[CompactString]>,
+    cells: Box<[u32]>,
+}
+
+impl SharedScalarBlock {
+    /// Builds a validated shared scalar block.
+    ///
+    /// Returns [`BoundTokenError::ResourceAccounting`] if any non-zero cell
+    /// index is out of bounds for `strings`.
+    pub fn new(
+        keys: Box<[AttributeKey]>,
+        strings: Box<[CompactString]>,
+        cells: Box<[u32]>,
+    ) -> Result<Self, BoundTokenError> {
+        let max_id =
+            u32::try_from(strings.len()).map_err(|_| BoundTokenError::ResourceAccounting)?;
+        if cells.iter().any(|&id| id > max_id) {
+            return Err(BoundTokenError::ResourceAccounting);
+        }
+        Ok(Self {
+            keys,
+            strings,
+            cells,
+        })
+    }
+
+    /// Builds a shared scalar block whose cell indices have already been
+    /// bounds-checked by the decoder.
+    #[must_use]
+    pub fn from_validated_parts(
+        keys: Box<[AttributeKey]>,
+        strings: Box<[CompactString]>,
+        cells: Box<[u32]>,
+    ) -> Self {
+        debug_assert!(cells.iter().all(|&id| (id as usize) <= strings.len()));
+        Self {
+            keys,
+            strings,
+            cells,
+        }
+    }
+
+    /// Sums the heap-allocated string capacities referenced by `cells[offset..offset + len]`.
+    pub fn slice_heap_bytes(&self, offset: usize, len: usize) -> Result<usize, BoundTokenError> {
+        let end = offset
+            .checked_add(len)
+            .filter(|&end| end <= self.cells.len())
+            .ok_or(BoundTokenError::ResourceAccounting)?;
+        let mut bytes = 0usize;
+        for &id in &self.cells[offset..end] {
+            if id != 0 {
+                bytes = add_string_capacity(bytes, &self.strings[id as usize - 1])?;
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Clone, Debug)]
 enum DenseValues {
     Scalars(Box<[Option<CompactString>]>),
+    IndexedScalars {
+        block: Arc<SharedScalarBlock>,
+        offset: u32,
+        len: u32,
+    },
     Mixed(Box<[AttributeCell]>),
 }
+
+impl PartialEq for DenseValues {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scalars(left), Self::Scalars(right)) => left == right,
+            (Self::Mixed(left), Self::Mixed(right)) => left == right,
+            (
+                Self::IndexedScalars {
+                    block: left_block,
+                    offset: left_offset,
+                    len: left_len,
+                },
+                Self::IndexedScalars {
+                    block: right_block,
+                    offset: right_offset,
+                    len: right_len,
+                },
+            ) => {
+                if left_len != right_len {
+                    return false;
+                }
+                if Arc::ptr_eq(left_block, right_block) && left_offset == right_offset {
+                    return true;
+                }
+                let left_ids =
+                    &left_block.cells[*left_offset as usize..(*left_offset + *left_len) as usize];
+                let right_ids = &right_block.cells
+                    [*right_offset as usize..(*right_offset + *right_len) as usize];
+                left_ids.iter().zip(right_ids).all(|(&l, &r)| {
+                    let l_str = (l != 0).then(|| left_block.strings[l as usize - 1].as_str());
+                    let r_str = (r != 0).then(|| right_block.strings[r as usize - 1].as_str());
+                    l_str == r_str
+                })
+            }
+            (Self::Scalars(scalars), Self::IndexedScalars { block, offset, len })
+            | (Self::IndexedScalars { block, offset, len }, Self::Scalars(scalars)) => {
+                if scalars.len() != *len as usize {
+                    return false;
+                }
+                let ids = &block.cells[*offset as usize..(*offset + *len) as usize];
+                scalars.iter().zip(ids).all(|(scalar, &id)| {
+                    let indexed = (id != 0).then(|| block.strings[id as usize - 1].as_str());
+                    scalar.as_deref() == indexed
+                })
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for DenseValues {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum AttributeCell {
@@ -62,10 +184,13 @@ enum AttributeCell {
 }
 
 /// A bounded row-major dense projection of one tokenized sentence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct BoundTokenSentence {
     schema_digest: TokenSchemaDigest,
-    keys: Arc<[AttributeKey]>,
+    /// Present for owned `Scalars` and `Mixed` layouts; `None` for
+    /// `IndexedScalars`, which borrows `keys` from its block-shared
+    /// [`SharedScalarBlock`] to avoid per-sentence atomic refcount traffic.
+    keys: Option<Arc<[AttributeKey]>>,
     width: u8,
     token_count: usize,
     ordinals: [Option<AttributeOrdinal>; super::TokenAttributeIndex::COUNT],
@@ -92,6 +217,24 @@ pub struct BoundTokenSentence {
     document_links: Option<Arc<crate::corpus::document_relations::SentenceRelationLinks>>,
 }
 
+impl fmt::Debug for BoundTokenSentence {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BoundTokenSentence")
+            .field("schema_digest", &self.schema_digest)
+            .field("keys", &self.keys())
+            .field("width", &self.width)
+            .field("token_count", &self.token_count)
+            .field("ordinals", &self.ordinals)
+            .field("values", &self.values)
+            .field("value_bytes", &self.value_bytes)
+            .field("char_offsets", &self.char_offsets)
+            .field("spans", &self.spans)
+            .field("document_links", &self.document_links)
+            .finish()
+    }
+}
+
 /// One token-sized row borrowed from a [`BoundTokenSentence`].
 #[derive(Clone, Copy, Debug)]
 pub struct BoundToken<'a> {
@@ -102,6 +245,10 @@ pub struct BoundToken<'a> {
 #[derive(Clone, Copy, Debug)]
 enum DenseValuesRef<'a> {
     Scalars(&'a [Option<CompactString>]),
+    IndexedScalars {
+        strings: &'a [CompactString],
+        ids: &'a [u32],
+    },
     Mixed(&'a [AttributeCell]),
 }
 
@@ -150,6 +297,18 @@ impl DenseValues {
                 }
                 Ok(bytes)
             }
+            Self::IndexedScalars { block, offset, len } => {
+                let mut bytes = (*len as usize)
+                    .checked_mul(std::mem::size_of::<Option<CompactString>>())
+                    .ok_or(BoundTokenError::ResourceAccounting)?;
+                let ids = &block.cells[*offset as usize..(*offset + *len) as usize];
+                for &id in ids {
+                    if id != 0 {
+                        bytes = add_string_capacity(bytes, &block.strings[id as usize - 1])?;
+                    }
+                }
+                Ok(bytes)
+            }
             Self::Mixed(values) => {
                 let mut bytes = std::mem::size_of_val(values.as_ref());
                 for value in values {
@@ -174,7 +333,41 @@ impl DenseValues {
     }
 }
 
+impl PartialEq for BoundTokenSentence {
+    fn eq(&self, other: &Self) -> bool {
+        self.schema_digest == other.schema_digest
+            && self.width == other.width
+            && self.token_count == other.token_count
+            && self.ordinals == other.ordinals
+            && self.value_bytes == other.value_bytes
+            && self.keys() == other.keys()
+            && self.values == other.values
+            && self.char_offsets == other.char_offsets
+            && self.spans == other.spans
+            && self.document_links == other.document_links
+    }
+}
+
+impl Eq for BoundTokenSentence {}
+
 impl BoundTokenSentence {
+    #[inline]
+    fn keys(&self) -> &[AttributeKey] {
+        if let Some(keys) = &self.keys {
+            keys
+        } else if let DenseValues::IndexedScalars { block, .. } = &self.values {
+            &block.keys
+        } else {
+            &[]
+        }
+    }
+
+    /// Whether this sentence's values are backed by a block-shared
+    /// [`SharedScalarBlock`] (so dropping it frees no per-sentence buffer).
+    #[inline]
+    pub(crate) const fn is_block_shared(&self) -> bool {
+        matches!(self.values, DenseValues::IndexedScalars { .. })
+    }
     pub fn with_document_links(
         mut self,
         links: crate::corpus::document_relations::SentenceRelationLinks,
@@ -254,7 +447,7 @@ impl BoundTokenSentence {
             .zip(target.kinds())
             .map(|(key, &kind)| {
                 let ordinal = self
-                    .keys
+                    .keys()
                     .iter()
                     .position(|candidate| candidate == key)
                     .and_then(|index| u8::try_from(index).ok())
@@ -322,6 +515,56 @@ impl BoundTokenSentence {
             token_count,
             DenseValues::Scalars(values.into_boxed_slice()),
         )
+    }
+
+    /// Constructs a scalar-only sentence backed by a contiguous slice of a
+    /// block-shared [`SharedScalarBlock`], using a precomputed logical
+    /// `value_bytes` residency charge.
+    pub fn from_shared_scalar_slice(
+        projection: &BoundProjection,
+        token_count: usize,
+        block: Arc<SharedScalarBlock>,
+        offset: u32,
+        len: u32,
+        value_bytes: usize,
+    ) -> Result<Self, BoundTokenError> {
+        let expected = token_count
+            .checked_mul(projection.len())
+            .ok_or(BoundTokenError::ResourceAccounting)?;
+        if expected != len as usize {
+            return Err(BoundTokenError::ResourceAccounting);
+        }
+        let end = (offset as usize)
+            .checked_add(len as usize)
+            .ok_or(BoundTokenError::ResourceAccounting)?;
+        if end > block.cells.len() || block.keys.as_ref() != projection.keys() {
+            return Err(BoundTokenError::ResourceAccounting);
+        }
+        if let Some((index, _)) = projection
+            .kinds()
+            .iter()
+            .enumerate()
+            .find(|(_, kind)| **kind != AttributeKind::Scalar)
+        {
+            return Err(BoundTokenError::KindMismatch {
+                ordinal: AttributeOrdinal::new(index as u8),
+                expected: AttributeKind::StringSet,
+                actual: AttributeKind::Scalar,
+            });
+        }
+        Ok(Self {
+            schema_digest: projection.schema_digest(),
+            keys: None,
+            width: u8::try_from(projection.len())
+                .map_err(|_| BoundTokenError::ResourceAccounting)?,
+            token_count,
+            ordinals: projection.ordinal_table(),
+            value_bytes,
+            values: DenseValues::IndexedScalars { block, offset, len },
+            char_offsets: None,
+            spans: None,
+            document_links: None,
+        })
     }
 
     /// Constructs a sentence from schema-typed row-major values.
@@ -402,7 +645,7 @@ impl BoundTokenSentence {
     ) -> Result<Self, BoundTokenError> {
         Ok(Self {
             schema_digest: projection.schema_digest(),
-            keys: projection.shared_keys(),
+            keys: Some(projection.shared_keys()),
             width: u8::try_from(projection.len())
                 .map_err(|_| BoundTokenError::ResourceAccounting)?,
             token_count,
@@ -482,6 +725,7 @@ impl BoundTokenSentence {
     pub const fn backing_len(&self) -> usize {
         match &self.values {
             DenseValues::Scalars(values) => values.len(),
+            DenseValues::IndexedScalars { len, .. } => *len as usize,
             DenseValues::Mixed(values) => values.len(),
         }
     }
@@ -490,7 +734,9 @@ impl BoundTokenSentence {
     #[must_use]
     pub const fn storage_kind(&self) -> DenseStorageKind {
         match self.values {
-            DenseValues::Scalars(_) => DenseStorageKind::Scalars,
+            DenseValues::Scalars(_) | DenseValues::IndexedScalars { .. } => {
+                DenseStorageKind::Scalars
+            }
             DenseValues::Mixed(_) => DenseStorageKind::Mixed,
         }
     }
@@ -498,7 +744,7 @@ impl BoundTokenSentence {
     /// The ordinal under which `key` is projected, or `None` when it is not.
     #[must_use]
     pub fn ordinal(&self, key: &AttributeKey) -> Option<AttributeOrdinal> {
-        self.keys
+        self.keys()
             .iter()
             .position(|candidate| candidate == key)
             .and_then(|index| u8::try_from(index).ok())
@@ -517,6 +763,14 @@ impl BoundTokenSentence {
         };
         match &self.values {
             DenseValues::Scalars(values) => values.iter().flatten().for_each(&mut add),
+            DenseValues::IndexedScalars { block, offset, len } => {
+                let ids = &block.cells[*offset as usize..(*offset + *len) as usize];
+                for &id in ids {
+                    if id != 0 {
+                        add(&block.strings[id as usize - 1]);
+                    }
+                }
+            }
             DenseValues::Mixed(values) => {
                 for value in values {
                     match value {
@@ -530,6 +784,7 @@ impl BoundTokenSentence {
     }
 
     /// Borrows one projected token row.
+    #[inline]
     #[must_use]
     pub fn token(&self, index: usize) -> Option<BoundToken<'_>> {
         if index >= self.token_count {
@@ -542,6 +797,13 @@ impl BoundTokenSentence {
             values: match &self.values {
                 DenseValues::Scalars(values) => {
                     DenseValuesRef::Scalars(&values[start..start + width])
+                }
+                DenseValues::IndexedScalars { block, offset, .. } => {
+                    let base = *offset as usize + start;
+                    DenseValuesRef::IndexedScalars {
+                        strings: &block.strings,
+                        ids: &block.cells[base..base + width],
+                    }
                 }
                 DenseValues::Mixed(values) => DenseValuesRef::Mixed(&values[start..start + width]),
             },
@@ -609,6 +871,13 @@ impl TokenSequence for BoundTokenSentence {
             .checked_add(ordinal.index())?;
         match &self.values {
             DenseValues::Scalars(values) => values.get(index)?.as_ref(),
+            DenseValues::IndexedScalars { block, offset, len } => {
+                if index >= *len as usize {
+                    return None;
+                }
+                let id = block.cells[*offset as usize + index];
+                (id != 0).then(|| &block.strings[id as usize - 1])
+            }
             DenseValues::Mixed(values) => match values.get(index)? {
                 AttributeCell::Scalar(value) => value.as_ref(),
                 AttributeCell::StringSet(_) => None,
@@ -618,7 +887,7 @@ impl TokenSequence for BoundTokenSentence {
 
     fn get_key(&self, token: usize, key: &AttributeKey) -> Option<&CompactString> {
         let ordinal = self
-            .keys
+            .keys()
             .iter()
             .position(|candidate| candidate == key)
             .and_then(|index| u8::try_from(index).ok())
@@ -636,7 +905,7 @@ impl TokenSequence for BoundTokenSentence {
         locator: &super::AttributeLocator,
     ) -> Option<AttributeValueRef<'_>> {
         if let Some(ordinal) = locator.ordinal()
-            && self.keys.get(ordinal.index()) == Some(locator.key())
+            && self.keys().get(ordinal.index()) == Some(locator.key())
         {
             return self.token(token)?.value(ordinal);
         }
@@ -652,6 +921,7 @@ impl<'a> BoundToken<'a> {
     }
 
     /// Reads one schema-bound typed value.
+    #[inline]
     #[must_use]
     pub fn value(self, ordinal: AttributeOrdinal) -> Option<AttributeValueRef<'a>> {
         match self.values {
@@ -659,6 +929,10 @@ impl<'a> BoundToken<'a> {
                 .get(ordinal.index())?
                 .as_deref()
                 .map(AttributeValueRef::Scalar),
+            DenseValuesRef::IndexedScalars { strings, ids } => {
+                let id = *ids.get(ordinal.index())?;
+                (id != 0).then(|| AttributeValueRef::Scalar(strings[id as usize - 1].as_str()))
+            }
             DenseValuesRef::Mixed(values) => match values.get(ordinal.index())? {
                 AttributeCell::Scalar(value) => value.as_deref().map(AttributeValueRef::Scalar),
                 AttributeCell::StringSet(values) if values.is_empty() => None,
@@ -667,9 +941,14 @@ impl<'a> BoundToken<'a> {
         }
     }
 
+    #[inline]
     fn scalar(self, ordinal: AttributeOrdinal) -> Option<&'a CompactString> {
         match self.values {
             DenseValuesRef::Scalars(values) => values.get(ordinal.index())?.as_ref(),
+            DenseValuesRef::IndexedScalars { strings, ids } => {
+                let id = *ids.get(ordinal.index())?;
+                (id != 0).then(|| &strings[id as usize - 1])
+            }
             DenseValuesRef::Mixed(values) => match values.get(ordinal.index())? {
                 AttributeCell::Scalar(value) => value.as_ref(),
                 AttributeCell::StringSet(_) => None,
@@ -917,5 +1196,51 @@ mod reproject_tests {
         );
         let absent = AttributeLocator::symbolic(AttributeKey::new("lemma").unwrap());
         assert_eq!(TokenSequence::value_locator(&sentence, 0, &absent), None);
+    }
+
+    #[test]
+    fn shared_scalar_block_matches_owned_scalars_logically_and_in_residency() {
+        let schema = TokenSchema::from_keys(["text", "lemma"]).unwrap();
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let long = "a".repeat(40);
+        let owned = BoundTokenSentence::from_projected_values(
+            &projection,
+            2,
+            vec![
+                Some(CompactString::new("犬")),
+                None,
+                Some(CompactString::new(&long)),
+                Some(CompactString::new("犬")),
+            ],
+        )
+        .unwrap();
+
+        let block = Arc::new(
+            SharedScalarBlock::new(
+                projection.keys().into(),
+                vec![CompactString::new("犬"), CompactString::new(&long)].into_boxed_slice(),
+                vec![1, 0, 2, 1].into_boxed_slice(),
+            )
+            .unwrap(),
+        );
+        let value_bytes =
+            4 * std::mem::size_of::<Option<CompactString>>() + CompactString::new(&long).capacity();
+        let shared =
+            BoundTokenSentence::from_shared_scalar_slice(&projection, 2, block, 0, 4, value_bytes)
+                .unwrap();
+
+        assert_eq!(shared, owned);
+        assert_eq!(shared.storage_kind(), DenseStorageKind::Scalars);
+        assert_eq!(shared.backing_len(), 4);
+        assert_eq!(shared.resident_bytes(), owned.resident_bytes());
+        assert_eq!(shared.value_extent(), owned.value_extent());
+        let text_ord = projection.ordinal_key("text").unwrap();
+        let lemma_ord = projection.ordinal_key("lemma").unwrap();
+        assert_eq!(shared.token(0).unwrap().get(text_ord), Some("犬"));
+        assert_eq!(shared.token(0).unwrap().get(lemma_ord), None);
+        assert_eq!(shared.token(1).unwrap().get(text_ord), Some(long.as_str()));
+        assert_eq!(shared.token(1).unwrap().get(lemma_ord), Some("犬"));
     }
 }

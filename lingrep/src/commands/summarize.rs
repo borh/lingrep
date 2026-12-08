@@ -10,13 +10,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lingrep_core::execution::{
-    CancellationFlag, ExecutionError, MatchSink, PolicySelection, SinkControl,
+    BatchOutputBudget, BlockMatcher, BlockSentenceRecords, CancellationFlag, EvaluatedBlockSummary,
+    ExecutionError, ExecutionProgress, MatchSink, PolicySelection, Publication, SinkControl,
     cached_run_attributes, surface_group,
 };
 use lingrep_core::fsm::{
-    CatalogPolicy, CompileOutput, GroupBy, Match, PublishedRecord, RecordView,
+    BoundExecutionError, CatalogPolicy, CompileOutput, GroupBy, Match, MatchResourceError,
+    PublishedRecord, RecordView,
 };
 use lingrep_core::spill::{BudgetedWriter, TempBudget, TempReservation};
+use lingrep_core::token_match::TokenSequence as _;
 use rayon::prelude::*;
 use roaring::RoaringTreemap;
 use serde::ser::SerializeMap;
@@ -404,6 +407,12 @@ impl<'a> SpanGrouping<'a> {
             && !*observed
         {
             *observed = sentence.spans().iter().any(|span| span.kind == *kind);
+        }
+    }
+
+    fn mark_observed(&mut self) {
+        if let Self::BySpan { observed, .. } = self {
+            *observed = true;
         }
     }
 
@@ -1145,7 +1154,8 @@ pub fn run(
         );
         // `summarize` has no `--raw-matches`: a summary of the raw stream
         // would count records the catalog does not publish.
-        let outcome = match session.execute(
+        let outcome = match execute_summary_session(
+            session,
             publication(PolicySelection::Apply, args.trace_policy),
             config,
             terminal,
@@ -1897,16 +1907,34 @@ impl SummarySink<'_> {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
     ) -> Result<(), ExecutionError> {
         self.span_grouping.observe(sentence);
+        self.observe_document(location, sentence.len())
+    }
+
+    fn observe_document(
+        &mut self,
+        location: &lingrep_core::execution::SentenceLocation,
+        token_count: usize,
+    ) -> Result<(), ExecutionError> {
         match &mut self.accumulator {
             SummaryAccumulator::ByDocument { documents, .. } => {
-                documents.observe(location, sentence.len())
+                documents.observe(location, token_count)
             }
             SummaryAccumulator::WriteTable { documents, .. } => documents
                 .entry(location.document_ordinal)
                 .or_insert_with(|| DocumentTally::new(location))
-                .add_sentence(sentence.len()),
+                .add_sentence(token_count),
             _ => Ok(()),
         }
+    }
+
+    fn needs_sentence_locations(&self) -> bool {
+        matches!(
+            self.accumulator,
+            SummaryAccumulator::ByDocument { .. }
+                | SummaryAccumulator::WriteTable { .. }
+                | SummaryAccumulator::BySection { .. }
+                | SummaryAccumulator::ByMetadata { .. }
+        )
     }
 
     fn span_surface(
@@ -1984,6 +2012,9 @@ impl SummarySink<'_> {
         sentence: &dyn lingrep_core::token_match::TokenSequence,
         records: Vec<PublishedRecord>,
     ) -> Result<Vec<RoutedGroup>, ExecutionError> {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
         let routed = records
             .into_iter()
             .filter(|record| {
@@ -2011,6 +2042,54 @@ impl SummarySink<'_> {
                 Ok((partition, grouped))
             })
             .collect::<Result<Vec<_>, ExecutionError>>()?;
+        Ok(combine_routed_groups(routed))
+    }
+
+    fn group_raw_matches(
+        &self,
+        location: &lingrep_core::execution::SentenceLocation,
+        sentence: &dyn lingrep_core::token_match::TokenSequence,
+        matches: Vec<Match>,
+    ) -> Result<Vec<RoutedGroup>, ExecutionError> {
+        if matches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut routed = Vec::with_capacity(matches.len());
+        for matched in matches {
+            let pattern_ordinal = self
+                .pattern_ordinals
+                .get(matched.pattern.as_str())
+                .copied()
+                .ok_or_else(|| ExecutionError::Sink("unknown summary pattern".into()))?;
+            if self
+                .selected_patterns
+                .is_some_and(|selected| !selected.contains(&pattern_ordinal))
+            {
+                continue;
+            }
+            let partition =
+                self.partition(pattern_ordinal, location, matched.start, matched.end)?;
+            let grouped = self
+                .grouping(location, sentence, RecordView::raw(&matched))?
+                .map(|group| {
+                    let owned = match group {
+                        AggregationInput::Surface(value) => OwnedAggregationInput::Surface(value),
+                        AggregationInput::Unit(value) => {
+                            OwnedAggregationInput::Unit(value.to_owned())
+                        }
+                        AggregationInput::Term(value) => OwnedAggregationInput::Term(value.into()),
+                        AggregationInput::Key(fields) => {
+                            OwnedAggregationInput::Key(fields.to_vec())
+                        }
+                        AggregationInput::LexicalKey(fields) => {
+                            OwnedAggregationInput::LexicalKey(fields.to_vec())
+                        }
+                    };
+                    let hash = shard_hash(partition, &owned);
+                    (owned, hash)
+                });
+            routed.push((partition, grouped));
+        }
         Ok(combine_routed_groups(routed))
     }
 
@@ -2237,6 +2316,182 @@ impl MatchSink for SummarySink<'_> {
         }
         Ok((controls, false))
     }
+}
+
+struct PreparedSummaryBlock {
+    sentence_count: usize,
+    summary: EvaluatedBlockSummary,
+    observed_span_grouping: bool,
+    groups: Vec<RoutedGroup>,
+    sentence_records: Vec<(lingrep_core::execution::SentenceLocation, usize, usize)>,
+}
+
+/// Runs a prepared `summarize` session through worker-local block waves when
+/// eligible (decode, match, policy, summary grouping, and block drop on one
+/// worker per block), falling back to the general streaming executor otherwise.
+fn execute_summary_session<'a>(
+    mut session: MatchingQuerySession,
+    pub_spec: Publication,
+    config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
+    sink: &mut SummarySink<'a>,
+    progress: &mut impl FnMut(ExecutionProgress, &SummarySink<'a>),
+) -> Result<MatchingRunOutcome, ExecutionError> {
+    let cancel = terminal.cancellation();
+    let eligible = !session.has_sentence_sample()
+        && !sink.counts_token_windows()
+        && session
+            .source
+            .as_prepared_mut()
+            .as_deref()
+            .is_some_and(lingrep_corpus::PreparedSentenceSource::supports_block_local_waves)
+        && BlockMatcher::new(&session.bound, pub_spec, cancel).is_some();
+    if !eligible {
+        return session.execute(pub_spec, config, terminal, sink, progress);
+    }
+
+    config.limits.validate()?;
+    let block_matcher =
+        BlockMatcher::new(&session.bound, pub_spec, cancel).expect("checked eligible above");
+    let mut report = block_matcher.initial_report();
+    let mut max_tokenized_bytes = 0usize;
+    let pool = Arc::clone(&session.pool);
+    let workers = pool.current_num_threads().max(1);
+    const PREPARED_BLOCK_SENTENCES: usize = 256;
+    let max_batches =
+        if config.limits.max_stage_sentences < PREPARED_BLOCK_SENTENCES || workers <= 1 {
+            1
+        } else {
+            let blocks_per_batch = config.limits.max_stage_sentences / PREPARED_BLOCK_SENTENCES;
+            (workers * 2).div_ceil(blocks_per_batch).max(1)
+        };
+    let needs_locations = sink.needs_sentence_locations();
+    let span_grouping_kind = sink.span_grouping.kind();
+
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(MatchingRunOutcome::Cancelled);
+        }
+        let budgets: Vec<BatchOutputBudget> = (0..max_batches)
+            .map(|_| block_matcher.new_batch_budget())
+            .collect();
+        let wave = {
+            let sink_ref: &SummarySink<'_> = &*sink;
+            let prepared = session
+                .source
+                .as_prepared_mut()
+                .expect("checked prepared source above");
+            match prepared.run_block_wave(&config.limits, max_batches, &pool, |block| {
+                let mut groups = Vec::new();
+                let mut sentence_records = if needs_locations {
+                    Vec::with_capacity(block.sentences.len())
+                } else {
+                    Vec::new()
+                };
+                let mut observed_span_grouping = false;
+                let summary = block_matcher.evaluate_block(
+                    &block.sentences,
+                    &budgets[block.batch_index],
+                    |idx, sentence, records| -> Result<(), ExecutionError> {
+                        if let Some(kind) = span_grouping_kind
+                            && !observed_span_grouping
+                        {
+                            observed_span_grouping =
+                                sentence.spans().iter().any(|span| span.kind == kind);
+                        }
+                        let location = &block.locations[idx];
+                        let routed = match records {
+                            BlockSentenceRecords::Published(records) => {
+                                sink_ref.group_owned_records(location, sentence, records)?
+                            }
+                            BlockSentenceRecords::Raw(matches) => {
+                                sink_ref.group_raw_matches(location, sentence, matches)?
+                            }
+                        };
+                        let group_len = routed.len();
+                        if !routed.is_empty() {
+                            groups.extend(routed);
+                        }
+                        if needs_locations {
+                            sentence_records.push((location.clone(), sentence.len(), group_len));
+                        }
+                        Ok(())
+                    },
+                )?;
+                Ok(PreparedSummaryBlock {
+                    sentence_count: block.sentences.len(),
+                    summary,
+                    observed_span_grouping,
+                    groups,
+                    sentence_records,
+                })
+            }) {
+                Ok(Some(wave)) => wave,
+                Ok(None) => {
+                    if cancel.is_cancelled() {
+                        return Ok(MatchingRunOutcome::Cancelled);
+                    }
+                    break;
+                }
+                Err(ExecutionError::Matching(BoundExecutionError::Resource(
+                    MatchResourceError::Cancelled,
+                ))) => return Ok(MatchingRunOutcome::Cancelled),
+                Err(error) => return Err(error),
+            }
+        };
+
+        for batch in wave {
+            if cancel.is_cancelled() {
+                return Ok(MatchingRunOutcome::Cancelled);
+            }
+            max_tokenized_bytes = max_tokenized_bytes.max(batch.charged_bytes);
+            for prepared_block in batch.blocks {
+                if cancel.is_cancelled() {
+                    return Ok(MatchingRunOutcome::Cancelled);
+                }
+                if prepared_block.observed_span_grouping {
+                    sink.span_grouping.mark_observed();
+                }
+                let records_emitted = if prepared_block.sentence_records.is_empty() {
+                    sink.add_owned_groups(prepared_block.groups)?
+                } else if !sink.accumulator.observes_slots() {
+                    for (location, token_count, _) in &prepared_block.sentence_records {
+                        sink.observe_document(location, *token_count)?;
+                    }
+                    sink.add_owned_groups(prepared_block.groups)?
+                } else {
+                    let mut total_emitted = 0usize;
+                    let mut group_iter = prepared_block.groups.into_iter();
+                    for (location, token_count, group_len) in prepared_block.sentence_records {
+                        if cancel.is_cancelled() {
+                            return Ok(MatchingRunOutcome::Cancelled);
+                        }
+                        sink.observe_document(&location, token_count)?;
+                        let sentence_groups: Vec<RoutedGroup> =
+                            group_iter.by_ref().take(group_len).collect();
+                        sink.observe_slots(&location, token_count, &sentence_groups)?;
+                        total_emitted += sink.add_owned_groups(sentence_groups)?;
+                    }
+                    total_emitted
+                };
+                report.counts.observe_block(
+                    prepared_block.sentence_count,
+                    prepared_block.summary.sentences_matched,
+                    prepared_block.summary.tokens_scanned,
+                    prepared_block.summary.matches_found,
+                    records_emitted,
+                )?;
+                block_matcher.merge_block_summary(&mut report, prepared_block.summary);
+            }
+            sink.finish_batch()?;
+            progress(report.counts, sink);
+        }
+    }
+
+    if cancel.is_cancelled() {
+        return Ok(MatchingRunOutcome::Cancelled);
+    }
+    Ok(session.into_completed(report, max_tokenized_bytes))
 }
 
 /// One sentence's records of one partition and group: the owned group with

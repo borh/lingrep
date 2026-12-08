@@ -12,7 +12,7 @@ pub use crate::analysis::vibrato::{featurize, resolve_pos, tokenize, tokenize_bo
 pub use attribute_key::{AttributeKey, AttributeKeyError};
 pub use bound::{
     AttributeValueRef, BoundToken, BoundTokenError, BoundTokenSentence, DenseStorageKind,
-    ProjectedAttributeValue,
+    ProjectedAttributeValue, SharedScalarBlock,
 };
 pub use maps::{TAG_BIGRAM_MAP, TAG_MAP, TAG_ORTH_MAP};
 pub use schema::{

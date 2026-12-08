@@ -81,6 +81,22 @@ impl ExecutionProgress {
     fn observe_emission(&mut self, records_emitted: usize) -> Result<(), ExecutionError> {
         add(&mut self.records_emitted, records_emitted)
     }
+
+    /// Accumulates one evaluated prepared block's counts into the run totals.
+    pub fn observe_block(
+        &mut self,
+        sentences_admitted: usize,
+        sentences_matched: usize,
+        tokens_scanned: usize,
+        matches_found: usize,
+        records_emitted: usize,
+    ) -> Result<(), ExecutionError> {
+        add(&mut self.sentences_admitted, sentences_admitted)?;
+        add(&mut self.sentences_matched, sentences_matched)?;
+        add(&mut self.tokens_scanned, tokens_scanned)?;
+        add(&mut self.matches_found, matches_found)?;
+        add(&mut self.records_emitted, records_emitted)
+    }
 }
 
 fn add(total: &mut u64, n: usize) -> Result<(), ExecutionError> {
@@ -1438,9 +1454,21 @@ where
     }
 }
 
+trait ReleaseHint {
+    fn prefers_serial_release(&self) -> bool {
+        false
+    }
+}
+
+impl ReleaseHint for BoundSentenceInput {
+    fn prefers_serial_release(&self) -> bool {
+        self.words().is_block_shared()
+    }
+}
+
 impl<V, K, P, O, M> PartitionConsumer<V> for PartitionRunner<'_, K, P, O, M>
 where
-    V: TokenSequence + Send + Sync,
+    V: TokenSequence + ReleaseHint + Send + Sync,
     K: MatchSink,
     P: ProgressSink<K>,
     O: TokenizedBatchObserver,
@@ -1458,7 +1486,11 @@ where
     }
 
     fn release(&mut self, sentences: &mut Vec<V>, retired: usize) {
-        if retired < PARALLEL_RELEASE_SENTENCES {
+        if retired < PARALLEL_RELEASE_SENTENCES
+            || sentences
+                .first()
+                .is_some_and(ReleaseHint::prefers_serial_release)
+        {
             sentences.drain(..retired);
         } else {
             self.pool

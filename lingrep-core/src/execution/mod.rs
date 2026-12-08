@@ -31,7 +31,10 @@ pub use limits::{
     estimate_token_info_bytes,
 };
 pub use native_source::NativeAnalysisSource;
-pub use policy_sink::{PolicySelection, PolicySink, Publication};
+pub use policy_sink::{
+    BatchOutputBudget, BlockMatcher, BlockSentenceRecords, EvaluatedBlockSummary, PolicySelection,
+    PolicySink, Publication,
+};
 pub use record_reader::{BoundedRecordError, BoundedRecordReader, BoundedRecordStats};
 pub use runner::{
     AnalysisBinding, CancellationFlag, ExecutionProgress, ExecutionReport, ExecutionRun, MatchSink,

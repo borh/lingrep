@@ -235,9 +235,31 @@ impl BoundCatalog {
     pub(crate) fn find_matches_input_with_output(
         &self,
         input: &BoundSentenceInput,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
     ) -> Result<Vec<Match>, BoundExecutionError> {
         self.find_matches_input_with(input, None, output)
+    }
+
+    pub(crate) fn find_matches_with_output(
+        &self,
+        tokens: &BoundTokenSentence,
+        output: &OutputBudget<'_>,
+    ) -> Result<Vec<Match>, BoundExecutionError> {
+        self.validate_tokens(tokens)?;
+        if self.compiled.requires_enhanced_graph() {
+            return Err(BoundExecutionError::EnhancedGraphNotRequested);
+        }
+        self.compiled
+            .try_find_matches_with(
+                &BoundExecutionTokens {
+                    tokens,
+                    projection: &self.projection,
+                },
+                None,
+                None,
+                output,
+            )
+            .map_err(BoundExecutionError::Resource)
     }
 
     /// Executes one bound sentence input whose `within=` lookarounds of each
@@ -260,7 +282,7 @@ impl BoundCatalog {
         &self,
         input: &BoundSentenceInput,
         windows: &[ScopeWindow<'_>],
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
     ) -> Result<Vec<Match>, BoundExecutionError> {
         let tokens = self.window_tokens(windows)?;
         self.find_matches_input_with(input, Some(&window_context(&tokens)), output)
@@ -324,7 +346,7 @@ impl BoundCatalog {
         &self,
         input: &BoundSentenceInput,
         context: Option<&crate::fsm::LookaroundContext<'_, BoundExecutionTokens<'_>>>,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
     ) -> Result<Vec<Match>, BoundExecutionError> {
         self.validate_tokens(input.words())?;
         let tokens = BoundExecutionTokens {

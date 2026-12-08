@@ -159,7 +159,7 @@ pub(crate) fn find_matches_dense<S: TokenSequence + ?Sized>(
 }
 
 pub(crate) fn try_find_matches_dense<S: TokenSequence + ?Sized, A: AssertionLookup>(
-    output: &OutputBudget,
+    output: &OutputBudget<'_>,
     dense: &DenseMachine,
     predicates: &PredicateSession<'_>,
     tokens: &S,
@@ -240,7 +240,7 @@ fn advance_frontier<S: TokenSequence + ?Sized, T>(
 }
 
 fn find_matches_internal<S: TokenSequence + ?Sized, A: AssertionLookup, T>(
-    output: &OutputBudget,
+    output: &OutputBudget<'_>,
     dense: &DenseMachine,
     predicates: &PredicateSession<'_>,
     tokens: &S,

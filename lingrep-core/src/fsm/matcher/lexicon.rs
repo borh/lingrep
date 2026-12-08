@@ -114,7 +114,7 @@ impl CompiledLexicons {
 
     pub(crate) fn try_find_matches<S: TokenSequence + ?Sized>(
         &self,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
         tokens: &S,
     ) -> Result<Vec<Match>, MatchResourceError> {
         LEXICON_SCRATCH
@@ -123,7 +123,7 @@ impl CompiledLexicons {
 
     fn find_matches_with_scratch<S: TokenSequence + ?Sized>(
         &self,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
         tokens: &S,
         scratch: &mut LexiconScratch,
     ) -> Result<Vec<Match>, MatchResourceError> {
@@ -222,7 +222,7 @@ fn scan_run(
     automaton: &ProjectionAutomaton,
     definitions: &[CompiledLexiconDefinition],
     scratch: &mut LexiconScratch,
-    output: &OutputBudget,
+    output: &OutputBudget<'_>,
 ) -> Result<(), MatchResourceError> {
     if scratch.bytes.is_empty() {
         return Ok(());

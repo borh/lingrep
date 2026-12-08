@@ -22,7 +22,7 @@ enum SpanStorage<'a> {
 }
 
 impl<'a> MatchSink<'a> {
-    pub(crate) fn with_output(output: &'a OutputBudget, sentence_len: usize) -> Self {
+    pub(crate) fn with_output(output: &'a OutputBudget<'a>, sentence_len: usize) -> Self {
         const MIN_AGGREGATION_TOKENS: usize = 256;
         let storage = if sentence_len < MIN_AGGREGATION_TOKENS {
             SpanStorage::Buffered(BufferedSpans::new(output))
@@ -57,13 +57,13 @@ impl<'a> MatchSink<'a> {
 struct BufferedSpans<'a> {
     dedup: Option<HashSet<DenseSpan, FastBuild>>,
     out: Vec<DenseSpan>,
-    output: &'a OutputBudget,
+    output: &'a OutputBudget<'a>,
 }
 
 impl<'a> BufferedSpans<'a> {
     const INLINE_DEDUP_LIMIT: usize = 16;
 
-    fn new(output: &'a OutputBudget) -> Self {
+    fn new(output: &'a OutputBudget<'a>) -> Self {
         Self {
             dedup: None,
             out: Vec::new(),
@@ -122,11 +122,11 @@ struct LongestEnds<'a> {
     distinct: usize,
     nonempty: usize,
     charged_capacity: usize,
-    output: &'a OutputBudget,
+    output: &'a OutputBudget<'a>,
 }
 
 impl<'a> LongestEnds<'a> {
-    fn new(output: &'a OutputBudget) -> Self {
+    fn new(output: &'a OutputBudget<'a>) -> Self {
         Self {
             longest: HashMap::default(),
             distinct: 0,
@@ -212,7 +212,7 @@ impl EarlierStarts {
 /// patterns remain independent. The result is ordered by start, then pattern.
 pub(crate) fn filter_spans(
     mut spans: Vec<DenseSpan>,
-    output: &OutputBudget,
+    output: &OutputBudget<'_>,
 ) -> Result<Vec<DenseSpan>, MatchResourceError> {
     // Public matches always identify at least one consumed token. Nullable
     // expressions remain useful inside sequences, but a top-level epsilon

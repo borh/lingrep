@@ -16,6 +16,10 @@ pub(crate) type BoxQuerySource = Box<dyn QuerySentenceSource + Send>;
 
 pub(crate) trait QuerySentenceSource: SentenceBatchSource {
     fn into_stats(self: Box<Self>) -> QueryInputStats;
+
+    fn as_prepared_mut(&mut self) -> Option<&mut PreparedSentenceSource> {
+        None
+    }
 }
 
 trait DirectQueryEvents {
@@ -57,6 +61,10 @@ impl QuerySentenceSource for PreparedSentenceSource {
             sentences_proven_absent: self.sentences_proven_absent(),
             omissions: self.oversized_omissions(),
         }
+    }
+
+    fn as_prepared_mut(&mut self) -> Option<&mut PreparedSentenceSource> {
+        Some(self)
     }
 }
 

@@ -1,11 +1,19 @@
 use crate::execution::{BoundSentenceInput, window_at};
 use crate::fsm::matcher::CompiledCatalog;
-use crate::fsm::matcher::resource::OutputBudget;
+use crate::fsm::matcher::resource::SharedOutputBudget;
 use crate::fsm::types::Match;
 use crate::fsm::{BoundCatalog, BoundExecutionError};
 use crate::token_match::TokenInfoTrait;
 use rayon::prelude::*;
 use std::ops::Range;
+
+fn match_chunk_size(len: usize, threads: usize) -> usize {
+    if len == 0 {
+        return 1;
+    }
+    let target_chunks = threads.saturating_mul(2).max(1);
+    len.div_ceil(target_chunks).clamp(1, 256)
+}
 
 /// Schedules independent sentence matches on a caller-owned Rayon pool.
 ///
@@ -42,23 +50,31 @@ impl<'a> BoundSentenceMatcher<'a> {
         pool: &rayon::ThreadPool,
         sentences: &[BoundSentenceInput],
     ) -> Result<Vec<Vec<Match>>, BoundExecutionError> {
-        let output = OutputBudget::default().with_cancellation(self.cancel);
+        let output = SharedOutputBudget::default().with_cancellation(self.cancel);
         output
             .reserve_buffer::<Result<Vec<Match>, BoundExecutionError>>(
                 sentences.len().saturating_mul(4),
             )
             .map_err(BoundExecutionError::Resource)?;
-        let rows: Result<Vec<_>, _> = pool.install(|| {
+        let mut rows = vec![Vec::new(); sentences.len()];
+        let chunk_size = match_chunk_size(sentences.len(), pool.current_num_threads());
+        let status: Result<(), BoundExecutionError> = pool.install(|| {
             sentences
-                .par_iter()
-                .map(|sentence| {
-                    self.matcher
-                        .find_matches_input_with_output(sentence, &output)
+                .par_chunks(chunk_size)
+                .zip(rows.par_chunks_mut(chunk_size))
+                .try_for_each(|(chunk, out_chunk)| {
+                    let lease = output.lease();
+                    for (sentence, slot) in chunk.iter().zip(out_chunk.iter_mut()) {
+                        *slot = self
+                            .matcher
+                            .find_matches_input_with_output(sentence, &lease)?;
+                    }
+                    Ok(())
                 })
-                .collect()
         });
         output.check().map_err(BoundExecutionError::Resource)?;
-        rows
+        status?;
+        Ok(rows)
     }
 
     /// Matches `sentences[targets]` in order. A `within=` lookaround may
@@ -86,34 +102,44 @@ impl<'a> BoundSentenceMatcher<'a> {
         }
         let stride = reach.len();
         debug_assert_eq!(links.len(), sentences.len() * stride);
-        let output = OutputBudget::default().with_cancellation(self.cancel);
+        let output = SharedOutputBudget::default().with_cancellation(self.cancel);
         output
             .reserve_buffer::<Result<Vec<Match>, BoundExecutionError>>(
                 targets.len().saturating_mul(4),
             )
             .map_err(BoundExecutionError::Resource)?;
-        let rows: Result<Vec<_>, _> = pool.install(|| {
-            targets
-                .into_par_iter()
-                .map(|index| {
-                    let windows: Vec<_> = reach
-                        .iter()
-                        .enumerate()
-                        .map(|(scope, (name, reach))| {
-                            let window = window_at(sentences, links, stride, scope, *reach, index);
-                            (name, &sentences[window.before], &sentences[window.after])
-                        })
-                        .collect();
-                    self.matcher.find_matches_input_in_windows_with_output(
-                        &sentences[index],
-                        &windows,
-                        &output,
-                    )
+        let mut rows = vec![Vec::new(); targets.len()];
+        let chunk_size = match_chunk_size(targets.len(), pool.current_num_threads());
+        let target_start = targets.start;
+        let status: Result<(), BoundExecutionError> = pool.install(|| {
+            rows.par_chunks_mut(chunk_size)
+                .enumerate()
+                .try_for_each(|(chunk_idx, out_chunk)| {
+                    let lease = output.lease();
+                    let base = target_start + chunk_idx * chunk_size;
+                    for (offset, slot) in out_chunk.iter_mut().enumerate() {
+                        let index = base + offset;
+                        let windows: Vec<_> = reach
+                            .iter()
+                            .enumerate()
+                            .map(|(scope, (name, reach))| {
+                                let window =
+                                    window_at(sentences, links, stride, scope, *reach, index);
+                                (name, &sentences[window.before], &sentences[window.after])
+                            })
+                            .collect();
+                        *slot = self.matcher.find_matches_input_in_windows_with_output(
+                            &sentences[index],
+                            &windows,
+                            &lease,
+                        )?;
+                    }
+                    Ok(())
                 })
-                .collect()
         });
         output.check().map_err(BoundExecutionError::Resource)?;
-        rows
+        status?;
+        Ok(rows)
     }
 }
 
@@ -140,21 +166,29 @@ impl<'a> SentenceMatcher<'a> {
         pool: &rayon::ThreadPool,
         sentences: &[Vec<T>],
     ) -> Result<Vec<Vec<Match>>, crate::fsm::MatchResourceError> {
-        let output = OutputBudget::default();
+        let output = SharedOutputBudget::default();
         output.reserve_buffer::<Result<Vec<Match>, crate::fsm::MatchResourceError>>(
             sentences.len().saturating_mul(4),
         )?;
-        let rows: Result<Vec<_>, _> = pool.install(|| {
+        let mut rows = vec![Vec::new(); sentences.len()];
+        let chunk_size = match_chunk_size(sentences.len(), pool.current_num_threads());
+        let status: Result<(), crate::fsm::MatchResourceError> = pool.install(|| {
             sentences
-                .par_iter()
-                .map(|sentence| {
-                    self.matcher
-                        .try_find_matches_with(sentence, None, None, &output)
+                .par_chunks(chunk_size)
+                .zip(rows.par_chunks_mut(chunk_size))
+                .try_for_each(|(chunk, out_chunk)| {
+                    let lease = output.lease();
+                    for (sentence, slot) in chunk.iter().zip(out_chunk.iter_mut()) {
+                        *slot = self
+                            .matcher
+                            .try_find_matches_with(sentence, None, None, &lease)?;
+                    }
+                    Ok(())
                 })
-                .collect()
         });
         output.check()?;
-        rows
+        status?;
+        Ok(rows)
     }
 }
 

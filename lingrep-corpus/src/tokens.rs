@@ -32,7 +32,8 @@ use lingrep_core::{
     token_match::{
         AttributeKind, AttributeOrdinal, AttributeProvider, AttributeValueRef, BoundProjection,
         BoundTokenSentence, CharSpan, ProjectedAttributeValue, SchemaAttribute, SentenceSpan,
-        TokenAttributeIndex, TokenInfo, TokenInfoSentence, TokenSchema, TokenSequence,
+        SharedScalarBlock, TokenAttributeIndex, TokenInfo, TokenInfoSentence, TokenSchema,
+        TokenSequence,
     },
 };
 use memmap2::{Mmap, MmapOptions};
@@ -1123,6 +1124,23 @@ struct SourceProjection {
     graph_requested: bool,
 }
 
+/// One decoded token block belonging to one logical batch within a parallel
+/// wave, handed to a worker-local closure on the same thread that decoded it.
+pub struct PreparedBlock {
+    pub batch_index: usize,
+    pub locations: Vec<crate::SentenceLocation>,
+    pub sentences: Vec<BoundTokenSentence>,
+    pub charges: Vec<usize>,
+}
+
+/// One logical batch's worker-local block results returned in corpus order by
+/// [`PreparedSentenceSource::run_block_wave`].
+pub struct PreparedWaveBatch<T> {
+    pub charged_bytes: usize,
+    pub sentence_count: usize,
+    pub blocks: Vec<T>,
+}
+
 /// One decompressed, checksum-verified and fully scanned block, the corpus
 /// ordinal of its first sentence, and the record offsets that scan found.
 pub(crate) struct LoadedBlock {
@@ -1812,6 +1830,396 @@ impl PreparedSentenceSource {
             charges,
         )))
     }
+
+    /// Reports whether this prepared source can execute block-local parallel
+    /// waves directly without provenance enrichment, graph merging, or logical
+    /// reprojection.
+    #[must_use]
+    pub fn supports_block_local_waves(&self) -> bool {
+        !self.projection.graph_requested
+            && self.projection.logical.schema_digest() == self.projection.physical.schema_digest()
+            && self.source_metadata.is_none()
+            && self.lookaround_divisions.is_none()
+            && self.document_links.is_none()
+    }
+
+    /// Decodes up to `max_batches` logical batches in one parallel wave on
+    /// `pool`, invoking `process_block` on the same worker that decoded each
+    /// token block before that block's storage is dropped.
+    ///
+    /// Returns `Ok(None)` at clean EOF (or if cancelled before decoding), or
+    /// `Ok(Some(batches))` containing each non-empty logical batch in corpus
+    /// order.
+    pub fn run_block_wave<T, F>(
+        &mut self,
+        limits: &ExecutionLimits,
+        max_batches: usize,
+        pool: &rayon::ThreadPool,
+        process_block: F,
+    ) -> Result<Option<Vec<PreparedWaveBatch<T>>>, ExecutionError>
+    where
+        T: Send,
+        F: Fn(&PreparedBlock) -> Result<T, ExecutionError> + Sync,
+    {
+        if let Some(message) = &self.terminal_failure {
+            return Err(ExecutionError::Source {
+                ordinal: self.walk.position(),
+                message: format!("previous V1 token decode failure: {message}"),
+            });
+        }
+        limits.validate()?;
+        if !self.supports_block_local_waves() {
+            return Err(ExecutionError::Source {
+                ordinal: self.walk.position(),
+                message: "prepared source requires general batch decoding".into(),
+            });
+        }
+
+        let target_batches = max_batches.max(1);
+        let mut wave_ordinals = Vec::with_capacity(target_batches);
+        while wave_ordinals.len() < target_batches && !self.walk.is_finished() {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(CancellationFlag::is_cancelled)
+            {
+                return Ok(None);
+            }
+            let start = self.walk.position();
+            let packed = self
+                .pack_next(limits)
+                .map_err(|(ordinal, error)| self.fail(ordinal, error))?;
+            if let Some(ordinal) = packed.deferred {
+                self.walk.rewind(ordinal);
+            }
+            if packed.ordinals.is_empty() {
+                if self.walk.position() == start {
+                    return Err(ExecutionError::Source {
+                        ordinal: start,
+                        message: "V1 source made no progress".into(),
+                    });
+                }
+                continue;
+            }
+            let ordinals = self.drop_proven_absent(packed.ordinals, limits)?;
+            if !ordinals.is_empty() {
+                wave_ordinals.push(ordinals);
+            }
+        }
+        if wave_ordinals.is_empty() {
+            let documents = std::mem::take(&mut self.proven_absent_documents);
+            self.count_admitted_documents(documents);
+            return Ok(None);
+        }
+
+        struct BlockWork {
+            batch_index: usize,
+            entry: DirectoryEntry,
+            locals: Vec<usize>,
+            ordinals: Vec<u64>,
+            cached: Option<LoadedBlock>,
+            keep: bool,
+        }
+
+        enum BlockFailure {
+            Corpus { ordinal: u64, error: CorpusError },
+            Execution(ExecutionError),
+        }
+
+        enum BlockOutcome<T> {
+            Cancelled,
+            Done {
+                batch_index: usize,
+                decoded_count: usize,
+                sentence_count: usize,
+                charged_bytes: usize,
+                doc_transitions: Vec<u64>,
+                oversized: Vec<(u64, Option<Arc<str>>, usize)>,
+                value: Option<T>,
+                loaded: Option<LoadedBlock>,
+            },
+        }
+
+        let mut work = Vec::new();
+        for (batch_index, ordinals) in wave_ordinals.into_iter().enumerate() {
+            let mut cursor = 0;
+            while cursor < ordinals.len() {
+                let (_, entry) = self
+                    .reader
+                    .block_for_sentence(ordinals[cursor])
+                    .map_err(|error| self.fail(ordinals[cursor], error))?;
+                let end = entry.first_sentence + entry.sentence_count;
+                let start = cursor;
+                while cursor < ordinals.len() && ordinals[cursor] < end {
+                    if ordinals[cursor] < entry.first_sentence {
+                        return Err(self.fail(
+                            ordinals[cursor],
+                            invalid("sentence ordinals must be nondecreasing"),
+                        ));
+                    }
+                    cursor += 1;
+                }
+                let slice = &ordinals[start..cursor];
+                let locals = slice
+                    .iter()
+                    .map(|ordinal| {
+                        usize::try_from(*ordinal - entry.first_sentence)
+                            .map_err(|_| invalid("block-local sentence ordinal exceeds usize"))
+                    })
+                    .collect::<Result<Vec<_>, CorpusError>>()
+                    .map_err(|error| self.fail(slice[0], error))?;
+                work.push(BlockWork {
+                    batch_index,
+                    entry,
+                    locals,
+                    ordinals: slice.to_vec(),
+                    cached: None,
+                    keep: false,
+                });
+            }
+        }
+        if let Some(first) = work.first_mut() {
+            first.cached = self.last_block.take();
+        }
+        if let Some(last) = work.last_mut() {
+            last.keep = true;
+        }
+
+        let reader = &self.reader;
+        let locations_map = &self.locations;
+        let projection = &self.projection.physical;
+        let char_offsets = self.char_offsets;
+        let tokenized_admission = self.tokenized_admission;
+        let max_tokenized_bytes = limits.max_tokenized_bytes;
+        let cancel = self.cancel.as_ref();
+
+        let run_one = |item: BlockWork| -> Result<BlockOutcome<T>, BlockFailure> {
+            if cancel.is_some_and(CancellationFlag::is_cancelled) {
+                return Ok(BlockOutcome::Cancelled);
+            }
+            let first_ordinal = item.ordinals[0];
+            let (raw, index) = match item.cached {
+                Some(loaded) if loaded.first_sentence == item.entry.first_sentence => {
+                    (loaded.raw, Some(loaded.index))
+                }
+                _ => (
+                    reader
+                        .load_block(item.entry)
+                        .map_err(|error| BlockFailure::Corpus {
+                            ordinal: first_ordinal,
+                            error,
+                        })?,
+                    None,
+                ),
+            };
+            let (mut sentences, built) = decode_block_indexed(
+                &raw,
+                item.entry,
+                reader.schema(),
+                projection,
+                &item.locals,
+                char_offsets,
+                None,
+                index.as_ref(),
+            )
+            .map_err(|error| BlockFailure::Corpus {
+                ordinal: first_ordinal,
+                error,
+            })?;
+            let decoded_count = sentences.len();
+            let loaded = if item.keep
+                && (item.locals[item.locals.len() - 1] as u64 + 1) < item.entry.sentence_count
+            {
+                built.or(index).map(|index| LoadedBlock {
+                    first_sentence: item.entry.first_sentence,
+                    raw,
+                    index,
+                })
+            } else {
+                None
+            };
+
+            let mut locations = Vec::with_capacity(item.ordinals.len());
+            for ordinal in &item.ordinals {
+                let location = locations_map
+                    .sentence_after(*ordinal, locations.last())
+                    .map_err(|error| BlockFailure::Corpus {
+                        ordinal: first_ordinal,
+                        error,
+                    })?;
+                locations.push(location);
+            }
+
+            let mut charges = Vec::with_capacity(sentences.len());
+            let mut oversized = Vec::new();
+            for (idx, words) in sentences.iter().enumerate() {
+                let charge = words.resident_bytes().map_err(|_| {
+                    BlockFailure::Execution(ExecutionError::Source {
+                        ordinal: first_ordinal,
+                        message: "V1 projected residency overflow".into(),
+                    })
+                })?;
+                if charge > max_tokenized_bytes {
+                    oversized.push((idx, charge));
+                }
+                charges.push(charge);
+            }
+
+            let mut oversized_records = Vec::new();
+            if let Some(&(idx, actual)) = oversized.first() {
+                match tokenized_admission {
+                    TokenizedAdmission::Fail => {
+                        return Err(BlockFailure::Execution(
+                            ExecutionError::TokenizedSentenceTooLarge {
+                                ordinal: item.ordinals[idx],
+                                actual,
+                                limit: max_tokenized_bytes,
+                                source_name: Some(locations[idx].source_name.to_string()),
+                            },
+                        ));
+                    }
+                    TokenizedAdmission::Omit => {
+                        for &(oidx, actual) in &oversized {
+                            oversized_records.push((
+                                item.ordinals[oidx],
+                                Some(Arc::clone(&locations[oidx].source_name)),
+                                actual,
+                            ));
+                        }
+                        let keep: Vec<bool> = charges
+                            .iter()
+                            .map(|charge| *charge <= max_tokenized_bytes)
+                            .collect();
+                        locations = locations
+                            .into_iter()
+                            .zip(&keep)
+                            .filter_map(|(loc, keep)| keep.then_some(loc))
+                            .collect();
+                        sentences = sentences
+                            .into_iter()
+                            .zip(&keep)
+                            .filter_map(|(sent, keep)| keep.then_some(sent))
+                            .collect();
+                        charges = charges
+                            .into_iter()
+                            .zip(&keep)
+                            .filter_map(|(charge, keep)| keep.then_some(charge))
+                            .collect();
+                    }
+                }
+            }
+
+            let mut charged_bytes = 0usize;
+            let mut doc_transitions = Vec::new();
+            for (&charge, location) in charges.iter().zip(&locations) {
+                charged_bytes = charged_bytes
+                    .checked_add(charge)
+                    .ok_or(BlockFailure::Execution(ExecutionError::ResourceAccounting))?;
+                if doc_transitions.last().copied() != Some(location.document_ordinal) {
+                    doc_transitions.push(location.document_ordinal);
+                }
+            }
+
+            let sentence_count = sentences.len();
+            let value = if sentence_count == 0 {
+                None
+            } else {
+                let block = PreparedBlock {
+                    batch_index: item.batch_index,
+                    locations,
+                    sentences,
+                    charges,
+                };
+                Some(process_block(&block).map_err(BlockFailure::Execution)?)
+            };
+
+            Ok(BlockOutcome::Done {
+                batch_index: item.batch_index,
+                decoded_count,
+                sentence_count,
+                charged_bytes,
+                doc_transitions,
+                oversized: oversized_records,
+                value,
+                loaded,
+            })
+        };
+
+        let outcomes: Vec<Result<BlockOutcome<T>, BlockFailure>> =
+            if work.len() > 1 && pool.current_num_threads() > 1 {
+                pool.install(|| work.into_par_iter().map(run_one).collect())
+            } else {
+                work.into_iter().map(run_one).collect()
+            };
+
+        let mut batches: Vec<PreparedWaveBatch<T>> = (0..target_batches)
+            .map(|_| PreparedWaveBatch {
+                charged_bytes: 0,
+                sentence_count: 0,
+                blocks: Vec::new(),
+            })
+            .collect();
+        let mut documents = std::mem::take(&mut self.proven_absent_documents);
+        let mut total_decoded = 0usize;
+        let mut max_seen_batch = 0usize;
+
+        for outcome in outcomes {
+            match outcome {
+                Err(BlockFailure::Corpus { ordinal, error }) => {
+                    return Err(self.fail(ordinal, error));
+                }
+                Err(BlockFailure::Execution(error)) => {
+                    return Err(error);
+                }
+                Ok(BlockOutcome::Cancelled) => {
+                    return Ok(None);
+                }
+                Ok(BlockOutcome::Done {
+                    batch_index,
+                    decoded_count,
+                    sentence_count,
+                    charged_bytes,
+                    doc_transitions,
+                    oversized,
+                    value,
+                    loaded,
+                }) => {
+                    total_decoded += decoded_count;
+                    max_seen_batch = max_seen_batch.max(batch_index + 1);
+                    for (ordinal, source_name, actual) in oversized {
+                        OversizedSentenceOmissions::record(
+                            &mut self.oversized_omissions,
+                            ordinal,
+                            source_name,
+                            actual,
+                            max_tokenized_bytes,
+                        );
+                    }
+                    documents.extend(doc_transitions);
+                    if let Some(loaded) = loaded {
+                        self.last_block = Some(loaded);
+                    }
+                    let batch = &mut batches[batch_index];
+                    batch.charged_bytes = batch
+                        .charged_bytes
+                        .checked_add(charged_bytes)
+                        .ok_or(ExecutionError::ResourceAccounting)?;
+                    batch.sentence_count += sentence_count;
+                    if let Some(value) = value {
+                        batch.blocks.push(value);
+                    }
+                }
+            }
+        }
+
+        self.reader
+            .decoded_sentences
+            .fetch_add(total_decoded, Ordering::Relaxed);
+        self.count_admitted_documents(documents);
+        batches.truncate(max_seen_batch);
+        batches.retain(|batch| batch.sentence_count > 0);
+        Ok(Some(batches))
+    }
 }
 
 impl SentenceBatchSource for PreparedSentenceSource {
@@ -2355,6 +2763,91 @@ impl DecodedCells {
     }
 }
 
+struct SharedScalarBuilder {
+    remap: Vec<u32>,
+    strings: Vec<CompactString>,
+    has_heap_strings: bool,
+}
+
+impl SharedScalarBuilder {
+    fn new(string_count: usize) -> Self {
+        Self {
+            remap: vec![0; string_count + 1],
+            strings: Vec::new(),
+            has_heap_strings: false,
+        }
+    }
+
+    #[inline(always)]
+    fn map_id(&mut self, raw_id: u32, strings: &[&str]) -> u32 {
+        if raw_id == 0 {
+            return 0;
+        }
+        let slot = &mut self.remap[raw_id as usize];
+        if *slot == 0 {
+            let value = CompactString::new(strings[raw_id as usize - 1]);
+            if value.is_heap_allocated() {
+                self.has_heap_strings = true;
+            }
+            self.strings.push(value);
+            *slot = self.strings.len() as u32;
+        }
+        *slot
+    }
+
+    fn finish_sentences(
+        self,
+        cells: Vec<u32>,
+        ranges: &[Range<usize>],
+        locals: &[usize],
+        projection: &BoundProjection,
+        offsets: Vec<Option<Arc<Vec<CharSpan>>>>,
+        annotations: Vec<Vec<SentenceSpan>>,
+    ) -> Result<Vec<BoundTokenSentence>, CorpusError> {
+        let proj_len = projection.len();
+        let has_heap = self.has_heap_strings;
+        let block = Arc::new(SharedScalarBlock::from_validated_parts(
+            projection.keys().into(),
+            self.strings.into_boxed_slice(),
+            cells.into_boxed_slice(),
+        ));
+        let mut sentences = Vec::with_capacity(locals.len());
+        let mut offset = 0usize;
+        for ((&local, char_offsets), spans) in locals.iter().zip(offsets).zip(annotations) {
+            let token_count = ranges[local].len();
+            let len = token_count * proj_len;
+            let base_bytes = len
+                .checked_mul(std::mem::size_of::<Option<CompactString>>())
+                .ok_or_else(|| invalid("projected residency overflow"))?;
+            let value_bytes = if has_heap {
+                let heap_bytes = block
+                    .slice_heap_bytes(offset, len)
+                    .map_err(|_| invalid("projected residency overflow"))?;
+                base_bytes
+                    .checked_add(heap_bytes)
+                    .ok_or_else(|| invalid("projected residency overflow"))?
+            } else {
+                base_bytes
+            };
+            let sentence = BoundTokenSentence::from_shared_scalar_slice(
+                projection,
+                token_count,
+                Arc::clone(&block),
+                offset as u32,
+                len as u32,
+                value_bytes,
+            )
+            .map_err(|_| invalid("decoded values disagree with projection"))?
+            .with_char_offsets(char_offsets)
+            .with_spans(spans)
+            .map_err(invalid)?;
+            sentences.push(sentence);
+            offset += len;
+        }
+        Ok(sentences)
+    }
+}
+
 /// Without `index`, reads and validates every record in the block and
 /// returns an index. Reuse that index with the same block bytes to read
 /// only the records selected by `locals`.
@@ -2529,14 +3022,6 @@ fn decode_block_indexed(
             selected_sentence += 1;
         }
     }
-    // The owning selected range is found by advancing a cursor rather than by
-    // scanning `selected` from the start at every cell. Both orders that make
-    // this sound are already established: the sentence table is canonical, so
-    // `ranges` ascends and its entries are disjoint, and `locals` is checked
-    // strictly increasing above. `token` only increases, so the owner can only
-    // move forward.
-    let mut owner_cursor = 0_usize;
-    let mut cell_offsets = Vec::new();
     let all_scalar = schema
         .attributes()
         .iter()
@@ -2546,34 +3031,169 @@ fn decode_block_indexed(
         || token_count
             .checked_mul(row_bytes)
             .is_some_and(|bytes| bytes <= raw.len() - cursor);
-    let mut scalar_projection = (all_scalar
-        && max_selected_bytes.is_none()
+    let proj_len = projection.len();
+    let total_selected_cells = locals.iter().try_fold(0usize, |total, &local| {
+        let cells = ranges[local]
+            .len()
+            .checked_mul(proj_len)
+            .ok_or_else(|| invalid("projected cell count overflow"))?;
+        total
+            .checked_add(cells)
+            .ok_or_else(|| invalid("projected cell count overflow"))
+    })?;
+    let shared_scalar_eligible = max_selected_bytes.is_none()
         && !projection.contains_sets()
-        && complete_scalar_rows)
-        .then(|| {
-            let mut columns = vec![0; projection.len()];
-            for (stored, projected) in requested.iter().copied().enumerate() {
-                if let Some(projected) = projected {
-                    columns[projected] = stored;
+        && u32::try_from(total_selected_cells).is_ok();
+
+    if all_scalar && row_bytes > 0 && complete_scalar_rows && shared_scalar_eligible {
+        let mut columns = vec![0; proj_len];
+        for (stored, projected) in requested.iter().copied().enumerate() {
+            if let Some(projected) = projected {
+                columns[projected] = stored;
+            }
+        }
+        let max_id =
+            u32::try_from(strings.len()).map_err(|_| invalid("string table exceeds u32"))?;
+        let mut builder = SharedScalarBuilder::new(strings.len());
+        let mut cells = Vec::with_capacity(total_selected_cells);
+        let built = if let Some(index) = index {
+            for &local in locals {
+                let range = &ranges[local];
+                let start = index.cells[local];
+                let byte_len = range.len() * row_bytes;
+                let bytes = raw
+                    .get(start..start + byte_len)
+                    .ok_or(CorpusError::Truncated {
+                        component: COMPONENT,
+                        offset: start as u64,
+                    })?;
+                for row_bytes_slice in bytes.chunks_exact(row_bytes) {
+                    let row = row_bytes_slice.as_chunks::<4>().0;
+                    if row
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes)
+                        .max()
+                        .unwrap_or_default()
+                        > max_id
+                    {
+                        return Err(invalid("invalid scalar string id"));
+                    }
+                    for &stored in &columns {
+                        let raw_id = u32::from_le_bytes(row[stored]);
+                        cells.push(builder.map_id(raw_id, &strings));
+                    }
                 }
             }
-            (columns, InlineScalarCache::new())
-        });
-    let mut selected = locals
-        .iter()
-        .map(|local| {
-            let cells = ranges[*local]
-                .len()
-                .checked_mul(projection.len())
-                .ok_or_else(|| invalid("projected cell count overflow"))?;
-            let values = if scalar_projection.is_some() {
-                DecodedCells::Scalars(Vec::with_capacity(cells))
+            None
+        } else {
+            let cells_start = cursor;
+            let total_row_bytes = token_count * row_bytes;
+            let all_bytes = &raw[cells_start..cells_start + total_row_bytes];
+            if locals.len() == sentence_count {
+                for row_bytes_slice in all_bytes.chunks_exact(row_bytes) {
+                    let row = row_bytes_slice.as_chunks::<4>().0;
+                    if row
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes)
+                        .max()
+                        .unwrap_or_default()
+                        > max_id
+                    {
+                        return Err(invalid("invalid scalar string id"));
+                    }
+                    for &stored in &columns {
+                        let raw_id = u32::from_le_bytes(row[stored]);
+                        cells.push(builder.map_id(raw_id, &strings));
+                    }
+                }
             } else {
-                DecodedCells::new(projection, ranges[*local].len(), cells)
-            };
-            Ok((ranges[*local].clone(), values))
-        })
-        .collect::<Result<Vec<_>, CorpusError>>()?;
+                let mut owner_cursor = 0usize;
+                for (token, row_bytes_slice) in all_bytes.chunks_exact(row_bytes).enumerate() {
+                    let row = row_bytes_slice.as_chunks::<4>().0;
+                    if row
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes)
+                        .max()
+                        .unwrap_or_default()
+                        > max_id
+                    {
+                        return Err(invalid("invalid scalar string id"));
+                    }
+                    while owner_cursor < locals.len() && ranges[locals[owner_cursor]].end <= token {
+                        owner_cursor += 1;
+                    }
+                    if owner_cursor < locals.len() && ranges[locals[owner_cursor]].start <= token {
+                        for &stored in &columns {
+                            let raw_id = u32::from_le_bytes(row[stored]);
+                            cells.push(builder.map_id(raw_id, &strings));
+                        }
+                    }
+                }
+            }
+            cursor = cells_start + total_row_bytes;
+            if cursor != raw.len() {
+                return Err(invalid("trailing V1 block bytes"));
+            }
+            let cell_offsets = ranges
+                .iter()
+                .map(|range| cells_start + range.start * row_bytes)
+                .collect();
+            Some(BlockIndex {
+                annotations: annotation_offsets,
+                cells: cell_offsets,
+            })
+        };
+        let sentences =
+            builder.finish_sentences(cells, &ranges, locals, projection, offsets, annotations)?;
+        return Ok((sentences, built));
+    }
+
+    // Mixed-schema blocks (such as CoNLL-U with StringSet columns) when the
+    // query itself projects only scalar columns still share one string table
+    // and flat u32 cell buffer across the block.
+    let mut shared_mixed = (!all_scalar && shared_scalar_eligible).then(|| {
+        let mut sentence_offsets = Vec::with_capacity(locals.len());
+        let mut offset = 0usize;
+        for &local in locals {
+            sentence_offsets.push(offset);
+            offset += ranges[local].len() * proj_len;
+        }
+        (
+            SharedScalarBuilder::new(strings.len()),
+            vec![0u32; total_selected_cells],
+            sentence_offsets,
+        )
+    });
+
+    // The owning selected range is found by advancing a cursor rather than by
+    // scanning `selected` from the start at every cell. Both orders that make
+    // this sound are already established: the sentence table is canonical, so
+    // `ranges` ascends and its entries are disjoint, and `locals` is checked
+    // strictly increasing above. `token` only increases, so the owner can only
+    // move forward.
+    let mut owner_cursor = 0_usize;
+    let mut cell_offsets = Vec::new();
+    let mut inline_cache = InlineScalarCache::new();
+    let mut selected = if shared_mixed.is_some() {
+        Vec::new()
+    } else {
+        locals
+            .iter()
+            .map(|local| {
+                let cells = ranges[*local]
+                    .len()
+                    .checked_mul(proj_len)
+                    .ok_or_else(|| invalid("projected cell count overflow"))?;
+                Ok((
+                    ranges[*local].clone(),
+                    DecodedCells::new(projection, ranges[*local].len(), cells),
+                ))
+            })
+            .collect::<Result<Vec<_>, CorpusError>>()?
+    };
     let token_runs = match index {
         Some(index) => locals
             .iter()
@@ -2590,42 +3210,16 @@ fn decode_block_indexed(
                     cell_offsets.push(cursor);
                 }
             }
-            while owner_cursor < selected.len() && selected[owner_cursor].0.end <= token {
+            while owner_cursor < locals.len() && ranges[locals[owner_cursor]].end <= token {
                 owner_cursor += 1;
             }
-            let owner = (owner_cursor < selected.len() && selected[owner_cursor].0.start <= token)
+            let owner = (owner_cursor < locals.len()
+                && ranges[locals[owner_cursor]].start <= token)
                 .then_some(owner_cursor);
             let row = all_scalar
                 .then(|| raw.get(cursor..cursor + row_bytes))
                 .flatten()
                 .map(|row| row.as_chunks::<4>().0);
-            if let Some((columns, cache)) = &mut scalar_projection {
-                let row = row.ok_or(CorpusError::Truncated {
-                    component: COMPONENT,
-                    offset: cursor as u64,
-                })?;
-                if row
-                    .iter()
-                    .copied()
-                    .map(u32::from_le_bytes)
-                    .max()
-                    .unwrap_or_default() as usize
-                    > strings.len()
-                {
-                    return Err(invalid("invalid scalar string id"));
-                }
-                if let Some(local_index) = owner {
-                    let DecodedCells::Scalars(values) = &mut selected[local_index].1 else {
-                        return Err(invalid("scalar-only projection has mixed decoded cells"));
-                    };
-                    values.extend(columns.iter().map(|&stored| {
-                        let id = u32::from_le_bytes(row[stored]);
-                        (id != 0).then(|| cache.materialize(id, &strings))
-                    }));
-                }
-                cursor += row_bytes;
-                continue;
-            }
             for (stored, attribute) in schema.attributes().iter().enumerate() {
                 match attribute.kind() {
                     AttributeKind::Scalar => {
@@ -2642,18 +3236,26 @@ fn decode_block_indexed(
                         if let Some(projected) = requested[stored]
                             && let Some(local_index) = owner
                         {
-                            if id != 0 {
-                                selected_bytes =
-                                    selected_bytes.saturating_add(strings[id as usize - 1].len());
-                                if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
-                                    return Ok((Vec::new(), None));
+                            let start = ranges[locals[local_index]].start;
+                            if let Some((builder, cells, sentence_offsets)) = &mut shared_mixed {
+                                cells[sentence_offsets[local_index]
+                                    + (token - start) * proj_len
+                                    + projected] = builder.map_id(id, &strings);
+                            } else {
+                                if id != 0 {
+                                    selected_bytes = selected_bytes
+                                        .saturating_add(strings[id as usize - 1].len());
+                                    if max_selected_bytes
+                                        .is_some_and(|limit| selected_bytes > limit)
+                                    {
+                                        return Ok((Vec::new(), None));
+                                    }
                                 }
+                                selected[local_index].1.store_scalar(
+                                    (token - start) * proj_len + projected,
+                                    (id != 0).then(|| inline_cache.materialize(id, &strings)),
+                                );
                             }
-                            let start = selected[local_index].0.start;
-                            selected[local_index].1.store_scalar(
-                                (token - start) * projection.len() + projected,
-                                (id != 0).then(|| CompactString::new(strings[id as usize - 1])),
-                            );
                         }
                     }
                     AttributeKind::StringSet => {
@@ -2684,10 +3286,10 @@ fn decode_block_indexed(
                             }
                         }
                         if let Some((projected, local_index)) = selected_cell {
-                            let start = selected[local_index].0.start;
+                            let start = ranges[locals[local_index]].start;
                             selected[local_index]
                                 .1
-                                .store_set((token - start) * projection.len() + projected, set)?;
+                                .store_set((token - start) * proj_len + projected, set)?;
                         }
                     }
                 }
@@ -2706,6 +3308,11 @@ fn decode_block_indexed(
     } else {
         None
     };
+    if let Some((builder, cells, _)) = shared_mixed {
+        let sentences =
+            builder.finish_sentences(cells, &ranges, locals, projection, offsets, annotations)?;
+        return Ok((sentences, built));
+    }
     let sentences = selected
         .into_iter()
         .zip(offsets)
@@ -3993,5 +4600,137 @@ mod tests {
             .unwrap();
         let wrong = TokenSchemaIdentity::from_bytes(*scalar_schema.digest().as_bytes());
         assert!(TokenReader::open(&path, &AnalysisIdentity::from_bytes([3; 32]), &wrong).is_err());
+    }
+
+    #[test]
+    fn run_block_wave_matches_next_batch_across_multi_block_waves() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens_path = dir.path().join("tokens.v1.zst");
+        let locations_path = dir.path().join("locations.v1");
+        let schema = TokenSchema::from_keys(["text", "upos"]).unwrap();
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let identity = AnalysisIdentity::from_bytes([19; 32]);
+        let schema_id = TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes());
+        let budget = Arc::new(TempBudget::new(16 * 1024 * 1024));
+
+        let mut token_writer =
+            TokenWriter::create(&tokens_path, schema.clone(), Arc::clone(&budget)).unwrap();
+        let mut loc_writer =
+            crate::locations::LocationWriter::create(&locations_path, budget).unwrap();
+
+        let total = BLOCK_SENTENCE_LIMIT * 2 + 37;
+        for doc in 0..4u64 {
+            let doc_id = crate::DocumentId::new(doc + 1);
+            loc_writer
+                .register_document_unresolved(
+                    doc_id,
+                    doc,
+                    Arc::from(format!("doc-{doc}.txt")),
+                    doc,
+                    false,
+                )
+                .unwrap();
+        }
+        let mut per_doc_ordinal = [0u64; 4];
+        for i in 0..total {
+            let doc = (i * 4 / total) as u64;
+            let doc_id = crate::DocumentId::new(doc + 1);
+            let doc_sent = per_doc_ordinal[doc as usize];
+            per_doc_ordinal[doc as usize] += 1;
+            let words = BoundTokenSentence::from_projected_values(
+                &projection,
+                2,
+                vec![
+                    Some(CompactString::new(format!("w{i}"))),
+                    Some(CompactString::new("NOUN")),
+                    Some(CompactString::new("を")),
+                    Some(CompactString::new("ADP")),
+                ],
+            )
+            .unwrap();
+            token_writer.push_bound_sentence(words).unwrap();
+            loc_writer
+                .append(&crate::SentenceLocation {
+                    corpus_sentence_ordinal: i as u64,
+                    document_id: doc_id,
+                    document_ordinal: doc,
+                    document_sentence_ordinal: doc_sent,
+                    source_name: Arc::from(format!("doc-{doc}.txt")),
+                    source_metadata: None,
+                    lookaround_divisions: None,
+                })
+                .unwrap();
+        }
+        token_writer.finish(identity).unwrap();
+        loc_writer.finish(identity).unwrap();
+
+        let open_source = || {
+            let reader = TokenReader::open(&tokens_path, &identity, &schema_id).unwrap();
+            let locations = MappedLocations::open(&locations_path, &identity).unwrap();
+            PreparedSentenceSource::new_bound_deferred(
+                reader,
+                None,
+                locations,
+                &schema,
+                projection.clone(),
+            )
+            .unwrap()
+        };
+
+        let limits = ExecutionLimits {
+            max_stage_sentences: 300,
+            ..ExecutionLimits::default()
+        };
+
+        let mut reference_source = open_source();
+        let mut ref_batches = Vec::new();
+        while let Some(batch) = reference_source.next_batch(&limits).unwrap() {
+            let ExecutionBatch::BoundTokenized { sentences, charges } = batch else {
+                panic!("expected bound tokenized batch");
+            };
+            let charged: usize = charges.iter().sum();
+            let items: Vec<_> = sentences
+                .into_iter()
+                .map(|s| (s.location, s.value.into_words()))
+                .collect();
+            ref_batches.push((charged, items));
+        }
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let mut wave_source = open_source();
+        assert!(wave_source.supports_block_local_waves());
+        let mut wave_batches = Vec::new();
+        while let Some(batches) = wave_source
+            .run_block_wave(&limits, 2, &pool, |block| {
+                Ok(block
+                    .locations
+                    .iter()
+                    .cloned()
+                    .zip(block.sentences.iter().cloned())
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+        {
+            for batch in batches {
+                let items: Vec<_> = batch.blocks.into_iter().flatten().collect();
+                assert_eq!(items.len(), batch.sentence_count);
+                wave_batches.push((batch.charged_bytes, items));
+            }
+        }
+
+        assert_eq!(wave_batches, ref_batches);
+        assert_eq!(
+            wave_source.admitted_documents(),
+            reference_source.admitted_documents()
+        );
+        assert_eq!(
+            wave_source.decoded_sentence_count(),
+            reference_source.decoded_sentence_count()
+        );
     }
 }

@@ -43,7 +43,7 @@ impl EvaluatedPlan {
 
     fn to_matches(
         &self,
-        output: &OutputBudget,
+        output: &OutputBudget<'_>,
         matches: Vec<ProgramMatch>,
     ) -> Result<Vec<Match>, MatchResourceError> {
         output.reserve_buffer::<Match>(matches.len())?;
