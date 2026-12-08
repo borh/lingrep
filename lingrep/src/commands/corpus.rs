@@ -317,7 +317,6 @@ pub(crate) fn ensure_artifact(
     )
     .map_err(|error| execution_discovery_error(&error))?;
     let mut admitted = AdmittedCorpus::new(events);
-    let mut active_physical = None;
 
     // Read a bounded window of events, analyze the whole window across lanes,
     // then replay it into the builder in exactly the order it was read.
@@ -332,100 +331,168 @@ pub(crate) fn ensure_artifact(
     // Bound metadata and structural events as well as text, including a run
     // of empty divisions. Shared active division metadata remains bounded by
     // admission independently of this window.
-    let mut window = Vec::new();
-    let mut held = None;
-    let mut reached_end = false;
-    let mut stored_sentences = 0_u64;
-    while !reached_end {
-        if terminal.cancellation().is_cancelled() {
-            return Ok(None);
-        }
-        reached_end = read_build_window(
-            &mut window,
-            &mut held,
-            config.limits.max_stage_sentences,
-            config.limits.max_stage_input_bytes,
-            || {
-                let event = admitted.next().transpose().map_err(build_input_error)?;
-                let documents = admitted.events_mut().take_documents();
-                Ok((documents, event))
-            },
-            build_input_error,
-        )?;
-
-        let analyzed = match session.as_mut() {
-            Some(session) => match analyze_window(
-                &window,
-                active_physical.as_ref(),
-                session,
-                &analyzer_projection,
-                config,
-                sentence_limit,
-            ) {
-                Ok(analyzed) => analyzed,
-                Err(_) if terminal.cancellation().is_cancelled() => return Ok(None),
-                Err(error) => return Err(error),
-            },
-            None => Vec::new(),
-        };
-        let mut analyzed = analyzed.into_iter();
-        replay_build_window(
-            &mut builder,
-            &mut window,
-            &mut active_physical,
-            CliError::from,
-            || Ok(()),
-            |builder, event| {
-                let sentence = event.sentence();
-                let mut analyzed_sentence = sentence
-                    .filter(|sentence| sentence.words.is_none())
-                    .and_then(|_| analyzed.next());
-                if config.segmentation == SegmentationMode::Analyzer
-                    && let (Some(sentence), Some(analyzed)) = (sentence, analyzed_sentence.take())
-                {
-                    stored_sentences += analyzed.sentences().len() as u64;
-                    builder.push_segmented_input(sentence, analyzed, &projection)?;
-                    return Ok(());
-                }
-                let bound_words = sentence.and_then(|sentence| sentence.words.clone());
-                let pending = builder.push_corpus_event(&event)?;
-                if sentence.is_some() {
-                    stored_sentences += 1;
-                }
-                match (pending, analyzed_sentence, sentence.zip(bound_words)) {
-                    (Some(pending), Some(mut analyzed), _) => {
-                        if let Some(labels) = &mut labels {
-                            let words = labels.project(
-                                pending.location().document_ordinal,
-                                analyzed.input().text(),
-                                analyzed.sentences()[0].words(),
-                                &projection,
-                                config.limits.max_tokenized_bytes,
-                            )?;
-                            analyzed = analyzed
-                                .with_word_projection(words)
-                                .map_err(CliError::corpus)?;
-                        }
-                        pending.push_analyzed_sentence(analyzed, &projection)?;
+    //
+    // Reading, analysis and replay each run on their own thread, one window
+    // apart. Neither channel has a buffer, so at most three windows are
+    // resident: one read, one analyzed and one being replayed.
+    let completed = std::thread::scope(|scope| -> Result<bool, CliError> {
+        let (window_sender, read_windows) = std::sync::mpsc::sync_channel::<Vec<BuildEntry>>(0);
+        let (sender, windows) =
+            std::sync::mpsc::sync_channel::<(Vec<BuildEntry>, Vec<AnalyzedInput>)>(0);
+        let admitted = &mut admitted;
+        let reader = std::thread::Builder::new()
+            .name("lingrep-read".to_owned())
+            .spawn_scoped(scope, move || -> Result<bool, CliError> {
+                let mut held = None;
+                let mut reached_end = false;
+                while !reached_end {
+                    if terminal.cancellation().is_cancelled() {
+                        return Ok(false);
                     }
-                    (Some(pending), None, Some((sentence, mut words))) => {
-                        if let Some(labels) = &mut labels {
-                            words = labels.project(
-                                pending.location().document_ordinal,
-                                &sentence.text,
-                                &words,
-                                &projection,
-                                config.limits.max_tokenized_bytes,
-                            )?;
-                        }
-                        pending.push_bound_sentence(words, &projection)?;
+                    let mut window = Vec::new();
+                    reached_end = read_build_window(
+                        &mut window,
+                        &mut held,
+                        config.limits.max_stage_sentences,
+                        config.limits.max_stage_input_bytes,
+                        || {
+                            let event = admitted.next().transpose().map_err(build_input_error)?;
+                            let documents = admitted.events_mut().take_documents();
+                            Ok((documents, event))
+                        },
+                        build_input_error,
+                    )?;
+                    // A closed channel means a later stage failed; its error
+                    // is the one returned.
+                    if window_sender.send(window).is_err() {
+                        break;
                     }
-                    _ => {}
+                }
+                Ok(true)
+            })
+            .map_err(CliError::Io)?;
+        let builder = &mut builder;
+        let labels = &mut labels;
+        let progress = &progress;
+        let projection = &projection;
+        let replay = std::thread::Builder::new()
+            .name("lingrep-replay".to_owned())
+            .spawn_scoped(scope, move || -> Result<(), CliError> {
+                let mut active_physical = None;
+                let mut stored_sentences = 0_u64;
+                for (mut window, analyzed) in windows {
+                    let mut analyzed = analyzed.into_iter();
+                    replay_build_window(
+                        builder,
+                        &mut window,
+                        &mut active_physical,
+                        CliError::from,
+                        || Ok(()),
+                        |builder, event| {
+                            let sentence = event.sentence();
+                            let mut analyzed_sentence = sentence
+                                .filter(|sentence| sentence.words.is_none())
+                                .and_then(|_| analyzed.next());
+                            if config.segmentation == SegmentationMode::Analyzer
+                                && let (Some(sentence), Some(analyzed)) =
+                                    (sentence, analyzed_sentence.take())
+                            {
+                                stored_sentences += analyzed.sentences().len() as u64;
+                                builder.push_segmented_input(sentence, analyzed, projection)?;
+                                return Ok(());
+                            }
+                            let bound_words = sentence.and_then(|sentence| sentence.words.clone());
+                            let pending = builder.push_corpus_event(&event)?;
+                            if sentence.is_some() {
+                                stored_sentences += 1;
+                            }
+                            match (pending, analyzed_sentence, sentence.zip(bound_words)) {
+                                (Some(pending), Some(mut analyzed), _) => {
+                                    if let Some(labels) = labels.as_mut() {
+                                        let words = labels.project(
+                                            pending.location().document_ordinal,
+                                            analyzed.input().text(),
+                                            analyzed.sentences()[0].words(),
+                                            projection,
+                                            config.limits.max_tokenized_bytes,
+                                        )?;
+                                        analyzed = analyzed
+                                            .with_word_projection(words)
+                                            .map_err(CliError::corpus)?;
+                                    }
+                                    pending.push_analyzed_sentence(analyzed, projection)?;
+                                }
+                                (Some(pending), None, Some((sentence, mut words))) => {
+                                    if let Some(labels) = labels.as_mut() {
+                                        words = labels.project(
+                                            pending.location().document_ordinal,
+                                            &sentence.text,
+                                            &words,
+                                            projection,
+                                            config.limits.max_tokenized_bytes,
+                                        )?;
+                                    }
+                                    pending.push_bound_sentence(words, projection)?;
+                                }
+                                _ => {}
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    progress.snapshot(move || {
+                        format!("build pass: stored {stored_sentences} sentences")
+                    });
                 }
                 Ok(())
-            },
-        )?;
-        progress.snapshot(move || format!("build pass: stored {stored_sentences} sentences"));
+            })
+            .map_err(CliError::Io)?;
+
+        let analysis = (|| -> Result<bool, CliError> {
+            // Owned here so that returning closes both channels.
+            let (read_windows, sender) = (read_windows, sender);
+            let mut active_physical: Option<SourceDocument> = None;
+            for window in read_windows {
+                let analyzed = match session.as_mut() {
+                    Some(session) => match analyze_window(
+                        &window,
+                        active_physical.as_ref(),
+                        session,
+                        &analyzer_projection,
+                        config,
+                        sentence_limit,
+                    ) {
+                        Ok(analyzed) => analyzed,
+                        Err(_) if terminal.cancellation().is_cancelled() => return Ok(false),
+                        Err(error) => return Err(error),
+                    },
+                    None => Vec::new(),
+                };
+                if let Some(document) = window
+                    .iter()
+                    .filter_map(|(documents, _)| documents.last())
+                    .next_back()
+                {
+                    active_physical = Some(document.clone());
+                }
+                if sender.send((window, analyzed)).is_err() {
+                    break;
+                }
+            }
+            Ok(true)
+        })();
+        // Each stage is behind the one feeding it, so the error of the later
+        // stage is the earlier one in input order.
+        replay
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        let analyzed_to_end = analysis?;
+        let read_to_end = reader
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        Ok(analyzed_to_end && read_to_end)
+    })?;
+    if !completed {
+        return Ok(None);
     }
     progress.finish();
     if terminal.cancellation().is_cancelled() {
@@ -875,6 +942,8 @@ fn analyze_window(
             )
             .map_err(CliError::corpus)?
         };
+        // The provenance sidecar records every input's identity.
+        let _ = input.identity();
         let actual = input.len();
         if kind == TextUnitKind::Sentence && actual > limit {
             return Err(ExecutionError::SentenceTooLarge {

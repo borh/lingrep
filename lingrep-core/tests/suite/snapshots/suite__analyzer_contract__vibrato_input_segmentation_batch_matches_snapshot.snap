@@ -1405,6 +1405,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 7192,
                         char_offsets: Some(
                             [
                                 CharSpan {
@@ -2210,6 +2211,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 2446,
                         char_offsets: Some(
                             [
                                 CharSpan {

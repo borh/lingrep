@@ -576,11 +576,26 @@ impl MappedLocations {
 
     /// Returns one authoritative sentence location by corpus ordinal.
     pub(crate) fn sentence(&self, ordinal: u64) -> Result<SentenceLocation, CorpusError> {
+        self.sentence_after(ordinal, None)
+    }
+
+    /// Reads one sentence's location, sharing the source name of `previous`
+    /// when both sentences belong to the same document.
+    pub(crate) fn sentence_after(
+        &self,
+        ordinal: u64,
+        previous: Option<&SentenceLocation>,
+    ) -> Result<SentenceLocation, CorpusError> {
         let record = self.record(ordinal)?;
         let document_id = DocumentId::new(read_u64(record, 0)?);
         let document_ordinal = read_u64(record, 8)?;
         let document_sentence_ordinal = read_u64(record, 16)?;
-        let source_name = Arc::from(self.document_name(document_id)?);
+        let source_name = match previous {
+            Some(previous) if previous.document_id == document_id => {
+                Arc::clone(&previous.source_name)
+            }
+            _ => Arc::from(self.document_name(document_id)?),
+        };
         Ok(SentenceLocation {
             lookaround_divisions: None,
             source_metadata: None,

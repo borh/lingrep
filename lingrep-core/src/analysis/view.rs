@@ -293,6 +293,13 @@ impl ViewFold {
     /// surface. Dictionary order and duplicates do not affect the result.
     #[must_use]
     pub fn from_dictionary_surfaces(surfaces: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        Self::from_protected(Self::protected_surfaces(surfaces))
+    }
+
+    /// The protected surfaces [`Self::from_dictionary_surfaces`] derives.
+    pub(crate) fn protected_surfaces(
+        surfaces: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> BTreeSet<String> {
         const UNSEEN: u8 = 0;
         const ORDINARY: u8 = 1;
         const CHECK_SURFACE: u8 = 2;
@@ -329,10 +336,12 @@ impl ViewFold {
                 _ => true,
             }
         });
-        Self::from_protected(candidates)
+        candidates
     }
 
-    fn from_protected(protected: BTreeSet<String>) -> Self {
+    /// The fold that protects exactly these surfaces, which must be a result of
+    /// [`Self::protected_surfaces`].
+    pub(crate) fn from_protected(protected: BTreeSet<String>) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(FOLD_REVISION);
         let version = unicode_normalization::UNICODE_VERSION;

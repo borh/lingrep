@@ -1,6 +1,6 @@
 ---
 source: lingrep-core/tests/suite/sudachi_contract.rs
-expression: "sudachi_batch(SudachiSplit::A, SegmentationMode::Input,\nTextUnitKind::Sentence,\n&[\"国家公務員がＡＢＣを読んだ。\", \"ｶﾀｶﾅ\"],)"
+expression: "sudachi_batch(&CORE_A_MORPHOLOGY, TextUnitKind::Sentence,\n&[\"国家公務員がＡＢＣを読んだ。\", \"ｶﾀｶﾅ\"],)"
 ---
 ValidatedAnalysisBatch {
     inputs: [
@@ -727,6 +727,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 3128,
                         char_offsets: Some(
                             [
                                 CharSpan {
@@ -776,6 +777,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -784,6 +786,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -792,6 +795,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.c",
@@ -800,6 +804,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -808,6 +813,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.c",
@@ -816,6 +822,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -824,6 +831,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.c",
@@ -832,6 +840,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -840,6 +849,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.c",
@@ -848,6 +858,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -856,6 +867,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.c",
@@ -864,6 +876,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -872,6 +885,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.c",
@@ -880,6 +894,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -888,9 +903,11 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                             ],
                         ),
+                        document_links: None,
                     },
                 },
             ],
@@ -1218,6 +1235,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 362,
                         char_offsets: Some(
                             [
                                 CharSpan {
@@ -1235,6 +1253,7 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                                 SentenceSpan {
                                     kind: "sudachi.b",
@@ -1243,9 +1262,11 @@ ValidatedAnalysisBatch {
                                     head: None,
                                     label: None,
                                     governor: None,
+                                    annotations: None,
                                 },
                             ],
                         ),
+                        document_links: None,
                     },
                 },
             ],

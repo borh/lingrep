@@ -88,7 +88,7 @@ impl DirectoryEntry {
 /// 1. **Deciding the block**, here, on the caller's thread, because the
 ///    decision needs the running size bound.
 /// 2. **Encoding it** — residency values, the typed encoding, compression and
-///    the checksum — on [`BLOCK_ENCODERS`] threads. This is
+///    the checksum — on [`block_encoders`] threads. This is
 ///    [`encode_recorded_block`], a pure function of the block: it reads no
 ///    writer state and advances no position, so several blocks can be in it at
 ///    once.
@@ -119,31 +119,22 @@ pub(crate) struct TokenWriter {
     postings: Option<crate::postings::PostingsBuilder>,
 }
 
-/// Blocks encoded, or being encoded, ahead of the writer.
+/// The fewest and the most threads encoding and compressing blocks.
 ///
-/// This depth was **one** while a single recorder thread did the encoding as
-/// well as the writing, on the measurement that the recorder cost ~2.0 ms per
-/// block against ~5.2 ms of caller work — a queue that was empty almost
-/// always, where depth could only defer a throughput mismatch that was not
-/// there. Two later changes removed enough caller work to invert that: the
-/// recorder became the busiest thread in the build, at 4.42 s against the
-/// caller's 4.15 s, and the queue became permanently full. Depth is now what
-/// keeps [`BLOCK_ENCODERS`] supplied, and it bounds residency: at most
-/// `BLOCK_QUEUE_DEPTH + 1` blocks are alive, each one a resident
-/// `Vec<BoundTokenSentence>` plus its compressed bytes. A block is bounded by
-/// [`MAX_BLOCK_RAW_BYTES`] *encoded*, and a resident `BoundTokenSentence` is
-/// wider than its encoding, so the worst case this admits is bounded but not
-/// small; on real corpora a block is three orders of magnitude under that cap.
-const BLOCK_QUEUE_DEPTH: usize = 4;
+/// One caller thread supplies the blocks, so encoders past the number that
+/// keeps up with it stay idle. The recorder's queue is as deep as the encoders
+/// are many, which keeps them supplied and bounds residency: at most that many
+/// blocks and one more are alive, each a resident `Vec<BoundTokenSentence>`
+/// plus its compressed bytes. A block is bounded by [`MAX_BLOCK_RAW_BYTES`]
+/// encoded.
+const BLOCK_ENCODERS: std::ops::RangeInclusive<usize> = 4..=8;
 
-/// Threads encoding and compressing blocks.
-///
-/// The fan-out exists to stop the writer being the rate limiter, not to use
-/// every core: past the point where the caller becomes the bound again, more
-/// encoders buy nothing, and each one costs a thread for the life of the
-/// build. Four takes the writer thread from 4.42 s of a build to 0.51 s, which
-/// is already well under the caller's own 3.96 s.
-const BLOCK_ENCODERS: usize = 4;
+/// Threads encoding and compressing blocks: a quarter of the CPUs the process
+/// may run on, within [`BLOCK_ENCODERS`].
+fn block_encoders() -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    (cpus / 4).clamp(*BLOCK_ENCODERS.start(), *BLOCK_ENCODERS.end())
+}
 
 /// One block, encoded, compressed and checksummed, awaiting its turn.
 struct EncodedBlock {
@@ -319,8 +310,8 @@ struct RecorderHandle {
 }
 
 impl RecorderHandle {
-    fn spawn(recorder: BlockRecorder) -> Self {
-        let (blocks, jobs) = sync_channel::<PendingBlock>(BLOCK_QUEUE_DEPTH);
+    fn spawn(recorder: BlockRecorder, queue_depth: usize) -> Self {
+        let (blocks, jobs) = sync_channel::<PendingBlock>(queue_depth);
         let thread = std::thread::Builder::new()
             .name("lingrep-block-recorder".into())
             .spawn(move || {
@@ -420,8 +411,9 @@ impl TokenWriter {
         file.write_all(&vec![0; HEADER_LEN as usize])?;
         let schema_bytes = encode_schema(&schema)?;
         file.write_all(&schema_bytes)?;
+        let encoder_count = block_encoders();
         let encoders = rayon::ThreadPoolBuilder::new()
-            .num_threads(BLOCK_ENCODERS)
+            .num_threads(encoder_count)
             .thread_name(|index| format!("lingrep-block-encode-{index}"))
             .build()
             .map_err(|error| invalid(format!("block encoder pool: {error}")))?;
@@ -432,15 +424,18 @@ impl TokenWriter {
             buffered_upper_bound: BLOCK_HEADER_LEN,
             postings: None,
             encoders,
-            recorder: RecorderHandle::spawn(BlockRecorder {
-                file,
-                directory,
-                residency,
-                schema,
-                directory_count: 0,
-                sentence_count: 0,
-                token_count: 0,
-            }),
+            recorder: RecorderHandle::spawn(
+                BlockRecorder {
+                    file,
+                    directory,
+                    residency,
+                    schema,
+                    directory_count: 0,
+                    sentence_count: 0,
+                    token_count: 0,
+                },
+                encoder_count,
+            ),
         })
     }
 
@@ -1662,11 +1657,14 @@ impl PreparedSentenceSource {
                     )
                 })?;
         }
-        let mut locations = ordinals
-            .iter()
-            .map(|ordinal| self.locations.sentence(*ordinal))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| self.fail(ordinals[0], error))?;
+        let mut locations = Vec::with_capacity(ordinals.len());
+        for ordinal in &ordinals {
+            let location = self
+                .locations
+                .sentence_after(*ordinal, locations.last())
+                .map_err(|error| self.fail(ordinals[0], error))?;
+            locations.push(location);
+        }
         if let Some(metadata) = &self.source_metadata {
             let reader = self
                 .provenance
@@ -2844,33 +2842,16 @@ fn encoded_sentence_upper_bound(
             )
             .ok_or_else(|| invalid("offset size overflow"))?;
     }
-    for token_index in 0..sentence.len() {
-        let token = sentence
-            .token(token_index)
-            .ok_or_else(|| invalid("token index"))?;
-        for ordinal in 0..projection.len() {
-            let ordinal = AttributeOrdinal::new(ordinal as u8);
-            bytes = bytes
-                .checked_add(4)
-                .ok_or_else(|| invalid("sentence size overflow"))?;
-            match token.value(ordinal) {
-                Some(AttributeValueRef::Scalar(value)) => {
-                    bytes = bytes
-                        .checked_add(4 + value.len() as u64)
-                        .ok_or_else(|| invalid("sentence size overflow"))?
-                }
-                Some(AttributeValueRef::StringSet(values)) => {
-                    for value in values {
-                        bytes = bytes
-                            .checked_add(4 + value.len() as u64)
-                            .ok_or_else(|| invalid("sentence size overflow"))?;
-                    }
-                }
-                None => {}
-            }
-        }
-    }
-    Ok(bytes)
+    // Every cell takes four bytes, and every value in it a four-byte length
+    // and its text.
+    let (values, value_bytes) = sentence.value_extent();
+    (sentence.len() as u64)
+        .checked_mul(projection.len() as u64)
+        .and_then(|cells| cells.checked_add(values as u64))
+        .and_then(|words| words.checked_mul(4))
+        .and_then(|fixed| fixed.checked_add(value_bytes as u64))
+        .and_then(|cells| bytes.checked_add(cells))
+        .ok_or_else(|| invalid("sentence size overflow"))
 }
 
 fn encode_directory_entry(entry: DirectoryEntry) -> [u8; 80] {
@@ -3383,6 +3364,59 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn the_size_bound_counts_every_cell_and_every_value_in_it() {
+        let schema = TokenSchema::new([
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("feat.Number", AttributeKind::StringSet).unwrap(),
+            SchemaAttribute::new("spacy.morph.reading", AttributeKind::StringSet).unwrap(),
+        ])
+        .unwrap();
+        let complete = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let mixed = BoundTokenSentence::from_projected_attribute_values(
+            &complete,
+            2,
+            vec![
+                ProjectedAttributeValue::scalar("cats"),
+                ProjectedAttributeValue::string_set(["Sing", "Plur", "Sing"]),
+                ProjectedAttributeValue::string_set(["キャッツ"]),
+                ProjectedAttributeValue::missing_scalar(),
+                ProjectedAttributeValue::string_set(std::iter::empty::<&str>()),
+                ProjectedAttributeValue::string_set(["ラン"]),
+            ],
+        )
+        .unwrap();
+        // Six cells; five values: "cats", "Plur", "Sing", "キャッツ" and "ラン",
+        // 30 bytes of text.
+        assert_eq!(
+            encoded_sentence_upper_bound(&mixed, &complete).unwrap(),
+            SENTENCE_ENTRY_LEN + 4 + 4 * 6 + 4 * 5 + 30
+        );
+
+        let scalars = TokenSchema::from_keys(["lemma", "text"]).unwrap();
+        let complete = scalars
+            .bind_projection(scalars.keys().iter().cloned())
+            .unwrap();
+        let sentence = BoundTokenSentence::from_projected_values(
+            &complete,
+            2,
+            vec![
+                Some("語".into()),
+                Some("word".into()),
+                None,
+                Some("a".into()),
+            ],
+        )
+        .unwrap();
+        // Four cells; three values, 8 bytes of text.
+        assert_eq!(
+            encoded_sentence_upper_bound(&sentence, &complete).unwrap(),
+            SENTENCE_ENTRY_LEN + 4 + 4 * 4 + 4 * 3 + 8
+        );
     }
 
     #[test]

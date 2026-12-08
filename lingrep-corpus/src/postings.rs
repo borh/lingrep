@@ -15,7 +15,10 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufWriter, Seek, Write},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(crate) const NAME: &str = "postings.v1";
@@ -176,24 +179,26 @@ impl PostingsBuilder {
     }
 
     pub(crate) fn push(&mut self, sentence: &BoundTokenSentence) -> Result<(), CorpusError> {
-        let mut values = Vec::with_capacity(sentence.len());
         for (ordinal, pending) in self.attributes.iter().zip(&mut self.pending) {
-            values.clear();
-            values.extend((0..sentence.len()).filter_map(|token| {
-                sentence
+            for token in 0..sentence.len() {
+                let Some(value) = sentence
                     .token(token)
                     .expect("token index is in range")
                     .get(*ordinal)
-            }));
-            values.sort_unstable();
-            values.dedup();
-            for &value in &values {
+                else {
+                    continue;
+                };
                 let list = if let Some(list) = pending.get_mut(value) {
                     list
                 } else {
                     self.pending_bytes += value.len() + PENDING_VALUE_BYTES;
                     pending.entry(value.into()).or_default()
                 };
+                // A list that already ends at this sentence holds a value the
+                // sentence repeats.
+                if list.last == self.sentences && !list.deltas.is_empty() {
+                    continue;
+                }
                 let before = list.deltas.len();
                 delta(&mut list.deltas, self.sentences - list.last);
                 list.last = self.sentences;
@@ -264,6 +269,9 @@ impl PostingsBuilder {
             .map_err(|error| invalid(error.to_string()))?;
         let mut start = 0;
         let mut total_bytes = 0;
+        // Each token block's end sentence and stored length, in file order.
+        let mut blocks = Vec::<(u64, u64)>::new();
+        let mut batches = Vec::<std::ops::Range<u64>>::new();
         while start < reader.sentence_count() {
             if !should_continue() {
                 return Ok(false);
@@ -276,10 +284,70 @@ impl PostingsBuilder {
                 let (_, entry) = reader.block_for_sentence(start)?;
                 total_bytes += entry.stored_len;
                 start += entry.sentence_count;
+                blocks.push((
+                    entry.first_sentence + entry.sentence_count,
+                    entry.stored_len,
+                ));
             }
-            let ordinals = (batch_start..start).collect::<Vec<_>>();
-            reader.decode_bound_ordinals(&ordinals, &projection, false, pool)?;
+            batches.push(batch_start..start);
         }
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let validation = std::thread::Builder::new()
+                .name("lingrep-validate".into())
+                .spawn_scoped(scope, || -> Result<(), CorpusError> {
+                    for batch in &batches {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let ordinals = batch.clone().collect::<Vec<_>>();
+                        reader.decode_bound_ordinals(&ordinals, &projection, false, pool)?;
+                    }
+                    Ok(())
+                })?;
+            let merged = Self::merge_runs(
+                root,
+                reader,
+                analysis,
+                schema,
+                token_hash,
+                coverage,
+                &runs,
+                &run_ends,
+                &blocks,
+                total_bytes,
+                should_continue,
+            );
+            if merged.is_err() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            if let Err(error) = validation
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            {
+                let _ = std::fs::remove_file(root.join(NAME));
+                return Err(error);
+            }
+            merged
+        })
+    }
+
+    /// Merges the sorted runs into the postings file under `root`. Returns
+    /// `false`, leaving no file, when the directory would exceed its limit.
+    #[allow(clippy::too_many_arguments)]
+    fn merge_runs(
+        root: &Path,
+        reader: &TokenReader,
+        analysis: &AnalysisIdentity,
+        schema: &TokenSchemaIdentity,
+        token_hash: &str,
+        coverage: Vec<String>,
+        runs: &File,
+        run_ends: &[u64],
+        blocks: &[(u64, u64)],
+        total_bytes: u64,
+        should_continue: &mut impl FnMut() -> bool,
+    ) -> Result<bool, CorpusError> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -360,11 +428,11 @@ impl PostingsBuilder {
             count += 1;
             entry.frequency += 1;
             if block_end.is_none_or(|end| sentence >= end) {
-                let (_, block_entry) = reader
-                    .block_for_sentence(sentence)
-                    .map_err(std::io::Error::other)?;
-                block_end = Some(block_entry.first_sentence + block_entry.sentence_count);
-                entry.covered_bytes += block_entry.stored_len;
+                let (end, stored_len) = *blocks
+                    .get(blocks.partition_point(|(end, _)| *end <= sentence))
+                    .ok_or_else(corrupt_run)?;
+                block_end = Some(end);
+                entry.covered_bytes += stored_len;
             }
             Ok(())
         };
@@ -373,7 +441,7 @@ impl PostingsBuilder {
                 return Ok(());
             }
             // SAFETY: All writes to this private run file finish before the merge maps it.
-            let map = unsafe { MmapOptions::new().map(&runs)? };
+            let map = unsafe { MmapOptions::new().map(runs)? };
             let mut ends = Vec::with_capacity(run_ends.len());
             let mut heap = BinaryHeap::new();
             let mut start = 0;
@@ -980,6 +1048,64 @@ mod tests {
                 .as_str(),
             "9c48c37c029b5bd923afddc33cd5925c6f3870ce9cadd05f57cd6363ac42f10a"
         );
+    }
+
+    #[test]
+    fn a_value_repeated_in_a_sentence_is_posted_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tokens");
+        let schema = TokenSchema::from_keys(["lemma", "text"]).unwrap();
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let analysis = AnalysisIdentity::from_bytes([9; 32]);
+        let schema_id = TokenSchemaIdentity::from_bytes(*schema.digest().as_bytes());
+        let budget = Arc::new(TempBudget::new(16 * 1024 * 1024));
+        let mut writer = TokenWriter::create_indexed(&path, schema, Arc::clone(&budget)).unwrap();
+        // The first sentence repeats a value, and so does a later one.
+        for lemmas in [vec!["a", "a"], vec!["b"], vec!["a", "b", "a", "b"]] {
+            let values = lemmas
+                .iter()
+                .flat_map(|lemma| {
+                    projection.keys().iter().map(|key| match key.as_str() {
+                        "lemma" => Some((*lemma).into()),
+                        _ => Some("語".into()),
+                    })
+                })
+                .collect();
+            writer
+                .push_bound_sentence(
+                    BoundTokenSentence::from_projected_values(&projection, lemmas.len(), values)
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+        let (postings, pool) = writer.finish(analysis).unwrap();
+        let reader = TokenReader::open(&path, &analysis, &schema_id).unwrap();
+        let hash = blake3::hash(&std::fs::read(&path).unwrap())
+            .to_hex()
+            .to_string();
+        assert!(
+            postings
+                .unwrap()
+                .finish(
+                    root.path(),
+                    &reader,
+                    &analysis,
+                    &schema_id,
+                    &hash,
+                    Some(&pool),
+                    &mut || true
+                )
+                .unwrap()
+        );
+        let index =
+            PostingIndex::open(&root.path().join(NAME), &analysis, &schema_id, &hash, 3).unwrap();
+        index.verify().unwrap();
+        for (lemma, sentences) in [("a", 2), ("b", 2)] {
+            let entry = index.entry(&("lemma".into(), lemma.into())).unwrap();
+            assert_eq!(entry.frequency, sentences, "{lemma}");
+        }
     }
 
     #[test]

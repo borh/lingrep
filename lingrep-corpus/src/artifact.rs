@@ -1367,59 +1367,79 @@ impl CorpusBuilder {
         if !should_continue() {
             return Ok(None);
         }
-        self.provenance_writer.finish(analysis_identity)?;
-        if !should_continue() {
-            return Ok(None);
-        }
-        if let Some(writer) = self.enhanced_writer.take() {
-            if writer.sentence_count() != self.sentence_count {
-                return Err(invalid_builder(
-                    "enhanced component sentence count differs from the artifact",
-                ));
-            }
-            writer.finish(
-                analysis_identity,
-                TokenSchemaIdentity::from_bytes(*self.logical_token_schema.digest().as_bytes()),
-            )?;
-            if !should_continue() {
-                return Ok(None);
-            }
-        }
+        // The provenance sidecar finishes on its own thread while the tokens are
+        // hashed and the postings merged; neither reads the sidecar.
+        let provenance_writer = self.provenance_writer;
+        let enhanced_writer = self.enhanced_writer.take();
+        let (provenance, indexed) = std::thread::scope(|scope| {
+            let provenance = std::thread::Builder::new()
+                .name("lingrep-provenance-finish".to_owned())
+                .spawn_scoped(scope, move || provenance_writer.finish(analysis_identity));
+            let indexed = (|| {
+                if !should_continue() {
+                    return Ok(None);
+                }
+                if let Some(writer) = enhanced_writer {
+                    if writer.sentence_count() != self.sentence_count {
+                        return Err(invalid_builder(
+                            "enhanced component sentence count differs from the artifact",
+                        ));
+                    }
+                    writer.finish(
+                        analysis_identity,
+                        TokenSchemaIdentity::from_bytes(
+                            *self.logical_token_schema.digest().as_bytes(),
+                        ),
+                    )?;
+                    if !should_continue() {
+                        return Ok(None);
+                    }
+                }
 
-        let mut components = BTreeMap::new();
-        let Some(tokens_fact) = component_fact_guarded(&tokens_path, &mut *should_continue)? else {
+                let mut components = BTreeMap::new();
+                let Some(tokens_fact) =
+                    component_fact_guarded(&tokens_path, &mut *should_continue)?
+                else {
+                    return Ok(None);
+                };
+                let reader = TokenReader::open(
+                    &tokens_path,
+                    &analysis_identity,
+                    &self.physical_token_schema,
+                )?;
+                let built = match postings {
+                    Some(postings) => postings.finish(
+                        &self.staging,
+                        &reader,
+                        &analysis_identity,
+                        &self.physical_token_schema,
+                        &tokens_fact.blake3,
+                        Some(&encoder_pool),
+                        should_continue,
+                    ),
+                    None => Ok(false),
+                };
+                if !should_continue() {
+                    return Ok(None);
+                }
+                if built? {
+                    let Some(fact) = component_fact_guarded(
+                        &self.staging.join(crate::postings::NAME),
+                        &mut *should_continue,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    components.insert(crate::postings::NAME.to_owned(), fact);
+                }
+                Ok(Some((components, tokens_fact)))
+            })();
+            (provenance.map(std::thread::ScopedJoinHandle::join), indexed)
+        });
+        provenance?.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        let Some((mut components, tokens_fact)): Option<(BTreeMap<_, _>, _)> = indexed? else {
             return Ok(None);
         };
-        let reader = TokenReader::open(
-            &tokens_path,
-            &analysis_identity,
-            &self.physical_token_schema,
-        )?;
-        let built = match postings {
-            Some(postings) => postings.finish(
-                &self.staging,
-                &reader,
-                &analysis_identity,
-                &self.physical_token_schema,
-                &tokens_fact.blake3,
-                Some(&encoder_pool),
-                should_continue,
-            ),
-            None => Ok(false),
-        };
-        if !should_continue() {
-            return Ok(None);
-        }
-        if built? {
-            let Some(fact) = component_fact_guarded(
-                &self.staging.join(crate::postings::NAME),
-                &mut *should_continue,
-            )?
-            else {
-                return Ok(None);
-            };
-            components.insert(crate::postings::NAME.to_owned(), fact);
-        }
         components.insert(tokens_name.to_owned(), tokens_fact);
         let Some(locations_fact) = component_fact_guarded(&locations_path, &mut *should_continue)?
         else {

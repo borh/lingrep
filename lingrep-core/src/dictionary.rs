@@ -136,7 +136,7 @@ pub fn dictionary_identity(dict_path: &str) -> Result<[u8; 32], PipelineError> {
     let digest = digest_from_dictionary_file(dict_path)
         .map_or_else(|| hash_dictionary_stream(dict_path), Ok)?;
     if let Some(memo) = memo.as_deref() {
-        write_identity_memo(memo, &digest);
+        write_memo(memo, &digest);
     }
     Ok(digest)
 }
@@ -164,7 +164,7 @@ pub fn create_tokenizer_with_identity(
     let digest = digest_from_dictionary_file(dict_path)
         .map_or_else(|| hash_dictionary_stream(dict_path), Ok)?;
     if let Some(memo) = memo.as_deref() {
-        write_identity_memo(memo, &digest);
+        write_memo(memo, &digest);
     }
     Ok((tokenizer, digest))
 }
@@ -292,7 +292,9 @@ fn identity_memo_path(dict_path: &Path) -> Option<std::path::PathBuf> {
     //
     // The residual hazard is a `.dic` rewritten in place at an identical size
     // with its timestamps restored, which would pair fresh tokenization with a
-    // stale identity. Packaged dictionaries do not do this: a `/nix/store` path
+    // stale identity and with the protected surfaces
+    // `VibratoPlan::configured_with_identity` recorded under that identity.
+    // Packaged dictionaries do not do this: a `/nix/store` path
     // is read-only, and a rebuilt dictionary is a different path with a
     // different inode.
     let memoizable = dict_path
@@ -302,6 +304,12 @@ fn identity_memo_path(dict_path: &Path) -> Option<std::path::PathBuf> {
         return None;
     }
     let key = metadata_key(dict_path)?;
+    Some(memo_directory("dictionary-identity")?.join(key))
+}
+
+/// The directory under the user cache directory that holds memos of `kind`,
+/// or `None` when no user cache directory can be named.
+pub(crate) fn memo_directory(kind: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
@@ -310,7 +318,7 @@ fn identity_memo_path(dict_path: &Path) -> Option<std::path::PathBuf> {
                 .filter(|value| !value.is_empty())
                 .map(|home| std::path::PathBuf::from(home).join(".cache"))
         })?;
-    Some(base.join("lingrep").join("dictionary-identity").join(key))
+    Some(base.join("lingrep").join(kind))
 }
 
 /// The identity a dictionary file's metadata gives it, as a hex key.
@@ -346,11 +354,11 @@ fn read_identity_memo(memo: &Path) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-/// Records a digest, discarding every failure.
+/// Records a memo, discarding every failure.
 ///
 /// Writes a uniquely named temporary beside the memo and renames it into
 /// place, so a concurrent reader observes either no memo or a complete one.
-fn write_identity_memo(memo: &Path, digest: &[u8; 32]) {
+pub(crate) fn write_memo(memo: &Path, bytes: &[u8]) {
     let Some(directory) = memo.parent() else {
         return;
     };
@@ -364,7 +372,7 @@ fn write_identity_memo(memo: &Path, digest: &[u8; 32]) {
             .unwrap_or(""),
         std::process::id()
     ));
-    if fs::write(&temporary, digest).is_err() {
+    if fs::write(&temporary, bytes).is_err() {
         let _ = fs::remove_file(&temporary);
         return;
     }
@@ -505,7 +513,7 @@ mod identity_tests {
         let digest = *blake3::hash(b"dictionary bytes").as_bytes();
 
         assert_eq!(read_identity_memo(&memo), None, "absent memo is a miss");
-        write_identity_memo(&memo, &digest);
+        write_memo(&memo, &digest);
         assert_eq!(read_identity_memo(&memo), Some(digest));
 
         fs::write(&memo, b"short").expect("truncate memo");

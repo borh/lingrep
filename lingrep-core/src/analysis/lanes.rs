@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
 use rayon::prelude::*;
 
 use crate::token_match::{BoundProjection, TokenSchema};
@@ -23,12 +26,14 @@ use super::{
 ///
 /// # Scheduling
 ///
-/// A batch is cut into at most one contiguous run of inputs per lane, balanced
-/// by *bytes* rather than by count, because analysis cost tracks input length
-/// and a batch's sentences do not have equal length. Contiguity is what keeps
-/// the merge a concatenation instead of a sort, and one task per lane is what
-/// keeps per-sentence scheduling out of a loop whose per-item work is
-/// microseconds.
+/// A batch is cut into up to `RUNS_PER_LANE` contiguous runs of inputs per
+/// lane, balanced by *bytes* rather than by count, because analysis cost
+/// tracks input length and a batch's sentences do not have equal length. Each
+/// lane claims the next unclaimed run until none is left, so a lane that
+/// starts late or shares its core takes fewer runs instead of holding the
+/// batch open. Contiguity is what keeps the merge a concatenation in run
+/// order, and claiming whole runs is what keeps per-sentence scheduling out
+/// of a loop whose per-item work is microseconds.
 ///
 /// The pool is the caller's, and is the same one the executor matches on.
 /// Analysis and matching are sequential phases of one batch, so sharing it
@@ -39,11 +44,11 @@ use super::{
 /// A session is created *inside* the lane task rather than held across
 /// batches, because an analyzer session is not `Send` — Vibrato's `Worker`
 /// keeps raw pointers into its own lattice — so a set of sessions cannot be
-/// dealt out to pool threads at all. Rayon's `map_init` builds one per job
-/// split and reuses it for every part that split takes, which recovers the
-/// scratch reuse that matters (within a batch) without ever moving a session
-/// between threads. The lane driving the calling thread keeps a session across
-/// batches, since it never moves.
+/// dealt out to pool threads at all. A lane task builds one session and
+/// reuses it for every run it claims, which recovers the scratch reuse that
+/// matters (within a batch) without ever moving a session between threads.
+/// The lane driving the calling thread keeps a session across batches, since
+/// it never moves.
 ///
 /// # Residency
 ///
@@ -60,6 +65,9 @@ pub struct AnalyzerLanes<'pool, P: AnalyzerPlan> {
     resident: P::Session,
     pool: &'pool rayon::ThreadPool,
 }
+
+/// Contiguous runs a batch is cut into for each lane.
+const RUNS_PER_LANE: usize = 8;
 
 impl<'pool, P: AnalyzerPlan> AnalyzerLanes<'pool, P> {
     /// Spreads batches from `plan` across `lanes`, clamped to at least one.
@@ -93,20 +101,48 @@ where
         if self.lanes == 1 || inputs.len() < 2 {
             return self.resident.analyze_bounded_batch(inputs, projection);
         }
-        let parts = partition_by_bytes(inputs, self.lanes);
+        let input_count = inputs.len();
+        let runs = partition_by_bytes(inputs, self.lanes * RUNS_PER_LANE)
+            .into_iter()
+            .map(|run| Mutex::new(Some(run)))
+            .collect::<Vec<_>>();
+        let next_run = AtomicUsize::new(0);
         let plan = self.plan;
-        let analyzed = self.pool.install(|| {
-            parts
+        let mut analyzed = self.pool.install(|| {
+            (0..self.lanes.min(runs.len()))
                 .into_par_iter()
-                .map_init(
-                    || plan.create_session(),
-                    |session, part| session.analyze_bounded_batch(part, projection),
-                )
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        let mut merged = Vec::with_capacity(analyzed.iter().map(|part| part.inputs().len()).sum());
-        for part in analyzed {
-            merged.extend(part.into_inputs().into_vec());
+                .with_max_len(1)
+                .flat_map_iter(|_| {
+                    let mut session = None;
+                    let mut claimed = Vec::new();
+                    loop {
+                        let index = next_run.fetch_add(1, Ordering::Relaxed);
+                        let Some(run) = runs.get(index) else {
+                            break;
+                        };
+                        let inputs = run
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take()
+                            .expect("a run index is claimed once");
+                        let analyzed = session
+                            .get_or_insert_with(|| plan.create_session())
+                            .analyze_bounded_batch(inputs, projection);
+                        if analyzed.is_err() {
+                            // Runs before this one are already claimed, so the
+                            // first failing run is still reported.
+                            next_run.store(runs.len(), Ordering::Relaxed);
+                        }
+                        claimed.push((index, analyzed));
+                    }
+                    claimed
+                })
+                .collect::<Vec<_>>()
+        });
+        analyzed.sort_unstable_by_key(|(index, _)| *index);
+        let mut merged = Vec::with_capacity(input_count);
+        for (_, run) in analyzed {
+            merged.extend(run?.into_inputs().into_vec());
         }
         // Revalidated as one batch: each lane validated only its own run, and
         // the whole-batch invariant — strictly increasing input ids — is a
@@ -248,6 +284,64 @@ mod tests {
             return;
         };
         assert_lanes_preserve_analysis(&plan);
+    }
+
+    /// Fails every run, the run that starts the batch last of all.
+    struct FailingPlan(TokenSchema);
+    struct FailingSession(TokenSchema);
+
+    impl sealed::Plan for FailingPlan {}
+    impl AnalyzerPlan for FailingPlan {
+        type Session = FailingSession;
+
+        fn schema(&self) -> &TokenSchema {
+            &self.0
+        }
+
+        fn create_session(&self) -> FailingSession {
+            FailingSession(self.0.clone())
+        }
+    }
+
+    impl sealed::Session for FailingSession {}
+    impl AnalyzerSession for FailingSession {
+        fn schema(&self) -> &TokenSchema {
+            &self.0
+        }
+
+        fn analyze_bounded_batch(
+            &mut self,
+            inputs: Vec<TextUnit>,
+            _projection: &BoundProjection,
+        ) -> Result<ValidatedAnalysisBatch, AnalysisError> {
+            let first = inputs[0].id().get();
+            if first == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(AnalysisError::ProviderFailure(first.to_string()))
+        }
+    }
+
+    #[test]
+    fn the_earliest_failing_run_is_reported_when_a_later_run_fails_first() {
+        let schema = TokenSchema::from_keys(["text"]).expect("a one-key schema");
+        let projection = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .expect("the schema binds its own keys");
+        let plan = FailingPlan(schema);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("a four-thread pool");
+
+        let error = AnalyzerLanes::new(&plan, 4, &pool)
+            .analyze_bounded_batch(units(&["a"; 64]), &projection)
+            .expect_err("every run fails");
+
+        assert!(
+            matches!(&error, AnalysisError::ProviderFailure(first) if first == "0"),
+            "reported {error:?}"
+        );
     }
 
     fn assert_lanes_preserve_analysis<P: AnalyzerPlan + Sync>(plan: &P) {

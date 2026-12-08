@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use crate::analysis::{AnalyzerSession, TextUnit};
+use rayon::iter::{ParallelDrainRange, ParallelIterator};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -191,7 +192,13 @@ impl SinkControl {
 /// counting-shard clamp, and the choice is measured, not derived.
 pub const PARTITION_PUBLICATION_WIDTH: usize = 8;
 
-pub(super) fn publish_ordered<T, E>(
+/// Publishes `items` in order through `push`, which is how a partition is
+/// published one sentence at a time.
+///
+/// Returns each published item's control and whether the run was cancelled.
+/// Cancellation is checked before and after every item, and nothing follows an
+/// item whose control is [`SinkControl::StopAfter`].
+pub fn publish_ordered<T, E>(
     items: impl ExactSizeIterator<Item = T>,
     cancel: &CancellationFlag,
     mut push: impl FnMut(T) -> Result<SinkControl, E>,
@@ -1263,7 +1270,15 @@ trait PartitionConsumer<V> {
         &mut self,
         partition: ReadyPartition<'_, V>,
     ) -> Result<BatchControl, ExecutionError>;
+
+    /// Drops the first `retired` sentences, which no later partition reads.
+    fn release(&mut self, sentences: &mut Vec<V>, retired: usize) {
+        sentences.drain(..retired);
+    }
 }
+
+/// Retiring fewer sentences than this drops them on the calling thread.
+const PARALLEL_RELEASE_SENTENCES: usize = 256;
 
 struct PartitionRunner<'a, K, P, O, M> {
     pool: &'a rayon::ThreadPool,
@@ -1431,7 +1446,7 @@ where
 
 impl<V, K, P, O, M> PartitionConsumer<V> for PartitionRunner<'_, K, P, O, M>
 where
-    V: TokenSequence + Sync,
+    V: TokenSequence + Send + Sync,
     K: MatchSink,
     P: ProgressSink<K>,
     O: TokenizedBatchObserver,
@@ -1446,6 +1461,15 @@ where
         partition: ReadyPartition<'_, V>,
     ) -> Result<BatchControl, ExecutionError> {
         self.run_partition(partition)
+    }
+
+    fn release(&mut self, sentences: &mut Vec<V>, retired: usize) {
+        if retired < PARALLEL_RELEASE_SENTENCES {
+            sentences.drain(..retired);
+        } else {
+            self.pool
+                .install(|| sentences.par_drain(..retired).for_each(drop));
+        }
     }
 }
 
@@ -1522,7 +1546,7 @@ impl<'a, V: TokenSequence> Partitioner<'a, V> {
                 if control != BatchControl::Continue {
                     return Ok(control);
                 }
-                self.retire();
+                self.retire(consumer);
             }
             self.held_bytes = self
                 .held_bytes
@@ -1532,7 +1556,7 @@ impl<'a, V: TokenSequence> Partitioner<'a, V> {
             self.locations.push(sentence.location);
             self.estimates.push(estimate);
             if self.windows.scope_count() > 0 && self.held_bytes > self.max_tokenized_bytes {
-                self.retire();
+                self.retire(consumer);
                 if self.held_bytes > self.max_tokenized_bytes {
                     return Err(ExecutionError::LookaroundWindowTooLarge {
                         actual: self.held_bytes,
@@ -1616,11 +1640,11 @@ impl<'a, V: TokenSequence> Partitioner<'a, V> {
             targets: self.margin..self.ready,
             charged_bytes: self.ready_bytes,
         })?;
-        self.retire();
+        self.retire(consumer);
         Ok(control)
     }
 
-    fn retire(&mut self) {
+    fn retire(&mut self, consumer: &mut impl PartitionConsumer<V>) {
         let retired = self.ready - self.margin;
         self.locations.drain(..retired);
         self.margin = self.ready;
@@ -1649,7 +1673,7 @@ impl<'a, V: TokenSequence> Partitioner<'a, V> {
         for estimate in self.estimates.drain(..kept_from) {
             self.held_bytes -= estimate + overhead;
         }
-        self.values.drain(..kept_from);
+        consumer.release(&mut self.values, kept_from);
         self.links.drain(..kept_from * self.windows.scope_count());
         self.margin -= kept_from;
         self.ready -= kept_from;

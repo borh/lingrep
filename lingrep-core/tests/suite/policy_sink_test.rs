@@ -192,6 +192,81 @@ fn a_policy_free_catalog_publishes_the_canonical_stream_unchanged() {
     assert_eq!(sink.into_inner().pushed, vec![matches.to_vec()]);
 }
 
+/// Records the partitions it is handed whole.
+#[derive(Default)]
+struct PartitionRecording {
+    partitions: Vec<Vec<Vec<Match>>>,
+}
+
+impl MatchSink for PartitionRecording {
+    type Error = ExecutionError;
+
+    fn push(
+        &mut self,
+        _location: &SentenceLocation,
+        _sentence: &dyn TokenSequence,
+        _matches: &[Match],
+    ) -> Result<SinkControl, ExecutionError> {
+        Err(ExecutionError::Sink(
+            "the partition must arrive whole".into(),
+        ))
+    }
+
+    fn push_partition<V: TokenSequence + Sync>(
+        &mut self,
+        _pool: &rayon::ThreadPool,
+        _locations: &[SentenceLocation],
+        _sentences: &[V],
+        found: &[Vec<Match>],
+        _cancel: &CancellationFlag,
+    ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
+        self.partitions.push(found.to_vec());
+        let controls = found
+            .iter()
+            .map(|matches| SinkControl::Continue {
+                records_emitted: matches.len(),
+            })
+            .collect();
+        Ok((controls, false))
+    }
+}
+
+#[test]
+fn a_policy_free_catalog_hands_its_partition_to_the_inner_sink() {
+    let mut sink = PolicySink::new(
+        PartitionRecording::default(),
+        CatalogPolicy::default(),
+        anchor_free(),
+    );
+    let sentences = vec![vec![token("a"), token("b")]; 2];
+    let found = vec![vec![record("a", 0, 1), record("b", 1, 2)], Vec::new()];
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+
+    let (controls, cancelled) = sink
+        .push_partition(
+            &pool,
+            &[location(), location()],
+            &sentences,
+            &found,
+            &CancellationFlag::new(),
+        )
+        .expect("the partition publishes");
+
+    assert!(!cancelled);
+    assert_eq!(
+        controls,
+        [
+            SinkControl::Continue { records_emitted: 2 },
+            SinkControl::Continue { records_emitted: 0 },
+        ]
+    );
+    assert_eq!(sink.stats(), Default::default());
+    assert_eq!(sink.into_inner().partitions, vec![found]);
+}
+
 /// Records the derived fields exposed to an opting-in sink.
 #[derive(Default)]
 struct ReadingRecords {

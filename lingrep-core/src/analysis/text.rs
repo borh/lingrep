@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range};
+use std::{fmt, ops::Range, sync::OnceLock};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -133,16 +133,46 @@ impl SourceRange {
 }
 
 /// One bounded, normalized text unit admitted for analysis.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct TextUnit {
     id: InputUnitId,
     kind: TextUnitKind,
     normalization: NormalizationPolicy,
-    identity: TextUnitIdentity,
+    identity: OnceLock<TextUnitIdentity>,
     provenance: TextUnitProvenance,
     text: String,
     pub(super) annotations: Box<[super::TextAnnotation]>,
 }
+
+impl fmt::Debug for TextUnit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TextUnit")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("normalization", &self.normalization)
+            .field("identity", &self.identity())
+            .field("provenance", &self.provenance)
+            .field("text", &self.text)
+            .field("annotations", &self.annotations)
+            .finish()
+    }
+}
+
+impl PartialEq for TextUnit {
+    /// The identity is a digest of fields compared here, so it is not
+    /// compared itself.
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.kind == other.kind
+            && self.normalization == other.normalization
+            && self.provenance == other.provenance
+            && self.text == other.text
+            && self.annotations == other.annotations
+    }
+}
+
+impl Eq for TextUnit {}
 
 /// Why admitted text or a source-relative range is invalid.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,12 +203,11 @@ impl TextUnit {
         if u32::try_from(text.len()).is_err() {
             return Err(TextUnitError::TooLarge);
         }
-        let identity = identity(id, kind, normalization, &provenance, &text);
         Ok(Self {
             id,
             kind,
             normalization,
-            identity,
+            identity: OnceLock::new(),
             provenance,
             text,
             annotations: Box::new([]),
@@ -225,9 +254,19 @@ impl TextUnit {
         self.normalization
     }
 
+    /// A digest of the unit's id, kind, normalization, provenance and text,
+    /// computed on the first call.
     #[must_use]
-    pub const fn identity(&self) -> TextUnitIdentity {
-        self.identity
+    pub fn identity(&self) -> TextUnitIdentity {
+        *self.identity.get_or_init(|| {
+            identity(
+                self.id,
+                self.kind,
+                self.normalization,
+                &self.provenance,
+                &self.text,
+            )
+        })
     }
 
     #[must_use]
@@ -340,6 +379,22 @@ mod tests {
         assert_eq!(
             unit.source_range(2, 4),
             Err(TextUnitError::RangeNotUtf8Boundary)
+        );
+    }
+
+    #[test]
+    fn equality_and_debug_output_do_not_depend_on_whether_the_identity_was_computed() {
+        let unit =
+            || TextUnit::sentence(InputUnitId::new(1), "same", NormalizationPolicy::None).unwrap();
+        let computed = unit();
+        let identity = computed.identity();
+
+        assert_eq!(computed, unit());
+        assert_eq!(format!("{computed:?}"), format!("{:?}", unit()));
+        assert_eq!(computed.clone().identity(), identity);
+        assert_ne!(
+            unit(),
+            TextUnit::sentence(InputUnitId::new(2), "same", NormalizationPolicy::None).unwrap()
         );
     }
 

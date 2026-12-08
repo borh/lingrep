@@ -6,10 +6,12 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use lingrep_core::execution::{
-    ExecutionError, MatchSink, PolicySelection, SinkControl, cached_run_attributes,
+    CancellationFlag, ExecutionError, MatchSink, PolicySelection, SinkControl,
+    cached_run_attributes, publish_ordered,
 };
 use lingrep_core::fsm::{CompiledLexiconDefinition, Match, PublishedRecord, RecordView};
 use lingrep_core::token_match::{AttributeValueRef, SentenceSpan, TokenSequence};
+use rayon::prelude::*;
 use serde::{Serialize, Serializer};
 
 use super::CommandOutcome;
@@ -1132,6 +1134,59 @@ fn match_evidence(
     })
 }
 
+/// The run-wide settings a JSONL match record is rendered from.
+struct JsonlRecordFormat<'a> {
+    requested_context: usize,
+    projection: &'a PublishedProjection,
+    evidence: Option<&'a [lingrep_core::token_match::AttributeKey]>,
+    char_offsets: bool,
+}
+
+impl JsonlRecordFormat<'_> {
+    /// Writes one record as a JSONL line and returns whether the record lost
+    /// its character offsets.
+    #[allow(clippy::too_many_arguments)]
+    fn write_record<W: Write>(
+        &self,
+        writer: &mut W,
+        scratch: &mut Vec<u8>,
+        surface: &mut String,
+        sequence: u64,
+        location: &lingrep_core::execution::SentenceLocation,
+        sentence: &dyn lingrep_core::token_match::TokenSequence,
+        record: &RecordView<'_>,
+    ) -> Result<bool, ExecutionError> {
+        let start = record.start.min(sentence.len());
+        let end = record.end.min(sentence.len()).max(start);
+        matched_surface_into(sentence, record.start..record.end, location, surface)
+            .map_err(ExecutionError::from)?;
+        let char_span = span_char_range(sentence, record.start..record.end);
+        let offsets_missing = self.char_offsets && char_span.is_none();
+        let evidence = self
+            .evidence
+            .is_some()
+            .then(|| match_evidence(sentence, record, location))
+            .transpose()?;
+        let event = borrowed_match_envelope(
+            sequence,
+            record,
+            location,
+            sentence,
+            start,
+            end,
+            self.requested_context,
+            self.projection,
+            surface,
+            char_span,
+            self.evidence,
+            evidence,
+        );
+        crate::protocol::write_jsonl_buffered(writer, scratch, &event)
+            .map_err(execution_output_error)?;
+        Ok(offsets_missing)
+    }
+}
+
 struct DirectMatchSink<'a, W> {
     last_human_flush: Option<Instant>,
     writer: &'a mut W,
@@ -1354,24 +1409,24 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                 .min(sentence.len());
             match &self.output {
                 MatchSinkOutput::Jsonl => {
-                    matched_surface_into(
-                        sentence,
-                        record.start..record.end,
-                        location,
-                        &mut self.surface_scratch,
-                    )
-                    .map_err(ExecutionError::from)?;
-                    let char_span = span_char_range(sentence, record.start..record.end);
-                    let offsets_missing = self.char_offsets && char_span.is_none();
-                    if offsets_missing {
-                        self.offsets_omitted = self.offsets_omitted.saturating_add(1);
-                    }
-                    let evidence = self
-                        .evidence
-                        .is_some()
-                        .then(|| match_evidence(sentence, &record, location))
-                        .transpose()?;
                     if let Some(retention) = self.retention.as_mut() {
+                        matched_surface_into(
+                            sentence,
+                            record.start..record.end,
+                            location,
+                            &mut self.surface_scratch,
+                        )
+                        .map_err(ExecutionError::from)?;
+                        let char_span = span_char_range(sentence, record.start..record.end);
+                        let offsets_missing = self.char_offsets && char_span.is_none();
+                        if offsets_missing {
+                            self.offsets_omitted = self.offsets_omitted.saturating_add(1);
+                        }
+                        let evidence = self
+                            .evidence
+                            .is_some()
+                            .then(|| match_evidence(sentence, &record, location))
+                            .transpose()?;
                         if let Some(slot) = retention.draw_slot()? {
                             let event = borrowed_match_envelope(
                                 self.sequence,
@@ -1390,26 +1445,24 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                             retention.store_slot(slot, self.sequence, &event, offsets_missing)?;
                         }
                     } else {
-                        let event = borrowed_match_envelope(
-                            self.sequence,
-                            &record,
-                            location,
-                            sentence,
-                            start,
-                            end,
-                            self.requested_context,
-                            &self.projection,
-                            &self.surface_scratch,
-                            char_span,
-                            self.evidence.as_deref(),
-                            evidence,
-                        );
-                        crate::protocol::write_jsonl_buffered(
+                        let format = JsonlRecordFormat {
+                            requested_context: self.requested_context,
+                            projection: &self.projection,
+                            evidence: self.evidence.as_deref(),
+                            char_offsets: self.char_offsets,
+                        };
+                        let offsets_missing = format.write_record(
                             self.writer,
                             &mut self.scratch,
-                            &event,
-                        )
-                        .map_err(execution_output_error)?;
+                            &mut self.surface_scratch,
+                            self.sequence,
+                            location,
+                            sentence,
+                            &record,
+                        )?;
+                        if offsets_missing {
+                            self.offsets_omitted = self.offsets_omitted.saturating_add(1);
+                        }
                         if let Some((writer, policy)) = self.stored_groups.as_mut() {
                             let group = super::summarize::published_group(
                                 policy, location, sentence, &record,
@@ -1536,8 +1589,171 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
     }
 }
 
+/// The JSONL lines of one run of a partition's sentences, rendered ahead of
+/// their publication.
+struct RenderedRecords {
+    lines: Vec<u8>,
+    /// For each sentence rendered completely: where its lines end in `lines`,
+    /// and how many of its records lost their character offsets.
+    sentences: Vec<(usize, u64)>,
+    /// The failure that ended the run early. The lines its sentence rendered
+    /// before failing follow the last complete sentence in `lines`.
+    error: Option<ExecutionError>,
+}
+
+impl<W: Write> DirectMatchSink<'_, W> {
+    /// Whether a partition's records are rendered on the worker pool.
+    ///
+    /// The other outputs and options decide record by record what to write
+    /// next: a limit and a retained sample by the records before, the human
+    /// output by the clock.
+    fn renders_partitions_in_parallel(&self) -> bool {
+        matches!(self.output, MatchSinkOutput::Jsonl)
+            && self.limit.is_none()
+            && self.retention.is_none()
+            && self.stored_groups.is_none()
+            && self.endings.is_none()
+    }
+
+    /// Renders a partition's records on `pool`, then writes them in sentence
+    /// order.
+    ///
+    /// The output, the counters and the cancellation points are those of
+    /// publishing the sentences one at a time. On a rendering failure the
+    /// records before the failing one are written before the error returns.
+    fn publish_rendered_partition<V: lingrep_core::token_match::TokenSequence + Sync, R: Sync>(
+        &mut self,
+        pool: &rayon::ThreadPool,
+        locations: &[lingrep_core::execution::SentenceLocation],
+        sentences: &[V],
+        records: &[Vec<R>],
+        view: for<'r> fn(&'r R) -> RecordView<'r>,
+        cancel: &CancellationFlag,
+    ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
+        // Every record takes one sequence number, so each sentence's first
+        // number is known before any record is rendered.
+        let mut first_sequences = Vec::with_capacity(records.len());
+        let mut next_sequence = self.sequence;
+        for records in records {
+            first_sequences.push(next_sequence);
+            next_sequence = next_sequence
+                .checked_add(records.len() as u64)
+                .ok_or(ExecutionError::ResourceAccounting)?;
+        }
+        let format = JsonlRecordFormat {
+            requested_context: self.requested_context,
+            projection: &self.projection,
+            evidence: self.evidence.as_deref(),
+            char_offsets: self.char_offsets,
+        };
+        // Bounded fan-out: at most PARTITION_PUBLICATION_WIDTH concurrent
+        // tasks, however wide the shared pool is.
+        let chunk = locations
+            .len()
+            .div_ceil(lingrep_core::execution::PARTITION_PUBLICATION_WIDTH)
+            .max(1);
+        let rendered = pool.install(|| {
+            locations
+                .par_chunks(chunk)
+                .zip(sentences.par_chunks(chunk))
+                .zip(records.par_chunks(chunk))
+                .zip(first_sequences.par_chunks(chunk))
+                .map(|(((locations, sentences), records), first_sequences)| {
+                    let mut rendered = RenderedRecords {
+                        lines: Vec::new(),
+                        sentences: Vec::with_capacity(locations.len()),
+                        error: None,
+                    };
+                    let mut scratch = Vec::new();
+                    let mut surface = String::new();
+                    for (((location, sentence), records), first_sequence) in locations
+                        .iter()
+                        .zip(sentences)
+                        .zip(records)
+                        .zip(first_sequences)
+                    {
+                        let mut offsets_omitted = 0;
+                        for (record, sequence) in records.iter().zip(*first_sequence..) {
+                            match format.write_record(
+                                &mut rendered.lines,
+                                &mut scratch,
+                                &mut surface,
+                                sequence,
+                                location,
+                                sentence,
+                                &view(record),
+                            ) {
+                                Ok(offsets_missing) => {
+                                    offsets_omitted += u64::from(offsets_missing)
+                                }
+                                Err(error) => {
+                                    rendered.error = Some(error);
+                                    return rendered;
+                                }
+                            }
+                        }
+                        rendered
+                            .sentences
+                            .push((rendered.lines.len(), offsets_omitted));
+                    }
+                    rendered
+                })
+                .collect::<Vec<_>>()
+        });
+
+        let mut controls = Vec::with_capacity(locations.len());
+        let mut unpublished = locations.iter().zip(records);
+        for rendered in rendered {
+            let mut written = 0;
+            for (end, offsets_omitted) in rendered.sentences {
+                if cancel.is_cancelled() {
+                    return Ok((controls, true));
+                }
+                let (location, records) = unpublished
+                    .next()
+                    .expect("a rendered sentence has a location");
+                self.writer
+                    .write_all(&rendered.lines[written..end])
+                    .map_err(|error| execution_output_error(error.into()))?;
+                written = end;
+                let records_emitted = records.len();
+                if let Some(last) = (records_emitted as u64).checked_sub(1) {
+                    self.last_committed = Some(CommittedPrefix {
+                        corpus_sentence_ordinal: location.corpus_sentence_ordinal,
+                        sequence: self.sequence + last,
+                    });
+                    self.sequence += records_emitted as u64;
+                    self.emitted = self
+                        .emitted
+                        .checked_add(records_emitted as u64)
+                        .ok_or(ExecutionError::ResourceAccounting)?;
+                }
+                self.offsets_omitted = self.offsets_omitted.saturating_add(offsets_omitted);
+                controls.push(SinkControl::Continue { records_emitted });
+                if cancel.is_cancelled() {
+                    return Ok((controls, true));
+                }
+            }
+            if let Some(error) = rendered.error {
+                if cancel.is_cancelled() {
+                    return Ok((controls, true));
+                }
+                self.writer
+                    .write_all(&rendered.lines[written..])
+                    .map_err(|error| execution_output_error(error.into()))?;
+                return Err(error);
+            }
+        }
+        Ok((controls, false))
+    }
+}
+
 impl<W: Write> MatchSink for DirectMatchSink<'_, W> {
     type Error = ExecutionError;
+
+    fn wants_parallel_records_partition(&self) -> bool {
+        self.renders_partitions_in_parallel()
+    }
 
     fn push(
         &mut self,
@@ -1575,6 +1791,56 @@ impl<W: Write> MatchSink for DirectMatchSink<'_, W> {
             sentence,
             records.iter().map(RecordView::published),
             Instant::now,
+        )
+    }
+
+    fn push_partition<V: lingrep_core::token_match::TokenSequence + Sync>(
+        &mut self,
+        pool: &rayon::ThreadPool,
+        locations: &[lingrep_core::execution::SentenceLocation],
+        sentences: &[V],
+        found: &[Vec<Match>],
+        cancel: &CancellationFlag,
+    ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
+        if self.renders_partitions_in_parallel() {
+            return self.publish_rendered_partition(
+                pool,
+                locations,
+                sentences,
+                found,
+                |matched| RecordView::raw(matched),
+                cancel,
+            );
+        }
+        publish_ordered(
+            locations.iter().zip(sentences).zip(found),
+            cancel,
+            |((location, sentence), matches)| self.push(location, sentence, matches),
+        )
+    }
+
+    fn push_records_partition<V: lingrep_core::token_match::TokenSequence + Sync>(
+        &mut self,
+        pool: &rayon::ThreadPool,
+        locations: &[lingrep_core::execution::SentenceLocation],
+        sentences: &[V],
+        records: Vec<Vec<PublishedRecord>>,
+        cancel: &CancellationFlag,
+    ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
+        if self.renders_partitions_in_parallel() {
+            return self.publish_rendered_partition(
+                pool,
+                locations,
+                sentences,
+                &records,
+                |record| RecordView::published(record),
+                cancel,
+            );
+        }
+        publish_ordered(
+            locations.iter().zip(sentences).zip(records),
+            cancel,
+            |((location, sentence), records)| self.push_records(location, sentence, records),
         )
     }
 
@@ -1882,6 +2148,178 @@ mod tests {
             String::from_utf8(buffered.bytes).expect("utf-8"),
             String::from_utf8(per_record.bytes).expect("utf-8"),
         );
+    }
+
+    fn sink_test_records(count: usize) -> Vec<PublishedRecord> {
+        sink_test_matches(count)
+            .into_iter()
+            .enumerate()
+            .map(|(index, raw)| PublishedRecord {
+                start: raw.start,
+                end: raw.end,
+                name: raw.pattern.clone(),
+                unit: Some(format!("unit {index}")),
+                key: None,
+                lexical_key: None,
+                tags: vec![("tag".into(), index.to_string())],
+                components: Box::new([]),
+                overrides: Vec::new(),
+                raw,
+            })
+            .collect()
+    }
+
+    /// Publishes `records` one sentence at a time and as one partition, and
+    /// returns both outcomes: the bytes written, the result, and the sink's
+    /// counters.
+    fn sentence_and_partition_publication(
+        sentences: &[Vec<TokenInfo>],
+        records: &[Vec<PublishedRecord>],
+        limit: Option<u64>,
+    ) -> [(String, Result<Vec<SinkControl>, String>, [u64; 3]); 2] {
+        let locations = (0..sentences.len() as u64)
+            .map(|ordinal| lingrep_core::execution::SentenceLocation {
+                corpus_sentence_ordinal: ordinal,
+                ..sink_test_location()
+            })
+            .collect::<Vec<_>>();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        [false, true].map(|as_partition| {
+            let mut bytes = Vec::new();
+            let mut sink = sink_over(&mut bytes, MatchSinkOutput::Jsonl);
+            sink.char_offsets = true;
+            sink.limit = limit;
+            let controls = if as_partition {
+                sink.push_records_partition(
+                    &pool,
+                    &locations,
+                    sentences,
+                    records.to_vec(),
+                    &CancellationFlag::new(),
+                )
+                .map(|(controls, cancelled)| {
+                    assert!(!cancelled);
+                    controls
+                })
+            } else {
+                let mut controls = Vec::new();
+                let mut result = Ok(());
+                for ((location, sentence), records) in locations.iter().zip(sentences).zip(records)
+                {
+                    match sink.push_records(location, sentence, records.clone()) {
+                        Ok(control) => controls.push(control),
+                        Err(error) => {
+                            result = Err(error);
+                            break;
+                        }
+                    }
+                    if matches!(controls.last(), Some(SinkControl::StopAfter { .. })) {
+                        break;
+                    }
+                }
+                result.map(|()| controls)
+            };
+            let counters = [
+                sink.emitted,
+                sink.offsets_omitted,
+                sink.last_committed
+                    .as_ref()
+                    .map_or(u64::MAX, |prefix| prefix.sequence),
+            ];
+            (
+                String::from_utf8(bytes).unwrap(),
+                controls.map_err(|error| error.to_string()),
+                counters,
+            )
+        })
+    }
+
+    #[test]
+    fn a_partition_publishes_what_its_sentences_publish_one_at_a_time() {
+        // More sentences than the publication fan-out, so a chunk holds
+        // several, and some sentences have no records.
+        let counts = [3, 0, 1, 5, 0, 0, 2, 4, 1, 0, 7, 2, 1, 3, 0, 6, 2, 1, 1];
+        let sentences = vec![sink_test_sentence(); counts.len()];
+        let records = counts.map(sink_test_records);
+        let [by_sentence, by_partition] =
+            sentence_and_partition_publication(&sentences, &records, None);
+        assert_eq!(by_sentence.0.lines().count(), 39);
+        assert_eq!(by_sentence.2, [39, 39, 38]);
+        assert_eq!(by_partition, by_sentence);
+
+        let [by_sentence, by_partition] =
+            sentence_and_partition_publication(&sentences, &records, Some(10));
+        assert_eq!(by_sentence.0.lines().count(), 10);
+        assert_eq!(by_partition, by_sentence);
+    }
+
+    #[test]
+    fn a_partition_of_canonical_matches_publishes_what_its_sentences_do() {
+        let counts = [2, 0, 4, 1, 0, 3, 1, 1, 0, 5, 2];
+        let locations = (0..counts.len() as u64)
+            .map(|ordinal| lingrep_core::execution::SentenceLocation {
+                corpus_sentence_ordinal: ordinal,
+                ..sink_test_location()
+            })
+            .collect::<Vec<_>>();
+        let sentences = vec![sink_test_sentence(); counts.len()];
+        let found = counts.map(sink_test_matches);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+
+        let mut by_sentence = Vec::new();
+        let mut sink = sink_over(&mut by_sentence, MatchSinkOutput::Jsonl);
+        let sentence_controls = locations
+            .iter()
+            .zip(&sentences)
+            .zip(&found)
+            .map(|((location, sentence), matches)| sink.push(location, sentence, matches).unwrap())
+            .collect::<Vec<_>>();
+        let sentence_counters = (sink.emitted, sink.last_committed.clone());
+
+        let mut by_partition = Vec::new();
+        let mut sink = sink_over(&mut by_partition, MatchSinkOutput::Jsonl);
+        let (partition_controls, cancelled) = sink
+            .push_partition(
+                &pool,
+                &locations,
+                &sentences,
+                &found,
+                &CancellationFlag::new(),
+            )
+            .unwrap();
+
+        assert!(!cancelled);
+        assert_eq!(partition_controls, sentence_controls);
+        assert_eq!(
+            (sink.emitted, sink.last_committed.clone()),
+            sentence_counters
+        );
+        assert_eq!(sink.emitted, 19);
+        assert_eq!(
+            String::from_utf8(by_partition).unwrap(),
+            String::from_utf8(by_sentence).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_partition_writes_the_records_before_a_rendering_failure() {
+        let mut sentences = vec![sink_test_sentence(); 12];
+        // A token without text cannot be rendered. The failing record is the
+        // third of its sentence.
+        sentences[7][2] = TokenInfo::default();
+        let records = [3; 12].map(sink_test_records);
+        let [by_sentence, by_partition] =
+            sentence_and_partition_publication(&sentences, &records, None);
+        assert_eq!(by_sentence.0.lines().count(), 7 * 3 + 2);
+        assert!(by_sentence.1.is_err());
+        assert_eq!(by_partition.0, by_sentence.0);
+        assert_eq!(by_partition.1, by_sentence.1);
     }
 
     #[test]

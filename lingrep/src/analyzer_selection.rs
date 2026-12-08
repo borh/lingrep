@@ -273,7 +273,7 @@ pub(crate) fn resolve_native(
                 .ok_or_else(|| CliError::Dictionary("dictionary path is not UTF-8".into()))?;
             let (tokenizer, digest) = create_tokenizer_with_identity(path_text)
                 .map_err(|error| CliError::Dictionary(error.to_string()))?;
-            let plan = VibratoPlan::configured(
+            let plan = VibratoPlan::configured_with_identity(
                 tokenizer,
                 path,
                 digest,

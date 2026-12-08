@@ -70,6 +70,7 @@ pub struct BoundTokenSentence {
     token_count: usize,
     ordinals: [Option<AttributeOrdinal>; super::TokenAttributeIndex::COUNT],
     values: DenseValues,
+    value_bytes: usize,
     /// Each token's code-point span within its sentence, when the source
     /// supplies them.
     ///
@@ -138,6 +139,40 @@ impl fmt::Display for BoundTokenError {
 }
 
 impl std::error::Error for BoundTokenError {}
+
+impl DenseValues {
+    fn owned_bytes(&self) -> Result<usize, BoundTokenError> {
+        match self {
+            Self::Scalars(values) => {
+                let mut bytes = std::mem::size_of_val(values.as_ref());
+                for value in values.iter().flatten() {
+                    bytes = add_string_capacity(bytes, value)?;
+                }
+                Ok(bytes)
+            }
+            Self::Mixed(values) => {
+                let mut bytes = std::mem::size_of_val(values.as_ref());
+                for value in values {
+                    match value {
+                        AttributeCell::Scalar(Some(value)) => {
+                            bytes = add_string_capacity(bytes, value)?;
+                        }
+                        AttributeCell::Scalar(None) => {}
+                        AttributeCell::StringSet(set) => {
+                            bytes = bytes
+                                .checked_add(std::mem::size_of_val(set.as_ref()))
+                                .ok_or(BoundTokenError::ResourceAccounting)?;
+                            for member in set {
+                                bytes = add_string_capacity(bytes, member)?;
+                            }
+                        }
+                    }
+                }
+                Ok(bytes)
+            }
+        }
+    }
+}
 
 impl BoundTokenSentence {
     pub fn with_document_links(
@@ -372,6 +407,7 @@ impl BoundTokenSentence {
                 .map_err(|_| BoundTokenError::ResourceAccounting)?,
             token_count,
             ordinals: projection.ordinal_table(),
+            value_bytes: values.owned_bytes()?,
             values,
             char_offsets: None,
             spans: None,
@@ -469,6 +505,30 @@ impl BoundTokenSentence {
             .map(AttributeOrdinal::new)
     }
 
+    /// The number of scalar values and string-set members the sentence
+    /// holds, and their combined length in bytes.
+    #[must_use]
+    pub fn value_extent(&self) -> (usize, usize) {
+        let mut count = 0;
+        let mut bytes = 0;
+        let mut add = |value: &CompactString| {
+            count += 1;
+            bytes += value.len();
+        };
+        match &self.values {
+            DenseValues::Scalars(values) => values.iter().flatten().for_each(&mut add),
+            DenseValues::Mixed(values) => {
+                for value in values {
+                    match value {
+                        AttributeCell::Scalar(value) => value.iter().for_each(&mut add),
+                        AttributeCell::StringSet(set) => set.iter().for_each(&mut add),
+                    }
+                }
+            }
+        }
+        (count, bytes)
+    }
+
     /// Borrows one projected token row.
     #[must_use]
     pub fn token(&self, index: usize) -> Option<BoundToken<'_>> {
@@ -490,35 +550,7 @@ impl BoundTokenSentence {
 
     /// Estimates owned live bytes for resource accounting.
     pub fn resident_bytes(&self) -> Result<usize, BoundTokenError> {
-        let mut bytes = match &self.values {
-            DenseValues::Scalars(values) => std::mem::size_of_val(values.as_ref()),
-            DenseValues::Mixed(values) => std::mem::size_of_val(values.as_ref()),
-        };
-        match &self.values {
-            DenseValues::Scalars(values) => {
-                for value in values.iter().flatten() {
-                    bytes = add_string_capacity(bytes, value)?;
-                }
-            }
-            DenseValues::Mixed(values) => {
-                for value in values {
-                    match value {
-                        AttributeCell::Scalar(Some(value)) => {
-                            bytes = add_string_capacity(bytes, value)?;
-                        }
-                        AttributeCell::Scalar(None) => {}
-                        AttributeCell::StringSet(set) => {
-                            bytes = bytes
-                                .checked_add(std::mem::size_of_val(set.as_ref()))
-                                .ok_or(BoundTokenError::ResourceAccounting)?;
-                            for member in set {
-                                bytes = add_string_capacity(bytes, member)?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let mut bytes = self.value_bytes;
         if let Some(spans) = &self.spans {
             bytes = bytes
                 .checked_add(spans.capacity() * std::mem::size_of::<super::SentenceSpan>())
@@ -770,6 +802,51 @@ mod reproject_tests {
                 .unwrap()
                 .get(target.ordinal_key("text").unwrap()),
             Some("猫")
+        );
+    }
+
+    #[test]
+    fn resident_bytes_counts_cells_heap_strings_sets_and_offsets() {
+        let heap = "あ".repeat(20);
+        let cell = std::mem::size_of::<Option<CompactString>>();
+
+        let scalars = TokenSchema::from_keys(["text", "lemma"]).unwrap();
+        let projection = scalars
+            .bind_projection(scalars.keys().iter().cloned())
+            .unwrap();
+        let sentence = BoundTokenSentence::from_projected_values(
+            &projection,
+            2,
+            vec![Some("猫".into()), Some(heap.as_str().into()), None, None],
+        )
+        .unwrap();
+        assert_eq!(sentence.resident_bytes(), Ok(4 * cell + heap.len()));
+        let offsets = Arc::new(vec![CharSpan::new(0, 1), CharSpan::new(1, 21)]);
+        assert_eq!(
+            sentence.with_char_offsets(Some(offsets)).resident_bytes(),
+            Ok(4 * cell + heap.len() + 2 * std::mem::size_of::<CharSpan>())
+        );
+
+        let mixed = TokenSchema::new([
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("dep.enhanced", AttributeKind::StringSet).unwrap(),
+        ])
+        .unwrap();
+        let projection = mixed.bind_projection(mixed.keys().iter().cloned()).unwrap();
+        let sentence = BoundTokenSentence::from_projected_attribute_values(
+            &projection,
+            1,
+            vec![
+                ProjectedAttributeValue::scalar(heap.as_str()),
+                ProjectedAttributeValue::string_set(["0:root", heap.as_str()]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            sentence.resident_bytes(),
+            Ok(2 * std::mem::size_of::<AttributeCell>()
+                + 2 * std::mem::size_of::<CompactString>()
+                + 2 * heap.len())
         );
     }
 

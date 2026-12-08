@@ -1,6 +1,6 @@
 ---
 source: lingrep-core/tests/suite/sudachi_contract.rs
-expression: "sudachi_batch(SudachiSplit::C, SegmentationMode::Analyzer,\nTextUnitKind::Segment, &[\"国家公務員。猫！末尾\", \"\"],)"
+expression: "sudachi_batch(&plan, TextUnitKind::Segment,\n&[\"国家公務員。猫！末尾\", \"\"],)"
 ---
 ValidatedAnalysisBatch {
     inputs: [
@@ -377,6 +377,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 698,
                         char_offsets: Some(
                             [
                                 CharSpan {
@@ -390,6 +391,7 @@ ValidatedAnalysisBatch {
                             ],
                         ),
                         spans: None,
+                        document_links: None,
                     },
                 },
                 AnalyzedSentence {
@@ -646,6 +648,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 724,
                         char_offsets: Some(
                             [
                                 CharSpan {
@@ -659,6 +662,7 @@ ValidatedAnalysisBatch {
                             ],
                         ),
                         spans: None,
+                        document_links: None,
                     },
                 },
                 AnalyzedSentence {
@@ -865,6 +869,7 @@ ValidatedAnalysisBatch {
                                 ),
                             ],
                         ),
+                        value_bytes: 362,
                         char_offsets: Some(
                             [
                                 CharSpan {
@@ -874,6 +879,7 @@ ValidatedAnalysisBatch {
                             ],
                         ),
                         spans: None,
+                        document_links: None,
                     },
                 },
             ],

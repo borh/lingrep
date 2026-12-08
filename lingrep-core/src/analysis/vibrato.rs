@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use compact_str::CompactString;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 use vibrato_rkyv::{
@@ -79,18 +79,70 @@ impl VibratoPlan {
         segmentation: SegmentationMode,
         normalization: NormalizationPolicy,
     ) -> Result<Self, LexiconEnumerationError> {
+        let fold = dictionary_fold(&tokenizer, dictionary)?;
+        Ok(Self::with_fold(
+            tokenizer,
+            fold,
+            dictionary_digest,
+            profile,
+            segmentation,
+            normalization,
+        ))
+    }
+
+    /// As [`Self::configured`], but reads the protected surfaces from the user
+    /// cache directory when a run has recorded them for `dictionary_digest`,
+    /// and records them otherwise.
+    ///
+    /// `dictionary_digest` must be the digest of the dictionary `tokenizer` was
+    /// loaded from, as [`create_tokenizer_with_identity`] returns it: recorded
+    /// surfaces are selected by that digest and are not compared with the
+    /// lexicon. A tokenizer with a user lexicon is always enumerated.
+    ///
+    /// [`create_tokenizer_with_identity`]: crate::dictionary::create_tokenizer_with_identity
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::configured`].
+    pub fn configured_with_identity(
+        tokenizer: Tokenizer,
+        dictionary: &Path,
+        dictionary_digest: [u8; 32],
+        profile: ExtractionProfile,
+        segmentation: SegmentationMode,
+        normalization: NormalizationPolicy,
+    ) -> Result<Self, LexiconEnumerationError> {
+        let memo = fold_memo_path(&dictionary_digest);
+        let fold = memoized_dictionary_fold(&tokenizer, dictionary, memo.as_deref())?;
+        Ok(Self::with_fold(
+            tokenizer,
+            fold,
+            dictionary_digest,
+            profile,
+            segmentation,
+            normalization,
+        ))
+    }
+
+    fn with_fold(
+        tokenizer: Tokenizer,
+        fold: ViewFold,
+        dictionary_digest: [u8; 32],
+        profile: ExtractionProfile,
+        segmentation: SegmentationMode,
+        normalization: NormalizationPolicy,
+    ) -> Self {
         let schema = declared_token_schema(AnalyzerFamily::Vibrato, profile)
             .expect("Vibrato declares a schema for every profile");
         let descriptor =
             Self::descriptor_for(dictionary_digest, profile, segmentation, normalization);
-        let fold = dictionary_fold(&tokenizer, dictionary)?;
-        Ok(Self {
+        Self {
             tokenizer,
             fold,
             schema,
             segmentation,
             descriptor,
-        })
+        }
     }
 
     /// Builds the descriptor a [`VibratoPlan`] with these settings would carry,
@@ -251,7 +303,14 @@ fn dictionary_fold(
     tokenizer: &Tokenizer,
     dictionary: &Path,
 ) -> Result<ViewFold, LexiconEnumerationError> {
-    fold_from_lexicons(
+    protected_surfaces(tokenizer, dictionary).map(ViewFold::from_protected)
+}
+
+fn protected_surfaces(
+    tokenizer: &Tokenizer,
+    dictionary: &Path,
+) -> Result<BTreeSet<String>, LexiconEnumerationError> {
+    protected_surfaces_of_lexicons(
         dictionary,
         std::iter::once(tokenizer.system_lexicon())
             .chain(tokenizer.user_lexicon())
@@ -259,10 +318,10 @@ fn dictionary_fold(
     )
 }
 
-fn fold_from_lexicons<'a>(
+fn protected_surfaces_of_lexicons<'a>(
     dictionary: &Path,
     lexicons: impl IntoIterator<Item = vibrato_rkyv::errors::Result<LexiconEntries<'a>>>,
-) -> Result<ViewFold, LexiconEnumerationError> {
+) -> Result<BTreeSet<String>, LexiconEnumerationError> {
     let lexicons = lexicons
         .into_iter()
         .collect::<Result<Vec<_>, _>>()
@@ -270,11 +329,70 @@ fn fold_from_lexicons<'a>(
             dictionary: dictionary.to_owned(),
             source,
         })?;
-    Ok(ViewFold::from_dictionary_surfaces(
-        lexicons
-            .iter()
-            .flat_map(|entries| entries.iter().map(|entry| entry.surface())),
-    ))
+    Ok(ViewFold::protected_surfaces(lexicons.iter().flat_map(
+        |entries| entries.iter().map(|entry| entry.surface()),
+    )))
+}
+
+/// Where the protected surfaces of the dictionary with this digest are
+/// recorded for the current fold rules, when a user cache directory exists.
+fn fold_memo_path(dictionary_digest: &[u8; 32]) -> Option<PathBuf> {
+    let key = digest(&[
+        b"lingrep.dictionary-fold-memo/v1",
+        dictionary_digest,
+        &ViewFold::rules_identity(),
+    ]);
+    Some(
+        crate::dictionary::memo_directory("dictionary-fold")?
+            .join(blake3::Hash::from(key).to_hex().as_str()),
+    )
+}
+
+/// The fold of the tokenizer's lexicons, read from `memo` when it holds one
+/// and recorded there otherwise.
+fn memoized_dictionary_fold(
+    tokenizer: &Tokenizer,
+    dictionary: &Path,
+    memo: Option<&Path>,
+) -> Result<ViewFold, LexiconEnumerationError> {
+    let memo = memo.filter(|_| tokenizer.user_lexicon().is_none());
+    if let Some(fold) = memo.and_then(read_fold_memo) {
+        return Ok(fold);
+    }
+    let protected = protected_surfaces(tokenizer, dictionary)?;
+    let fold = ViewFold::from_protected(protected.clone());
+    if let Some(memo) = memo {
+        crate::dictionary::write_memo(memo, &encode_fold_memo(&fold, &protected));
+    }
+    Ok(fold)
+}
+
+/// The fold's identity, then each protected surface as a little-endian `u32`
+/// byte length and its bytes.
+fn encode_fold_memo(fold: &ViewFold, protected: &BTreeSet<String>) -> Vec<u8> {
+    let mut bytes = fold.identity().to_vec();
+    for surface in protected {
+        bytes.extend_from_slice(&(surface.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(surface.as_bytes());
+    }
+    bytes
+}
+
+/// Reads what [`encode_fold_memo`] wrote. A memo that is unreadable,
+/// malformed, or whose surfaces do not produce the recorded identity under the
+/// current rules is a miss.
+fn read_fold_memo(memo: &Path) -> Option<ViewFold> {
+    let recorded = std::fs::read(memo).ok()?;
+    let (identity, mut rest) = recorded.split_first_chunk::<32>()?;
+    let mut protected = BTreeSet::new();
+    while !rest.is_empty() {
+        let (len, tail) = rest.split_first_chunk::<4>()?;
+        let (surface, tail) = tail.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+        protected.insert(std::str::from_utf8(surface).ok()?.to_owned());
+        rest = tail;
+    }
+    let fold = ViewFold::from_protected(protected);
+    (fold.identity() == *identity).then_some(fold)
 }
 
 impl sealed::Plan for VibratoPlan {}
@@ -967,8 +1085,11 @@ mod tests {
         let cause = || {
             vibrato_rkyv::errors::VibratoError::StdIo(std::io::Error::other("trie is truncated"))
         };
-        let error = fold_from_lexicons(std::path::Path::new("/dict/unidic.dic"), [Err(cause())])
-            .expect_err("an unreadable lexicon builds no fold");
+        let error = protected_surfaces_of_lexicons(
+            std::path::Path::new("/dict/unidic.dic"),
+            [Err(cause())],
+        )
+        .expect_err("an unreadable lexicon builds no fold");
         assert_eq!(error.dictionary, std::path::Path::new("/dict/unidic.dic"));
         assert_eq!(
             error.to_string(),
@@ -978,6 +1099,128 @@ mod tests {
             std::error::Error::source(&error).map(ToString::to_string),
             Some(cause().to_string())
         );
+    }
+
+    fn tokenizer_with_surfaces(surfaces: &[&str]) -> Tokenizer {
+        let lexicon = surfaces
+            .iter()
+            .map(|surface| format!("{surface},0,0,1,名詞,普通名詞,一般,*,*,*\n"))
+            .collect::<String>();
+        let dictionary = SystemDictionaryBuilder::from_readers(
+            lexicon.as_bytes(),
+            "1 1\n0 0 0".as_bytes(),
+            "DEFAULT 0 1 0".as_bytes(),
+            "DEFAULT,0,0,100,名詞,普通名詞,一般,*,*,*".as_bytes(),
+        )
+        .expect("test dictionary should build");
+        let mut bytes = Vec::new();
+        dictionary
+            .write(&mut bytes)
+            .expect("test dictionary should serialize");
+        Tokenizer::new(
+            Dictionary::read(bytes.as_slice()).expect("test dictionary should deserialize"),
+        )
+    }
+
+    /// U+FA10 is a canonical singleton that occurs in no other surface here,
+    /// so a lexicon holding it has one protected surface.
+    const PROTECTED: &str = "\u{FA10}";
+
+    #[test]
+    fn a_first_run_records_the_fold_and_later_runs_read_it_without_enumerating() {
+        let directory = tempfile::tempdir().expect("create a memo directory");
+        let memo = directory.path().join("nested").join("memo");
+        let dictionary = Path::new("/dict/unidic.dic");
+        let tokenizer = tokenizer_with_surfaces(&[PROTECTED, "犬"]);
+        let enumerated = dictionary_fold(&tokenizer, dictionary).expect("the lexicon enumerates");
+        assert_ne!(enumerated.identity(), ViewFold::unprotected().identity());
+
+        let first = memoized_dictionary_fold(&tokenizer, dictionary, Some(&memo))
+            .expect("the lexicon enumerates");
+        assert_eq!(first.identity(), enumerated.identity());
+
+        // A recorded fold is not compared with the lexicon, so the result for a
+        // lexicon with no protected surface shows that the memo was read.
+        let other = tokenizer_with_surfaces(&["犬"]);
+        let read = memoized_dictionary_fold(&other, dictionary, Some(&memo))
+            .expect("a recorded fold needs no enumeration");
+        assert_eq!(read.identity(), enumerated.identity());
+        let unmemoized =
+            memoized_dictionary_fold(&other, dictionary, None).expect("the lexicon enumerates");
+        assert_eq!(unmemoized.identity(), ViewFold::unprotected().identity());
+    }
+
+    #[test]
+    fn a_fold_memo_that_is_damaged_or_from_other_rules_is_a_miss() {
+        let directory = tempfile::tempdir().expect("create a memo directory");
+        let memo = directory.path().join("memo");
+        let dictionary = Path::new("/dict/unidic.dic");
+        let tokenizer = tokenizer_with_surfaces(&[PROTECTED, "犬"]);
+        let enumerated = dictionary_fold(&tokenizer, dictionary).expect("the lexicon enumerates");
+        let protected = protected_surfaces(&tokenizer, dictionary).expect("the lexicon enumerates");
+        let valid = encode_fold_memo(&enumerated, &protected);
+
+        std::fs::write(&memo, &valid).expect("write the memo");
+        assert_eq!(
+            read_fold_memo(&memo).map(|fold| fold.identity()),
+            Some(enumerated.identity())
+        );
+        let unprotected = ViewFold::unprotected();
+        std::fs::write(&memo, encode_fold_memo(&unprotected, &BTreeSet::new()))
+            .expect("write the memo");
+        assert_eq!(
+            read_fold_memo(&memo).map(|fold| fold.identity()),
+            Some(unprotected.identity())
+        );
+
+        let mut other_identity = valid.clone();
+        other_identity[0] ^= 1;
+        let mut other_surface = valid.clone();
+        *other_surface.last_mut().expect("the memo is not empty") ^= 1;
+        let mut not_utf8 = valid[..36].to_vec();
+        not_utf8.extend_from_slice(&[0xFF; 3]);
+        let damaged: [(&str, &[u8]); 6] = [
+            ("empty", &[]),
+            ("identity cut short", &valid[..31]),
+            ("surface cut short", &valid[..valid.len() - 1]),
+            ("identity of other rules", &other_identity),
+            ("surface the identity does not cover", &other_surface),
+            ("surface that is not UTF-8", &not_utf8),
+        ];
+        for (case, bytes) in damaged {
+            std::fs::write(&memo, bytes).expect("write the memo");
+            assert!(read_fold_memo(&memo).is_none(), "{case}");
+            let fold = memoized_dictionary_fold(&tokenizer, dictionary, Some(&memo))
+                .expect("the lexicon enumerates");
+            assert_eq!(fold.identity(), enumerated.identity(), "{case}");
+            assert_eq!(
+                std::fs::read(&memo).expect("read the memo"),
+                valid,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_fold_memo_is_read_or_recorded_for_a_tokenizer_with_a_user_lexicon() {
+        let directory = tempfile::tempdir().expect("create a memo directory");
+        let memo = directory.path().join("memo");
+        let dictionary = Path::new("/dict/unidic.dic");
+        let tokenizer = tokenizer_with_surfaces(&["犬"])
+            .with_user_lexicon(format!("{PROTECTED},0,0,1,名詞,普通名詞,一般,*,*,*\n").as_bytes())
+            .expect("the user lexicon loads");
+
+        let fold = memoized_dictionary_fold(&tokenizer, dictionary, Some(&memo))
+            .expect("the lexicons enumerate");
+        assert_ne!(fold.identity(), ViewFold::unprotected().identity());
+        assert!(!memo.exists());
+
+        let unprotected = ViewFold::unprotected();
+        std::fs::write(&memo, encode_fold_memo(&unprotected, &BTreeSet::new()))
+            .expect("write the memo");
+        let fold = memoized_dictionary_fold(&tokenizer, dictionary, Some(&memo))
+            .expect("the lexicons enumerate");
+        assert_ne!(fold.identity(), unprotected.identity());
     }
 
     #[test]

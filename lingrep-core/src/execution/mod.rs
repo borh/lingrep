@@ -37,6 +37,7 @@ pub use runner::{
     AnalysisBinding, CancellationFlag, ExecutionProgress, ExecutionReport, ExecutionRun, MatchSink,
     NoSession, PARTITION_PUBLICATION_WIDTH, ProgressSink, RunOutcome, SinkControl,
     TokenizedBatchObservation, TokenizedBatchObserver, execute_analyzed, execute_observed,
+    publish_ordered,
 };
 pub use sampling::{CorpusSample, RATE_SCALE, SampledSentences, reservoir_draw};
 pub use source::{
