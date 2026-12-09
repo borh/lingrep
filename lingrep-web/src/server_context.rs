@@ -11,7 +11,9 @@ use lingrep_core::analysis::{
 use rayon::ThreadPool;
 
 use lingrep_core::PipelineError;
-use lingrep_core::dictionary::{create_tokenizer_from_path, dictionary_identity};
+use lingrep_core::dictionary::{
+    cached_dictionary_identity, create_tokenizer_from_path, dictionary_identity,
+};
 
 const POOL_THREADS: usize = 8;
 
@@ -123,9 +125,8 @@ impl ServerContext {
     /// Callers that arrive during the build block until it ends. A failure is
     /// not kept: the next call builds again.
     ///
-    /// The tokenizer is built with [`create_tokenizer_from_path`], which
-    /// memory-maps a globally-cached decompressed copy rather than parsing a
-    /// second one into anonymous heap.
+    /// The tokenizer maps the dictionary and reuses cached protected surfaces
+    /// if the loaded dictionary matches the server's fingerprint.
     pub fn plan(&self) -> Result<Arc<VibratoPlan>, TokenizerUnavailable> {
         build_once(&self.plan, || {
             let path = self
@@ -138,7 +139,12 @@ impl ServerContext {
                 tracing::warn!(%error, "Could not identify the Vibrato dictionary");
                 TokenizerUnavailable::LoadFailed
             })?;
-            let plan = VibratoPlan::configured(
+            let configure = if cached_dictionary_identity(path) == Some(fingerprint) {
+                VibratoPlan::configured_with_identity
+            } else {
+                VibratoPlan::configured
+            };
+            let plan = configure(
                 tokenizer,
                 path,
                 fingerprint,

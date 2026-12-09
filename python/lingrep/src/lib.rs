@@ -89,7 +89,7 @@ impl Engine {
                     .ok_or_else(|| invalid("dictionary path must be UTF-8"))?,
             )
             .map_err(|e| PyOSError::new_err(e.to_string()))?;
-            let plan = VibratoPlan::configured(
+            let plan = VibratoPlan::configured_with_identity(
                 tokenizer,
                 &path,
                 digest,

@@ -141,6 +141,12 @@ pub fn dictionary_identity(dict_path: &str) -> Result<[u8; 32], PipelineError> {
     Ok(digest)
 }
 
+/// Returns the cached digest for the file's current metadata, if available.
+#[must_use]
+pub fn cached_dictionary_identity(path: &Path) -> Option<[u8; 32]> {
+    read_identity_memo(&identity_memo_path(path)?)
+}
+
 /// Constructs a tokenizer and its dictionary identity.
 ///
 /// Uses the metadata-keyed memo described in [`dictionary_identity`]; a hit skips
