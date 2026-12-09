@@ -141,31 +141,57 @@ async fn updates(app: &Router, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn submitted_overlap_overrides_control_publication() {
+async fn published_run_retains_its_overlap_and_selection_for_cli_replay() {
     let (_fixture, store, _) = fixture(4);
     let app = lingrep_web::app_router(store);
     let source = "wide := [text=cat] [text=is].\nnarrow := [text=is].";
     let resolved =
         format!("{source}\npolicy\n  resolve patterns rank: [longest, start, end, pattern].\nend");
-    for (source, overlaps, pattern, counts) in [
-        (resolved.as_str(), None, None, json!({"wide":42,"narrow":0})),
+    for (source, overlaps, pattern, document, counts) in [
+        (
+            resolved.as_str(),
+            None,
+            None,
+            None,
+            json!({"wide":42,"narrow":0}),
+        ),
         (
             resolved.as_str(),
             Some("keep"),
             None,
+            None,
             json!({"wide":42,"narrow":42}),
         ),
-        (source, Some("longest"), None, json!({"wide":42,"narrow":0})),
-        (source, Some("longest"), Some("narrow"), json!({"narrow":0})),
+        (
+            source,
+            Some("longest"),
+            None,
+            None,
+            json!({"wide":42,"narrow":0}),
+        ),
+        (
+            source,
+            Some("longest"),
+            Some("narrow"),
+            None,
+            json!({"narrow":0}),
+        ),
+        (
+            source,
+            Some("longest"),
+            Some("wide"),
+            Some(0),
+            json!({"wide":35}),
+        ),
         (
             resolved.as_str(),
             Some("keep"),
             Some("narrow"),
+            None,
             json!({"narrow":42}),
         ),
     ] {
-        let recipe =
-            json!({"source":source,"dataset":"default","overlaps":overlaps,"pattern":pattern});
+        let recipe = json!({"source":source,"dataset":"default","overlaps":overlaps,"pattern":pattern,"document":document});
         let result = json_response(
             request(&app, Method::POST, "/api/questions/runs", Some(recipe)).await,
             StatusCode::OK,
@@ -177,6 +203,9 @@ async fn submitted_overlap_overrides_control_publication() {
         assert_eq!(result["phase"], "complete", "{result}");
         assert_eq!(result["counts"], counts);
         assert_eq!(result["contract_run"]["overlaps"], json!(overlaps));
+        let selection = result["contract_run"]["selection"].as_object().unwrap();
+        assert_eq!(selection.get("pattern").and_then(Value::as_str), pattern);
+        assert_eq!(selection.get("document").and_then(Value::as_u64), document);
     }
     let invalid = request(
         &app,
@@ -1403,7 +1432,7 @@ fn queued_frame(id: &str, identity: &str) -> Value {
             "id": id, "phase": "running", "source": SOURCE, "dataset": "default", "where": "",
             "counts": {}, "definitions": [], "received": 0, "version": "<version>",
             "error": null, "error_code": null, "diagnostics": [], "notices": [],
-            "contract_run": {"analysis_identity": identity}
+            "contract_run": {"analysis_identity": identity, "selection": {}}
         },
         "append": {}
     })
@@ -1485,7 +1514,7 @@ async fn a_subscriber_to_a_completed_run_receives_one_reset_holding_the_snapshot
             "id": id, "phase": "complete", "source": SOURCE, "dataset": "default", "where": "",
             "counts": {"copula": 42, "phrase": 42}, "definitions": ["phrase", "copula"],
             "received": 84, "version": "<version>", "error": null, "error_code": null,
-            "diagnostics": [], "notices": [], "contract_run": {"analysis_identity": identity}
+            "diagnostics": [], "notices": [], "contract_run": {"analysis_identity": identity, "selection": {}}
         })
     );
     assert_eq!(
@@ -1519,7 +1548,7 @@ async fn a_compile_failure_streams_one_reset_with_its_diagnostics() {
                 "id": id, "phase": "failed", "source": source, "dataset": "default", "where": "",
                 "counts": {}, "definitions": [], "received": 0, "version": "<version>",
                 "error": error, "error_code": null, "diagnostics": diagnostics, "notices": [],
-                "contract_run": {"analysis_identity": identity}
+                "contract_run": {"analysis_identity": identity, "selection": {}}
             },
             "append": {}
         })]

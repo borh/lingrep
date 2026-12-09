@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use lingrep_core::fsm::policy_program::Overlaps;
+
 pub use crate::snapshot::CompletedSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -67,6 +69,8 @@ pub struct QueryAttempt {
     pub revision: RevisionId,
     pub source: Arc<str>,
     pub phase: AttemptPhase,
+    pub(crate) pattern: Option<String>,
+    pub(crate) overlaps: Overlaps,
 }
 
 impl QueryAttempt {
@@ -152,6 +156,25 @@ impl RevisionCoordinatorState {
         readiness: CacheReadinessView,
         search_scope: crate::search_scope::SearchScope,
     ) -> bool {
+        self.accept_search(
+            revision,
+            source,
+            readiness,
+            search_scope,
+            None,
+            Overlaps::Catalog,
+        )
+    }
+
+    pub(crate) fn accept_search(
+        &mut self,
+        revision: RevisionId,
+        source: Arc<str>,
+        readiness: CacheReadinessView,
+        search_scope: crate::search_scope::SearchScope,
+        pattern: Option<String>,
+        overlaps: Overlaps,
+    ) -> bool {
         if self
             .current_attempt
             .as_ref()
@@ -163,6 +186,8 @@ impl RevisionCoordinatorState {
             search_scope,
             revision,
             source,
+            pattern,
+            overlaps,
             phase: match readiness {
                 CacheReadinessView::Ready => AttemptPhase::Queued,
                 CacheReadinessView::Building | CacheReadinessView::Failed => {

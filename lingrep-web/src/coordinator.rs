@@ -381,11 +381,13 @@ impl CoordinatorRegistry {
             &mut entry_state.coordinator,
             Some(ExecutionProgress::default()),
             |coordinator| {
-                coordinator.accept(
+                coordinator.accept_search(
                     revision,
                     Arc::clone(&request.source),
                     readiness_view(&readiness),
                     search_scope,
+                    request.pattern.clone(),
+                    request.run_options.overlaps,
                 )
             },
         );

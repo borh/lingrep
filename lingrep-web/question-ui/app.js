@@ -1,11 +1,11 @@
 import { serviceURL, ServiceError, expiredSearch, workbenchLinkRequest, workbenchHref } from './service.js';
-import { parseSections, restoreSections, searchRequest } from './sections.js';
+import { parseSections, restoreSections, searchRequest, replayQuestion } from './sections.js';
 import { addCondition, patternSource } from './composer.js';
 import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, questionFile, savedQuestion, seedParams, catalogParams, resolveCatalog, parseOccurrence, parseEntryLines, frequencyReturn, entryContext } from './location.js';
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
 import { boundOutside, dependencyView, evidenceWords, hasDependencies, annotatedBunsetsu, bunsetsuStarts, dependencyUnits, focusLayout, verticalArcs, headLabel, valueName, tokenDetails as detailsOf } from './dependency.js';
-import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, cliCommand, diagnosticText } from './model.js';
+import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, diagnosticText } from './model.js';
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c));
 const words = (tokens) => textOf(tokens ?? []);
 const lineText = (row) => textOf([...(row.left_context ?? []), ...row.tokens, ...(row.right_context ?? [])]);
@@ -14,9 +14,9 @@ let locale = storedLocale(globalThis.localStorage, navigator.language);
 const en = Object.fromEntries([...document.querySelectorAll('[data-t]')].map(element => [element.dataset.t, element.textContent]));
 const ja = {
     readingOptions: '表示の設定', questionActions: '問いの操作', questionNav: '問い', sampleNav: 'サンプルデバッガー', neighborsNav: '類似語', remix: '問いを複製', saveQuestion: '問いを保存', openQuestion: '開く', searchFor: '', among: 'の', update: '検索する', done: '完了', exclude: '選んだ値を除外', previousValues: '前の値', nextValues: '次の値', clearConditions: '条件を消去', textClause: '条件式を直接編集', kwicLines: 'KWIC の表示行数', contextLabel: '前後の文脈', contextTokens: 'トークンずつ', closeAnalysis: '用例を閉じる', tokenHelp: 'トークンを選ぶと、属性を確認できます。', remixTest: '条件を追加', showLatest: '新しい結果を表示', prototypeOptions: '検索の設定', searchNav: '検索', incumbentNav: '分析ツール', frequencyNav: '頻度', compareNav: '比較', helpNav: 'ヘルプ', stopReplay: '再生を停止', find: '', in: '', patternSource: 'パターンのソース', toSearch: 'で検索', draft: 'Ctrl+Enter または「検索する」で検索します。', formatSource: 'パターンを整形', run: '検索する', where: '文書の条件', edited: '編集済み · 検索して適用', ready: '検索できます。', stop: '検索を停止', retry: 'もう一度検索', live: '途中の結果を表示', compare: '前回と今回を並べる', replay: '検索の経過を再生', replayNote: '検索の経過を再生しています。', boundary: '検索結果について', paragraph: '段落を読む', document: '文書を読む',
-    current: '今回の結果', previous: '前回の完了した結果', completed: '検索完了', partial: '検索中 · 件数は途中経過', cancelled: '停止済み · 件数は途中経過', failed: '検索に失敗', retained: '表示中の用例', noLines: 'このパターンの用例はまだありません。', download: 'JSONL で保存', source: '検索時のパターン', copy: 'CLI コマンドをコピー', copied: 'コピーしました', savedQuery: '検索時の query.lx を保存', runNumber: '検索', scope: '文書の条件', all: 'すべての文書', soFar: '件が見つかりました', running: '検索しています', notTotal: '検索中の件数は途中経過です。', stopped: '検索を停止しました。途中の件数はコーパス全体の件数ではありません。', failedKeep: '検索に失敗しました。前回の検索結果を表示しています。', errorRetry: 'パターンや条件を確認して、もう一度検索してください。', draftRunning: '新しいパターンを編集中です。実行中の検索には影響しません。', keeping: '新しい検索の間、前回の完了した結果を表示しています。', loadingRead: '原文を読み込んでいます…', readError: '原文を読み込めませんでした。もう一度開いてください。', tokenContext: 'トークンによる前後の文脈', real: '検索', replayed: '記録した検索の再生', unknownProgress: '進捗の割合は不明', dependencies: '係り受け', viewBunsetsu: '文節', viewWords: '語', viewVertical: '全文（縦）', evidenceCaption: 'この用例が結び付ける語', evidenceWord: '語番号', evidenceRoles: '役割', evidenceText: '表層形', evidenceLemma: '辞書形', evidencePos: '品詞', evidenceHead: '係り先', evidenceRel: '関係', root: '文の中心', frequencyReturn: '頻度に戻る', occurrenceMissing: '頻度表の出現をこの検索で開けませんでした。',
+    current: '今回の結果', previous: '前回の完了した結果', completed: '検索完了', partial: '検索中 · 件数は途中経過', cancelled: '停止済み · 件数は途中経過', failed: '検索に失敗', retained: '表示中の用例', noLines: 'このパターンの用例はまだありません。', download: 'JSONL で保存', source: '検索条件と CLI コマンド', copy: 'CLI コマンドをコピー', copyFull: '検索全体のコマンドをコピー', copied: 'コピーしました', savedQuery: 'question.json をダウンロード', cliCorpus: 'CLI では question.json に記録されたコーパスを使います。', cliVectors: 'LINGREP_VECTORS_PATH に検索時と同じ単語ベクトルを指定します。', runNumber: '検索', scope: '文書の条件', all: 'すべての文書', soFar: '件が見つかりました', running: '検索しています', notTotal: '検索中の件数は途中経過です。', stopped: '検索を停止しました。途中の件数はコーパス全体の件数ではありません。', failedKeep: '検索に失敗しました。前回の検索結果を表示しています。', errorRetry: 'パターンや条件を確認して、もう一度検索してください。', draftRunning: '新しいパターンを編集中です。実行中の検索には影響しません。', keeping: '新しい検索の間、前回の完了した結果を表示しています。', loadingRead: '原文を読み込んでいます…', readError: '原文を読み込めませんでした。もう一度開いてください。', tokenContext: 'トークンによる前後の文脈', real: '検索', replayed: '記録した検索の再生', unknownProgress: '進捗の割合は不明', dependencies: '係り受け', viewBunsetsu: '文節', viewWords: '語', viewVertical: '全文（縦）', evidenceCaption: 'この用例が結び付ける語', evidenceWord: '語番号', evidenceRoles: '役割', evidenceText: '表層形', evidenceLemma: '辞書形', evidencePos: '品詞', evidenceHead: '係り先', evidenceRel: '関係', root: '文の中心', frequencyReturn: '頻度に戻る', occurrenceMissing: '頻度表の出現をこの検索で開けませんでした。',
 };
-const extra = { readingOptions: 'Reading options', questionActions: 'Question actions', stopReplay: 'Stop replay', current: 'Current results', previous: 'Previous results', completed: 'Complete', partial: 'Searching · counts are partial', cancelled: 'Stopped · counts are partial', failed: 'Run failed', retained: 'Displayed matches', noLines: 'No lines for this pattern yet.', download: 'Download JSONL', source: 'Pattern used for this run', copy: 'Copy CLI command', copied: 'Copied', savedQuery: 'Download the catalog as query.lx', runNumber: 'Run', scope: 'Document condition', all: 'All documents', soFar: 'matches found', running: 'Searching', notTotal: 'Counts are partial until the run finishes.', stopped: 'Run stopped. Counts are partial.', failedKeep: 'Run failed. Previous results are retained.', errorRetry: 'Check the pattern or condition and search again.', draftRunning: 'Editing the next pattern. The current run is unchanged.', keeping: 'Showing previous results while searching.', loadingRead: 'Loading the original text…', readError: 'Could not load the original text. Open it again to retry.', tokenContext: 'Token context', real: 'Live run', replayed: 'Recorded run replay', unknownProgress: 'Scan percentage unavailable', occurrenceMissing: 'Could not open the frequency table occurrence in this run.' };
+const extra = { readingOptions: 'Reading options', questionActions: 'Question actions', stopReplay: 'Stop replay', current: 'Current results', previous: 'Previous results', completed: 'Complete', partial: 'Searching · counts are partial', cancelled: 'Stopped · counts are partial', failed: 'Run failed', retained: 'Displayed matches', noLines: 'No lines for this pattern yet.', download: 'Download JSONL', source: 'Query and CLI command', copy: 'Copy CLI command', copyFull: 'Copy full query command', copied: 'Copied', savedQuery: 'Download question.json', cliCorpus: 'Use the local corpus named in question.json.', cliVectors: 'Set LINGREP_VECTORS_PATH to the matching word vectors.', runNumber: 'Run', scope: 'Document condition', all: 'All documents', soFar: 'matches found', running: 'Searching', notTotal: 'Counts are partial until the run finishes.', stopped: 'Run stopped. Counts are partial.', failedKeep: 'Run failed. Previous results are retained.', errorRetry: 'Check the pattern or condition and search again.', draftRunning: 'Editing the next pattern. The current run is unchanged.', keeping: 'Showing previous results while searching.', loadingRead: 'Loading the original text…', readError: 'Could not load the original text. Open it again to retry.', tokenContext: 'Token context', real: 'Live run', replayed: 'Recorded run replay', unknownProgress: 'Scan percentage unavailable', occurrenceMissing: 'Could not open the frequency table occurrence in this run.' };
 const t = (key) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
 Object.assign(ja, { catalogChanged: 'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。', catalogSearch: '今のパターンで検索', catalogDefault: '既定の問いを開く', skipQuestion: '問いへ移動', skip: '検索結果へ移動', noMatches: 'このパターンに一致する用例はありません。', partialCount: '途中までの件数', chooseDefinition: '検索する定義を 1 つ選んでください。', occurrenceNotFound: 'この検索には、その文で同じ語が同じ役割に入る用例がありません。', occurrenceChanged: '頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。', analysisChanged: 'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。', searchCurrentCorpus: '現在のコーパスで検索', resultLimit: '結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。', current: '用例', previous: '前回の完了した用例', boundaryBody: '検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。', return: '検索結果に戻る', during: '新しい検索の実行中は', keep: '前回の検索結果を表示' });
 Object.assign(extra, { root: 'heads the sentence', noMatches: 'This pattern has no matches.', partialCount: 'Count so far', chooseDefinition: 'Choose one definition to search.', occurrenceNotFound: 'This run has no match in that sentence with the same words in the same roles.', occurrenceChanged: 'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.' });
@@ -157,8 +157,8 @@ function savedRecipe(id) {
     return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
 }
 function runLimit(run) {
-    const recipe = savedRecipe(run.id);
-    return recipe ? { pattern: recipe.pattern ?? null, document: recipe.document ?? null } : null;
+    const selection = run.contract_run?.selection ?? savedRecipe(run.id);
+    return selection ? { pattern: selection.pattern ?? null, document: selection.document ?? null } : null;
 }
 function runVectors(run) {
     return run.phase === 'complete' ? run.contract_run?.vectors_blake3 : savedRecipe(run.id)?.vectors_blake3;
@@ -173,14 +173,14 @@ function runOverlaps(run) {
     return run.contract_run?.overlaps ?? savedRecipe(run.id)?.overlaps;
 }
 function recipeFor(run) {
-    const recipe = savedRecipe(run.id), digest = runVectors(run), overlaps = runOverlaps(run);
+    const recipe = savedRecipe(run.id), limit = runLimit(run), digest = runVectors(run), overlaps = runOverlaps(run);
     return {
         source: run.source, dataset: run.dataset, where: run.where,
-        analysis: recipe?.analysis ?? run.contract_run?.analysis_identity ?? config.datasets[run.dataset]?.analysis_identity ?? null,
+        analysis: run.contract_run?.analysis_identity ?? recipe?.analysis ?? config.datasets[run.dataset]?.analysis_identity ?? null,
         ...(digest ? { vectors_blake3: digest } : {}),
         ...(overlaps ? { overlaps } : {}),
-        ...(recipe?.pattern ? { pattern: recipe.pattern } : {}),
-        ...(recipe?.document != null ? { document: recipe.document } : {}),
+        ...(limit?.pattern ? { pattern: limit.pattern } : {}),
+        ...(limit?.document != null ? { document: limit.document } : {}),
     };
 }
 function sectionLinks() {
@@ -952,15 +952,14 @@ function render(force = false) {
             panel = document.createElement('article');
             panel.className = 'result-panel';
             panel.dataset.run = run.id;
-            panel.innerHTML = '<p class="result-scope"></p><ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><div class="result-reading"><details class="pattern-picker"><summary></summary><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><pre></pre><div class="query-tools"><button type="button" data-copy></button><button type="button" data-source></button></div></details>';
+            panel.innerHTML = '<p class="result-scope"></p><ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><div class="result-reading"><details class="pattern-picker"><summary></summary><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><div class="query-tools"><button type="button" data-copy></button><button type="button" data-question></button></div><p class="cli-inputs"></p><pre></pre></details>';
             $('.document-nav', panel).open = false;
             bindResultModes(panel, run.id);
             $('.kwic-list', panel).addEventListener('click', event => { const row = event.target.closest('[data-entry-line]'); if (row)
                 void openEntryLine(runFor(run.id), Number(row.dataset.entryLine)); });
             $('.line-controls input', panel).addEventListener('input', e => { filters.set(run.id, e.target.value); viewLocation = concordanceFor(runFor(run.id)); renderLines(panel, runFor(run.id), true); updateDraft(); });
             $('[data-copy]', panel).addEventListener('click', async (e) => {
-                const model = runFor(run.id);
-                const command = cliCommand(model.where, runLimit(model) ?? null, runOverlaps(model));
+                const command = 'ling --json question run question.json -- --context 24';
                 try {
                     await navigator.clipboard.writeText(command);
                     e.target.textContent = t('copied');
@@ -969,7 +968,11 @@ function render(force = false) {
                     window.prompt(t('copy'), command);
                 }
             });
-            $('[data-source]', panel).addEventListener('click', () => downloadSource(runFor(run.id)));
+            $('[data-question]', panel).addEventListener('click', () => {
+                const question = replayQuestion(recipeFor(runFor(run.id)));
+                if (question)
+                    downloadQuestion(question, 'question.json');
+            });
             panels.set(run.id, panel);
         }
         panel.id = `search-${run.id}`;
@@ -1055,8 +1058,17 @@ function render(force = false) {
         }
         $('.query-tools-detail summary', panel).textContent = t('source');
         $('.query-tools-detail pre', panel).textContent = run.source;
-        $('[data-copy]', panel).textContent = t('copy');
-        $('[data-source]', panel).textContent = t('savedQuery');
+        const recipe = recipeFor(run);
+        const saved = savedRecipe(run.id);
+        const canReplay = run.phase !== 'failed' && (run.phase === 'complete' || !!saved)
+            && !!(run.contract_run?.selection ?? saved)
+            && !!(run.contract_run?.analysis_identity ?? saved?.analysis);
+        $('.query-tools', panel).hidden = !canReplay;
+        const inputs = $('.cli-inputs', panel);
+        inputs.hidden = !canReplay;
+        inputs.textContent = [t('cliCorpus'), ...(recipe.vectors_blake3 ? [t('cliVectors')] : [])].join(' ');
+        $('[data-copy]', panel).textContent = t(run.phase === 'complete' ? 'copy' : 'copyFull');
+        $('[data-question]', panel).textContent = t('savedQuery');
         renderLines(panel, run, force);
     }
 }
@@ -2431,11 +2443,11 @@ async function localizeReader(root) {
             node.setAttribute('aria-label', label);
     }
 }
-function downloadSource(run) {
-    const url = URL.createObjectURL(new Blob([run.source], { type: 'text/plain;charset=utf-8' }));
+function downloadQuestion(question, filename) {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(question, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'query.lx';
+    link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -2475,7 +2487,7 @@ function openQuestion(doc) {
     window.open(url.href, '_blank', 'noopener');
 }
 $('#remix').addEventListener('click', () => openQuestion(questionDocument()));
-$('#save-question').addEventListener('click', () => { const url = URL.createObjectURL(new Blob([JSON.stringify(questionFile(questionDocument()), null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = 'question.lingview.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+$('#save-question').addEventListener('click', () => downloadQuestion(questionFile(questionDocument()), 'question.lingview.json'));
 $('#open-question').addEventListener('change', async (event) => { try {
     const file = event.target.files?.[0];
     if (!file)

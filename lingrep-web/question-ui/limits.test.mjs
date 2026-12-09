@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {overflowingDefinitions,cliCommand,diagnosticText} from './model.js';
+import {overflowingDefinitions,diagnosticText} from './model.js';
+import {replayQuestion} from './sections.js';
 
 test('overflow recovery selects definitions with counts at least half the maximum',()=>{
   assert.deepEqual(overflowingDefinitions({nouns:20228,npv:7257,npv_adjacent:4882,pos:85187,tags:85187}),['pos','tags']);
@@ -8,11 +9,17 @@ test('overflow recovery selects definitions with counts at least half the maximu
   assert.deepEqual(overflowingDefinitions({a:0,b:0}),[]);
 });
 
-test('the CLI command keeps the condition and selects the definition and document a limited search ran',()=>{
-  assert.equal(cliCommand('',null),'ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24');
-  assert.equal(cliCommand("@document.author = 'x'",{pattern:null,document:null}),"ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24 --where '@document.author = '\\''x'\\'''");
-  assert.equal(cliCommand('',{pattern:'npv',document:5}),`ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24 | jq -c 'select(.type == "match" and .data.pattern == "npv" and .data.document_ordinal == 5)'`);
-  assert.equal(cliCommand('',{pattern:'npv',document:null}),`ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24 | jq -c 'select(.type == "match" and .data.pattern == "npv")'`);
+test('CLI replay keeps the submitted catalog, corpus analysis and selection',()=>{
+  const recipe={source:'npv := [].',dataset:'works',analysis:'a'.repeat(64),
+    where:'',pattern:'npv',document:0,overlaps:'longest',vectors_blake3:'b'.repeat(64)};
+  assert.deepEqual(replayQuestion(recipe),{
+    format:'lingrep.question/v2',catalog:{source:recipe.source,pattern:'npv'},
+    corpus:{name:'works',analysis:recipe.analysis,document:0},
+    overlaps:'longest',vectors_blake3:recipe.vectors_blake3,
+  });
+  const clause="@document.author = 'x'";
+  assert.equal(replayQuestion({...recipe,document:undefined,where:clause}).where,clause);
+  assert.equal(replayQuestion({...recipe,analysis:null}),null);
 });
 
 test('a catalog diagnostic names its line and column in the page language without the internal file name',()=>{

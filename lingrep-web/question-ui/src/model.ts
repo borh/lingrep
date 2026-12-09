@@ -99,7 +99,12 @@ export interface SnapshotFields extends Question {
   readonly version: number;
   readonly error: string | null;
   readonly error_code: 'analysis_changed' | 'vectors_changed' | 'result_limit' | null;
-  readonly contract_run: { readonly analysis_identity: string; readonly vectors_blake3?:string; readonly overlaps?:OverlapOverride } | null;
+  readonly contract_run: {
+    readonly analysis_identity: string;
+    readonly vectors_blake3?: string;
+    readonly overlaps?: OverlapOverride;
+    readonly selection?: { readonly document?: number; readonly pattern?: string };
+  } | null;
 }
 export type RunningSnapshot = SnapshotFields & { readonly phase: 'running' };
 export type CompletedSnapshot = SnapshotFields & { readonly phase: 'complete' };
@@ -176,7 +181,12 @@ const snapshotChecks: Readonly<Record<Exclude<keyof RunSnapshot,'rows'>,(value: 
   notices:v=>Array.isArray(v)&&v.every(value=>typeof value==='string'),
   error:v=>v===null||typeof v==='string',error_code:v=>v===null||v==='analysis_changed'||v==='vectors_changed'||v==='result_limit',definitions:v=>Array.isArray(v)&&v.every(x=>typeof x==='string'),
   counts:v=>objectValue(v)&&Object.values(v).every(finiteNumber),
-  contract_run:v=>v===null||objectValue(v)&&typeof v.analysis_identity==='string'&&(v.vectors_blake3===undefined||validVectorDigest(v.vectors_blake3))&&(v.overlaps===undefined||v.overlaps==='keep'||v.overlaps==='longest'),
+  contract_run:v=>v===null||objectValue(v)&&typeof v.analysis_identity==='string'
+    &&(v.vectors_blake3===undefined||validVectorDigest(v.vectors_blake3))
+    &&(v.overlaps===undefined||v.overlaps==='keep'||v.overlaps==='longest')
+    &&(v.selection===undefined||objectValue(v.selection)
+      &&(v.selection.document===undefined||Number.isSafeInteger(v.selection.document)&&Number(v.selection.document)>=0)
+      &&(v.selection.pattern===undefined||typeof v.selection.pattern==='string')),
 };
 /** Every field of a run snapshot except `rows`, which an update carries as `append`. */
 export const SNAPSHOT_FIELDS: readonly string[] = Object.keys(snapshotChecks);
@@ -236,20 +246,6 @@ export interface SearchLimit { readonly pattern: string | null; readonly documen
 export function overflowingDefinitions(counts: Readonly<Record<string, number>>): string[] {
   const largest = Math.max(0, ...Object.values(counts));
   return largest > 0 ? Object.keys(counts).filter(name => counts[name] * 2 >= largest) : [];
-}
-
-const shellWord = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-/** Builds a command that applies the scope clause and filters JSONL records by definition and document. */
-export function cliCommand(where: string, limit: SearchLimit | null, overlaps?: OverlapOverride): string {
-  let command = 'ling --json matches --corpus CORPUS.lingcorpus --patterns query.lx --context 24';
-  if (where) command += ' --where ' + shellWord(where);
-  if (overlaps) command += ' --overlaps ' + overlaps;
-  const tests = [
-    ...(limit?.pattern ? [`.data.pattern == ${JSON.stringify(limit.pattern)}`] : []),
-    ...(limit?.document != null ? [`.data.document_ordinal == ${limit.document}`] : []),
-  ];
-  if (tests.length) command += ' | jq -c ' + shellWord(`select(.type == "match" and ${tests.join(' and ')})`);
-  return command;
 }
 
 const diagnosticMessages: Readonly<Record<string, Readonly<Record<Locale, string>>>> = {

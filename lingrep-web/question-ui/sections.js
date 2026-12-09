@@ -1,11 +1,24 @@
 import { overlapOverride, validVectorDigest } from './model.js';
-import { parseView } from './location.js';
+import { parseView, questionFile } from './location.js';
 export function searchRequest({ analysis, vectors_blake3, ...query }) {
     return {
         ...query,
         ...(analysis ? { expected_analysis_identity: analysis } : {}),
         ...(vectors_blake3 ? { expected_vectors_blake3: vectors_blake3 } : {}),
     };
+}
+export function replayQuestion({ analysis, dataset, document, overlaps, pattern, source, vectors_blake3, where }) {
+    if (!analysis)
+        return null;
+    const question = questionFile({
+        format: 'lingrep.question/v1', question: '', source, corpus: dataset, analysis, where,
+        ...(document !== undefined ? { document } : {}),
+        ...(overlaps !== undefined ? { overlaps } : {}),
+        ...(pattern !== undefined ? { pattern } : {}),
+        ...(vectors_blake3 !== undefined ? { vectors_blake3 } : {}),
+    });
+    delete question.presentation;
+    return question;
 }
 export function parseSections(text) {
     if (!text)

@@ -1,6 +1,6 @@
 import {overlapOverride,validVectorDigest} from './model.js';
 import type {OverlapOverride,Question} from './model.js';
-import {parseView} from './location.js';
+import {parseView,questionFile} from './location.js';
 import type {ViewLocation} from './location.js';
 export interface SectionOrigin { readonly parent:string; readonly view:ViewLocation; readonly label:string; }
 export interface QueryRecipe extends Question {
@@ -18,6 +18,20 @@ export function searchRequest({analysis, vectors_blake3, ...query}: QueryRecipe)
     ...(vectors_blake3 ? {expected_vectors_blake3: vectors_blake3} : {}),
   };
 }
+
+export function replayQuestion({analysis,dataset,document,overlaps,pattern,source,vectors_blake3,where}: QueryRecipe) {
+  if (!analysis) return null;
+  const question = questionFile({
+    format: 'lingrep.question/v1', question: '', source, corpus: dataset, analysis, where,
+    ...(document !== undefined ? {document} : {}),
+    ...(overlaps !== undefined ? {overlaps} : {}),
+    ...(pattern !== undefined ? {pattern} : {}),
+    ...(vectors_blake3 !== undefined ? {vectors_blake3} : {}),
+  });
+  delete question.presentation;
+  return question;
+}
+
 export interface SectionLink { readonly id:string; readonly origin:SectionOrigin|null; readonly recipe?:QueryRecipe; }
 export function parseSections(text:string|null):readonly SectionLink[]{
   if(!text)return [];

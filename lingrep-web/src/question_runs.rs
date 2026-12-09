@@ -14,6 +14,7 @@ use futures::StreamExt;
 use lingrep_cli_common::protocol::diagnostic::{
     DiagnosticData, DiagnosticEnvelope, DiagnosticEvent,
 };
+use lingrep_cli_common::protocol::query::QuerySelection;
 use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::BoundTokenSentence;
 use serde::{Deserialize, Serialize};
@@ -459,10 +460,15 @@ async fn project_run_with_cache(
     let contract_run = evidence_identity
         .or_else(|| current_ready.as_ref().map(|ready| &ready.identity))
         .map(|identity| {
-            let mut data = json!({"analysis_identity":identity.as_str()});
-            if let Some(overlaps) =
-                snapshot.and_then(|s| crate::snapshot::overlaps_value(s.run_options.overlaps))
-            {
+            let mut data = json!({
+                "analysis_identity": identity.as_str(),
+                "selection": QuerySelection {
+                    document: attempt.search_scope.document(),
+                    pattern: attempt.pattern.clone(),
+                    raw_matches: false,
+                },
+            });
+            if let Some(overlaps) = crate::snapshot::overlaps_value(attempt.overlaps) {
                 data["overlaps"] = json!(overlaps);
             }
             if let Some(vectors) = snapshot.and_then(|s| s.vectors_binding.as_ref()) {
