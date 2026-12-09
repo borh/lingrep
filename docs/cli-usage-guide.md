@@ -874,6 +874,18 @@ Later records are still processed. Text and reading are limited to
 1024 characters each, and exhausting the lattice-state budget reports
 an error. The run record includes `ling_version` and the dictionary digest.
 
+Use a caller script when the CLI's inputs and outputs provide everything
+the workflow needs. For title readings, a script can extract furigana from
+a source catalog, write JSONL records with unique IDs, and join the results
+back to the catalog on `input_id`. Check `reading_status` before using the
+token attributes for downstream processing such as romanization. Keep
+`no_match` records for review.
+
+Selecting a different segmentation requires access to Vibrato's lattice of
+candidate paths. The tokens from ordinary `ling tokenize` output describe
+the selected path, so use `--match-reading` when the supplied reading must
+guide that selection.
+
 To supply entries for readings absent from your system dictionary, pass
 `--user-lexicon entries.csv`. Each row uses Vibrato's UniDic layout
 (`surface,left_id,right_id,cost`, followed by the UniDic feature columns).
