@@ -299,7 +299,8 @@ fn dictionary_fold(
     tokenizer: &Tokenizer,
     dictionary: &Path,
 ) -> Result<ViewFold, LexiconEnumerationError> {
-    protected_surfaces(tokenizer, dictionary).map(ViewFold::from_protected)
+    let protected = protected_surfaces(tokenizer, dictionary)?;
+    Ok(ViewFold::from_protected(&protected))
 }
 
 fn protected_surfaces(
@@ -352,7 +353,7 @@ fn memoized_dictionary_fold(
         return Ok(fold);
     }
     let protected = protected_surfaces(tokenizer, dictionary)?;
-    let fold = ViewFold::from_protected(protected.clone());
+    let fold = ViewFold::from_protected(&protected);
     if let Some(memo) = memo {
         crate::dictionary::write_memo(memo, &encode_fold_memo(&fold, &protected));
     }
@@ -378,7 +379,7 @@ fn read_fold_memo(memo: &Path) -> Option<ViewFold> {
         protected.insert(std::str::from_utf8(surface).ok()?.to_owned());
         rest = tail;
     }
-    let fold = ViewFold::from_protected(protected);
+    let fold = ViewFold::from_protected(&protected);
     (fold.identity() == *identity).then_some(fold)
 }
 

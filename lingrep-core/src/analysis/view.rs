@@ -281,7 +281,7 @@ impl ViewFold {
     /// A fold with no protected surfaces: every canonical singleton is replaced.
     #[must_use]
     pub fn unprotected() -> Self {
-        Self::from_protected(BTreeSet::new())
+        Self::from_protected(&BTreeSet::new())
     }
 
     /// Derives the protected surfaces from every surface of a dictionary.
@@ -293,7 +293,7 @@ impl ViewFold {
     /// surface. Dictionary order and duplicates do not affect the result.
     #[must_use]
     pub fn from_dictionary_surfaces(surfaces: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        Self::from_protected(Self::protected_surfaces(surfaces))
+        Self::from_protected(&Self::protected_surfaces(surfaces))
     }
 
     pub(crate) fn protected_surfaces(
@@ -340,19 +340,19 @@ impl ViewFold {
 
     /// The fold that protects exactly these surfaces, which must be a result of
     /// [`Self::protected_surfaces`].
-    pub(crate) fn from_protected(protected: BTreeSet<String>) -> Self {
+    pub(crate) fn from_protected(protected: &BTreeSet<String>) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(FOLD_REVISION);
         let version = unicode_normalization::UNICODE_VERSION;
         hasher.update(&[version.0, version.1, version.2]);
-        for surface in &protected {
+        for surface in protected {
             hasher.update(&(surface.len() as u64).to_le_bytes());
             hasher.update(surface.as_bytes());
         }
         let protected = (!protected.is_empty()).then(|| {
             AhoCorasickBuilder::new()
                 .match_kind(MatchKind::Standard)
-                .build(&protected)
+                .build(protected)
                 .expect("a few hundred short literals fit every automaton limit")
         });
         Self {
