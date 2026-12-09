@@ -1,0 +1,540 @@
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::Path;
+
+use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
+
+use super::CommandOutcome;
+use crate::cli::ReportRenderArgs;
+use crate::error::CliError;
+use crate::presentation::OutputMode;
+use crate::protocol::query::{
+    CompleteCorpus, Coverage, DirectCompletion, ProtocolKeyField, QueryComplete, QueryEvent,
+    QueryMode, QueryRun, SummaryGroupData, Termination,
+};
+use crate::terminal::TerminalArbiter;
+
+struct QueryStream {
+    run: Box<QueryRun>,
+    complete: QueryComplete,
+    definitions: BTreeSet<String>,
+}
+
+pub(super) fn run(
+    args: &ReportRenderArgs,
+    terminal: &TerminalArbiter,
+    output: OutputMode,
+) -> Result<CommandOutcome, CliError> {
+    if output != OutputMode::Human {
+        return Err(CliError::UnsupportedOutput {
+            command: "report render",
+            output: if output == OutputMode::Jsonl {
+                "json"
+            } else {
+                "tsv"
+            },
+        });
+    }
+
+    let parent = args
+        .output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty());
+    let on_output = |error| CliError::from(error).at_path(&args.output);
+    let mut staged =
+        tempfile::NamedTempFile::new_in(parent.unwrap_or(Path::new("."))).map_err(on_output)?;
+    {
+        let mut html = BufWriter::new(staged.as_file_mut());
+        html.write_all(include_bytes!("../../templates/report.html"))
+            .map_err(on_output)?;
+        let Some(summary) = render_summary(&mut html, args, terminal)? else {
+            return Ok(CommandOutcome::Cancelled);
+        };
+        if let Some(path) = &args.examples
+            && !render_examples(&mut html, path, &summary, terminal)?
+        {
+            return Ok(CommandOutcome::Cancelled);
+        }
+        html.write_all(b"</main>\n</body>\n</html>\n")
+            .map_err(on_output)?;
+        html.flush().map_err(on_output)?;
+    }
+    if terminal.cancellation().is_cancelled() {
+        return Ok(CommandOutcome::Cancelled);
+    }
+    lingrep_corpus::fs_capability::persist_noclobber(staged, &args.output).map_err(on_output)?;
+    Ok(CommandOutcome::Success)
+}
+
+fn invalid(path: &Path, message: impl fmt::Display) -> CliError {
+    CliError::InvalidArgs(format!("{}: {message}", path.display()))
+}
+
+fn read_query(
+    path: &Path,
+    mode: QueryMode,
+    terminal: &TerminalArbiter,
+    mut visit: impl FnMut(QueryEvent) -> Result<(), CliError>,
+) -> Result<Option<QueryStream>, CliError> {
+    let read_error = |error| CliError::from(error).at_path(path);
+    let mut reader = BufReader::new(File::open(path).map_err(read_error)?);
+    let mut validator = QueryStreamValidator::default();
+    let mut run = None;
+    let mut complete = None;
+    let mut definitions = BTreeSet::new();
+    let mut result_rows = 0;
+    let mut record = Vec::new();
+    let mut line = 0;
+    while reader.read_until(b'\n', &mut record).map_err(read_error)? != 0 {
+        if terminal.cancellation().is_cancelled() {
+            return Ok(None);
+        }
+        line += 1;
+        let envelope = parse_query_record(&record, line).map_err(|error| invalid(path, error))?;
+        record.clear();
+        let Some(envelope) = envelope else { continue };
+        validator
+            .push(&envelope)
+            .map_err(|error| invalid(path, error))?;
+        match envelope.event {
+            QueryEvent::Run(value) if value.mode == mode => run = Some(value),
+            QueryEvent::Run(_) => {
+                let expected = match mode {
+                    QueryMode::Summarize => "ling --json summarize",
+                    QueryMode::Matches => "ling --json matches --evidence",
+                };
+                return Err(invalid(
+                    path,
+                    format_args!("expected output from {expected}"),
+                ));
+            }
+            QueryEvent::Definition(definition) => {
+                let name = definition
+                    .metadata
+                    .get("output_name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&definition.name);
+                definitions.insert(name.to_owned());
+            }
+            QueryEvent::Complete(value) => complete = Some(value),
+            event => {
+                if matches!(event, QueryEvent::Match(_) | QueryEvent::Summary(_)) {
+                    result_rows += 1;
+                }
+                visit(event)?;
+            }
+        }
+    }
+    validator.finish().map_err(|error| invalid(path, error))?;
+    let (Some(run), Some(complete)) = (run, complete) else {
+        return Err(invalid(path, "expected a run and a complete record"));
+    };
+    if result_rows != complete.counters.records_emitted {
+        return Err(invalid(
+            path,
+            "result rows disagree with the complete record",
+        ));
+    }
+    Ok(Some(QueryStream {
+        run,
+        complete,
+        definitions,
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SummaryTable {
+    Documents,
+    Frequencies { by_document: bool },
+}
+
+impl SummaryTable {
+    fn start(self, active: &mut Option<Self>, html: &mut impl Write) -> io::Result<()> {
+        if *active == Some(self) {
+            return Ok(());
+        }
+        if let Some(previous) = active.replace(self) {
+            previous.close(html)?;
+        }
+        match self {
+            Self::Documents => html.write_all(
+                b"<details><summary>Admitted sentences and tokens by document</summary>\n\
+                  <div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Document counts\"><table>\n\
+                  <thead><tr><th scope=\"col\">Document ID</th><th scope=\"col\">Sentences</th>\
+                  <th scope=\"col\">Tokens</th></tr></thead><tbody>\n",
+            ),
+            Self::Frequencies { by_document } => {
+                html.write_all(
+                    b"<section><h2>Frequencies</h2>\n\
+                  <div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Frequency table\">\n\
+                  <table class=\"frequencies\">\n\
+                  <thead><tr><th scope=\"col\">Pattern</th><th scope=\"col\">Group</th>",
+                )?;
+                if by_document {
+                    html.write_all(b"<th scope=\"col\">Document ID</th>")?;
+                }
+                html.write_all(
+                    b"<th scope=\"col\">Rank</th>\
+                  <th scope=\"col\">Count</th></tr></thead><tbody>\n",
+                )
+            }
+        }
+    }
+
+    fn close(self, html: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Documents => html.write_all(b"</tbody></table></div></details>\n"),
+            Self::Frequencies { .. } => html.write_all(b"</tbody></table></div></section>\n"),
+        }
+    }
+}
+
+fn render_summary(
+    html: &mut impl Write,
+    args: &ReportRenderArgs,
+    terminal: &TerminalArbiter,
+) -> Result<Option<QueryStream>, CliError> {
+    let on_output = |error| CliError::from(error).at_path(&args.output);
+    let mut active = None;
+    let mut admitted_tokens: Option<u64> = None;
+    let mut documents = 0;
+    let summary = read_query(&args.summary, QueryMode::Summarize, terminal, |event| {
+        match event {
+            QueryEvent::Document(document) => {
+                documents += 1;
+                SummaryTable::Documents
+                    .start(&mut active, html)
+                    .map_err(on_output)?;
+                admitted_tokens = Some(
+                    admitted_tokens
+                        .unwrap_or_default()
+                        .checked_add(document.tokens_admitted)
+                        .ok_or_else(|| {
+                            invalid(&args.summary, "admitted token count exceeds u64")
+                        })?,
+                );
+                writeln!(
+                    html,
+                    "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td></tr>",
+                    document.document, document.sentences_admitted, document.tokens_admitted
+                )
+                .map_err(on_output)?;
+            }
+            QueryEvent::Summary(row) => {
+                if row.document.is_some() != admitted_tokens.is_some() {
+                    return Err(invalid(
+                        &args.summary,
+                        "frequency rows disagree with document admissions",
+                    ));
+                }
+                SummaryTable::Frequencies {
+                    by_document: row.document.is_some(),
+                }
+                .start(&mut active, html)
+                .map_err(on_output)?;
+                write!(
+                    html,
+                    "<tr><th scope=\"row\">{}</th><td>",
+                    Html(&row.pattern)
+                )
+                .map_err(on_output)?;
+                write_group(html, &row.group).map_err(on_output)?;
+                if let Some(width) = row.token_width {
+                    write!(html, " ({width} tokens)").map_err(on_output)?;
+                }
+                html.write_all(b"</td>").map_err(on_output)?;
+                if let Some(document) = row.document {
+                    write!(html, "<td>{document}</td>").map_err(on_output)?;
+                }
+                writeln!(html, "<td>{}</td><td>{}</td></tr>", row.rank, row.count)
+                    .map_err(on_output)?;
+            }
+            _ => {
+                return Err(invalid(
+                    &args.summary,
+                    "use a corpus or per-document frequency summary",
+                ));
+            }
+        }
+        Ok(())
+    })?;
+    let Some(summary) = summary else {
+        return Ok(None);
+    };
+    if summary.complete.coverage != Coverage::Full
+        || summary.complete.termination != Termination::Eof
+    {
+        return Err(invalid(
+            &args.summary,
+            "expected a complete frequency summary",
+        ));
+    }
+    if admitted_tokens.is_some() && documents != summary.complete.counters.documents_admitted {
+        return Err(invalid(
+            &args.summary,
+            "document rows disagree with the complete record",
+        ));
+    }
+    if let Some(table) = active {
+        table.close(html).map_err(on_output)?;
+    }
+    if !matches!(active, Some(SummaryTable::Frequencies { .. })) {
+        html.write_all(b"<p>No frequency rows.</p>\n")
+            .map_err(on_output)?;
+    }
+    write_provenance(html, &summary, admitted_tokens).map_err(on_output)?;
+    Ok(Some(summary))
+}
+
+fn write_group(html: &mut impl Write, group: &SummaryGroupData) -> io::Result<()> {
+    match group {
+        SummaryGroupData::Surface { value }
+        | SummaryGroupData::Unit { value }
+        | SummaryGroupData::Term { value } => write!(html, "{}", Html(value)),
+        SummaryGroupData::Key { fields } => {
+            for (index, field) in fields.iter().enumerate() {
+                if index != 0 {
+                    html.write_all(b"<br>")?;
+                }
+                match field {
+                    ProtocolKeyField::Scalar { name, value } => {
+                        write!(html, "{} = <q>{}</q>", Html(name), Html(value))?;
+                    }
+                    ProtocolKeyField::List { name, values } => {
+                        write!(html, "{} = [", Html(name))?;
+                        for (index, value) in values.iter().enumerate() {
+                            if index != 0 {
+                                html.write_all(b", ")?;
+                            }
+                            write!(html, "<q>{}</q>", Html(value))?;
+                        }
+                        html.write_all(b"]")?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn scope(stream: &QueryStream) -> Option<&str> {
+    stream
+        .complete
+        .scope
+        .as_ref()
+        .map(|scope| scope.clause.as_str())
+}
+
+fn analysis(corpus: &CompleteCorpus) -> Option<&str> {
+    match corpus {
+        CompleteCorpus::Prepared {
+            analysis_identity, ..
+        }
+        | CompleteCorpus::Direct {
+            completion:
+                DirectCompletion::Known {
+                    analysis_identity, ..
+                },
+        } => Some(analysis_identity),
+        _ => None,
+    }
+}
+
+fn write_provenance(
+    html: &mut impl Write,
+    stream: &QueryStream,
+    admitted_tokens: Option<u64>,
+) -> io::Result<()> {
+    let run = &stream.run;
+    let counts = &stream.complete.counters;
+    writeln!(
+        html,
+        "<section id=\"run\"><h2>About this run</h2><dl>\n\
+              <dt>Scope</dt><dd>{}</dd>\n\
+              <dt>Admitted documents</dt><dd>{}</dd>\n\
+              <dt>Admitted sentences</dt><dd>{}</dd>",
+        Html(scope(stream).unwrap_or("All input")),
+        counts.documents_admitted,
+        counts.sentences_admitted
+    )?;
+    if let Some(tokens) = admitted_tokens {
+        writeln!(html, "<dt>Admitted tokens</dt><dd>{tokens}</dd>")?;
+    }
+    if let Some(top) = run.requested_top {
+        writeln!(html, "<dt>Rank limit per partition</dt><dd>{top}</dd>")?;
+    }
+    if counts.records_unkeyed != 0 {
+        writeln!(
+            html,
+            "<dt>Occurrences without a grouping key</dt><dd>{}</dd>",
+            counts.records_unkeyed
+        )?;
+    }
+    if let Some(sample) = &run.sample {
+        use crate::protocol::query::SampleReport;
+        let (unit, rate, seed) = match sample {
+            SampleReport::Sentence {
+                rate_per_million,
+                seed,
+            } => ("sentences", rate_per_million, seed),
+            SampleReport::TokenBlock {
+                rate_per_million,
+                seed,
+                ..
+            } => ("token blocks", rate_per_million, seed),
+        };
+        writeln!(
+            html,
+            "<dt>Sample</dt><dd>{rate} {unit} per million, seed {seed}</dd>"
+        )?;
+    }
+    if let Some(exclusions) = &run.sentence_exclusions {
+        writeln!(
+            html,
+            "<dt>Listed sentence exclusions</dt><dd>{}</dd>",
+            exclusions.listed_sentences
+        )?;
+    }
+    if let Some(overlaps) = run.overlaps {
+        use crate::protocol::query::OverlapsReport;
+        let label = match overlaps {
+            OverlapsReport::Keep => "Keep",
+            OverlapsReport::Longest => "Longest",
+        };
+        writeln!(html, "<dt>Overlap override</dt><dd>{label}</dd>")?;
+    }
+    if let Some(identity) = analysis(&stream.complete.corpus) {
+        writeln!(
+            html,
+            "<dt>Corpus analysis</dt><dd><code>{}</code></dd>",
+            Html(identity)
+        )?;
+    }
+    writeln!(
+        html,
+        "<dt>Catalog fingerprint</dt><dd><code>{}</code></dd>",
+        Html(&run.catalog_fingerprint)
+    )?;
+    if !run.matcher_semantics_identity.is_empty() {
+        writeln!(
+            html,
+            "<dt>Matcher revision</dt><dd><code>{}</code></dd>",
+            Html(&run.matcher_semantics_identity)
+        )?;
+    }
+    if let Some(vectors) = &run.word_vectors {
+        writeln!(
+            html,
+            "<dt>Word vectors</dt><dd><code>{}</code></dd>",
+            Html(&vectors.blake3)
+        )?;
+    }
+    html.write_all(b"</dl></section>\n")
+}
+
+fn render_examples(
+    html: &mut impl Write,
+    path: &Path,
+    summary: &QueryStream,
+    terminal: &TerminalArbiter,
+) -> Result<bool, CliError> {
+    html.write_all(b"<section><h2>Concordance examples</h2>\n\
+        <div class=\"table-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Concordance table\"><table>\n\
+        <thead><tr><th scope=\"col\">Pattern</th><th scope=\"col\">Document ID</th>\
+        <th scope=\"col\">Sentence ID</th><th scope=\"col\">Match</th><th scope=\"col\">Sentence</th>\
+        </tr></thead><tbody>\n")?;
+    let examples = read_query(path, QueryMode::Matches, terminal, |event| {
+        let QueryEvent::Match(record) = event else {
+            return Err(invalid(path, "expected a match record"));
+        };
+        let evidence = record
+            .evidence
+            .ok_or_else(|| invalid(path, "rerun matches with --evidence"))?;
+        writeln!(
+            html,
+            "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            Html(&record.pattern),
+            record.document_ordinal,
+            record.document_sentence_ordinal,
+            Html(&record.surface),
+            Html(&evidence.sentence)
+        )?;
+        Ok(())
+    })?;
+    let Some(examples) = examples else {
+        return Ok(false);
+    };
+    check_examples(path, summary, &examples)?;
+    html.write_all(b"</tbody></table></div>\n")?;
+    if examples.complete.termination == Termination::ResultLimit {
+        html.write_all(b"<p>Stopped at the match limit.</p>\n")?;
+    }
+    if examples.complete.retained_matches.is_some() {
+        html.write_all(b"<p>The match run retained a sample of its results.</p>\n")?;
+    }
+    if examples.complete.counters.records_emitted == 0 {
+        html.write_all(b"<p>No examples.</p>\n")?;
+    }
+    html.write_all(b"</section>\n")?;
+    Ok(true)
+}
+
+fn check_examples(
+    path: &Path,
+    summary: &QueryStream,
+    examples: &QueryStream,
+) -> Result<(), CliError> {
+    let identity = analysis(&summary.complete.corpus);
+    if identity.is_none() || identity != analysis(&examples.complete.corpus) {
+        return Err(invalid(
+            path,
+            "examples and summary must use the same corpus analysis",
+        ));
+    }
+    let a = &summary.run;
+    let b = &examples.run;
+    if a.catalog_fingerprint != b.catalog_fingerprint
+        || a.matcher_semantics_identity != b.matcher_semantics_identity
+        || summary.definitions != examples.definitions
+    {
+        return Err(invalid(
+            path,
+            "examples and summary must use the same catalog, definitions and matcher",
+        ));
+    }
+    if scope(summary) != scope(examples)
+        || a.sample != b.sample
+        || a.sentence_exclusions != b.sentence_exclusions
+        || a.overlaps != b.overlaps
+        || a.word_vectors.as_ref().map(|vectors| &vectors.blake3)
+            != b.word_vectors.as_ref().map(|vectors| &vectors.blake3)
+    {
+        return Err(invalid(
+            path,
+            "examples and summary must use the same scope, sample, exclusions, overlaps and vectors",
+        ));
+    }
+    Ok(())
+}
+
+struct Html<'a>(&'a str);
+
+impl fmt::Display for Html<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut start = 0;
+        for (index, character) in self.0.match_indices(['&', '<', '>', '"', '\'']) {
+            formatter.write_str(self.0.get(start..index).ok_or(fmt::Error)?)?;
+            formatter.write_str(match character {
+                "&" => "&amp;",
+                "<" => "&lt;",
+                ">" => "&gt;",
+                "\"" => "&quot;",
+                _ => "&#39;",
+            })?;
+            start = index + 1;
+        }
+        formatter.write_str(self.0.get(start..).ok_or(fmt::Error)?)
+    }
+}

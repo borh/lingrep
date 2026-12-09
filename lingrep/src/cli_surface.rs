@@ -69,7 +69,14 @@ fn capability(command: &Command, path: &str) -> CapabilityData {
     }
     if matches!(
         path,
-        "explore" | "serve" | "analyzer" | "analyzer prepare" | "corpus render" | "fmt"
+        "explore"
+            | "serve"
+            | "analyzer"
+            | "analyzer prepare"
+            | "corpus render"
+            | "fmt"
+            | "report"
+            | "report render"
     ) {
         output_modes = vec!["human".into()];
     }

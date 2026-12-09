@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+  <title>Lingrep frequency report</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ground: light-dark(#fdfcf9, #15171b);
+      --ink: light-dark(#232824, #e7e5df);
+      --muted: light-dark(#515b52, #b0ada5);
+      --rule: light-dark(#dedfd7, #3a414d);
+      --table-head: light-dark(#edf3ef, #1f3329);
+      --accent: light-dark(#1f6a4a, #86cfa6);
+    }
+    body {
+      margin: 0;
+      background: var(--ground);
+      color: var(--ink);
+      font: 1rem/1.55 system-ui, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+    }
+    main {
+      max-inline-size: 64rem;
+      margin-inline: auto;
+      padding: clamp(1rem, 4vw, 3rem);
+      overflow-wrap: anywhere;
+    }
+    h1 { margin-block: 0 .5rem; font-size: clamp(1.65rem, 4vw, 2.3rem); line-height: 1.15; }
+    h2 { margin-block: 0 .75rem; font-size: 1.3rem; }
+    section, details { margin-block: 1.75rem; }
+    a { color: var(--accent); text-underline-offset: .16em; }
+    details summary { color: var(--accent); cursor: pointer; padding-block: .2rem; }
+    :is(a, summary, .table-scroll):focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    details[open] .table-scroll { margin-block-start: .75rem; }
+    .table-scroll { overflow-x: auto; }
+    table { inline-size: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: .5rem .7rem; border-block-end: 1px solid var(--rule); text-align: start; vertical-align: top; }
+    thead { background: var(--table-head); }
+    thead th { overflow-wrap: normal; }
+    tbody th { font-weight: 500; }
+    .frequencies :is(th, td):nth-last-child(-n+2) { text-align: end; }
+    dl { display: grid; grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr); gap: .45rem 1rem; }
+    dt { color: var(--muted); }
+    dd { margin: 0; }
+    code { font-size: .88em; }
+    ::selection { background: var(--table-head); color: var(--ink); }
+    @media (max-width: 34rem) {
+      table { font-size: .875rem; }
+      th, td { padding-inline: .25rem; }
+      dl { grid-template-columns: 1fr; gap: .2rem; }
+      dd { margin-block-end: .6rem; }
+    }
+  </style>
+</head>
+<body>
+<main>
+<h1>Lingrep frequency report</h1>
+<p><a href="#run">About this run</a></p>

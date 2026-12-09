@@ -43,6 +43,7 @@ pub fn requested(cli: &Cli) -> bool {
         | Command::Mine(_)
         | Command::MineSignificance(_)
         | Command::Question(_)
+        | Command::Report(_)
         | Command::Explore(_)
         | Command::Describe(_)
         | Command::Completions(_)

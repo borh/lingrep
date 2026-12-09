@@ -389,6 +389,20 @@ static SEMANTICS: &[CommandSemantics] = &[
         },
     },
     CommandSemantics {
+        command: "report",
+        input_modes: &[],
+        examples: ExamplePublication::Omitted {
+            reason: "examples belong to report render",
+        },
+    },
+    CommandSemantics {
+        command: "report render",
+        input_modes: &[],
+        examples: ExamplePublication::Omitted {
+            reason: "reads a summary stream the user produces",
+        },
+    },
+    CommandSemantics {
         command: "tokenize",
         input_modes: &["direct", "stdin", "prepared"],
         examples: ExamplePublication::Published(TOKENIZE_EXAMPLES),

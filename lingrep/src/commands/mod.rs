@@ -34,6 +34,7 @@ pub(crate) mod query_scope;
 pub(crate) mod query_source;
 pub(crate) mod query_support;
 mod question;
+mod report;
 pub mod schema;
 pub mod summarize;
 pub mod table;
@@ -161,6 +162,9 @@ pub fn dispatch(
         Command::Question(args) => match &args.command {
             crate::cli::QuestionCommand::Init(args) => question::init(args, output),
             crate::cli::QuestionCommand::Run(args) => question::run(args, cli, config, terminal),
+        },
+        Command::Report(args) => match &args.command {
+            crate::cli::ReportCommand::Render(args) => report::run(args, terminal, output),
         },
         Command::MineSignificance(args) => mine::significance(args, terminal, output),
         Command::Corpus(args) => match &args.command {

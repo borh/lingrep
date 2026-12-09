@@ -43,6 +43,7 @@ mod prune_protocol;
 mod psycholinguistics;
 mod query_run_golden;
 mod question;
+mod report;
 mod sample_protocol;
 #[cfg(unix)]
 mod scale_bounds;

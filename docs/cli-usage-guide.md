@@ -16,6 +16,7 @@ options and defaults. Use `ling describe COMMAND` for capabilities and examples,
 | Compare occurrences from two patterns | [Occurrence comparison](#comparing-two-patterns-occurrences) |
 | Set up an analyzer | [Analyzer selection](#choose-an-analyzer) |
 | Browse results in a terminal or browser | [TUI](tui-guide.md) · [Web deployment](deployment-guide.md) |
+| Share a frequency report as HTML | [Static reports](#static-reports) |
 | Read machine output | [JSONL filtering](#filtering-a-framed-jsonl-stream) · [TSV contracts](lingrep-tsv-contracts.md) |
 
 ## Catalogs and matching
@@ -649,6 +650,31 @@ Prepared scope counts cover the artifact even when matching stops early.
 Prepared sentence ordinals stay fixed under a scope. Direct input
 compacts ordinals as it admits sentences.
 [Output lookup](#machine-output)
+
+## Static reports
+
+Render a completed corpus or per-document frequency summary to HTML.
+
+```bash
+ling --json summarize --corpus essays.lingcorpus --patterns catalog.lx \
+  --by-document --top 20 > summary.jsonl
+ling report render summary.jsonl --output report.html
+```
+
+Open the file in a browser or publish it on a static host. `--by-document`
+includes admitted token counts, even for documents with zero matches.
+
+To publish example sentences, collect a match run over the same prepared
+corpus with the same catalog, scope, and selection settings.
+
+```bash
+ling --json matches --corpus essays.lingcorpus --patterns catalog.lx \
+  --evidence --limit 20 > examples.jsonl
+ling report render summary.jsonl --examples examples.jsonl --output report-with-examples.html
+```
+
+The report includes the matched text and its sentence. Choose a new path
+for each output file.
 
 ## Saved questions
 

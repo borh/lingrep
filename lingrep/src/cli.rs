@@ -260,6 +260,8 @@ pub enum Command {
     MineSignificance(MineSignificanceArgs),
     /// Run a saved question against its named corpus.
     Question(QuestionArgs),
+    /// Render completed results as a standalone HTML report.
+    Report(ReportArgs),
     /// Split text into tokens; --json includes linguistic attributes.
     Tokenize(TokenizeArgs),
     /// Count the tokens that carry each attribute.
@@ -313,6 +315,33 @@ pub enum Command {
     Completions(CompletionsArgs),
     /// Write a manual page for every command to a directory.
     Manpages(ManpagesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReportArgs {
+    #[command(subcommand)]
+    pub command: ReportCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReportCommand {
+    /// Render a frequency summary and optional concordance examples.
+    Render(ReportRenderArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReportRenderArgs {
+    /// JSONL from `ling --json summarize` or a saved summary question.
+    #[arg(value_name = "SUMMARY")]
+    pub summary: PathBuf,
+
+    /// JSONL from `ling --json matches --evidence` for the same scope.
+    #[arg(long, value_name = "MATCHES")]
+    pub examples: Option<PathBuf>,
+
+    /// Write the HTML to a new file.
+    #[arg(long, value_name = "HTML")]
+    pub output: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -2962,6 +2991,7 @@ impl Cli {
             | Command::Mine(_)
             | Command::MineSignificance(_)
             | Command::Question(_)
+            | Command::Report(_)
             | Command::Corpus(CorpusArgs {
                 command:
                     CorpusCommand::List
