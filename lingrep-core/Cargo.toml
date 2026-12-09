@@ -54,7 +54,7 @@ path = "examples/measure_spacy_process.rs"
 
 [dependencies]
 aho-corasick.workspace = true
-ja-segmenter = { git = "https://github.com/borh/ja-segmenter.git", rev = "4fd058cffef2a039d25e5485394c203553b5b0a1" }
+ja-segmenter = { git = "https://github.com/borh/ja-segmenter.git", rev = "107fbde7d1b0061fa4b4e2bf15c1bdec1cced974" }
 vibrato-rkyv.workspace = true
 # vibrato-rkyv depends on xz2. Without `static`, lzma-sys links the build
 # host's liblzma when pkg-config finds one (Homebrew on the macOS runners),
