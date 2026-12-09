@@ -664,8 +664,9 @@ ling report render summary.jsonl --output report.html
 Open the file in a browser or publish it on a static host. `--by-document`
 includes admitted token counts, even for documents with zero matches.
 
-To publish example sentences, collect a match run over the same prepared
-corpus with the same catalog, scope, and selection settings.
+To publish example sentences, use the same prepared corpus, catalog, scope,
+and selection settings for both queries. If Lingrep asks you to rerun a query,
+regenerate both files before adding examples.
 
 ```bash
 ling --json matches --corpus essays.lingcorpus --patterns catalog.lx \

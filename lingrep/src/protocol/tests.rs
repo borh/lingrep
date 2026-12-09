@@ -1415,6 +1415,7 @@ fn query_run() -> QueryEnvelope {
         run_id: "run-1".into(),
         analyzer: fixture_analyzer_run(),
         mode: QueryMode::Matches,
+        selection: None,
         catalog_fingerprint: "catalog".into(),
         definition_count: 1,
         corpus: direct_pending(),

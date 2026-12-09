@@ -7,6 +7,19 @@ use std::process::Output;
 use crate::support::{assert_success, lingrep, lingrep_without_dictionary};
 use lingrep_core::testing::MiniDictionary;
 
+fn render_report(summary: &Path, examples: Option<&Path>, output: &Path) -> Output {
+    let mut command = lingrep_without_dictionary();
+    command
+        .args(["report", "render"])
+        .arg(summary)
+        .arg("--output")
+        .arg(output);
+    if let Some(examples) = examples {
+        command.arg("--examples").arg(examples);
+    }
+    command.output().unwrap()
+}
+
 #[test]
 fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     let dir = tempfile::tempdir().unwrap();
@@ -70,21 +83,8 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     )
     .unwrap();
 
-    let render = |summary: &Path, examples: Option<&Path>, output: &Path| -> Output {
-        let mut command = lingrep_without_dictionary();
-        command
-            .args(["report", "render"])
-            .arg(summary)
-            .arg("--output")
-            .arg(output);
-        if let Some(examples) = examples {
-            command.arg("--examples").arg(examples);
-        }
-        command.output().unwrap()
-    };
-
     let aggregate = dir.path().join("aggregate.html");
-    assert_success(&render(&summary, None, &aggregate));
+    assert_success(&render_report(&summary, None, &aggregate));
     let aggregate_html = fs::read_to_string(&aggregate).unwrap();
     assert!(aggregate_html.contains(&format!("<dt>Admitted tokens</dt><dd>{tokens}</dd>")));
     assert!(aggregate_html.contains(analysis));
@@ -92,7 +92,7 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     assert!(!aggregate_html.contains("Concordance examples"));
 
     let report = dir.path().join("report.html");
-    assert_success(&render(&summary, Some(&examples), &report));
+    assert_success(&render_report(&summary, Some(&examples), &report));
     let html = fs::read_to_string(&report).unwrap();
     assert!(html.starts_with(aggregate_html.split_once("</main>").unwrap().0));
     assert!(html.contains("Stopped at the match limit"));
@@ -130,11 +130,139 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
         (filtered.as_path(), None, "result rows"),
         (summary.as_path(), Some(mismatched.as_path()), "scope"),
     ] {
-        let failure = render(input, evidence, &destination);
+        let failure = render_report(input, evidence, &destination);
         assert!(!failure.status.success());
         assert!(String::from_utf8_lossy(&failure.stderr).contains(expected));
         assert!(!destination.exists());
     }
-    assert!(!render(&summary, None, &report).status.success());
+    assert!(!render_report(&summary, None, &report).status.success());
     assert_eq!(fs::read_to_string(&report).unwrap(), html);
+}
+
+#[test]
+fn report_pairs_only_runs_with_recorded_matching_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("works.conllu");
+    fs::write(
+        &input,
+        concat!(
+            "# newdoc id = first\n# text = 猫\n1\t猫\t猫\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+            "# newdoc id = second\n# text = 犬\n1\t犬\t犬\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+        ),
+    )
+    .unwrap();
+    let corpus = dir.path().join("works.lingcorpus");
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--output"])
+            .arg(&corpus)
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let source = "cat := [text=猫].\ndog := [text=犬].\n";
+    let catalog = dir.path().join("works.lx");
+    fs::write(&catalog, source).unwrap();
+    let query = |flags: &[&str]| {
+        let output = lingrep_without_dictionary()
+            .arg("--json")
+            .args(flags)
+            .arg("--corpus")
+            .arg(&corpus)
+            .arg("--patterns")
+            .arg(&catalog)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        output.stdout
+    };
+    let corpus_summary = query(&["summarize"]);
+    let run = &crate::support::parse_jsonl(&corpus_summary)[0];
+    let analysis = run["data"]["analysis_identity"].as_str().unwrap();
+    let question_path = dir.path().join("question.json");
+    let ask = |document: Option<u64>, pattern: Option<&str>, summarize: bool| {
+        let mut question = serde_json::json!({
+            "format": "lingrep.question/v2",
+            "corpus": {"name": "works", "analysis": analysis},
+            "catalog": {"source": source}
+        });
+        if let Some(document) = document {
+            question["corpus"]["document"] = document.into();
+        }
+        if let Some(pattern) = pattern {
+            question["catalog"]["pattern"] = pattern.into();
+            question["overlaps"] = "longest".into();
+        }
+        fs::write(&question_path, question.to_string()).unwrap();
+        let mut command = lingrep_without_dictionary();
+        command
+            .args(["--json", "question", "run"])
+            .arg(&question_path)
+            .arg("--corpus")
+            .arg(&corpus);
+        if summarize {
+            command.arg("--summarize");
+        } else {
+            command.args(["--", "--evidence"]);
+        }
+        let output = command.output().unwrap();
+        assert_success(&output);
+        output.stdout
+    };
+
+    let summary = dir.path().join("summary.jsonl");
+    let examples = dir.path().join("examples.jsonl");
+    let rejected_path = dir.path().join("rejected.html");
+    for (aggregate, concordance, diagnostic) in [
+        (
+            corpus_summary.clone(),
+            query(&["matches", "--raw-matches", "--evidence"]),
+            "catalog policy",
+        ),
+        (
+            ask(Some(0), None, true),
+            ask(Some(1), None, false),
+            "selected document",
+        ),
+        (
+            ask(None, Some("cat"), true),
+            ask(None, Some("dog"), false),
+            "selected pattern",
+        ),
+    ] {
+        fs::write(&summary, aggregate).unwrap();
+        fs::write(&examples, concordance).unwrap();
+        let result = render_report(&summary, Some(&examples), &rejected_path);
+        assert_eq!(result.status.code(), Some(2), "{diagnostic}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(diagnostic));
+        assert!(!rejected_path.exists());
+    }
+
+    fs::write(&summary, ask(Some(0), Some("cat"), true)).unwrap();
+    fs::write(&examples, ask(Some(0), Some("cat"), false)).unwrap();
+    let accepted = dir.path().join("selected.html");
+    assert_success(&render_report(&summary, Some(&examples), &accepted));
+    let html = fs::read_to_string(accepted).unwrap();
+    assert!(html.contains("<dt>Scope</dt><dd>Document 0</dd>"));
+    assert!(html.contains("<dt>Selected pattern</dt><dd>cat</dd>"));
+
+    let mut legacy = crate::support::parse_jsonl(&corpus_summary);
+    legacy[0]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("selection");
+    let legacy = legacy
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>();
+    fs::write(&summary, legacy.join("\n") + "\n").unwrap();
+    let result = render_report(&summary, Some(&examples), &rejected_path);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("rerun"));
+    assert!(!rejected_path.exists());
+    assert_success(&render_report(
+        &summary,
+        None,
+        &dir.path().join("legacy.html"),
+    ));
 }

@@ -268,6 +268,8 @@ pub struct QueryRun {
     pub matcher_semantics_identity: String,
     pub run_id: String,
     pub mode: QueryMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<QuerySelection>,
     pub catalog_fingerprint: String,
     pub definition_count: u64,
     pub analyzer: AnalyzerRun,
@@ -310,6 +312,16 @@ pub struct QueryRun {
     /// use a word-vector file with this digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_vectors: Option<WordVectorsReport>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QuerySelection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw_matches: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

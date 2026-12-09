@@ -22,8 +22,8 @@ use crate::protocol::diagnostic::{
 use crate::protocol::query::{
     DefinitionBody, DefinitionData, ExecutionLimits, InventoryStats, MatchOrder, OverlapsReport,
     PatternMetadataRequest, PublishedProjection, QueryEnvelope, QueryEvent, QueryMode, QueryRun,
-    SampleReport, SourceSpan, SpanConvention, TemporaryStorageLimits, TokenAttributes,
-    TokenEvidence, WordVectorsReport,
+    QuerySelection, SampleReport, SourceSpan, SpanConvention, TemporaryStorageLimits,
+    TokenAttributes, TokenEvidence, WordVectorsReport,
 };
 use crate::protocol::write_jsonl;
 use crate::terminal::{PresentationProgress, RunStderr, TerminalArbiter};
@@ -78,6 +78,7 @@ pub(crate) fn match_progress<S, W: Write>(
 /// fields of the `run` record.
 pub(crate) struct QueryRunFields {
     pub(crate) mode: QueryMode,
+    pub(crate) selection: QuerySelection,
     pub(crate) catalog_fingerprint: String,
     pub(crate) definition_count: usize,
     pub(crate) word_vectors: Option<WordVectorsReport>,
@@ -103,6 +104,7 @@ pub(crate) fn query_run(
         matcher_semantics_identity: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
         run_id: session.run_id.clone(),
         mode: fields.mode,
+        selection: Some(fields.selection),
         catalog_fingerprint: fields.catalog_fingerprint,
         definition_count: fields.definition_count as u64,
         analyzer: session.run.analyzer.clone(),

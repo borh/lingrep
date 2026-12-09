@@ -789,6 +789,11 @@ pub(super) fn run_with_writers(
         config,
         QueryRunFields {
             mode: QueryMode::Matches,
+            selection: crate::protocol::query::QuerySelection {
+                document: args.selection.document,
+                pattern: args.catalog.question_pattern.clone(),
+                raw_matches: args.raw_matches,
+            },
             catalog_fingerprint,
             definition_count: descriptors.len(),
             word_vectors,

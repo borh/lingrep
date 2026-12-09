@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::File;
@@ -349,13 +350,21 @@ fn write_provenance(
 ) -> io::Result<()> {
     let run = &stream.run;
     let counts = &stream.complete.counters;
+    let scope = match (scope(stream), &run.selection) {
+        (Some(clause), _) => Cow::Borrowed(clause),
+        (None, Some(selection)) => match selection.document {
+            Some(document) => Cow::Owned(format!("Document {document}")),
+            None => Cow::Borrowed("All input"),
+        },
+        (None, None) => Cow::Borrowed("Unrecorded"),
+    };
     writeln!(
         html,
         "<section id=\"run\"><h2>About this run</h2><dl>\n\
               <dt>Scope</dt><dd>{}</dd>\n\
               <dt>Admitted documents</dt><dd>{}</dd>\n\
               <dt>Admitted sentences</dt><dd>{}</dd>",
-        Html(scope(stream).unwrap_or("All input")),
+        Html(&scope),
         counts.documents_admitted,
         counts.sentences_admitted
     )?;
@@ -364,6 +373,16 @@ fn write_provenance(
     }
     if let Some(top) = run.requested_top {
         writeln!(html, "<dt>Rank limit per partition</dt><dd>{top}</dd>")?;
+    }
+    if let Some(pattern) = run
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.pattern.as_deref())
+    {
+        writeln!(html, "<dt>Selected pattern</dt><dd>{}</dd>", Html(pattern))?;
+    }
+    if let Some(span) = &run.by_span {
+        writeln!(html, "<dt>Grouping span</dt><dd>{}</dd>", Html(span))?;
     }
     if counts.records_unkeyed != 0 {
         writeln!(
@@ -495,6 +514,30 @@ fn check_examples(
     }
     let a = &summary.run;
     let b = &examples.run;
+    let (Some(a_selection), Some(b_selection)) = (&a.selection, &b.selection) else {
+        return Err(invalid(
+            path,
+            "rerun the summary and matches with a version of Lingrep that records their selection",
+        ));
+    };
+    if a_selection.raw_matches || b_selection.raw_matches {
+        return Err(invalid(
+            path,
+            "report examples require matches published with catalog policy",
+        ));
+    }
+    if a_selection.document != b_selection.document {
+        return Err(invalid(
+            path,
+            "examples and summary must use the same selected document",
+        ));
+    }
+    if a_selection.pattern != b_selection.pattern {
+        return Err(invalid(
+            path,
+            "examples and summary must use the same selected pattern",
+        ));
+    }
     if a.catalog_fingerprint != b.catalog_fingerprint
         || a.matcher_semantics_identity != b.matcher_semantics_identity
         || summary.definitions != examples.definitions

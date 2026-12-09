@@ -1096,6 +1096,11 @@ pub fn run(
         config,
         QueryRunFields {
             mode: QueryMode::Summarize,
+            selection: crate::protocol::query::QuerySelection {
+                document: args.selection.document,
+                pattern: args.catalog.question_pattern.clone(),
+                raw_matches: false,
+            },
             catalog_fingerprint: catalog_fingerprint.clone(),
             definition_count: descriptors.len(),
             word_vectors,
