@@ -231,7 +231,6 @@ pub(crate) struct OpenedDirectCorpus<'a> {
     format: CorpusFormat,
     dict_path: Option<PathBuf>,
     resolved: ResolvedInputAnalyzer,
-    analyzer_record: AnalyzerRecord,
     analyzer_name: String,
 }
 
@@ -435,7 +434,6 @@ impl<'a> OpenedCorpus<'a> {
                 format,
                 dict_path,
                 resolved,
-                analyzer_record,
                 analyzer_name,
             })))
         }
@@ -474,7 +472,6 @@ impl<'a> OpenedCorpus<'a> {
                 path.display()
             ))
         })?;
-        direct.analyzer_record = AnalyzerRecord::from_descriptor(plan.descriptor());
         Ok(())
     }
 
@@ -736,14 +733,17 @@ impl OpenedDirectCorpus<'_> {
             stdin,
             format,
             resolved,
-            analyzer_record,
             ..
         } = self;
         let schema = resolved.schema().clone();
         let descriptor = resolved.descriptor().clone();
         let dictionary_digest = resolved.resource_identity();
         let analyzer_plan = resolved.into_native_plan();
-        let analyzer_run = AnalyzerRun::new(&analyzer_record, "locally-executed", &schema);
+        let analyzer_run = AnalyzerRun::new(
+            &AnalyzerRecord::from_descriptor(&descriptor),
+            "locally-executed",
+            &schema,
+        );
 
         let (reader_config, policy) =
             build_direct_reader_config(format, root, stdin, &input.markdown, config)?;
