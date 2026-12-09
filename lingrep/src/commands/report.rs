@@ -12,8 +12,8 @@ use crate::cli::ReportRenderArgs;
 use crate::error::CliError;
 use crate::presentation::OutputMode;
 use crate::protocol::query::{
-    CompleteCorpus, Coverage, DirectCompletion, ProtocolKeyField, QueryComplete, QueryEvent,
-    QueryMode, QueryRun, SummaryGroupData, Termination,
+    CompleteCorpus, Coverage, DirectCompletion, DocumentData, ProtocolKeyField, QueryComplete,
+    QueryEvent, QueryMode, QueryRun, SummaryGroupData, Termination,
 };
 use crate::terminal::TerminalArbiter;
 
@@ -192,6 +192,36 @@ impl SummaryTable {
     }
 }
 
+#[derive(Default)]
+struct DocumentAdmissions {
+    last_document: Option<u64>,
+    documents: u64,
+    sentences: u64,
+    tokens: u64,
+}
+
+impl DocumentAdmissions {
+    fn push(&mut self, document: &DocumentData) -> Result<(), &'static str> {
+        if self
+            .last_document
+            .is_some_and(|previous| previous >= document.document)
+        {
+            return Err("document IDs must increase");
+        }
+        self.last_document = Some(document.document);
+        self.documents += 1;
+        self.sentences = self
+            .sentences
+            .checked_add(document.sentences_admitted)
+            .ok_or("admitted sentence count exceeds u64")?;
+        self.tokens = self
+            .tokens
+            .checked_add(document.tokens_admitted)
+            .ok_or("admitted token count exceeds u64")?;
+        Ok(())
+    }
+}
+
 fn render_summary(
     html: &mut impl Write,
     args: &ReportRenderArgs,
@@ -199,23 +229,22 @@ fn render_summary(
 ) -> Result<Option<QueryStream>, CliError> {
     let on_output = |error| CliError::from(error).at_path(&args.output);
     let mut active = None;
-    let mut admitted_tokens: Option<u64> = None;
-    let mut documents = 0;
+    let mut admitted = DocumentAdmissions::default();
     let summary = read_query(&args.summary, QueryMode::Summarize, terminal, |event| {
         match event {
             QueryEvent::Document(document) => {
-                documents += 1;
+                if matches!(active, Some(SummaryTable::Frequencies { .. })) {
+                    return Err(invalid(
+                        &args.summary,
+                        "document admissions must precede frequency rows",
+                    ));
+                }
+                admitted
+                    .push(&document)
+                    .map_err(|reason| invalid(&args.summary, reason))?;
                 SummaryTable::Documents
                     .start(&mut active, html)
                     .map_err(on_output)?;
-                admitted_tokens = Some(
-                    admitted_tokens
-                        .unwrap_or_default()
-                        .checked_add(document.tokens_admitted)
-                        .ok_or_else(|| {
-                            invalid(&args.summary, "admitted token count exceeds u64")
-                        })?,
-                );
                 writeln!(
                     html,
                     "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td></tr>",
@@ -224,7 +253,7 @@ fn render_summary(
                 .map_err(on_output)?;
             }
             QueryEvent::Summary(row) => {
-                if row.document.is_some() != admitted_tokens.is_some() {
+                if row.document.is_some() != admitted.last_document.is_some() {
                     return Err(invalid(
                         &args.summary,
                         "frequency rows disagree with document admissions",
@@ -272,10 +301,14 @@ fn render_summary(
             "expected a complete frequency summary",
         ));
     }
-    if admitted_tokens.is_some() && documents != summary.complete.counters.documents_admitted {
+    let counts = &summary.complete.counters;
+    if admitted.last_document.is_some()
+        && (admitted.documents != counts.documents_admitted
+            || admitted.sentences != counts.sentences_admitted)
+    {
         return Err(invalid(
             &args.summary,
-            "document rows disagree with the complete record",
+            "document admissions disagree with the complete record",
         ));
     }
     if let Some(table) = active {
@@ -285,7 +318,12 @@ fn render_summary(
         html.write_all(b"<p>No frequency rows.</p>\n")
             .map_err(on_output)?;
     }
-    write_provenance(html, &summary, admitted_tokens).map_err(on_output)?;
+    write_provenance(
+        html,
+        &summary,
+        admitted.last_document.map(|_| admitted.tokens),
+    )
+    .map_err(on_output)?;
     Ok(Some(summary))
 }
 

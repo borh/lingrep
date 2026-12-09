@@ -6,6 +6,7 @@ use std::process::Output;
 
 use crate::support::{assert_success, lingrep, lingrep_without_dictionary};
 use lingrep_core::testing::MiniDictionary;
+use serde_json::Value;
 
 fn render_report(summary: &Path, examples: Option<&Path>, output: &Path) -> Output {
     let mut command = lingrep_without_dictionary();
@@ -18,6 +19,11 @@ fn render_report(summary: &Path, examples: Option<&Path>, output: &Path) -> Outp
         command.arg("--examples").arg(examples);
     }
     command.output().unwrap()
+}
+
+fn write_events<'a>(path: &Path, events: impl IntoIterator<Item = &'a Value>) {
+    let lines: Vec<_> = events.into_iter().map(Value::to_string).collect();
+    fs::write(path, lines.join("\n") + "\n").unwrap();
 }
 
 #[test]
@@ -108,12 +114,24 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
         .unwrap();
     fs::write(&incomplete, &summary_bytes[..=end]).unwrap();
     let filtered = dir.path().join("filtered.jsonl");
-    let retained: Vec<_> = events
+    write_events(
+        &filtered,
+        events.iter().filter(|event| event["type"] != "summary"),
+    );
+    let mut duplicate = events.clone();
+    let positions: Vec<_> = events
         .iter()
-        .filter(|event| event["type"] != "summary")
-        .map(serde_json::Value::to_string)
+        .enumerate()
+        .filter_map(|(index, event)| (event["type"] == "document").then_some(index))
         .collect();
-    fs::write(&filtered, retained.join("\n") + "\n").unwrap();
+    assert_eq!(positions.len(), 2);
+    duplicate[positions[1]] = duplicate[positions[0]].clone();
+    let duplicate_path = dir.path().join("duplicate-document.jsonl");
+    write_events(&duplicate_path, &duplicate);
+    let mut admissions = events.clone();
+    admissions[positions[0]]["data"]["sentences_admitted"] = 99.into();
+    let admissions_path = dir.path().join("wrong-admissions.jsonl");
+    write_events(&admissions_path, &admissions);
     let mismatched = dir.path().join("other-scope.jsonl");
     fs::write(
         &mismatched,
@@ -128,6 +146,12 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     for (input, evidence, expected) in [
         (incomplete.as_path(), None, "complete"),
         (filtered.as_path(), None, "result rows"),
+        (duplicate_path.as_path(), None, "document IDs must increase"),
+        (
+            admissions_path.as_path(),
+            None,
+            "document admissions disagree",
+        ),
         (summary.as_path(), Some(mismatched.as_path()), "scope"),
     ] {
         let failure = render_report(input, evidence, &destination);
@@ -251,11 +275,7 @@ fn report_pairs_only_runs_with_recorded_matching_selections() {
         .as_object_mut()
         .unwrap()
         .remove("selection");
-    let legacy = legacy
-        .iter()
-        .map(serde_json::Value::to_string)
-        .collect::<Vec<_>>();
-    fs::write(&summary, legacy.join("\n") + "\n").unwrap();
+    write_events(&summary, &legacy);
     let result = render_report(&summary, Some(&examples), &rejected_path);
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("rerun"));
