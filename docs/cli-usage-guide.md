@@ -854,19 +854,17 @@ unknown evidence, and nested `within` is invalid.
 ### Tokenize text with a supplied reading
 
 Use `--match-reading` with direct JSONL input and Vibrato morphology.
-Each record supplies a complete `text` and a nonempty `reading`. The
-optional `id` is echoed as `input_id` on the sentence record.
+Each record needs `text` and a nonempty `reading`. The `id` is optional.
 
 ```bash
 printf '%s\n' '{"id":"title-1","text":"往来","reading":"おうらい"}' |
   ling --json tokenize --input-format jsonl --match-reading -
 ```
 
-The comparison uses the concatenated `unidic.kana` of a complete path.
-It treats hiragana and katakana as equivalent, folds width variants,
-and ignores whitespace in the reading. The regular best path is used
-when its reading matches. Otherwise Lingrep selects a matching path in
-lattice order. Each token on the path must have a stored kana value.
+Lingrep joins the tokens' `unidic.kana` to check the reading. It treats
+hiragana and katakana as equivalent, folds width variants, and ignores
+whitespace. If the best path doesn't match, Lingrep checks the other paths
+in Vibrato's lattice in order. Every token on a matching path needs kana.
 
 Each sentence reports `reading_status` as `matched` or `no_match`.
 A miss has an empty token array and a `reading_not_found` warning.
@@ -874,17 +872,9 @@ Later records are still processed. Text and reading are limited to
 1024 characters each, and exhausting the lattice-state budget reports
 an error. The run record includes `ling_version` and the dictionary digest.
 
-Use a caller script when the CLI's inputs and outputs provide everything
-the workflow needs. For title readings, a script can extract furigana from
-a source catalog, write JSONL records with unique IDs, and join the results
-back to the catalog on `input_id`. Check `reading_status` before using the
-token attributes for downstream processing such as romanization. Keep
-`no_match` records for review.
-
-Selecting a different segmentation requires access to Vibrato's lattice of
-candidate paths. The tokens from ordinary `ling tokenize` output describe
-the selected path, so use `--match-reading` when the supplied reading must
-guide that selection.
+For a catalog of titles, use a script to extract furigana and write JSONL
+with a unique `id` for each title. Join the results on `input_id`. Use
+`reading_status` to send matches to romanization and misses to review.
 
 To supply entries for readings absent from your system dictionary, pass
 `--user-lexicon entries.csv`. Each row uses Vibrato's UniDic layout
