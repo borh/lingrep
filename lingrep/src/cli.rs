@@ -327,6 +327,31 @@ pub struct ReportArgs {
 pub enum ReportCommand {
     /// Render a frequency summary and optional concordance examples.
     Render(ReportRenderArgs),
+    /// Run a pinned saved question and render the results.
+    Build(ReportBuildArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReportBuildArgs {
+    /// A saved question that pins the corpus analysis.
+    #[arg(value_name = "QUESTION")]
+    pub question: PathBuf,
+
+    /// Use a local corpus with the recorded analysis, by name or path.
+    #[arg(long, value_name = "CORPUS")]
+    pub pinned_corpus: Option<String>,
+
+    /// Limit frequency rows per partition.
+    #[arg(long, value_name = "N", value_parser = positive_u64)]
+    pub top: Option<u64>,
+
+    /// Include up to N concordance examples from the same query.
+    #[arg(long, value_name = "N", value_parser = positive_u64)]
+    pub example_limit: Option<u64>,
+
+    /// Write the HTML to a new file.
+    #[arg(long, value_name = "HTML")]
+    pub output: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -383,6 +408,10 @@ pub struct QuestionRunArgs {
     /// sentences can only be asked of the analysis it records.
     #[arg(long, value_name = "CORPUS")]
     pub corpus: Option<String>,
+
+    /// Use a local corpus with the recorded analysis, by name or path.
+    #[arg(long, value_name = "CORPUS", conflicts_with = "corpus")]
+    pub pinned_corpus: Option<String>,
 
     /// Answer with `summarize` instead of `matches`.
     #[arg(long)]

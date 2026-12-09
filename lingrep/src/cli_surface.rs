@@ -77,6 +77,7 @@ fn capability(command: &Command, path: &str) -> CapabilityData {
             | "fmt"
             | "report"
             | "report render"
+            | "report build"
     ) {
         output_modes = vec!["human".into()];
     }

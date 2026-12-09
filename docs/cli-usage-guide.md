@@ -674,8 +674,19 @@ ling --json matches --corpus essays.lingcorpus --patterns catalog.lx \
 ling report render summary.jsonl --examples examples.jsonl --output report-with-examples.html
 ```
 
-The report includes the matched text and its sentence. Choose a new path
-for each output file.
+Under **Reproduce this report**, copy the command to render the saved JSONL
+again. Use a new output path each time.
+
+To run a saved question and build the report in one step, pin the corpus
+analysis in the question and run the following command.
+
+```bash
+ling report build question.json --top 20 --example-limit 20 --output report.html
+```
+
+Omit `--example-limit` for frequencies alone. The report shows the command
+to rerun the question. Keep `question.json` with the report if readers need
+to rerun it. Pass `--pinned-corpus ./local.lingcorpus` to use a local copy.
 
 ## Saved questions
 
@@ -697,6 +708,10 @@ ling question run question.json
 ling --json question run question.json --summarize -- --top 20
 ling question run question.json --corpus novels
 ```
+
+In the web Search results, download `question.json` and copy the CLI command
+under **Query and CLI command**. Run it with the same named corpus or add
+`--pinned-corpus ./local.lingcorpus` before `--`.
 
 Set `corpus.analysis` to pin an analysis. The CLI first tries the recorded
 artifact for that identity. If it is unavailable, the CLI resolves the

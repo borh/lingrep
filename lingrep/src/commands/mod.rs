@@ -165,6 +165,7 @@ pub fn dispatch(
         },
         Command::Report(args) => match &args.command {
             crate::cli::ReportCommand::Render(args) => report::run(args, terminal, output),
+            crate::cli::ReportCommand::Build(args) => report::build(args, terminal, output),
         },
         Command::MineSignificance(args) => mine::significance(args, terminal, output),
         Command::Corpus(args) => match &args.command {

@@ -539,6 +539,26 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     assert_success(&moved);
     assert_eq!(match_records(&moved.stdout), direct("dogs"));
 
+    let run_pinned = |document: &serde_json::Value, corpus: &str| {
+        fs::write(&file, document.to_string()).unwrap();
+        ling()
+            .args(["question", "run"])
+            .arg(&file)
+            .args(["--pinned-corpus", corpus])
+            .output()
+            .unwrap()
+    };
+    let same = run_pinned(&pinned, "cats");
+    assert_success(&same);
+    assert_eq!(match_records(&same.stdout), direct("cats"));
+    let different = run_pinned(&pinned, "dogs");
+    assert!(!different.status.success());
+    assert!(different.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&different.stderr).contains(&analyses[0]));
+    let unpinned = run_pinned(&portable, "cats");
+    assert!(!unpinned.status.success());
+    assert!(String::from_utf8_lossy(&unpinned.stderr).contains("corpus.analysis"));
+
     pinned["exclude_sentences"] = serde_json::json!([0]);
     let tied = run(pinned, Some("dogs"));
     assert!(!tied.status.success());

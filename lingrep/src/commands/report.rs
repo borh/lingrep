@@ -4,11 +4,14 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use lingrep_cli_common::protocol::question::Question;
 use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
 
 use super::CommandOutcome;
-use crate::cli::ReportRenderArgs;
+use crate::cli::{ReportBuildArgs, ReportRenderArgs};
 use crate::error::CliError;
 use crate::presentation::OutputMode;
 use crate::protocol::query::{
@@ -28,9 +31,136 @@ pub(super) fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    require_human_output(output, "report render")?;
+    render(args, terminal, Reproduction::SavedResults)
+}
+
+pub(super) fn build(
+    args: &ReportBuildArgs,
+    terminal: &TerminalArbiter,
+    output: OutputMode,
+) -> Result<CommandOutcome, CliError> {
+    require_human_output(output, "report build")?;
+    if args.output.try_exists()? {
+        return Err(invalid(&args.output, "choose a new output path"));
+    }
+    let bytes = std::fs::read(&args.question)
+        .map_err(|error| CliError::from(error).at_path(&args.question))?;
+    let mut question =
+        Question::from_json(&bytes).map_err(|error| invalid(&args.question, error))?;
+    if question
+        .corpus
+        .as_ref()
+        .and_then(|corpus| corpus.analysis.as_deref())
+        .is_none_or(|analysis| blake3::Hash::from_hex(analysis).is_err())
+    {
+        return Err(invalid(
+            &args.question,
+            "the question must pin its corpus analysis",
+        ));
+    }
+    if question.contrast.is_some() {
+        return Err(invalid(
+            &args.question,
+            "a report requires a frequency question",
+        ));
+    }
+
+    let directory = tempfile::tempdir()?;
+    let input = directory.path().join("question.json");
+    let summary = directory.path().join("summary.jsonl");
+    let mut summary_options = vec!["--summarize".to_owned()];
+    if let Some(top) = args.top {
+        summary_options.extend(["--".to_owned(), format!("--top={top}")]);
+    }
+    let corpus = args.pinned_corpus.as_deref();
+    let outcome = run_question(
+        &question,
+        &input,
+        &summary,
+        corpus,
+        &summary_options,
+        terminal,
+    )?;
+    if outcome != CommandOutcome::Success {
+        return Ok(outcome);
+    }
+
+    let examples = if let Some(limit) = args.example_limit {
+        let path = directory.path().join("examples.jsonl");
+        question.group_by = None;
+        let options = ["--".into(), "--evidence".into(), format!("--limit={limit}")];
+        let outcome = run_question(&question, &input, &path, corpus, &options, terminal)?;
+        if outcome != CommandOutcome::Success {
+            return Ok(outcome);
+        }
+        Some(path)
+    } else {
+        None
+    };
+    render(
+        &ReportRenderArgs {
+            summary,
+            examples,
+            output: args.output.clone(),
+        },
+        terminal,
+        Reproduction::Question {
+            args,
+            vectors: question.vectors_blake3.as_deref(),
+        },
+    )
+}
+
+fn run_question(
+    question: &Question,
+    input: &Path,
+    output: &Path,
+    corpus: Option<&str>,
+    options: &[String],
+    terminal: &TerminalArbiter,
+) -> Result<CommandOutcome, CliError> {
+    if terminal.cancellation().is_cancelled() {
+        return Ok(CommandOutcome::Cancelled);
+    }
+    let bytes = serde_json::to_vec(question).map_err(|error| CliError::Parse(error.to_string()))?;
+    std::fs::write(input, bytes)?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(["--json", "question", "run"]).arg(input);
+    if let Some(corpus) = corpus {
+        command.args(["--pinned-corpus", corpus]);
+    }
+    let mut child = command
+        .args(options)
+        .stdin(Stdio::null())
+        .stdout(File::create_new(output)?)
+        .spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if terminal.cancellation().is_cancelled() {
+            let _ = child.kill();
+            child.wait()?;
+            return Ok(CommandOutcome::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    Ok(if terminal.cancellation().is_cancelled() {
+        CommandOutcome::Cancelled
+    } else if status.success() {
+        CommandOutcome::Success
+    } else if status.code() == Some(2) {
+        CommandOutcome::Rejected
+    } else {
+        CommandOutcome::Failure
+    })
+}
+
+fn require_human_output(output: OutputMode, command: &'static str) -> Result<(), CliError> {
     if output != OutputMode::Human {
         return Err(CliError::UnsupportedOutput {
-            command: "report render",
+            command,
             output: if output == OutputMode::Jsonl {
                 "json"
             } else {
@@ -38,7 +168,22 @@ pub(super) fn run(
             },
         });
     }
+    Ok(())
+}
 
+enum Reproduction<'a> {
+    SavedResults,
+    Question {
+        args: &'a ReportBuildArgs,
+        vectors: Option<&'a str>,
+    },
+}
+
+fn render(
+    args: &ReportRenderArgs,
+    terminal: &TerminalArbiter,
+    reproduction: Reproduction<'_>,
+) -> Result<CommandOutcome, CliError> {
     let parent = args
         .output
         .parent()
@@ -53,11 +198,23 @@ pub(super) fn run(
         let Some(summary) = render_summary(&mut html, args, terminal)? else {
             return Ok(CommandOutcome::Cancelled);
         };
+        if let Reproduction::Question {
+            args,
+            vectors: None,
+        } = &reproduction
+            && summary.run.word_vectors.is_some()
+        {
+            return Err(invalid(
+                &args.question,
+                "pin the word-vector digest in the question",
+            ));
+        }
         if let Some(path) = &args.examples
             && !render_examples(&mut html, path, &summary, terminal)?
         {
             return Ok(CommandOutcome::Cancelled);
         }
+        write_reproduction(&mut html, args.examples.is_some(), reproduction).map_err(on_output)?;
         html.write_all(b"</main>\n</body>\n</html>\n")
             .map_err(on_output)?;
         html.flush().map_err(on_output)?;
@@ -67,6 +224,55 @@ pub(super) fn run(
     }
     lingrep_corpus::fs_capability::persist_noclobber(staged, &args.output).map_err(on_output)?;
     Ok(CommandOutcome::Success)
+}
+
+fn write_reproduction(
+    html: &mut impl Write,
+    has_examples: bool,
+    reproduction: Reproduction<'_>,
+) -> io::Result<()> {
+    html.write_all(b"<section id=\"reproduce\"><h2>Reproduce this report</h2>\n")?;
+    match reproduction {
+        Reproduction::SavedResults => {
+            let (requirement, flag) = if has_examples {
+                (
+                    "Save the original query results as <code>summary.jsonl</code> and <code>examples.jsonl</code>.",
+                    " --examples examples.jsonl",
+                )
+            } else {
+                (
+                    "Save the original summary as <code>summary.jsonl</code>.",
+                    "",
+                )
+            };
+            writeln!(
+                html,
+                "<p>{requirement}</p>\n<pre><code>ling report render summary.jsonl{flag} --output regenerated.html</code></pre>"
+            )?;
+        }
+        Reproduction::Question { args, vectors } => {
+            if args.pinned_corpus.is_some() {
+                html.write_all(b"<p>Use the original <code>question.json</code> and name the matching local corpus <code>corpus.lingcorpus</code>.</p>\n")?;
+            } else {
+                html.write_all(b"<p>Save the original question as <code>question.json</code> and use its pinned corpus.</p>\n")?;
+            }
+            if vectors.is_some() {
+                html.write_all(b"<p>Set <code>LINGREP_VECTORS_PATH</code> to the word vectors pinned by the question.</p>\n")?;
+            }
+            html.write_all(b"<pre><code>ling report build question.json")?;
+            if args.pinned_corpus.is_some() {
+                html.write_all(b" --pinned-corpus corpus.lingcorpus")?;
+            }
+            if let Some(top) = args.top {
+                write!(html, " --top {top}")?;
+            }
+            if let Some(limit) = args.example_limit {
+                write!(html, " --example-limit {limit}")?;
+            }
+            html.write_all(b" --output regenerated.html</code></pre>\n")?;
+        }
+    }
+    html.write_all(b"</section>\n")
 }
 
 fn invalid(path: &Path, message: impl fmt::Display) -> CliError {

@@ -132,6 +132,11 @@ pub fn run(
     reject_answer_options(subcommand, &args.options)?;
 
     let recorded = asked.and_then(|corpus| corpus.analysis.as_deref());
+    if args.pinned_corpus.is_some() && recorded.is_none() {
+        return Err(CliError::InvalidArgs(
+            "--pinned-corpus requires corpus.analysis in the question".into(),
+        ));
+    }
     let required =
         if args.corpus.is_none() || question.exclude_sentences.is_some() || document.is_some() {
             recorded
@@ -150,11 +155,8 @@ pub fn run(
             args.file.display()
         )));
     }
-    let Some(corpus) = args
-        .corpus
-        .as_deref()
-        .or(asked.map(|corpus| corpus.name.as_str()))
-    else {
+    let supplied = args.pinned_corpus.as_deref().or(args.corpus.as_deref());
+    let Some(corpus) = supplied.or(asked.map(|corpus| corpus.name.as_str())) else {
         return Err(CliError::InvalidArgs(format!(
             "{}: the question names no corpus; give one with --corpus",
             args.file.display()
@@ -177,7 +179,7 @@ pub fn run(
             };
             artifact.into_path()
         }
-        (None, None) if args.corpus.is_some() => PathBuf::from(corpus),
+        (None, None) if supplied.is_some() => PathBuf::from(corpus),
         (None, None) => {
             return Err(CliError::InvalidArgs(format!(
                 "'{corpus}' cannot name a corpus"
@@ -189,7 +191,7 @@ pub fn run(
         if !found.eq_ignore_ascii_case(required) {
             let prefix = required.get(..12).unwrap_or(required);
             let elsewhere = Reference::parse(corpus)
-                .filter(|reference| reference.analysis.is_none() && args.corpus.is_some())
+                .filter(|reference| reference.analysis.is_none() && supplied.is_some())
                 .filter(|reference| recorded_analysis(&reference.name, required).is_some())
                 .map_or_else(String::new, |reference| {
                     format!(

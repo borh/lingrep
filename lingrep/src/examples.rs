@@ -392,7 +392,14 @@ static SEMANTICS: &[CommandSemantics] = &[
         command: "report",
         input_modes: &[],
         examples: ExamplePublication::Omitted {
-            reason: "examples belong to report render",
+            reason: "choose whether to build a report from a question or render saved results",
+        },
+    },
+    CommandSemantics {
+        command: "report build",
+        input_modes: &["prepared"],
+        examples: ExamplePublication::Omitted {
+            reason: "reads a question that pins a named corpus analysis",
         },
     },
     CommandSemantics {

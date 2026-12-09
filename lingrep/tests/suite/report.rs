@@ -100,7 +100,22 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     let report = dir.path().join("report.html");
     assert_success(&render_report(&summary, Some(&examples), &report));
     let html = fs::read_to_string(&report).unwrap();
-    assert!(html.starts_with(aggregate_html.split_once("</main>").unwrap().0));
+    assert!(
+        html.starts_with(
+            aggregate_html
+                .split_once("<section id=\"reproduce\">")
+                .unwrap()
+                .0
+        )
+    );
+    assert_eq!(
+        report_command(&aggregate_html),
+        "ling report render summary.jsonl --output regenerated.html"
+    );
+    assert_eq!(
+        report_command(&html),
+        "ling report render summary.jsonl --examples examples.jsonl --output regenerated.html"
+    );
     assert!(html.contains("Stopped at the match limit"));
     assert!(html.contains("&lt;"), "{html}");
     for excluded in ["<script>", "private-source.jsonl", "private-marker"] {
@@ -161,6 +176,110 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     }
     assert!(!render_report(&summary, None, &report).status.success());
     assert_eq!(fs::read_to_string(&report).unwrap(), html);
+}
+
+fn report_command(html: &str) -> &str {
+    html.split_once("<pre><code>")
+        .unwrap()
+        .1
+        .split_once("</code></pre>")
+        .unwrap()
+        .0
+}
+
+#[cfg(unix)]
+#[test]
+fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("registry");
+    let run = |args: &[&str]| {
+        lingrep_without_dictionary()
+            .current_dir(dir.path())
+            .env("LINGREP_CORPUS_HOME", &registry)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        dir.path().join("works.conllu"),
+        "# text = 猫\n1\t猫\t猫\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+    )
+    .unwrap();
+    assert_success(&run(&[
+        "corpus",
+        "build",
+        "--output",
+        "private.lingcorpus",
+        "works.conllu",
+    ]));
+    let scan = run(&[
+        "--json",
+        "matches",
+        "--corpus",
+        "private.lingcorpus",
+        "--pattern",
+        "cat := [].",
+    ]);
+    assert_success(&scan);
+    let events = crate::support::parse_jsonl(&scan.stdout);
+    let identity = &events[0]["data"]["analysis_identity"];
+    let question = serde_json::json!({
+        "format": "lingrep.question/v2",
+        "corpus": {"name": "works", "analysis": identity, "document": 0},
+        "catalog": {"source": "cat := [text=猫].", "pattern": "cat"},
+        "group_by": {"kind": "document"},
+    });
+    fs::write(
+        dir.path().join("private-question.json"),
+        question.to_string(),
+    )
+    .unwrap();
+    assert_success(&run(&[
+        "report",
+        "build",
+        "private-question.json",
+        "--pinned-corpus",
+        "private.lingcorpus",
+        "--top",
+        "1",
+        "--example-limit",
+        "1",
+        "--output",
+        "study.html",
+    ]));
+    let html = fs::read_to_string(dir.path().join("study.html")).unwrap();
+    assert!(html.contains("<dt>Selected pattern</dt><dd>cat</dd>"));
+    assert!(html.contains("<td>猫</td><td>0</td><td>1</td><td>1</td>"));
+    assert!(html.contains("Concordance examples"));
+    assert!(!html.contains("private-question.json"));
+    assert!(!html.contains("private.lingcorpus"));
+
+    fs::write(dir.path().join("question.json"), question.to_string()).unwrap();
+    fs::rename(
+        dir.path().join("private.lingcorpus"),
+        dir.path().join("corpus.lingcorpus"),
+    )
+    .unwrap();
+    let binary = crate::support::lingrep_binary_path();
+    let path = std::env::join_paths(
+        std::iter::once(binary.parent().unwrap().to_path_buf()).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )),
+    )
+    .unwrap();
+    assert_success(
+        &std::process::Command::new("sh")
+            .current_dir(dir.path())
+            .env("PATH", path)
+            .env("LINGREP_CORPUS_HOME", registry)
+            .args(["-ec", report_command(&html)])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("regenerated.html")).unwrap(),
+        html
+    );
 }
 
 #[test]
