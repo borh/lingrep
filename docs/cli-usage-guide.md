@@ -494,6 +494,14 @@ total covers every entry under the scope. For `--entry PATTERN=KEY`,
 use the JSON row's typed `group` object if several entries print the same
 key.
 
+To count without a saved table, pass `--recompute BINDING` to `ling table`
+or `ling contrast` in place of the table. `BINDING` is a JSON object with
+the `analysis_identity`, `catalog_fingerprint`, and `matcher_revision` from
+the `run` record of an earlier run. The command fails if the local corpus,
+catalog, or matcher differs. Otherwise it counts into a temporary table and
+deletes it when the run ends, and the `run` record's `table` is an empty
+string.
+
 In web Frequencies and Compare, the copied command verifies the local
 corpus and catalog, then rebuilds counts in a temporary table. Use
 **Copy command using a count table** to reuse an existing table. For a

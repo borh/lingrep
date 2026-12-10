@@ -850,12 +850,15 @@ fn the_shown_command_reproduces_the_rows() {
     let rebuilt = recompute();
     assert_success(&rebuilt);
     assert_eq!(rows(&rebuilt.stdout), expected);
+    let records = parse_jsonl(&rebuilt.stdout);
     assert!(
-        parse_jsonl(&rebuilt.stdout)
+        records
             .iter()
             .filter(|record| record["type"] == "row")
             .all(|record| record["data"]["pattern"] == "word")
     );
+    let run = records.iter().find(|record| record["type"] == "run");
+    assert_eq!(run.unwrap()["data"]["table"], "");
 
     assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
     assert!(!fixture.table.exists());
