@@ -89,6 +89,14 @@ pub fn requested(cli: &Cli) -> bool {
     request(cli).is_some()
 }
 
+pub fn remote_requested(cli: &Cli) -> bool {
+    match &cli.command {
+        Command::Matches(args) => args.link.is_some(),
+        Command::Summarize(args) => args.link.is_some(),
+        _ => false,
+    }
+}
+
 pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliError> {
     let request = request(cli).expect("dispatch checked `requested`");
     let target = request.target?;
@@ -124,7 +132,7 @@ pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliE
 pub fn run_question(
     cli: &Cli,
     mut question: Question,
-    artifact: &Path,
+    artifact: Option<&Path>,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
     let Command::Matches(matches) = &cli.command else {
@@ -152,13 +160,40 @@ pub fn run_question(
     let name = target.corpus_name();
     lingrep_web::corpus_set::CorpusName::parse(name)
         .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
-    let catalog = load_and_compile_with_vectors(
-        &request.catalog.catalog_input()?,
-        request.vectors,
-        request.overlaps.into(),
-    )?;
     parse_scope(request.clause)?;
-    question.catalog.source = catalog.source.text;
+    let analysis = if let Some(artifact) = artifact {
+        crate::corpus_store::analysis_of(artifact)?
+    } else {
+        question
+            .corpus
+            .as_ref()
+            .and_then(|corpus| corpus.analysis.as_deref())
+            .and_then(|analysis| blake3::Hash::from_hex(analysis).ok())
+            .ok_or_else(|| {
+                CliError::InvalidArgs(
+                    "The saved question must record a 64-digit hexadecimal corpus analysis.".into(),
+                )
+            })?
+            .to_hex()
+            .to_string()
+    };
+    let recorded_vectors = request.catalog.question_vectors;
+    if artifact.is_some() && (!matches!(target, Target::Link { .. }) || recorded_vectors.is_none())
+    {
+        let catalog = load_and_compile_with_vectors(
+            &request.catalog.catalog_input()?,
+            request.vectors,
+            request.overlaps.into(),
+        )?;
+        question.catalog.source = catalog.source.text;
+        if let Some(table) = catalog.vectors.as_ref() {
+            question.vectors_blake3 = Some(table.blake3.to_hex().to_string());
+        }
+    } else {
+        question.catalog.source =
+            lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+        question.vectors_blake3 = recorded_vectors.map(|digest| digest.to_hex().to_string());
+    }
     if matches.overlaps == crate::cli::OverlapsArg::Catalog {
         question.overlaps = None;
     }
@@ -166,14 +201,9 @@ pub fn run_question(
         .catalog
         .pattern
         .clone_from(&request.catalog.question_pattern);
-    question.vectors_blake3 = catalog
-        .vectors
-        .as_ref()
-        .map(|table| table.blake3.to_hex().to_string())
-        .or(question.vectors_blake3);
     question.corpus = Some(CorpusReference {
         name: name.to_owned(),
-        analysis: Some(crate::corpus_store::analysis_of(artifact)?),
+        analysis: Some(analysis),
         document: matches.selection.document,
     });
     question.presentation = None;

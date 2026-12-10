@@ -964,6 +964,64 @@ fn browser_question_document_selection_requires_a_pinned_analysis_and_no_scope()
     }
 }
 
+#[cfg(feature = "web")]
+#[test]
+fn a_saved_search_link_uses_recorded_inputs_without_local_copies() {
+    let scratch = tempfile::tempdir().unwrap();
+    let saved = scratch.path().join("question.json");
+    let store = scratch.path().join("registry");
+    let analysis = "a".repeat(64);
+    let digest = "b".repeat(64);
+    fs::write(
+        &saved,
+        serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": "word := [lemma near 猫 >= 0.9].", "pattern": "word"},
+            "corpus": {"name": "original", "analysis": analysis.to_uppercase(), "document": 0},
+            "vectors_blake3": digest
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let command = || {
+        let mut command = lingrep();
+        command
+            .env("LINGREP_CORPUS_HOME", &store)
+            .env_remove("LINGREP_VECTORS_PATH")
+            .args(["question", "run"])
+            .arg(&saved);
+        command
+    };
+    let destination = "--link=research=https://example.test/study/";
+    let link = command().args(["--", destination]).output().unwrap();
+    assert_success(&link);
+    let url = String::from_utf8(link.stdout).unwrap();
+    assert!(
+        url.starts_with("https://example.test/study/#open-question="),
+        "{url}"
+    );
+    for part in [
+        &analysis,
+        &digest,
+        "%22name%22%3A%22research%22",
+        "%22document%22%3A0",
+    ] {
+        assert!(url.contains(part), "{part} missing in {url}");
+    }
+    assert!(!store.exists());
+
+    for options in [
+        vec!["--", "--serve"],
+        vec!["--corpus", "./missing.lingcorpus", "--", destination],
+        vec![],
+    ] {
+        let answer = command().args(options).output().unwrap();
+        assert!(!answer.status.success());
+        assert!(answer.stdout.is_empty());
+    }
+}
+
 #[test]
 fn web_question_replays_pattern_document_and_vector_selections() {
     let scratch = tempfile::tempdir().unwrap();
@@ -1055,7 +1113,7 @@ fn web_question_replays_pattern_document_and_vector_selections() {
     {
         let link = |options: &[&str]| {
             lingrep()
-                .env("LINGREP_VECTORS_PATH", &vectors)
+                .env_remove("LINGREP_VECTORS_PATH")
                 .args(["question", "run"])
                 .arg(&saved)
                 .arg("--corpus")

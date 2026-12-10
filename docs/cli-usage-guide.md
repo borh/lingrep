@@ -721,8 +721,9 @@ server:
 ling question run question.json -- --link essays=https://example.org/ling/
 ```
 
-The link carries the catalog, scope, and selections that affect matches.
-For a local browser session, use `-- --serve`.
+If the question records a corpus analysis, `--link` can use that identity
+and let the server verify it. Use `-- --serve` to search a local corpus in
+the browser.
 
 Use `--retarget-corpus novels` to ask the question of a different analysis.
 Questions with a document ordinal or sentence exclusions require their

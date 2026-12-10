@@ -58,15 +58,7 @@ pub fn run(
 
     let asked = question.corpus.as_ref();
     let document = asked.and_then(|corpus| corpus.document);
-    let vectors = question
-        .vectors_blake3
-        .as_deref()
-        .map(|text| {
-            blake3::Hash::from_hex(text).map_err(|_| {
-                CliError::InvalidArgs("`vectors_blake3` must contain 64 hexadecimal digits".into())
-            })
-        })
-        .transpose()?;
+    let vectors = vector_digest(&question)?;
     if document.is_some()
         && question
             .scope
@@ -168,6 +160,35 @@ pub fn run(
             args.file.display()
         )));
     };
+    let color = format!(
+        "--color={}",
+        cli.color
+            .to_possible_value()
+            .map_or_else(|| "auto".to_owned(), |value| value.get_name().to_owned())
+    );
+    #[cfg(feature = "web")]
+    if supplied.is_none()
+        && required.is_some()
+        && subcommand != "contrast"
+        && args
+            .options
+            .iter()
+            .any(|option| option == "--link" || option.starts_with("--link="))
+    {
+        let lowered = matching_command(
+            args,
+            &question,
+            subcommand,
+            &color,
+            Path::new(corpus),
+            None,
+            cli.output == OutputMode::Jsonl,
+        )?;
+        if super::link::remote_requested(&lowered) {
+            reject_saving_link(args)?;
+            return super::link::run_question(&lowered, question, None, terminal);
+        }
+    }
     let reference = Reference::parse(corpus);
     let pinned = match (&reference, required) {
         (Some(reference), Some(analysis))
@@ -258,16 +279,9 @@ pub fn run(
         None
     };
 
-    let source = lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
-    let color = format!(
-        "--color={}",
-        cli.color
-            .to_possible_value()
-            .map_or_else(|| "auto".to_owned(), |value| value.get_name().to_owned())
-    );
     if let Some(contrast) = question.contrast {
         return contrast_answer(
-            &source,
+            &lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source),
             &artifact,
             question.scope.as_deref(),
             contrast.versus.as_deref(),
@@ -279,6 +293,49 @@ pub fn run(
         );
     }
 
+    let lowered = matching_command(
+        args,
+        &question,
+        subcommand,
+        &color,
+        &artifact,
+        exclusions.as_ref().map(tempfile::NamedTempFile::path),
+        cli.output == OutputMode::Jsonl || stored_question.is_some(),
+    )?;
+    #[cfg(feature = "web")]
+    if super::link::requested(&lowered) {
+        reject_saving_link(args)?;
+        return super::link::run_question(&lowered, question, Some(&artifact), terminal);
+    }
+    let config = lowered.execution_config()?;
+    if let (Some(destination), Some(question), Command::Matches(matches)) =
+        (&args.save_match_set, stored_question, &lowered.command)
+    {
+        return super::match_set::save(destination, question, &lowered, matches, &config, terminal);
+    }
+    super::dispatch(&lowered, &config, terminal)
+}
+
+#[cfg(feature = "web")]
+fn reject_saving_link(args: &QuestionRunArgs) -> Result<(), CliError> {
+    if args.save_match_set.is_some() {
+        return Err(CliError::InvalidArgs(
+            "Open the question and save its match set in separate commands.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn matching_command(
+    args: &QuestionRunArgs,
+    question: &Question,
+    subcommand: &str,
+    color: &str,
+    corpus: &Path,
+    exclusions: Option<&Path>,
+    json: bool,
+) -> Result<Cli, CliError> {
+    let source = lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
     let mut command: Vec<OsString> = vec![
         "ling".into(),
         color.into(),
@@ -286,7 +343,7 @@ pub fn run(
         "--pattern".into(),
         source.into(),
         "--corpus".into(),
-        artifact.as_os_str().to_owned(),
+        corpus.as_os_str().to_owned(),
     ];
     if let Some(clause) = question
         .scope
@@ -305,8 +362,8 @@ pub fn run(
             command.push("--sample-blocks".into());
         }
     }
-    if let Some(file) = &exclusions {
-        command.extend(["--exclude-sentences".into(), file.path().into()]);
+    if let Some(exclusions) = exclusions {
+        command.extend(["--exclude-sentences".into(), exclusions.into()]);
     }
     {
         use lingrep_cli_common::protocol::question::GroupBy;
@@ -322,7 +379,7 @@ pub fn run(
             Some(GroupBy::Metadata { key }) => command.push(format!("--by-metadata={key}").into()),
         }
     }
-    if cli.output == OutputMode::Jsonl || stored_question.is_some() {
+    if json {
         command.push("--json".into());
     }
     command.extend(args.options.iter().map(OsString::from));
@@ -338,24 +395,21 @@ pub fn run(
         .as_ref()
         .filter(|name| !name.is_empty())
         .cloned();
-    catalog.question_vectors = vectors;
-    selection.document = document;
-    #[cfg(feature = "web")]
-    if super::link::requested(&lowered) {
-        if args.save_match_set.is_some() {
-            return Err(CliError::InvalidArgs(
-                "open the question and save its match set in separate commands".into(),
-            ));
-        }
-        return super::link::run_question(&lowered, question, &artifact, terminal);
-    }
-    let config = lowered.execution_config()?;
-    if let (Some(destination), Some(question), Command::Matches(matches)) =
-        (&args.save_match_set, stored_question, &lowered.command)
-    {
-        return super::match_set::save(destination, question, &lowered, matches, &config, terminal);
-    }
-    super::dispatch(&lowered, &config, terminal)
+    catalog.question_vectors = vector_digest(question)?;
+    selection.document = question.corpus.as_ref().and_then(|corpus| corpus.document);
+    Ok(lowered)
+}
+
+fn vector_digest(question: &Question) -> Result<Option<blake3::Hash>, CliError> {
+    question
+        .vectors_blake3
+        .as_deref()
+        .map(|text| {
+            blake3::Hash::from_hex(text).map_err(|_| {
+                CliError::InvalidArgs("`vectors_blake3` must contain 64 hexadecimal digits".into())
+            })
+        })
+        .transpose()
 }
 
 fn recorded_analysis(name: &str, analysis: &str) -> Option<PathBuf> {
