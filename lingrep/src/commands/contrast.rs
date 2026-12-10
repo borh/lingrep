@@ -14,7 +14,8 @@ use lingrep_corpus::{
 use super::CommandOutcome;
 use super::query_support::{execution_output_error, execution_output_io};
 use super::table::{
-    document_admission, document_clause, group_data, group_display, open_table, table_error,
+    count_table_key, document_admission, document_clause, group_data, group_display, open_table,
+    table_error, table_source,
 };
 use crate::catalog_input::load_and_compile;
 use crate::cli::{ContrastArgs, ExecutionCliConfig};
@@ -94,29 +95,26 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    answer(
-        args,
-        args.table.display().to_string(),
-        config,
-        terminal,
-        output,
-    )
-}
-
-/// Answers as [`run`] does, naming the count table `table_name` in the run
-/// record.
-pub(super) fn answer(
-    args: &ContrastArgs,
-    table_name: String,
-    config: &ExecutionCliConfig,
-    terminal: &TerminalArbiter,
-    output: OutputMode,
-) -> Result<CommandOutcome, CliError> {
     let started = Instant::now();
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let top = resolve_summary_top(output, args.top);
     let artifact = CorpusArtifact::open(&args.corpus)?;
-    let (table, key) = open_table(&args.table, &artifact, &catalog.fingerprint)?;
+    let key = count_table_key(&artifact, &catalog.fingerprint);
+    let source = match table_source(
+        args.table.as_deref(),
+        args.recompute.as_ref(),
+        &args.corpus,
+        &catalog,
+        &key,
+        terminal,
+        args.max_temp_bytes,
+        output,
+    )? {
+        Ok(source) => source,
+        Err(outcome) => return Ok(outcome),
+    };
+    let table = open_table(source.path(), &artifact, &key)?;
+    let table_name = source.display_name();
     let reader = (args.clause.is_some() || args.versus.is_some())
         .then(|| artifact.provenance_reader())
         .transpose()?;
@@ -148,11 +146,27 @@ pub(super) fn answer(
     let resident = top
         .and_then(|top| usize::try_from(top).ok())
         .filter(|top| *top <= RESIDENT_ROWS);
-    let rankings = (0..table.pattern_names().len())
+    let names = table.pattern_names().collect::<Vec<_>>();
+    let selected = args
+        .select
+        .as_deref()
+        .map(|name| {
+            names
+                .iter()
+                .position(|candidate| *candidate == name)
+                .ok_or_else(|| CliError::InvalidArgs(format!("Unknown pattern {name:?}.")))
+        })
+        .transpose()?;
+    let rankings = (0..names.len())
+        .filter(|pattern| selected.is_none_or(|selected| *pattern == selected))
         .map(|pattern| {
             Ok(if let Some(top) = resident {
                 let ranked = table.contrast_top(pattern, &scopes, top, cancellation)?;
-                (ranked.entries, Ranking::Top(ranked.rows.into_iter()))
+                (
+                    pattern,
+                    ranked.entries,
+                    Ranking::Top(ranked.rows.into_iter()),
+                )
             } else {
                 let rows = table.ranked_contrast_rows(
                     pattern,
@@ -166,6 +180,7 @@ pub(super) fn answer(
                     cancellation,
                 )?;
                 (
+                    pattern,
                     rows.entries,
                     Ranking::Spilled(Box::new(rows), top.unwrap_or(u64::MAX)),
                 )
@@ -177,7 +192,6 @@ pub(super) fn answer(
     }
     let rankings = rankings.map_err(table_error)?;
 
-    let names = table.pattern_names().collect::<Vec<_>>();
     let stdout = io::stdout();
     let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
     let mut scratch = Vec::new();
@@ -239,7 +253,7 @@ pub(super) fn answer(
             ),
         )?;
     }
-    for (pattern, (entries, _)) in rankings.iter().enumerate() {
+    for &(pattern, entries, _) in &rankings {
         let name = names[pattern];
         let [first, second] = [&totals[0][pattern], &totals[1][pattern]];
         if jsonl {
@@ -256,7 +270,7 @@ pub(super) fn answer(
                         count: second.occurrences,
                         works: second.works,
                     },
-                    entries: *entries,
+                    entries,
                 }),
             )?;
         } else {
@@ -282,7 +296,7 @@ pub(super) fn answer(
         )?;
     }
     let mut emitted = 0u64;
-    for (pattern, (_, ranking)) in rankings.into_iter().enumerate() {
+    for (pattern, _, ranking) in rankings {
         let name = names[pattern];
         for (rank, row) in (1u64..).zip(ranking) {
             if cancellation.is_cancelled() {

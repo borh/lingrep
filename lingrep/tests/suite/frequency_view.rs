@@ -815,17 +815,57 @@ fn the_shown_command_reproduces_the_rows() {
             "ling table './results/works.lingtable' --top 100 --where '{clause}' --corpus './corpora/works.lingcorpus' --patterns './patterns/table.lx'"
         )
     );
-    let rows = parse_jsonl(&output.stdout)
-        .into_iter()
-        .filter(|record| record["type"] == "row" && record["data"]["pattern"] == "word")
-        .map(|record| {
-            (
-                record["data"]["group"].clone(),
-                record["data"]["count"].clone(),
-                record["data"]["works"].clone(),
-            )
-        })
-        .collect::<Vec<_>>();
+    let rows = |bytes: &[u8]| {
+        parse_jsonl(bytes)
+            .into_iter()
+            .filter(|record| record["type"] == "row" && record["data"]["pattern"] == "word")
+            .map(|record| {
+                (
+                    record["data"]["group"].clone(),
+                    record["data"]["count"].clone(),
+                    record["data"]["works"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = rows(&output.stdout);
+    let command = reply["recompute_command"].as_str().unwrap();
+    assert!(command.starts_with("ling table --recompute "), "{command}");
+    assert!(!command.contains("works.lingtable"), "{command}");
+    fs::rename(&fixture.table, fixture.table.with_extension("held")).unwrap();
+    let scratch = fixture.directory.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let recompute = || {
+        under_open_file_limit("sh")
+            .args([
+                "-c",
+                &format!("ling() {{ \"$LINGREP_BINARY\" --json \"$@\"; }}\n{command}"),
+            ])
+            .env("LINGREP_BINARY", lingrep_binary_path())
+            .env("TMPDIR", &scratch)
+            .current_dir(fixture.directory.path())
+            .output()
+            .unwrap()
+    };
+    let rebuilt = recompute();
+    assert_success(&rebuilt);
+    assert_eq!(rows(&rebuilt.stdout), expected);
+    assert!(
+        parse_jsonl(&rebuilt.stdout)
+            .iter()
+            .filter(|record| record["type"] == "row")
+            .all(|record| record["data"]["pattern"] == "word")
+    );
+
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    assert!(!fixture.table.exists());
+
+    fs::write(&fixture.catalog, "word := [text=犬].").unwrap();
+    let changed = recompute();
+    assert!(!changed.status.success());
+    assert!(changed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("catalog fingerprint"));
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
     assert_eq!(
         reply["rows"]
             .as_array()
@@ -837,7 +877,7 @@ fn the_shown_command_reproduces_the_rows() {
                 row["works"].clone()
             ))
             .collect::<Vec<_>>(),
-        rows
+        expected
     );
 }
 

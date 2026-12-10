@@ -638,47 +638,51 @@ mod served {
             };
             assert_eq!(reply["where"]["clause"], clause(w).unwrap_or(""));
 
-            let output = under_open_file_limit("sh")
-                .args([
-                    "-c",
-                    &format!(
-                        "ling() {{ \"$LINGREP_BINARY\" --json \"$@\"; }}\n{}",
-                        reply["command"].as_str().unwrap()
-                    ),
-                ])
-                .env("LINGREP_BINARY", lingrep_binary_path())
-                .current_dir(fixture.directory.path())
-                .output()
-                .unwrap();
-            assert_success(&output);
-            let events = parse_jsonl(&output.stdout);
-            let scopes = &events
-                .iter()
-                .find(|event| event["type"] == "scopes")
-                .unwrap()["data"];
-            assert_eq!(scopes["relation"], relation);
-            assert_eq!(scopes["where"]["tokens"], reply["where"]["tokens"]);
-            assert_eq!(scopes["versus"]["tokens"], reply["versus"]["tokens"]);
-            assert_eq!(scopes["shared"]["tokens"], reply["shared"]["tokens"]);
-            let rows = events
-                .iter()
-                .filter(|event| event["type"] == "row" && event["data"]["pattern"] == "word")
-                .map(|event| &event["data"])
-                .collect::<Vec<_>>();
-            assert!(!rows.is_empty());
-            assert_eq!(
-                row_values(reply["rows"].as_array().unwrap().iter()),
-                row_values(rows.iter().copied())
-            );
-            let pattern = events
-                .iter()
-                .find(|event| event["type"] == "pattern" && event["data"]["pattern"] == "word")
-                .unwrap();
-            assert_eq!(reply["entries"], pattern["data"]["entries"]);
-            assert_eq!(
-                reply["where"]["occurrences"],
-                pattern["data"]["where"]["count"]
-            );
+            let recompute = reply["recompute_command"].as_str().unwrap();
+            assert!(recompute.starts_with("ling contrast --recompute "));
+            for command in [reply["command"].as_str().unwrap(), recompute] {
+                let output = under_open_file_limit("sh")
+                    .args([
+                        "-c",
+                        &format!(
+                            "ling() {{ \"$LINGREP_BINARY\" --json \"$@\"; }}\n{}",
+                            command
+                        ),
+                    ])
+                    .env("LINGREP_BINARY", lingrep_binary_path())
+                    .current_dir(fixture.directory.path())
+                    .output()
+                    .unwrap();
+                assert_success(&output);
+                let events = parse_jsonl(&output.stdout);
+                let scopes = &events
+                    .iter()
+                    .find(|event| event["type"] == "scopes")
+                    .unwrap()["data"];
+                assert_eq!(scopes["relation"], relation);
+                assert_eq!(scopes["where"]["tokens"], reply["where"]["tokens"]);
+                assert_eq!(scopes["versus"]["tokens"], reply["versus"]["tokens"]);
+                assert_eq!(scopes["shared"]["tokens"], reply["shared"]["tokens"]);
+                let rows = events
+                    .iter()
+                    .filter(|event| event["type"] == "row" && event["data"]["pattern"] == "word")
+                    .map(|event| &event["data"])
+                    .collect::<Vec<_>>();
+                assert!(!rows.is_empty());
+                assert_eq!(
+                    row_values(reply["rows"].as_array().unwrap().iter()),
+                    row_values(rows.iter().copied())
+                );
+                let pattern = events
+                    .iter()
+                    .find(|event| event["type"] == "pattern" && event["data"]["pattern"] == "word")
+                    .unwrap();
+                assert_eq!(reply["entries"], pattern["data"]["entries"]);
+                assert_eq!(
+                    reply["where"]["occurrences"],
+                    pattern["data"]["where"]["count"]
+                );
+            }
         }
         let direct = contrast(
             &fixture,

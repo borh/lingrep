@@ -5,7 +5,6 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use lingrep_cli_common::protocol::question::{GroupBy, Question};
 use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
@@ -144,26 +143,7 @@ fn run_question(
         .stdin(Stdio::null())
         .stdout(File::create_new(output)?)
         .spawn()?;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if terminal.cancellation().is_cancelled() {
-            let _ = child.kill();
-            child.wait()?;
-            return Ok(CommandOutcome::Cancelled);
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    Ok(if terminal.cancellation().is_cancelled() {
-        CommandOutcome::Cancelled
-    } else if status.success() {
-        CommandOutcome::Success
-    } else if status.code() == Some(2) {
-        CommandOutcome::Rejected
-    } else {
-        CommandOutcome::Failure
-    })
+    super::query_support::wait_for_child(&mut child, terminal)
 }
 
 fn require_human_output(output: OutputMode, command: &'static str) -> Result<(), CliError> {

@@ -81,6 +81,7 @@ pub struct ContrastRow {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ContrastAnswer {
     pub command: String,
+    pub recompute_command: String,
     #[serde(rename = "where")]
     pub where_scope: ScopeAnswer,
     pub versus: ScopeAnswer,
@@ -104,10 +105,21 @@ pub struct ScopeUnsupported {
 const SCOPE_NAMES: [&str; 2] = ["where", "versus"];
 
 impl FrequencyPair {
-    pub(super) fn contrast_command(&self, clauses: &[String; 2]) -> String {
-        self.ling_command(
-            LingInvocation::new(["contrast", "--table"]),
-            &[("--where", &clauses[0]), ("--versus", &clauses[1])],
+    pub(super) fn contrast_commands(
+        &self,
+        clauses: &[String; 2],
+        pattern: &str,
+    ) -> (String, String) {
+        let options = [
+            ("--where", clauses[0].as_str()),
+            ("--versus", clauses[1].as_str()),
+        ];
+        (
+            self.ling_command(LingInvocation::new(["contrast", "--table"]), &options),
+            self.recompute_command(
+                LingInvocation::new(["contrast"]),
+                &[options[0], options[1], ("--select", pattern)],
+            ),
         )
     }
 
@@ -214,8 +226,10 @@ impl FrequencyPair {
         }
         let versus = answers.pop().expect("two scopes");
         let where_scope = answers.pop().expect("two scopes");
+        let (command, recompute_command) = self.contrast_commands(&clauses, &query.pattern);
         Ok(Ok(ContrastAnswer {
-            command: self.contrast_command(&clauses),
+            command,
+            recompute_command,
             where_scope,
             versus,
             shared: Shared {

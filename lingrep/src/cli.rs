@@ -1288,25 +1288,24 @@ pub struct SummarizeArgs {
     pub plan: bool,
 }
 
+fn parse_count_table_key(value: &str) -> Result<lingrep_corpus::CountTableKey, serde_json::Error> {
+    serde_json::from_str(value)
+}
+
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("count_source").required(true).args(["table", "table_option", "recompute"])))]
 pub struct TableArgs {
     /// Count table written by `ling summarize --write-table`.
-    #[arg(
-        value_name = "TABLE",
-        required_unless_present = "table_option",
-        conflicts_with = "table_option"
-    )]
+    #[arg(value_name = "TABLE")]
     pub table: Option<PathBuf>,
 
     /// Count table, as an alternative to the positional TABLE.
-    #[arg(
-        long = "table",
-        value_name = "TABLE",
-        help_heading = "Input",
-        required_unless_present = "table",
-        conflicts_with = "table"
-    )]
+    #[arg(long = "table", value_name = "TABLE", help_heading = "Input")]
     pub table_option: Option<PathBuf>,
+
+    /// Recompute counts from the corpus and catalog matching this recorded binding.
+    #[arg(long, value_name = "BINDING", value_parser = parse_count_table_key, help_heading = "Input")]
+    pub recompute: Option<lingrep_corpus::CountTableKey>,
 
     #[command(flatten)]
     pub catalog: CatalogArgs,
@@ -1535,10 +1534,15 @@ pub enum MineStatistic {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("count_source").required(true).args(["table", "recompute"])))]
 pub struct ContrastArgs {
     /// Count table written by `ling summarize --write-table`.
     #[arg(long, value_name = "TABLE", help_heading = "Input")]
-    pub table: PathBuf,
+    pub table: Option<PathBuf>,
+
+    /// Recompute counts from the corpus and catalog matching this recorded binding.
+    #[arg(long, value_name = "BINDING", value_parser = parse_count_table_key, help_heading = "Input")]
+    pub recompute: Option<lingrep_corpus::CountTableKey>,
 
     #[command(flatten)]
     pub catalog: CatalogArgs,
@@ -1557,6 +1561,10 @@ pub struct ContrastArgs {
     /// share documents; the shared documents and tokens are reported.
     #[arg(long, value_name = "CLAUSE", help_heading = "Selection")]
     pub versus: Option<String>,
+
+    /// Show only PATTERN and its ranked entries.
+    #[arg(long, value_name = "PATTERN", help_heading = "Selection")]
+    pub select: Option<String>,
 
     /// Show the N highest-scoring entries per pattern; `all` shows every
     /// entry.

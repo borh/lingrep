@@ -59,6 +59,7 @@ pub struct FrequencyPair {
     pub source: String,
     pub(crate) table: CountTable,
     command_inputs: Option<[String; 3]>,
+    recompute_inputs: Option<[String; 2]>,
     documents: Arc<documents::Documents>,
     table_documents: documents::TableDocuments,
     patterns: Vec<PatternSource>,
@@ -191,6 +192,7 @@ pub struct Row {
 pub struct Answer {
     pub clause: String,
     pub command: String,
+    pub recompute_command: String,
     pub occurrences: u64,
     /// Admitted documents in which the pattern occurs.
     pub works: u64,
@@ -584,13 +586,22 @@ impl FrequencyViews {
                 })
                 .ok()
                 .map(|query| format!("./workbench{query}"));
-            let command_inputs = command_paths([&path, corpus_path, &pattern_root.join(&catalog)]);
+            let catalog_path = pattern_root.join(&catalog);
+            let command_inputs = command_paths(
+                [&path, corpus_path, &catalog_path],
+                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"],
+            );
+            let recompute_inputs = command_paths(
+                [corpus_path, &catalog_path],
+                ["CORPUS.lingcorpus", "CATALOG.lx"],
+            );
             views.pairs.push(FrequencyPair {
                 corpus: name.clone(),
                 corpus_display: display.clone(),
                 catalog,
                 source: source.to_owned(),
                 command_inputs,
+                recompute_inputs,
                 table,
                 documents: Arc::clone(&documents.store),
                 table_documents,
@@ -604,22 +615,21 @@ impl FrequencyViews {
     }
 }
 
-fn command_paths(paths: [&Path; 3]) -> Option<[String; 3]> {
+fn command_paths<const N: usize>(
+    paths: [&Path; N],
+    placeholders: [&str; N],
+) -> Option<[String; N]> {
     let paths = paths
         .map(std::path::absolute)
         .into_iter()
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    let mut parent = paths[0].parent()?;
+    let mut parent = paths.first()?.parent()?;
     while !paths.iter().all(|path| path.starts_with(parent)) {
         parent = parent.parent()?;
     }
     if parent.parent().is_none() {
-        return Some([
-            "TABLE.lingtable".into(),
-            "CORPUS.lingcorpus".into(),
-            "CATALOG.lx".into(),
-        ]);
+        return Some(placeholders.map(str::to_owned));
     }
     let relative = paths
         .iter()
@@ -1150,7 +1160,7 @@ impl FrequencyPair {
         })
     }
 
-    fn command(&self, clause: &str, pattern: &str, key: &KeyEquals) -> String {
+    fn commands(&self, clause: &str, pattern: &str, key: &KeyEquals) -> (String, String) {
         let keys = key
             .fields()
             .iter()
@@ -1161,19 +1171,42 @@ impl FrequencyPair {
             options.push(("--select", pattern));
             options.extend(keys.iter().map(|key| ("--key", key.as_str())));
         }
-        self.ling_command(LingInvocation::new(["table"]), &options)
+        let command = self.ling_command(LingInvocation::new(["table"]), &options);
+        if keys.is_empty() {
+            options.push(("--select", pattern));
+        }
+        let recompute_command = self.recompute_command(LingInvocation::new(["table"]), &options);
+        (command, recompute_command)
     }
 
-    /// Returns an empty command when the pair's inputs are hidden.
     fn ling_command(&self, head: LingInvocation, options: &[(&str, &str)]) -> String {
         let Some([table, corpus, catalog]) = &self.command_inputs else {
             return String::new();
         };
+        Self::count_command(head.quoted(table), corpus, catalog, options)
+    }
+
+    fn recompute_command(&self, head: LingInvocation, options: &[(&str, &str)]) -> String {
+        let Some([corpus, catalog]) = &self.recompute_inputs else {
+            return String::new();
+        };
+        let Ok(key) = serde_json::to_string(self.table.key()) else {
+            return String::new();
+        };
+        Self::count_command(head.option("--recompute", key), corpus, catalog, options)
+    }
+
+    fn count_command(
+        head: LingInvocation,
+        corpus: &str,
+        catalog: &str,
+        options: &[(&str, &str)],
+    ) -> String {
         options
             .iter()
             .filter(|(_, value)| !value.is_empty())
             .fold(
-                head.quoted(table).setting("--top", PAGE_ROWS.to_string()),
+                head.setting("--top", PAGE_ROWS.to_string()),
                 |command, (flag, value)| command.option(flag, value),
             )
             .option("--corpus", corpus)
@@ -1405,8 +1438,10 @@ impl FrequencyPair {
             })
             .collect::<Result<_, QueryError>>()?;
         let admission = self.table.top(&mask, 0)?;
+        let (command, recompute_command) = self.commands(&clause_text, &query.pattern, &key);
         Ok(Outcome::Answer(Answer {
-            command: self.command(&clause_text, &query.pattern, &key),
+            command,
+            recompute_command,
             clause: clause_text,
             occurrences: total.occurrences,
             works: total.works,
@@ -1641,6 +1676,7 @@ pub(crate) mod tests {
                     "corpus.lingcorpus".into(),
                     "catalog.lx".into(),
                 ]),
+                recompute_inputs: Some(["corpus.lingcorpus".into(), "catalog.lx".into()]),
                 documents,
                 table_documents,
                 patterns: vec![PatternSource {
@@ -2363,11 +2399,14 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn command_paths_hide_inputs_outside_the_shared_directory() {
         assert_eq!(
-            command_paths([
-                Path::new("/srv/table"),
-                Path::new("/home/alice/private/corpus"),
-                Path::new("/nix/store/catalog"),
-            ]),
+            command_paths(
+                [
+                    Path::new("/srv/table"),
+                    Path::new("/home/alice/private/corpus"),
+                    Path::new("/nix/store/catalog"),
+                ],
+                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"]
+            ),
             Some([
                 "TABLE.lingtable".into(),
                 "CORPUS.lingcorpus".into(),
@@ -2375,17 +2414,24 @@ pub(crate) mod tests {
             ])
         );
         assert!(
-            command_paths([
-                Path::new("/srv/results/../../home/alice/private/table"),
-                Path::new("/srv/results/corpus"),
-                Path::new("/srv/results/catalog"),
-            ])
+            command_paths(
+                [
+                    Path::new("/srv/results/../../home/alice/private/table"),
+                    Path::new("/srv/results/corpus"),
+                    Path::new("/srv/results/catalog"),
+                ],
+                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"]
+            )
             .is_none()
         );
         use std::os::unix::ffi::OsStrExt;
         let invalid = Path::new(std::ffi::OsStr::from_bytes(b"/srv/\xff"));
         assert!(
-            command_paths([invalid, Path::new("/srv/corpus"), Path::new("/srv/catalog")]).is_none()
+            command_paths(
+                [invalid, Path::new("/srv/corpus"), Path::new("/srv/catalog")],
+                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"]
+            )
+            .is_none()
         );
     }
 
@@ -2394,25 +2440,27 @@ pub(crate) mod tests {
         let (_directory, pair) = table_pair(vec!["v".into()], surface_schema(), Box::new([]));
         let inputs = "--corpus 'corpus.lingcorpus' --patterns 'catalog.lx'";
         assert_eq!(
-            pair.command("", "p", &KeyEquals::new(Vec::new())),
+            pair.commands("", "p", &KeyEquals::new(Vec::new())).0,
             format!("ling table 'table.lingtable' --top 100 {inputs}")
         );
         assert_eq!(
-            pair.command(
+            pair.commands(
                 "@document.author = 'x'",
                 "p",
                 &KeyEquals::new(vec![
                     ("lemma".into(), "猫".into()),
                     ("upos".into(), "NOUN".into())
                 ])
-            ),
+            )
+            .0,
             format!(
                 "ling table 'table.lingtable' --top 100 --where '@document.author = '\\''x'\\''' \
                  --select 'p' --key 'lemma=猫' --key 'upos=NOUN' {inputs}"
             )
         );
         assert_eq!(
-            pair.contrast_command(&["@document.year < 1940".into(), String::new()]),
+            pair.contrast_commands(&["@document.year < 1940".into(), String::new()], "p")
+                .0,
             format!(
                 "ling contrast --table 'table.lingtable' --top 100 \
                  --where '@document.year < 1940' {inputs}"
@@ -2422,7 +2470,7 @@ pub(crate) mod tests {
             command_inputs: None,
             ..pair
         };
-        assert_eq!(hidden.command("", "p", &KeyEquals::new(Vec::new())), "");
+        assert_eq!(hidden.commands("", "p", &KeyEquals::new(Vec::new())).0, "");
     }
 
     #[test]

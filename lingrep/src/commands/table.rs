@@ -1,7 +1,8 @@
 //! `ling table`: per-pattern counts under `--where`, read from a count table.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -41,25 +42,136 @@ pub(super) fn table_error(error: CountTableError) -> CliError {
     CliError::from(error)
 }
 
-pub(super) fn open_table(
-    path: &Path,
+pub(super) fn count_table_key(
     artifact: &CorpusArtifact,
     catalog_fingerprint: &str,
-) -> Result<(CountTable, CountTableKey), CliError> {
-    let key = CountTableKey {
+) -> CountTableKey {
+    CountTableKey {
         analysis_identity: *artifact.analysis_identity(),
         catalog_fingerprint: catalog_fingerprint.to_owned(),
         matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
-    };
-    let table =
-        CountTable::open(path, &key).map_err(|error| CliError::from(error).at_path(path))?;
+    }
+}
+
+pub(super) fn open_table(
+    path: &Path,
+    artifact: &CorpusArtifact,
+    key: &CountTableKey,
+) -> Result<CountTable, CliError> {
+    let table = CountTable::open(path, key).map_err(|error| CliError::from(error).at_path(path))?;
     table
         .verify()
         .map_err(|error| CliError::from(error).at_path(path))?;
     artifact
         .check_document_ids(table.document_ids())
         .map_err(|error| CliError::from(error).at_path(path))?;
-    Ok((table, key))
+    Ok(table)
+}
+
+pub(super) enum TableSource<'a> {
+    Existing(&'a Path),
+    Recomputed {
+        path: PathBuf,
+        _scratch: tempfile::TempDir,
+    },
+}
+
+impl TableSource<'_> {
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::Existing(path) => path,
+            Self::Recomputed { path, .. } => path,
+        }
+    }
+
+    pub(super) fn display_name(&self) -> String {
+        match self {
+            Self::Existing(path) => path.display().to_string(),
+            Self::Recomputed { .. } => String::new(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn table_source<'a>(
+    path: Option<&'a Path>,
+    recompute: Option<&CountTableKey>,
+    corpus: &Path,
+    catalog: &crate::catalog_input::LoadedCatalog,
+    key: &CountTableKey,
+    terminal: &TerminalArbiter,
+    max_temp_bytes: u64,
+    output: OutputMode,
+) -> Result<Result<TableSource<'a>, CommandOutcome>, CliError> {
+    let Some(expected) = recompute else {
+        return path
+            .map(|path| Ok(TableSource::Existing(path)))
+            .ok_or_else(|| {
+                CliError::InvalidArgs("Provide a count table or use --recompute.".into())
+            });
+    };
+    for (field, saved, actual) in [
+        (
+            "analysis identity",
+            expected.analysis_identity.to_string(),
+            key.analysis_identity.to_string(),
+        ),
+        (
+            "catalog fingerprint",
+            expected.catalog_fingerprint.clone(),
+            key.catalog_fingerprint.clone(),
+        ),
+        (
+            "matcher revision",
+            expected.matcher_revision.clone(),
+            key.matcher_revision.clone(),
+        ),
+    ] {
+        if saved != actual {
+            return Err(CliError::InvalidArgs(format!(
+                "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
+            )));
+        }
+    }
+
+    if terminal.cancellation().is_cancelled() {
+        return Ok(Err(CommandOutcome::Cancelled));
+    }
+    let scratch = tempfile::tempdir()?;
+    let corpus = std::path::absolute(corpus)?;
+    std::fs::write(scratch.path().join("inline.lx"), &catalog.source.text)?;
+    let mut build = Command::new(std::env::current_exe()?);
+    build
+        .current_dir(scratch.path())
+        .args([
+            "summarize",
+            "--write-table",
+            "counts.lingtable",
+            "--patterns",
+            "inline.lx",
+            "--corpus",
+        ])
+        .arg(&corpus)
+        .arg("--max-temp-bytes")
+        .arg(max_temp_bytes.to_string());
+    build.env_remove(crate::catalog_input::VECTORS_PATH_ENV);
+    if let Some(vectors) = &catalog.vectors {
+        build
+            .arg("--vectors")
+            .arg(std::path::absolute(&vectors.path)?);
+    }
+    if output == OutputMode::Jsonl {
+        build.arg("--json");
+    }
+    let mut child = build.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
+    let outcome = super::query_support::wait_for_child(&mut child, terminal)?;
+    if outcome != CommandOutcome::Success {
+        return Ok(Err(outcome));
+    }
+    Ok(Ok(TableSource::Recomputed {
+        path: scratch.path().join("counts.lingtable"),
+        _scratch: scratch,
+    }))
 }
 
 fn only_documents(option: &str) -> CliError {
@@ -187,17 +299,27 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    let table_path = args
-        .table
-        .as_deref()
-        .or(args.table_option.as_deref())
-        .ok_or_else(|| CliError::InvalidArgs("table requires TABLE or --table TABLE".into()))?;
     let started = Instant::now();
     let mode = TableMode::parse(args, output)?;
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let clause = document_clause("table --where", args.clause.as_deref())?;
     let artifact = CorpusArtifact::open(&args.corpus)?;
-    let (table, key) = open_table(table_path, &artifact, &catalog.fingerprint)?;
+    let key = count_table_key(&artifact, &catalog.fingerprint);
+    let source = match table_source(
+        args.table.as_deref().or(args.table_option.as_deref()),
+        args.recompute.as_ref(),
+        &args.corpus,
+        &catalog,
+        &key,
+        terminal,
+        args.max_temp_bytes,
+        output,
+    )? {
+        Ok(source) => source,
+        Err(outcome) => return Ok(outcome),
+    };
+    let table = open_table(source.path(), &artifact, &key)?;
+    let table_name = source.display_name();
 
     match mode {
         TableMode::ByDocument { metadata } => {
@@ -207,7 +329,7 @@ pub fn run(
                 .map(|clause| document_admission(&reader, clause, "table --where", config))
                 .transpose()?;
             export_documents(
-                table_path,
+                &table_name,
                 args.clause.as_deref(),
                 &artifact,
                 &table,
@@ -267,7 +389,7 @@ pub fn run(
             emit_immediate(
                 &mut writer,
                 TableEvent::Run(TableRun {
-                    table: table_path.display().to_string(),
+                    table: table_name.to_owned(),
                     analysis_identity: key.analysis_identity.to_string(),
                     catalog_fingerprint: key.catalog_fingerprint.clone(),
                     matcher_revision: key.matcher_revision.clone(),
@@ -417,7 +539,7 @@ pub fn run(
                 emit_immediate(
                     &mut writer,
                     TableEvent::Run(TableRun {
-                        table: table_path.display().to_string(),
+                        table: table_name.to_owned(),
                         analysis_identity: key.analysis_identity.to_string(),
                         catalog_fingerprint: key.catalog_fingerprint.clone(),
                         matcher_revision: key.matcher_revision.clone(),
@@ -599,7 +721,7 @@ pub fn run(
 
 #[allow(clippy::too_many_arguments)]
 fn export_documents(
-    table_path: &std::path::Path,
+    table_name: &str,
     clause: Option<&str>,
     artifact: &CorpusArtifact,
     table: &CountTable,
@@ -652,7 +774,7 @@ fn export_documents(
     emit_immediate(
         &mut writer,
         TableEvent::Run(TableRun {
-            table: table_path.display().to_string(),
+            table: table_name.to_owned(),
             analysis_identity: key.analysis_identity.to_string(),
             catalog_fingerprint: key.catalog_fingerprint.clone(),
             matcher_revision: key.matcher_revision.clone(),

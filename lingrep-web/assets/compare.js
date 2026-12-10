@@ -180,17 +180,23 @@ export function mountCompare(root) {
       clauseEl.innerHTML = "";
       return;
     }
-    const command = answer?.command;
-    clauseEl.innerHTML = `<div class="clause">${command ? `<code data-c="code">${commandHtml(command)}</code><button data-c="copy">${esc(t("views.copy"))}</button>` : ""}<button data-c="edit">${esc(t("compare.edit"))}</button>${raw ? `<button data-c="blanks">${esc(t("views.use_controls"))}</button>` : ""}</div>${answer ? `<p>${esc(command ? t("views.command_context") : t("views.command_unavailable"))}</p>` : ""}`;
+    const recompute = answer?.recompute_command;
+    const command = recompute || answer?.command;
+    const reuse = recompute && answer?.command ? `<button data-c="copy-table">${esc(t("views.copy_table"))}</button>` : "";
+    const context = recompute ? "views.recompute_context" : command ? "views.command_context" : "views.command_unavailable";
+    clauseEl.innerHTML = `<div class="clause">${command ? `<code data-c="code">${commandHtml(command)}</code><button data-c="copy">${esc(t("views.copy"))}</button>${reuse}` : ""}<button data-c="edit">${esc(t("compare.edit"))}</button>${raw ? `<button data-c="blanks">${esc(t("views.use_controls"))}</button>` : ""}</div>${answer ? `<p>${esc(t(context))}</p>` : ""}`;
   }
   clauseEl.addEventListener("click", async (e) => {
     const c = e.target.closest("[data-c]")?.dataset.c;
-    if (c === "copy") {
+    if (c === "copy" || c === "copy-table") {
       const code = clauseEl.querySelector("[data-c=code]");
+      const command = c === "copy-table" ? answer?.command : code.textContent;
+      if (!command) return;
       try {
-        await navigator.clipboard.writeText(code.textContent);
+        await navigator.clipboard.writeText(command);
       } catch {
-        getSelection().selectAllChildren(code);
+        if (c === "copy-table") window.prompt(t("views.copy_table"), command);
+        else getSelection().selectAllChildren(code);
       }
       e.target.textContent = t("views.copied");
     } else if (c === "edit") {

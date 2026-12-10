@@ -525,17 +525,22 @@ fn contrast_answer(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
-    crate::catalog_input::load_and_compile(&crate::catalog_input::CatalogInput::Catalog(
-        source.to_owned(),
-    ))?;
-    let directory = tempfile::tempdir().map_err(CliError::Io)?;
-    let table = directory.path().join("question.lingtable");
+    let catalog = crate::catalog_input::load_and_compile(
+        &crate::catalog_input::CatalogInput::Catalog(source.to_owned()),
+    )?;
+    let prepared = lingrep_corpus::CorpusArtifact::open(artifact)?;
+    let key = super::table::count_table_key(&prepared, &catalog.fingerprint);
+    let binding =
+        serde_json::to_string(&key).map_err(|error| CliError::Parse(error.to_string()))?;
+    drop(prepared);
+    drop(catalog);
+
     let mut command: Vec<OsString> = vec![
         "ling".into(),
         color.into(),
         "contrast".into(),
-        "--table".into(),
-        table.into(),
+        "--recompute".into(),
+        binding.into(),
         "--pattern".into(),
         source.into(),
         "--corpus".into(),
@@ -558,36 +563,5 @@ fn contrast_answer(
         ));
     };
 
-    let artifact = std::path::absolute(artifact).map_err(CliError::Io)?;
-    std::fs::write(directory.path().join("inline.lx"), source).map_err(CliError::Io)?;
-    let mut step = std::process::Command::new(std::env::current_exe().map_err(CliError::Io)?);
-    step.current_dir(directory.path())
-        .arg(color)
-        .args([
-            "summarize",
-            "--write-table",
-            "question.lingtable",
-            "--patterns",
-            "inline.lx",
-            "--corpus",
-        ])
-        .arg(&artifact);
-    if lowered.output == OutputMode::Jsonl {
-        step.arg("--json");
-    }
-    let status = step
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(CliError::Io)?;
-    if !status.success() {
-        return Ok(if terminal.cancellation().is_cancelled() {
-            CommandOutcome::Cancelled
-        } else if status.code() == Some(2) {
-            CommandOutcome::Rejected
-        } else {
-            CommandOutcome::Failure
-        });
-    }
-    super::contrast::answer(contrast, String::new(), config, terminal, lowered.output)
+    super::contrast::run(contrast, config, terminal, lowered.output)
 }

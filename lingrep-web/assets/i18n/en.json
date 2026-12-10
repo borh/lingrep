@@ -49,6 +49,8 @@
   "views.head_documents": "Documents",
   "views.command_unavailable": "A CLI command cannot represent these input paths. Use ling table or ling contrast with your local files.",
   "views.command_context": "Use your local table, corpus and catalog files. Relative paths start at their common parent directory; replace TABLE.lingtable, CORPUS.lingcorpus and CATALOG.lx when shown.",
+  "views.recompute_context": "Recomputes counts from your local corpus and catalog. Run from their common parent directory or replace the paths.",
+  "views.copy_table": "Copy command using a count table",
   "views.copy": "Copy",
   "views.copied": "Copied",
   "views.apply": "Apply",

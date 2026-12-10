@@ -494,6 +494,10 @@ total covers every entry under the scope. For `--entry PATTERN=KEY`,
 use the JSON row's typed `group` object if several entries print the same
 key.
 
+In web Frequencies and Compare, the copied command verifies the local
+corpus and catalog, then rebuilds counts in a temporary table. Use
+**Copy command using a count table** to reuse an existing table.
+
 ### Exporting sparse document counts
 
 ```bash

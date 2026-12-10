@@ -351,7 +351,9 @@ export function mountFrequency(root) {
       clauseEl.innerHTML = "";
       return;
     }
-    const command = source?.command ?? "";
+    const recompute = source?.recompute_command;
+    const command = recompute || source?.command || "";
+    const reuse = recompute && source?.command ? `<button data-c="copy-table">${esc(t("views.copy_table"))}</button>` : "";
     const where = source?.clause ?? s.where ?? "";
     const code = command
       ? (() => {
@@ -363,7 +365,7 @@ export function mountFrequency(root) {
       : esc(where);
     const actions = `<button data-c="edit">${esc(t("frequency.edit"))}</button>${s.where != null ? `<button data-c="blanks">${esc(t("views.use_controls"))}</button>` : ""}`;
     clauseEl.innerHTML = command
-      ? `<p class="fq-cli-label">${esc(t("frequency.cli"))}</p><div class="clause"><code data-c="code">${code}</code><button data-c="copy">${esc(t("views.copy"))}</button></div>${source ? `<p>${esc(t("views.command_context"))}</p>` : ""}<div class="clause">${actions}</div>`
+      ? `<p class="fq-cli-label">${esc(t("frequency.cli"))}</p><div class="clause"><code data-c="code">${code}</code><button data-c="copy">${esc(t("views.copy"))}</button>${reuse}</div>${source ? `<p>${esc(t(recompute ? "views.recompute_context" : "views.command_context"))}</p>` : ""}<div class="clause">${actions}</div>`
       : `<div class="clause"><code data-c="code">${code}</code>${actions}</div>${source ? `<p>${esc(t("views.command_unavailable"))}</p>` : ""}`;
   }
   const machineryEl = $("[data-fq-machinery]");
@@ -372,12 +374,15 @@ export function mountFrequency(root) {
   };
   clauseEl.addEventListener("click", async (e) => {
     const c = e.target.closest("[data-c]")?.dataset.c;
-    if (c === "copy") {
+    if (c === "copy" || c === "copy-table") {
       const code = clauseEl.querySelector("[data-c=code]");
+      const command = c === "copy-table" ? answer?.command : code.textContent;
+      if (!command) return;
       try {
-        await navigator.clipboard.writeText(code.textContent);
+        await navigator.clipboard.writeText(command);
       } catch {
-        getSelection().selectAllChildren(code);
+        if (c === "copy-table") window.prompt(t("views.copy_table"), command);
+        else getSelection().selectAllChildren(code);
       }
       e.target.textContent = t("views.copied");
     } else if (c === "edit") {
