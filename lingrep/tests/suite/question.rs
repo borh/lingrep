@@ -1043,6 +1043,21 @@ fn a_saved_search_link_uses_recorded_inputs_without_local_copies() {
         assert!(!answer.status.success());
         assert!(answer.stdout.is_empty());
     }
+
+    fs::write(
+        &saved,
+        serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": "word := [lemma near 猫 >= 0.9"},
+            "corpus": {"name": "original", "analysis": analysis},
+            "vectors_blake3": digest
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let malformed = command().args(["--", destination]).output().unwrap();
+    assert_eq!(malformed.status.code(), Some(2));
+    assert!(malformed.stdout.is_empty());
 }
 
 #[test]
