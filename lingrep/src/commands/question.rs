@@ -180,9 +180,7 @@ pub fn run(
     }
     let reference = Reference::parse(corpus);
     let pinned = match (&reference, required) {
-        (Some(reference), Some(analysis))
-            if reference.analysis.is_none() && !args.any_analysis =>
-        {
+        (Some(reference), Some(analysis)) if reference.analysis.is_none() && !args.any_analysis => {
             recorded_analysis(&reference.name, analysis)
         }
         _ => None,

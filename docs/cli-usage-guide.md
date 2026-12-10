@@ -496,7 +496,10 @@ key.
 
 In web Frequencies and Compare, the copied command verifies the local
 corpus and catalog, then rebuilds counts in a temporary table. Use
-**Copy command using a count table** to reuse an existing table.
+**Copy command using a count table** to reuse an existing table. For a
+catalog with `near` tests, the command starts with
+`LINGREP_VECTORS_PATH=VECTORS.vec`. Replace `VECTORS.vec` with the
+word-vector file the server uses.
 
 ### Exporting sparse document counts
 
