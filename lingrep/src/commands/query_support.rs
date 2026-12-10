@@ -518,6 +518,34 @@ pub(crate) fn resolve_query_sample(
     Ok(sample)
 }
 
+pub(super) fn wait_for_child(
+    child: &mut std::process::Child,
+    terminal: &crate::terminal::TerminalArbiter,
+) -> Result<super::CommandOutcome, crate::error::CliError> {
+    use super::CommandOutcome;
+
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if terminal.cancellation().is_cancelled() {
+            let _ = child.kill();
+            child.wait()?;
+            return Ok(CommandOutcome::Cancelled);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    Ok(if terminal.cancellation().is_cancelled() {
+        CommandOutcome::Cancelled
+    } else if status.success() {
+        CommandOutcome::Success
+    } else if status.code() == Some(2) {
+        CommandOutcome::Rejected
+    } else {
+        CommandOutcome::Failure
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -630,32 +658,4 @@ mod tests {
             Finished::Publish(("validated", "validated then finalized".to_owned()))
         );
     }
-}
-
-pub(super) fn wait_for_child(
-    child: &mut std::process::Child,
-    terminal: &crate::terminal::TerminalArbiter,
-) -> Result<super::CommandOutcome, crate::error::CliError> {
-    use super::CommandOutcome;
-
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if terminal.cancellation().is_cancelled() {
-            let _ = child.kill();
-            child.wait()?;
-            return Ok(CommandOutcome::Cancelled);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
-    Ok(if terminal.cancellation().is_cancelled() {
-        CommandOutcome::Cancelled
-    } else if status.success() {
-        CommandOutcome::Success
-    } else if status.code() == Some(2) {
-        CommandOutcome::Rejected
-    } else {
-        CommandOutcome::Failure
-    })
 }

@@ -687,10 +687,7 @@ mod served {
                 let output = under_open_file_limit("sh")
                     .args([
                         "-c",
-                        &format!(
-                            "ling() {{ \"$LINGREP_BINARY\" --json \"$@\"; }}\n{}",
-                            command
-                        ),
+                        &format!("ling() {{ \"$LINGREP_BINARY\" --json \"$@\"; }}\n{command}"),
                     ])
                     .env("LINGREP_BINARY", lingrep_binary_path())
                     .current_dir(fixture.directory.path())
