@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Instant;
 
+use lingrep_core::scope::ScopeClause;
 use lingrep_core::spill::{SpillPolicy, TempBudget};
 use lingrep_corpus::{
     Admission, BlockingProvenance, ContrastRow, CorpusArtifact, CountTable, CountTableError,
@@ -35,16 +36,19 @@ const MERGE_FAN_IN: usize = 16;
 fn scope_mask(
     table: &CountTable,
     reader: Option<&BlockingProvenance>,
-    flag: &str,
-    clause: Option<&str>,
+    option: &str,
+    clause: Option<&ScopeClause>,
     config: &ExecutionCliConfig,
 ) -> Result<DocumentMask, CliError> {
-    let option = format!("contrast {flag}");
-    let (Some(clause), Some(reader)) = (document_clause(&option, clause)?, reader) else {
+    let (Some(clause), Some(reader)) = (clause, reader) else {
         return Ok(table.mask(|_| true));
     };
-    let admitted = document_admission(reader, &clause, &option, config)?;
+    let admitted = document_admission(reader, clause, option, config)?;
     Ok(table.mask(|id| admitted.contains(id)))
+}
+
+fn unknown_pattern(name: &str) -> CliError {
+    CliError::InvalidArgs(format!("Unknown pattern {name:?}."))
 }
 
 fn admission(admission: Admission) -> ScopeAdmission {
@@ -98,6 +102,23 @@ pub fn run(
     let started = Instant::now();
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let top = resolve_summary_top(output, args.top);
+    let where_clause = document_clause("contrast --where", args.clause.as_deref())?;
+    let versus_clause = document_clause("contrast --versus", args.versus.as_deref())?;
+    if let (Some(_), Some(selected)) = (&args.recompute, args.select.as_deref()) {
+        let matcher = &catalog.output.matcher;
+        let definitions = matcher
+            .patterns()
+            .keys()
+            .map(|name| name.as_str())
+            .chain(matcher.lexicons().iter().map(|lexicon| lexicon.name()));
+        if !matcher
+            .catalog_policy()
+            .published_names(definitions)
+            .contains(&selected)
+        {
+            return Err(unknown_pattern(selected));
+        }
+    }
     let artifact = CorpusArtifact::open(&args.corpus)?;
     let key = count_table_key(&artifact, &catalog.fingerprint);
     let source = match table_source(
@@ -115,22 +136,22 @@ pub fn run(
     };
     let table = open_table(source.path(), &artifact, &key)?;
     let table_name = source.display_name();
-    let reader = (args.clause.is_some() || args.versus.is_some())
+    let reader = (where_clause.is_some() || versus_clause.is_some())
         .then(|| artifact.provenance_reader())
         .transpose()?;
     let masks = [
         scope_mask(
             &table,
             reader.as_deref(),
-            "--where",
-            args.clause.as_deref(),
+            "contrast --where",
+            where_clause.as_ref(),
             config,
         )?,
         scope_mask(
             &table,
             reader.as_deref(),
-            "--versus",
-            args.versus.as_deref(),
+            "contrast --versus",
+            versus_clause.as_ref(),
             config,
         )?,
     ];
@@ -154,7 +175,7 @@ pub fn run(
             names
                 .iter()
                 .position(|candidate| *candidate == name)
-                .ok_or_else(|| CliError::InvalidArgs(format!("Unknown pattern {name:?}.")))
+                .ok_or_else(|| unknown_pattern(name))
         })
         .transpose()?;
     let rankings = (0..names.len())

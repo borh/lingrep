@@ -331,6 +331,49 @@ fn contrast_rejects_clauses_a_count_table_cannot_answer() {
 }
 
 #[test]
+fn recomputed_contrast_rejects_invalid_queries_before_building_counts() {
+    let fixture = fixture();
+    let binding =
+        serde_json::to_string(&lingrep_corpus::CountTable::read_key(&fixture.table).unwrap())
+            .unwrap();
+    for (flag, value, message) in [
+        (
+            "--where",
+            "@document.year =",
+            "--where is not a valid scope clause",
+        ),
+        (
+            "--versus",
+            "@sentence.speaker = \"a\"",
+            "contrast --versus accepts only @document",
+        ),
+        ("--select", "unknown", "Unknown pattern"),
+    ] {
+        let output = lingrep_without_dictionary()
+            .args(["--json", "contrast", "--recompute", &binding])
+            .arg("--patterns")
+            .arg(&fixture.catalog)
+            .arg("--corpus")
+            .arg(&fixture.artifact)
+            .args(["--max-temp-bytes", "1", flag, value])
+            .output()
+            .unwrap();
+        let diagnostics = parse_jsonl(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{flag}: {diagnostics:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0]["data"]["code"], "invalid_invocation");
+        assert!(
+            diagnostics[0]["data"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn table_and_contrast_report_unusable_inputs_with_these_messages() {
     let fixture = fixture();
     let other = fixture.directory.path().join("patterns").join("other.lx");
