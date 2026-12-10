@@ -33,10 +33,23 @@ export function locationURL(base, params, evidence, view) {
     return url.href;
 }
 const pageEntries = ['question', 'evidence', 'view', 'sections', 'attempt', 'metadata', 'raw', 'context', 'lines'];
+export function questionAnswer({ source, corpus, analysis, where, vectors_blake3, pattern, document, overlaps }) {
+    return {
+        format: 'lingrep.question/v2',
+        catalog: { source, ...(pattern !== undefined ? { pattern } : {}) },
+        ...(corpus ? { corpus: { name: corpus, ...(analysis ? { analysis } : {}), ...(document !== undefined ? { document } : {}) } } : {}),
+        ...(where.trim() ? { where } : {}),
+        ...(overlaps !== undefined ? { overlaps } : {}),
+        ...(vectors_blake3 !== undefined ? { vectors_blake3 } : {}),
+    };
+}
 /** Encodes a v2 question and preserves presentation fields that the page does not read. */
 export function questionFile(doc) {
     const { format: _format, source, corpus, analysis, where, vectors_blake3, pattern, document, overlaps, presentation: kept, ...presentation } = doc;
-    return { format: 'lingrep.question/v2', catalog: { source, ...(pattern !== undefined ? { pattern } : {}) }, ...(corpus ? { corpus: { name: corpus, ...(analysis ? { analysis } : {}), ...(document !== undefined ? { document } : {}) } } : {}), ...(where.trim() ? { where } : {}), ...(overlaps !== undefined ? { overlaps } : {}), ...(vectors_blake3 !== undefined ? { vectors_blake3 } : {}), presentation: { ...presentation, ...(typeof kept === 'string' ? JSON.parse(kept) : {}) } };
+    return {
+        ...questionAnswer({ source, corpus, analysis, where, vectors_blake3, pattern, document, overlaps }),
+        presentation: { ...presentation, ...(typeof kept === 'string' ? JSON.parse(kept) : {}) },
+    };
 }
 /** Decodes v2. A missing corpus becomes an empty string; unsupported answer fields throw. */
 function questionRecord(value) {

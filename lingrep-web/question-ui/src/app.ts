@@ -1,5 +1,5 @@
 import {serviceURL,ServiceError,expiredSearch,workbenchLinkRequest,workbenchHref} from './service.js';
-import {parseSections,restoreSections,searchRequest,replayQuestion} from './sections.js';
+import {parseSections,restoreSections,searchRequest,recipeFromRun,replayQuestion} from './sections.js';
 import type {SectionOrigin,SectionLink,QueryRecipe} from './sections.js';
 import {addCondition,patternSource} from './composer.js';
 import type {TokenCondition} from './composer.js';
@@ -122,31 +122,13 @@ const submittedRecipes = new Map<string, QueryRecipe>();
 function savedRecipe(id: string): QueryRecipe | undefined {
   return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
 }
-function runLimit(run: RunSnapshot): SearchLimit | null {
-  const selection = run.contract_run?.selection ?? savedRecipe(run.id);
-  return selection ? {pattern: selection.pattern ?? null, document: selection.document ?? null} : null;
-}
-function runVectors(run:RunSnapshot):string|undefined{
-  return run.phase==='complete'?run.contract_run?.vectors_blake3:savedRecipe(run.id)?.vectors_blake3;
-}
 function draftVectors(source:string):string|undefined{
   const completed=state.current?.source===source&&state.current.phase==='complete'?state.current:null;
   if(completed&&!completed.contract_run?.vectors_blake3)return undefined;
   return vectorsExpectation??completed?.contract_run?.vectors_blake3??config.vectors_blake3;
 }
-function runOverlaps(run:RunSnapshot):OverlapOverride|undefined {
-  return run.contract_run?.overlaps??savedRecipe(run.id)?.overlaps;
-}
 function recipeFor(run: RunSnapshot): QueryRecipe {
-  const recipe = savedRecipe(run.id), limit = runLimit(run), digest = runVectors(run), overlaps=runOverlaps(run);
-  return {
-    source: run.source, dataset: run.dataset, where: run.where,
-    analysis: run.contract_run?.analysis_identity ?? recipe?.analysis ?? config.datasets[run.dataset]?.analysis_identity ?? null,
-    ...(digest ? {vectors_blake3: digest} : {}),
-    ...(overlaps ? {overlaps} : {}),
-    ...(limit?.pattern ? {pattern: limit.pattern} : {}),
-    ...(limit?.document != null ? {document: limit.document} : {}),
-  };
+  return recipeFromRun(run, savedRecipe(run.id), config.datasets[run.dataset]?.analysis_identity ?? undefined);
 }
 function sectionLinks():readonly SectionLink[]{
   const links=savedManifest.map(link=>{const live=documentSections.get(link.id);return live?{...link,recipe:recipeFor(live.run),origin:live.origin}:link;});
@@ -438,11 +420,11 @@ function updateDraft(commit: boolean | Event=true) {
   scheduleWorkbenchLink();
   const names=state.current?.source===source?state.current.definitions:[];
   if(searchLimit?.document!=null&&(controls?.where()??$<HTMLInputElement>('#where').value))searchLimit={...searchLimit,document:null};
-  const limit=activeLimit(),ranLimit=state.current?runLimit(state.current):undefined;
+  const limit=activeLimit(),ranRecipe=state.current?recipeFor(state.current):undefined;
   $('#source-label').textContent=limit?.pattern??(names?.length===1?names[0]:menuDefinitions().length?(locale==='ja'?'すべての定義':'every definition'):(locale==='ja'?'パターンのソース':'pattern source'));
   if(!definitionMenu.hidden)renderDefinitionMenu();
   renderLimits(limit);
-  const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || draftOverlaps!==runOverlaps(state.current) || (limit?.pattern??null)!==(ranLimit?.pattern??null) || (limit?.document??null)!==(ranLimit?.document??null));
+  const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || draftOverlaps!==ranRecipe?.overlaps || (limit?.pattern??null)!==(ranRecipe?.pattern??null) || (limit?.document??null)!==(ranRecipe?.document??null));
   $('#draft-badge').hidden = !dirty;
   if(!config||!controls)return;
   const evidence=displayedEvidence();
@@ -653,7 +635,7 @@ function render(force=false) {
     if (!ids.includes(id)) {clearSortedView(id);if(panel.contains(readerPanel))document.body.append(readerPanel);if(panel.contains(tokenLab))document.body.append(tokenLab);panel.remove();panels.delete(id);}
   }
   for (const run of shown) {
-    const limited=runLimit(run)?.document,titled=limited==null?undefined:Object.values(run.rows).flat()[0];
+    const limited=recipeFor(run).document,titled=limited==null?undefined:Object.values(run.rows).flat()[0];
     if(titled&&limited!=null)documentTitles.set(`${run.dataset}:${limited}`,documentTitle(titled));
     let panel=panels.get(run.id);
     if (!panel) {
@@ -1441,7 +1423,7 @@ function renderEntryList(panel:HTMLElement,run:RunSnapshot){
   note.textContent=entry.lines.length<entry.total?(locale==='ja'?`頻度表に並んだ最初の ${count(entry.lines.length)} 件です。`:`The first ${count(entry.lines.length)} lines listed in Frequencies.`):'';note.hidden=!note.textContent;
   let exit=panel.querySelector<HTMLButtonElement>('.entry-exit');
   if(!exit){exit=document.createElement('button');exit.type='button';exit.className='entry-exit';exit.addEventListener('click',leaveEntry);$('.evidence-sentence',panel).after(exit);}
-  const limited=runLimit(run)?.document,total=count(run.counts[pattern]??0);
+  const limited=recipeFor(run).document,total=count(run.counts[pattern]??0);
   exit.hidden=run.phase!=='complete';
   exit.textContent=limited!=null?(locale==='ja'?`${documentName(run.dataset,limited)}の${pattern}をすべて表示（${total} 件）`:`Show all ${total} ${pattern} matches in ${documentName(run.dataset,limited)}`):(locale==='ja'?`${pattern}の結果をすべて表示（${total} 件）`:`Show all ${total} ${pattern} matches`);
   let nodes=concordanceNodes.get(list);if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
@@ -1563,7 +1545,7 @@ function renderExampleSteps(){
   $('#token-origin').textContent=`${documentTitle(row)} · ${count(position<0?row.sequence+1:(sorted?.start??page.start)+position+1)}`;
 }
 async function openEntryLine(run:RunSnapshot,at:number){
-  const from=entryLines!.at,target=entryLine(at),limited=runLimit(run)?.document;
+  const from=entryLines!.at,target=entryLine(at),limited=recipeFor(run).document;
   entryLines={...entryLines!,at};
   if(limited==null||limited===target.document){if(!await openOccurrence(run,target)&&entryLines)entryLines={...entryLines,at:from};return;}
   await search(undefined,undefined,target);pendingView=null;pendingOccurrence=target;
@@ -1840,7 +1822,7 @@ $<HTMLButtonElement>('#attribute-remix').addEventListener('click',()=>{
 $('#clear-pattern').addEventListener('click',()=>{conditions=[];selectToken(tokenIndex);});
 $('#use-pattern').addEventListener('click',()=>{
   if(!inspecting||!conditions.length)return;
-  const run=inspecting.run;draftOverlaps=runOverlaps(run);vectorsExpectation=runVectors(run);analysisExpectation=run.contract_run?.analysis_identity??null;
+  const run=inspecting.run, recipe=recipeFor(run);draftOverlaps=recipe.overlaps;vectorsExpectation=recipe.vectors_blake3;analysisExpectation=run.contract_run?.analysis_identity??null;
   const origin:SectionOrigin={parent:run.id,view:hitLocation(run,inspecting.row,'example'),label:`${documentTitle(inspecting.row)} · ${inspecting.row.surface}`};
   setSource(patternSource(conditions));$<HTMLSelectElement>('#corpus').value=run.dataset;
   controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:run.where}));updateCorpus();updateDraft();
@@ -1886,7 +1868,7 @@ function menuDefinitions():readonly CatalogDefinition[]{
   if(!config)return [];
   const source=$<HTMLTextAreaElement>('#source').value,run=state.current;
   if(source===config.source)return config.definitions??[];
-  return run?.source===source&&!runLimit(run)?.pattern?run.definitions.map(name=>({name,count_only:false})):[];
+  return run?.source===source&&!recipeFor(run).pattern?run.definitions.map(name=>({name,count_only:false})):[];
 }
 definitionMenu.addEventListener('input',event=>{
   const input=(event.target as Element).closest<HTMLInputElement>('.definition-filter');if(!input)return;
@@ -1954,10 +1936,10 @@ function hitLocation(run:RunSnapshot,row:MatchRecord,kind:'example'|'reader'):Hi
   return kind==='example'?example:{...example,kind:'reader',returnTo:example};
 }
 function hrefFor(run:RunSnapshot,view:ViewLocation):string {
-  const limit = runLimit(run);
+  const limit = recipeFor(run);
   const params:Record<string,string|number>={...controls.entries(),behavior:$<HTMLSelectElement>('#behavior').value};
-  if (limit?.pattern) params.pattern = limit.pattern;
-  if (limit?.document != null) params.document = limit.document;
+  if (limit.pattern) params.pattern = limit.pattern;
+  if (limit.document != null) params.document = limit.document;
   if(controls.where()!==run.where){params.metadata='{}';params.raw=run.where;}
   for(const [key,value] of Object.entries({metadata:'{}',raw:'',context:12,lines:20,behavior:'keep'}))if(String(params[key])===String(value))delete params[key];
   return locationHash(params,run.id,view);
@@ -1970,7 +1952,7 @@ async function readRun(identifier:string):Promise<RunSnapshot> {
 function questionParams(url:URL,run:RunSnapshot):URLSearchParams {
   const params=new URLSearchParams(url.hash.slice(1));
   resolveCatalog(params,servedCatalog());
-  const overlaps=runOverlaps(run);
+  const overlaps=recipeFor(run).overlaps;
   if(overlaps&&!params.has('overlaps'))params.set('overlaps',overlaps);
   if(!params.has('source'))params.set('source',run.source);
   if(!params.has('corpus'))params.set('corpus',run.dataset);
@@ -2080,7 +2062,7 @@ async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'
     const target=parseView(params.get('view'));
     const run=[viewEvidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)?.run].find(run=>run?.id===identifier)??await readRun(identifier);
     if(epoch!==navigationEpoch)return;
-    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??runVectors(run);draftOverlaps=overlapOverride(question.get('overlaps')??undefined);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);controls.restore(question);updateCorpus();}
+    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??recipeFor(run).vectors_blake3;draftOverlaps=overlapOverride(question.get('overlaps')??undefined);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);controls.restore(question);updateCorpus();}
     if(historyMode!=='none')window.history[historyMode==='push'?'pushState':'replaceState'](null,'',url.href);
     await applyView(run,target,true,epoch);
   }catch(error){if(epoch!==navigationEpoch)return;$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
@@ -2188,8 +2170,8 @@ async function init() {
     }
     for(const [key,value] of new URLSearchParams({source:current.source,corpus:current.dataset,raw:current.where}))if(!params.has(key)&&(key!=='raw'||!params.has('metadata')))params.set(key,value);
     analysisExpectation=expectedAnalysis(params,current);
-    vectorsExpectation=params.get('vectors_blake3')??runVectors(current);
-    draftOverlaps=overlapOverride(params.get('overlaps')??undefined)??runOverlaps(current);
+    vectorsExpectation=params.get('vectors_blake3')??recipeFor(current).vectors_blake3;
+    draftOverlaps=overlapOverride(params.get('overlaps')??undefined)??recipeFor(current).overlaps;
     $<HTMLSelectElement>('#corpus').value=params.get('corpus')!;setSource(params.get('source')!);controls.restore(params);
   }
   state={current:null,previous:null,completed:previous?.phase==='complete'?previous:evidence?.phase==='complete'?evidence:null};

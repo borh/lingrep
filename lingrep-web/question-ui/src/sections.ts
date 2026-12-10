@@ -1,6 +1,6 @@
 import {overlapOverride,validVectorDigest} from './model.js';
-import type {OverlapOverride,Question} from './model.js';
-import {parseView,questionFile} from './location.js';
+import type {OverlapOverride,Question,RunSnapshot} from './model.js';
+import {parseView,questionAnswer} from './location.js';
 import type {ViewLocation} from './location.js';
 export interface SectionOrigin { readonly parent:string; readonly view:ViewLocation; readonly label:string; }
 export interface QueryRecipe extends Question {
@@ -19,17 +19,25 @@ export function searchRequest({analysis, vectors_blake3, ...query}: QueryRecipe)
   };
 }
 
-export function replayQuestion({analysis,dataset,document,overlaps,pattern,source,vectors_blake3,where}: QueryRecipe) {
-  if (!analysis) return null;
-  const question = questionFile({
-    format: 'lingrep.question/v1', question: '', source, corpus: dataset, analysis, where,
-    ...(document !== undefined ? {document} : {}),
-    ...(overlaps !== undefined ? {overlaps} : {}),
-    ...(pattern !== undefined ? {pattern} : {}),
-    ...(vectors_blake3 !== undefined ? {vectors_blake3} : {}),
-  });
-  delete question.presentation;
-  return question;
+export function recipeFromRun(run: RunSnapshot, saved?: QueryRecipe, defaultAnalysis?: string): QueryRecipe {
+  const recorded = run.contract_run;
+  const selection = recorded?.selection ?? saved;
+  const overlaps = recorded?.selection !== undefined ? recorded.overlaps : recorded?.overlaps ?? saved?.overlaps;
+  const complete = run.phase === 'complete';
+  const analysis = complete ? recorded?.analysis_identity ?? saved?.analysis : saved?.analysis ?? recorded?.analysis_identity;
+  const vectors = complete ? recorded?.vectors_blake3 : saved?.vectors_blake3;
+  return {
+    source: run.source, dataset: run.dataset, where: run.where,
+    analysis: analysis ?? defaultAnalysis ?? null,
+    ...(vectors ? {vectors_blake3: vectors} : {}),
+    ...(overlaps ? {overlaps} : {}),
+    ...(selection?.pattern ? {pattern: selection.pattern} : {}),
+    ...(selection?.document !== undefined ? {document: selection.document} : {}),
+  };
+}
+
+export function replayQuestion({analysis, dataset, ...answer}: QueryRecipe) {
+  return analysis ? questionAnswer({...answer, analysis, corpus: dataset}) : null;
 }
 
 export interface SectionLink { readonly id:string; readonly origin:SectionOrigin|null; readonly recipe?:QueryRecipe; }

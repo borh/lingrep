@@ -1,5 +1,5 @@
 import { serviceURL, ServiceError, expiredSearch, workbenchLinkRequest, workbenchHref } from './service.js';
-import { parseSections, restoreSections, searchRequest, replayQuestion } from './sections.js';
+import { parseSections, restoreSections, searchRequest, recipeFromRun, replayQuestion } from './sections.js';
 import { addCondition, patternSource } from './composer.js';
 import { expectedAnalysis, defaultView, parseView, locationHash, locationURL, questionFile, savedQuestion, seedParams, catalogParams, resolveCatalog, parseOccurrence, parseEntryLines, frequencyReturn, entryContext } from './location.js';
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
@@ -156,32 +156,14 @@ const submittedRecipes = new Map();
 function savedRecipe(id) {
     return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
 }
-function runLimit(run) {
-    const selection = run.contract_run?.selection ?? savedRecipe(run.id);
-    return selection ? { pattern: selection.pattern ?? null, document: selection.document ?? null } : null;
-}
-function runVectors(run) {
-    return run.phase === 'complete' ? run.contract_run?.vectors_blake3 : savedRecipe(run.id)?.vectors_blake3;
-}
 function draftVectors(source) {
     const completed = state.current?.source === source && state.current.phase === 'complete' ? state.current : null;
     if (completed && !completed.contract_run?.vectors_blake3)
         return undefined;
     return vectorsExpectation ?? completed?.contract_run?.vectors_blake3 ?? config.vectors_blake3;
 }
-function runOverlaps(run) {
-    return run.contract_run?.overlaps ?? savedRecipe(run.id)?.overlaps;
-}
 function recipeFor(run) {
-    const recipe = savedRecipe(run.id), limit = runLimit(run), digest = runVectors(run), overlaps = runOverlaps(run);
-    return {
-        source: run.source, dataset: run.dataset, where: run.where,
-        analysis: run.contract_run?.analysis_identity ?? recipe?.analysis ?? config.datasets[run.dataset]?.analysis_identity ?? null,
-        ...(digest ? { vectors_blake3: digest } : {}),
-        ...(overlaps ? { overlaps } : {}),
-        ...(limit?.pattern ? { pattern: limit.pattern } : {}),
-        ...(limit?.document != null ? { document: limit.document } : {}),
-    };
+    return recipeFromRun(run, savedRecipe(run.id), config.datasets[run.dataset]?.analysis_identity ?? undefined);
 }
 function sectionLinks() {
     const links = savedManifest.map(link => { const live = documentSections.get(link.id); return live ? { ...link, recipe: recipeFor(live.run), origin: live.origin } : link; });
@@ -630,12 +612,12 @@ function updateDraft(commit = true) {
     const names = state.current?.source === source ? state.current.definitions : [];
     if (searchLimit?.document != null && (controls?.where() ?? $('#where').value))
         searchLimit = { ...searchLimit, document: null };
-    const limit = activeLimit(), ranLimit = state.current ? runLimit(state.current) : undefined;
+    const limit = activeLimit(), ranRecipe = state.current ? recipeFor(state.current) : undefined;
     $('#source-label').textContent = limit?.pattern ?? (names?.length === 1 ? names[0] : menuDefinitions().length ? (locale === 'ja' ? 'すべての定義' : 'every definition') : (locale === 'ja' ? 'パターンのソース' : 'pattern source'));
     if (!definitionMenu.hidden)
         renderDefinitionMenu();
     renderLimits(limit);
-    const dirty = state.current && (source !== state.current.source || (controls?.where() ?? $('#where').value) !== state.current.where || $('#corpus').value !== state.current.dataset || draftOverlaps !== runOverlaps(state.current) || (limit?.pattern ?? null) !== (ranLimit?.pattern ?? null) || (limit?.document ?? null) !== (ranLimit?.document ?? null));
+    const dirty = state.current && (source !== state.current.source || (controls?.where() ?? $('#where').value) !== state.current.where || $('#corpus').value !== state.current.dataset || draftOverlaps !== ranRecipe?.overlaps || (limit?.pattern ?? null) !== (ranRecipe?.pattern ?? null) || (limit?.document ?? null) !== (ranRecipe?.document ?? null));
     $('#draft-badge').hidden = !dirty;
     if (!config || !controls)
         return;
@@ -944,7 +926,7 @@ function render(force = false) {
         }
     }
     for (const run of shown) {
-        const limited = runLimit(run)?.document, titled = limited == null ? undefined : Object.values(run.rows).flat()[0];
+        const limited = recipeFor(run).document, titled = limited == null ? undefined : Object.values(run.rows).flat()[0];
         if (titled && limited != null)
             documentTitles.set(`${run.dataset}:${limited}`, documentTitle(titled));
         let panel = panels.get(run.id);
@@ -1895,7 +1877,7 @@ function renderEntryList(panel, run) {
         exit.addEventListener('click', leaveEntry);
         $('.evidence-sentence', panel).after(exit);
     }
-    const limited = runLimit(run)?.document, total = count(run.counts[pattern] ?? 0);
+    const limited = recipeFor(run).document, total = count(run.counts[pattern] ?? 0);
     exit.hidden = run.phase !== 'complete';
     exit.textContent = limited != null ? (locale === 'ja' ? `${documentName(run.dataset, limited)}の${pattern}をすべて表示（${total} 件）` : `Show all ${total} ${pattern} matches in ${documentName(run.dataset, limited)}`) : (locale === 'ja' ? `${pattern}の結果をすべて表示（${total} 件）` : `Show all ${total} ${pattern} matches`);
     let nodes = concordanceNodes.get(list);
@@ -2099,7 +2081,7 @@ function renderExampleSteps() {
     $('#token-origin').textContent = `${documentTitle(row)} · ${count(position < 0 ? row.sequence + 1 : (sorted?.start ?? page.start) + position + 1)}`;
 }
 async function openEntryLine(run, at) {
-    const from = entryLines.at, target = entryLine(at), limited = runLimit(run)?.document;
+    const from = entryLines.at, target = entryLine(at), limited = recipeFor(run).document;
     entryLines = { ...entryLines, at };
     if (limited == null || limited === target.document) {
         if (!await openOccurrence(run, target) && entryLines)
@@ -2530,9 +2512,9 @@ $('#clear-pattern').addEventListener('click', () => { conditions = []; selectTok
 $('#use-pattern').addEventListener('click', () => {
     if (!inspecting || !conditions.length)
         return;
-    const run = inspecting.run;
-    draftOverlaps = runOverlaps(run);
-    vectorsExpectation = runVectors(run);
+    const run = inspecting.run, recipe = recipeFor(run);
+    draftOverlaps = recipe.overlaps;
+    vectorsExpectation = recipe.vectors_blake3;
     analysisExpectation = run.contract_run?.analysis_identity ?? null;
     const origin = { parent: run.id, view: hitLocation(run, inspecting.row, 'example'), label: `${documentTitle(inspecting.row)} · ${inspecting.row.surface}` };
     setSource(patternSource(conditions));
@@ -2622,7 +2604,7 @@ function menuDefinitions() {
     const source = $('#source').value, run = state.current;
     if (source === config.source)
         return config.definitions ?? [];
-    return run?.source === source && !runLimit(run)?.pattern ? run.definitions.map(name => ({ name, count_only: false })) : [];
+    return run?.source === source && !recipeFor(run).pattern ? run.definitions.map(name => ({ name, count_only: false })) : [];
 }
 definitionMenu.addEventListener('input', event => {
     const input = event.target.closest('.definition-filter');
@@ -2734,11 +2716,11 @@ function hitLocation(run, row, kind) {
     return kind === 'example' ? example : { ...example, kind: 'reader', returnTo: example };
 }
 function hrefFor(run, view) {
-    const limit = runLimit(run);
+    const limit = recipeFor(run);
     const params = { ...controls.entries(), behavior: $('#behavior').value };
-    if (limit?.pattern)
+    if (limit.pattern)
         params.pattern = limit.pattern;
-    if (limit?.document != null)
+    if (limit.document != null)
         params.document = limit.document;
     if (controls.where() !== run.where) {
         params.metadata = '{}';
@@ -2758,7 +2740,7 @@ async function readRun(identifier) {
 function questionParams(url, run) {
     const params = new URLSearchParams(url.hash.slice(1));
     resolveCatalog(params, servedCatalog());
-    const overlaps = runOverlaps(run);
+    const overlaps = recipeFor(run).overlaps;
     if (overlaps && !params.has('overlaps'))
         params.set('overlaps', overlaps);
     if (!params.has('source'))
@@ -2949,7 +2931,7 @@ async function navigateView(href, preserveDraft = false, historyMode = 'push') {
         if (!preserveDraft) {
             analysisExpectation = run.contract_run?.analysis_identity ?? null;
             const question = questionParams(url, run);
-            vectorsExpectation = question.get('vectors_blake3') ?? runVectors(run);
+            vectorsExpectation = question.get('vectors_blake3') ?? recipeFor(run).vectors_blake3;
             draftOverlaps = overlapOverride(question.get('overlaps') ?? undefined);
             setSource(question.get('source') ?? run.source);
             $('#corpus').value = question.get('corpus') ?? run.dataset;
@@ -3108,8 +3090,8 @@ async function init() {
             if (!params.has(key) && (key !== 'raw' || !params.has('metadata')))
                 params.set(key, value);
         analysisExpectation = expectedAnalysis(params, current);
-        vectorsExpectation = params.get('vectors_blake3') ?? runVectors(current);
-        draftOverlaps = overlapOverride(params.get('overlaps') ?? undefined) ?? runOverlaps(current);
+        vectorsExpectation = params.get('vectors_blake3') ?? recipeFor(current).vectors_blake3;
+        draftOverlaps = overlapOverride(params.get('overlaps') ?? undefined) ?? recipeFor(current).overlaps;
         $('#corpus').value = params.get('corpus');
         setSource(params.get('source'));
         controls.restore(params);

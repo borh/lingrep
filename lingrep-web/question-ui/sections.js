@@ -1,5 +1,5 @@
 import { overlapOverride, validVectorDigest } from './model.js';
-import { parseView, questionFile } from './location.js';
+import { parseView, questionAnswer } from './location.js';
 export function searchRequest({ analysis, vectors_blake3, ...query }) {
     return {
         ...query,
@@ -7,18 +7,24 @@ export function searchRequest({ analysis, vectors_blake3, ...query }) {
         ...(vectors_blake3 ? { expected_vectors_blake3: vectors_blake3 } : {}),
     };
 }
-export function replayQuestion({ analysis, dataset, document, overlaps, pattern, source, vectors_blake3, where }) {
-    if (!analysis)
-        return null;
-    const question = questionFile({
-        format: 'lingrep.question/v1', question: '', source, corpus: dataset, analysis, where,
-        ...(document !== undefined ? { document } : {}),
-        ...(overlaps !== undefined ? { overlaps } : {}),
-        ...(pattern !== undefined ? { pattern } : {}),
-        ...(vectors_blake3 !== undefined ? { vectors_blake3 } : {}),
-    });
-    delete question.presentation;
-    return question;
+export function recipeFromRun(run, saved, defaultAnalysis) {
+    const recorded = run.contract_run;
+    const selection = recorded?.selection ?? saved;
+    const overlaps = recorded?.selection !== undefined ? recorded.overlaps : recorded?.overlaps ?? saved?.overlaps;
+    const complete = run.phase === 'complete';
+    const analysis = complete ? recorded?.analysis_identity ?? saved?.analysis : saved?.analysis ?? recorded?.analysis_identity;
+    const vectors = complete ? recorded?.vectors_blake3 : saved?.vectors_blake3;
+    return {
+        source: run.source, dataset: run.dataset, where: run.where,
+        analysis: analysis ?? defaultAnalysis ?? null,
+        ...(vectors ? { vectors_blake3: vectors } : {}),
+        ...(overlaps ? { overlaps } : {}),
+        ...(selection?.pattern ? { pattern: selection.pattern } : {}),
+        ...(selection?.document !== undefined ? { document: selection.document } : {}),
+    };
+}
+export function replayQuestion({ analysis, dataset, ...answer }) {
+    return analysis ? questionAnswer({ ...answer, analysis, corpus: dataset }) : null;
 }
 export function parseSections(text) {
     if (!text)

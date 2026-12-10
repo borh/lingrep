@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {overflowingDefinitions,diagnosticText} from './model.js';
-import {replayQuestion} from './sections.js';
+import {recipeFromRun,replayQuestion} from './sections.js';
 
 test('overflow recovery selects definitions with counts at least half the maximum',()=>{
   assert.deepEqual(overflowingDefinitions({nouns:20228,npv:7257,npv_adjacent:4882,pos:85187,tags:85187}),['pos','tags']);
@@ -20,6 +20,19 @@ test('CLI replay keeps the submitted catalog, corpus analysis and selection',()=
   const clause="@document.author = 'x'";
   assert.equal(replayQuestion({...recipe,document:undefined,where:clause}).where,clause);
   assert.equal(replayQuestion({...recipe,analysis:null}),null);
+});
+
+test('replay uses the completed run policy and preserves an unresolved analysis pin',()=>{
+  const saved={source:'npv := [].',dataset:'works',where:'',analysis:'a'.repeat(64),
+    overlaps:'longest',pattern:'npv',document:4};
+  const run={source:saved.source,dataset:saved.dataset,where:saved.where,phase:'complete',
+    contract_run:{analysis_identity:'b'.repeat(64),selection:{}}};
+  assert.deepEqual(replayQuestion(recipeFromRun(run,saved)),{
+    format:'lingrep.question/v2',catalog:{source:saved.source},
+    corpus:{name:'works',analysis:run.contract_run.analysis_identity},
+  });
+  assert.equal(recipeFromRun({...run,phase:'failed'},saved).analysis,saved.analysis);
+  assert.equal(recipeFromRun({...run,contract_run:{analysis_identity:saved.analysis}},saved).overlaps,'longest');
 });
 
 test('a catalog diagnostic names its line and column in the page language without the internal file name',()=>{

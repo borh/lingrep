@@ -38,10 +38,27 @@ export function locationURL(base: string, params: Record<string,string|number>, 
 }
 
 const pageEntries=['question','evidence','view','sections','attempt','metadata','raw','context','lines'];
+type AnswerFields = Pick<SavedQuestion, 'source' | 'corpus' | 'analysis' | 'where'>
+  & Partial<Pick<SavedQuestion, 'vectors_blake3' | 'pattern' | 'document' | 'overlaps'>>;
+
+export function questionAnswer({source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps}: AnswerFields) {
+  return {
+    format: 'lingrep.question/v2',
+    catalog: {source, ...(pattern !== undefined ? {pattern} : {})},
+    ...(corpus ? {corpus: {name: corpus, ...(analysis ? {analysis} : {}), ...(document !== undefined ? {document} : {})}} : {}),
+    ...(where.trim() ? {where} : {}),
+    ...(overlaps !== undefined ? {overlaps} : {}),
+    ...(vectors_blake3 !== undefined ? {vectors_blake3} : {}),
+  };
+}
+
 /** Encodes a v2 question and preserves presentation fields that the page does not read. */
 export function questionFile(doc: SavedQuestion): Record<string,unknown> {
   const {format:_format,source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps,presentation:kept,...presentation}=doc;
-  return {format:'lingrep.question/v2',catalog:{source,...(pattern!==undefined?{pattern}:{})},...(corpus?{corpus:{name:corpus,...(analysis?{analysis}:{}),...(document!==undefined?{document}:{})}}:{}),...(where.trim()?{where}:{}),...(overlaps!==undefined?{overlaps}:{}),...(vectors_blake3!==undefined?{vectors_blake3}:{}),presentation:{...presentation,...(typeof kept==='string'?JSON.parse(kept) as Record<string,unknown>:{})}};
+  return {
+    ...questionAnswer({source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps}),
+    presentation: {...presentation, ...(typeof kept === 'string' ? JSON.parse(kept) as Record<string,unknown> : {})},
+  };
 }
 /** Decodes v2. A missing corpus becomes an empty string; unsupported answer fields throw. */
 function questionRecord(value: Record<string,unknown>): Record<string,unknown> {
