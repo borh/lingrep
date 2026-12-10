@@ -487,7 +487,12 @@ fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), Cli
 }
 
 fn lower(command: Vec<OsString>, subcommand: &str) -> Result<Cli, CliError> {
-    let mut lowered = Cli::try_parse_from(command).map_err(|error| {
+    let parsed = if subcommand == "contrast" {
+        Cli::try_parse_question_contrast(command)
+    } else {
+        Cli::try_parse_from(command)
+    };
+    let mut lowered = parsed.map_err(|error| {
         let rendered = error.to_string();
         let message = rendered.lines().next().unwrap_or_default();
         CliError::InvalidArgs(format!(
@@ -525,22 +530,10 @@ fn contrast_answer(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
 ) -> Result<CommandOutcome, CliError> {
-    let catalog = crate::catalog_input::load_and_compile(
-        &crate::catalog_input::CatalogInput::Catalog(source.to_owned()),
-    )?;
-    let prepared = lingrep_corpus::CorpusArtifact::open(artifact)?;
-    let key = super::table::count_table_key(&prepared, &catalog.fingerprint);
-    let binding =
-        serde_json::to_string(&key).map_err(|error| CliError::Parse(error.to_string()))?;
-    drop(prepared);
-    drop(catalog);
-
     let mut command: Vec<OsString> = vec![
         "ling".into(),
         color.into(),
         "contrast".into(),
-        "--recompute".into(),
-        binding.into(),
         "--pattern".into(),
         source.into(),
         "--corpus".into(),
@@ -563,5 +556,11 @@ fn contrast_answer(
         ));
     };
 
-    super::contrast::run(contrast, config, terminal, lowered.output)
+    super::contrast::answer(
+        contrast,
+        super::table::CountTableInput::Recompute { expected: None },
+        config,
+        terminal,
+        lowered.output,
+    )
 }

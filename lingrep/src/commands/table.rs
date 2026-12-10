@@ -68,6 +68,28 @@ pub(super) fn open_table(
     Ok(table)
 }
 
+pub(super) enum CountTableInput<'a> {
+    Existing(&'a Path),
+    Recompute { expected: Option<&'a CountTableKey> },
+}
+
+impl<'a> CountTableInput<'a> {
+    pub(super) fn from_flags(
+        table: Option<&'a Path>,
+        recompute: Option<&'a CountTableKey>,
+    ) -> Result<Self, CliError> {
+        match (table, recompute) {
+            (Some(path), None) => Ok(Self::Existing(path)),
+            (None, Some(expected)) => Ok(Self::Recompute {
+                expected: Some(expected),
+            }),
+            _ => Err(CliError::InvalidArgs(
+                "Provide either a count table or --recompute.".into(),
+            )),
+        }
+    }
+}
+
 pub(super) enum TableSource<'a> {
     Existing(&'a Path),
     Recomputed {
@@ -92,10 +114,8 @@ impl TableSource<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn table_source<'a>(
-    path: Option<&'a Path>,
-    recompute: Option<&CountTableKey>,
+    input: CountTableInput<'a>,
     corpus: &Path,
     catalog: &crate::catalog_input::LoadedCatalog,
     key: &CountTableKey,
@@ -103,34 +123,33 @@ pub(super) fn table_source<'a>(
     max_temp_bytes: u64,
     output: OutputMode,
 ) -> Result<Result<TableSource<'a>, CommandOutcome>, CliError> {
-    let Some(expected) = recompute else {
-        return path
-            .map(|path| Ok(TableSource::Existing(path)))
-            .ok_or_else(|| {
-                CliError::InvalidArgs("Provide a count table or use --recompute.".into())
-            });
+    let expected = match input {
+        CountTableInput::Existing(path) => return Ok(Ok(TableSource::Existing(path))),
+        CountTableInput::Recompute { expected } => expected,
     };
-    for (field, saved, actual) in [
-        (
-            "analysis identity",
-            expected.analysis_identity.to_string(),
-            key.analysis_identity.to_string(),
-        ),
-        (
-            "catalog fingerprint",
-            expected.catalog_fingerprint.clone(),
-            key.catalog_fingerprint.clone(),
-        ),
-        (
-            "matcher revision",
-            expected.matcher_revision.clone(),
-            key.matcher_revision.clone(),
-        ),
-    ] {
-        if saved != actual {
-            return Err(CliError::InvalidArgs(format!(
-                "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
-            )));
+    if let Some(expected) = expected {
+        for (field, saved, actual) in [
+            (
+                "analysis identity",
+                expected.analysis_identity.to_string(),
+                key.analysis_identity.to_string(),
+            ),
+            (
+                "catalog fingerprint",
+                expected.catalog_fingerprint.clone(),
+                key.catalog_fingerprint.clone(),
+            ),
+            (
+                "matcher revision",
+                expected.matcher_revision.clone(),
+                key.matcher_revision.clone(),
+            ),
+        ] {
+            if saved != actual {
+                return Err(CliError::InvalidArgs(format!(
+                    "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
+                )));
+            }
         }
     }
 
@@ -301,13 +320,16 @@ pub fn run(
 ) -> Result<CommandOutcome, CliError> {
     let started = Instant::now();
     let mode = TableMode::parse(args, output)?;
+    let input = CountTableInput::from_flags(
+        args.table.as_deref().or(args.table_option.as_deref()),
+        args.recompute.as_ref(),
+    )?;
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let clause = document_clause("table --where", args.clause.as_deref())?;
     let artifact = CorpusArtifact::open(&args.corpus)?;
     let key = count_table_key(&artifact, &catalog.fingerprint);
     let source = match table_source(
-        args.table.as_deref().or(args.table_option.as_deref()),
-        args.recompute.as_ref(),
+        input,
         &args.corpus,
         &catalog,
         &key,

@@ -22,7 +22,6 @@ pub(crate) enum CatalogInput {
     File(PathBuf),
     Inline(String),
     /// A complete catalog's text, which may publish several patterns.
-    Catalog(String),
     Question {
         text: String,
         pattern: Option<String>,
@@ -179,7 +178,7 @@ pub(crate) fn load(input: &CatalogInput) -> Result<CatalogSource, CliError> {
                 text,
             })
         }
-        CatalogInput::Catalog(text) | CatalogInput::Question { text, .. } => Ok(CatalogSource {
+        CatalogInput::Question { text, .. } => Ok(CatalogSource {
             name: "inline.lx".into(),
             text: text.clone(),
         }),

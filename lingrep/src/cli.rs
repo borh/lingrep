@@ -1292,8 +1292,10 @@ fn parse_count_table_key(value: &str) -> Result<lingrep_corpus::CountTableKey, s
     serde_json::from_str(value)
 }
 
+const COUNT_SOURCE_GROUP: &str = "count_source";
+
 #[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("count_source").required(true).args(["table", "table_option", "recompute"])))]
+#[command(group(clap::ArgGroup::new(COUNT_SOURCE_GROUP).required(true).args(["table", "table_option", "recompute"])))]
 pub struct TableArgs {
     /// Count table written by `ling summarize --write-table`.
     #[arg(value_name = "TABLE")]
@@ -1534,7 +1536,7 @@ pub enum MineStatistic {
 }
 
 #[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("count_source").required(true).args(["table", "recompute"])))]
+#[command(group(clap::ArgGroup::new(COUNT_SOURCE_GROUP).required(true).args(["table", "recompute"])))]
 pub struct ContrastArgs {
     /// Count table written by `ling summarize --write-table`.
     #[arg(long, value_name = "TABLE", help_heading = "Input")]
@@ -2911,7 +2913,24 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let matches = Self::command().try_get_matches_from(args)?;
+        Self::parse_with(Self::command(), args)
+    }
+
+    pub(crate) fn try_parse_question_contrast(
+        args: Vec<std::ffi::OsString>,
+    ) -> Result<Self, clap::Error> {
+        let command = Self::command().mut_subcommand("contrast", |command| {
+            command.mut_group(COUNT_SOURCE_GROUP, |group| group.required(false))
+        });
+        Self::parse_with(command, args)
+    }
+
+    fn parse_with<I, T>(command: clap::Command, args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let matches = command.try_get_matches_from(args)?;
         if let Some(option) = prepared_input_conflict(&matches) {
             return Err(Self::command().error(
                 clap::error::ErrorKind::ArgumentConflict,

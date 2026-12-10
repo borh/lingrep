@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Instant;
 
+use compact_str::CompactString;
+use lingrep_core::fsm::CompiledLexiconDefinition;
 use lingrep_core::scope::ScopeClause;
 use lingrep_core::spill::{SpillPolicy, TempBudget};
 use lingrep_corpus::{
@@ -15,8 +17,8 @@ use lingrep_corpus::{
 use super::CommandOutcome;
 use super::query_support::{execution_output_error, execution_output_io};
 use super::table::{
-    count_table_key, document_admission, document_clause, group_data, group_display, open_table,
-    table_error, table_source,
+    CountTableInput, count_table_key, document_admission, document_clause, group_data,
+    group_display, open_table, table_error, table_source,
 };
 use crate::catalog_input::load_and_compile;
 use crate::cli::{ContrastArgs, ExecutionCliConfig};
@@ -99,18 +101,30 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    let input = CountTableInput::from_flags(args.table.as_deref(), args.recompute.as_ref())?;
+    answer(args, input, config, terminal, output)
+}
+
+pub(super) fn answer(
+    args: &ContrastArgs,
+    input: CountTableInput<'_>,
+    config: &ExecutionCliConfig,
+    terminal: &TerminalArbiter,
+    output: OutputMode,
+) -> Result<CommandOutcome, CliError> {
     let started = Instant::now();
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let top = resolve_summary_top(output, args.top);
     let where_clause = document_clause("contrast --where", args.clause.as_deref())?;
     let versus_clause = document_clause("contrast --versus", args.versus.as_deref())?;
-    if let (Some(_), Some(selected)) = (&args.recompute, args.select.as_deref()) {
+    if let (CountTableInput::Recompute { .. }, Some(selected)) = (&input, args.select.as_deref()) {
         let matcher = &catalog.output.matcher;
-        let definitions = matcher
-            .patterns()
-            .keys()
-            .map(|name| name.as_str())
-            .chain(matcher.lexicons().iter().map(|lexicon| lexicon.name()));
+        let definitions = matcher.patterns().keys().map(CompactString::as_str).chain(
+            matcher
+                .lexicons()
+                .iter()
+                .map(CompiledLexiconDefinition::name),
+        );
         if !matcher
             .catalog_policy()
             .published_names(definitions)
@@ -122,8 +136,7 @@ pub fn run(
     let artifact = CorpusArtifact::open(&args.corpus)?;
     let key = count_table_key(&artifact, &catalog.fingerprint);
     let source = match table_source(
-        args.table.as_deref(),
-        args.recompute.as_ref(),
+        input,
         &args.corpus,
         &catalog,
         &key,

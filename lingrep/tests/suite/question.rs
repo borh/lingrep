@@ -681,6 +681,16 @@ fn a_contrast_question_answers_like_contrast_over_a_count_table() {
             "cannot set `overlaps`",
         ),
         (serde_json::json!({}), &["--tsv"][..], "no TSV output"),
+        (
+            serde_json::json!({}),
+            &["--table", "other.lingtable"][..],
+            "`--table` after `--` would change the answer",
+        ),
+        (
+            serde_json::json!({}),
+            &["--recompute", "{}"][..],
+            "`--recompute` after `--` would change the answer",
+        ),
     ] {
         let rejected = ask(extra, options);
         assert_eq!(rejected.status.code(), Some(2));
@@ -688,6 +698,25 @@ fn a_contrast_question_answers_like_contrast_over_a_count_table() {
         let stderr = String::from_utf8_lossy(&rejected.stderr);
         assert!(stderr.contains(message), "{stderr}");
     }
+
+    let missing_source = crate::support::lingrep_without_dictionary()
+        .args(["--json", "contrast", "--patterns"])
+        .arg(&fixture.catalog)
+        .arg("--corpus")
+        .arg(&fixture.artifact)
+        .output()
+        .unwrap();
+    assert_eq!(missing_source.status.code(), Some(2));
+    assert!(missing_source.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&missing_source.stderr);
+    assert!(
+        stderr.contains("required arguments were not provided"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("--table") && stderr.contains("--recompute"),
+        "{stderr}"
+    );
 }
 
 #[test]
