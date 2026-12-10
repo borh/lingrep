@@ -2,10 +2,14 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use lingrep_cli_common::SafeText;
+use lingrep_cli_common::protocol::diagnostic::{
+    DiagnosticEnvelope, DiagnosticEvent, DiagnosticSeverity,
+};
 use lingrep_cli_common::protocol::question::{GroupBy, Question};
 use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
 
@@ -73,10 +77,26 @@ pub(super) fn build(
             "use a corpus or per-document frequency summary",
         ));
     }
+    let pattern = question
+        .catalog
+        .pattern
+        .as_deref()
+        .filter(|name| !name.is_empty());
+    if crate::catalog_input::question_uses_vectors(
+        &lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source),
+        pattern,
+    )? && question.vectors_blake3.is_none()
+    {
+        return Err(invalid(
+            &args.question,
+            "pin the word-vector digest in the question",
+        ));
+    }
 
     let directory = tempfile::tempdir()?;
     let input = directory.path().join("question.json");
     let summary = directory.path().join("summary.jsonl");
+    let mut shown = BTreeSet::new();
     let mut summary_options = vec!["--summarize".to_owned()];
     if let Some(top) = args.top {
         summary_options.extend(["--".to_owned(), format!("--top={top}")]);
@@ -89,6 +109,7 @@ pub(super) fn build(
         corpus,
         &summary_options,
         terminal,
+        &mut shown,
     )?;
     if outcome != CommandOutcome::Success {
         return Ok(outcome);
@@ -98,7 +119,9 @@ pub(super) fn build(
         let path = directory.path().join("examples.jsonl");
         question.group_by = None;
         let options = ["--".into(), "--evidence".into(), format!("--limit={limit}")];
-        let outcome = run_question(&question, &input, &path, corpus, &options, terminal)?;
+        let outcome = run_question(
+            &question, &input, &path, corpus, &options, terminal, &mut shown,
+        )?;
         if outcome != CommandOutcome::Success {
             return Ok(outcome);
         }
@@ -118,6 +141,13 @@ pub(super) fn build(
             vectors: question.vectors_blake3.as_deref(),
         },
     )
+    .map_err(|error| match error {
+        CliError::InvalidArgs(message) => CliError::InvalidArgs(message.replace(
+            &directory.path().join("").display().to_string(),
+            &format!("{}: ", args.question.display()),
+        )),
+        error => error,
+    })
 }
 
 fn run_question(
@@ -127,6 +157,7 @@ fn run_question(
     corpus: Option<&str>,
     options: &[String],
     terminal: &TerminalArbiter,
+    shown: &mut BTreeSet<String>,
 ) -> Result<CommandOutcome, CliError> {
     if terminal.cancellation().is_cancelled() {
         return Ok(CommandOutcome::Cancelled);
@@ -142,8 +173,45 @@ fn run_question(
         .args(options)
         .stdin(Stdio::null())
         .stdout(File::create_new(output)?)
+        .stderr(Stdio::piped())
         .spawn()?;
-    super::query_support::wait_for_child(&mut child, terminal)
+    let stderr = child.stderr.take();
+    std::thread::scope(|scope| {
+        if let Some(stderr) = stderr {
+            scope.spawn(|| relay_diagnostics(stderr, shown));
+        }
+        super::query_support::wait_for_child(&mut child, terminal)
+    })
+}
+
+/// Rewrites the child's JSON diagnostics as the lines a human-output command
+/// prints, once per distinct diagnostic. Other lines pass through.
+fn relay_diagnostics(stderr: impl Read, shown: &mut BTreeSet<String>) {
+    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        let text = match serde_json::from_str::<DiagnosticEnvelope>(&line) {
+            Ok(envelope) => {
+                let DiagnosticEvent::Diagnostic(diagnostic) = envelope.event;
+                let severity = match diagnostic.severity {
+                    DiagnosticSeverity::Error => "error",
+                    DiagnosticSeverity::Warning => "warning",
+                };
+                let mut text = format!(
+                    "{severity}[{}]: {}",
+                    SafeText::from_untrusted(&diagnostic.code),
+                    SafeText::from_untrusted(&diagnostic.message)
+                );
+                for suggestion in &diagnostic.suggestions {
+                    text.push_str(&format!("\nhelp: {}", SafeText::from_untrusted(suggestion)));
+                }
+                if !shown.insert(text.clone()) {
+                    continue;
+                }
+                text
+            }
+            Err(_) => SafeText::from_untrusted(&line).to_string(),
+        };
+        let _ = writeln!(io::stderr().lock(), "{text}");
+    }
 }
 
 fn require_human_output(output: OutputMode, command: &'static str) -> Result<(), CliError> {
@@ -178,8 +246,12 @@ fn render(
         .parent()
         .filter(|path| !path.as_os_str().is_empty());
     let on_output = |error| CliError::from(error).at_path(&args.output);
-    let mut staged =
-        tempfile::NamedTempFile::new_in(parent.unwrap_or(Path::new("."))).map_err(on_output)?;
+    let mut staged = tempfile::Builder::new();
+    #[cfg(unix)]
+    staged.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut staged = staged
+        .tempfile_in(parent.unwrap_or(Path::new(".")))
+        .map_err(on_output)?;
     {
         let mut html = BufWriter::new(staged.as_file_mut());
         html.write_all(include_bytes!("../../templates/report.html"))
@@ -187,17 +259,6 @@ fn render(
         let Some(summary) = render_summary(&mut html, args, terminal)? else {
             return Ok(CommandOutcome::Cancelled);
         };
-        if let Reproduction::Question {
-            args,
-            vectors: None,
-        } = &reproduction
-            && summary.run.word_vectors.is_some()
-        {
-            return Err(invalid(
-                &args.question,
-                "pin the word-vector digest in the question",
-            ));
-        }
         if let Some(path) = &args.examples
             && !render_examples(&mut html, path, &summary, terminal)?
         {

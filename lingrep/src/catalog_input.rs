@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 pub(crate) use lingrep_core::fsm::catalog_fingerprint;
 use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{
-    CompileLimits, CompileOutput, CompiledCatalog, PatternSource, WordVectors,
-    catalog_fingerprint_with_vectors, compile_catalog_selection, normalize_inline_pattern,
+    CompileLimits, CompileOutput, CompiledCatalog, DiagnosticCode, DiagnosticSeverity,
+    PatternSource, WordVectors, catalog_fingerprint_with_vectors, compile_catalog_selection,
+    normalize_inline_pattern,
 };
 use lingrep_corpus::word_vectors::VectorTable;
 use tree_sitter::{Node, Parser};
@@ -97,6 +98,38 @@ pub(crate) fn load_and_compile_with_vectors(
         selection,
         overlaps,
     )
+}
+
+/// Compiles a question's catalog without a word-vector table and returns
+/// whether it contains `near` tests.
+///
+/// # Errors
+///
+/// A catalog that fails to compile for a reason other than its `near` tests
+/// having no table.
+pub(crate) fn question_uses_vectors(text: &str, pattern: Option<&str>) -> Result<bool, CliError> {
+    let Err(error) = compile_catalog_selection(
+        PatternSource::named("inline.lx", text),
+        CompileLimits::default(),
+        pattern,
+        None,
+    ) else {
+        return Ok(false);
+    };
+    let mut errors = error
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity() == DiagnosticSeverity::Error)
+        .peekable();
+    if errors.peek().is_some()
+        && errors.all(|diagnostic| diagnostic.code() == DiagnosticCode::WordVectorUnavailable)
+    {
+        return Ok(true);
+    }
+    Err(CliError::CatalogCompile {
+        error,
+        source_text: text.to_owned(),
+    })
 }
 
 /// Selects `flag` when supplied, otherwise the file named by [`VECTORS_PATH_ENV`].

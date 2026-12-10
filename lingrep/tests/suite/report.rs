@@ -91,6 +91,12 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
 
     let aggregate = dir.path().join("aggregate.html");
     assert_success(&render_report(&summary, None, &aggregate));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode(&aggregate), mode(&summary));
+    }
     let aggregate_html = fs::read_to_string(&aggregate).unwrap();
     assert!(aggregate_html.contains(&format!("<dt>Admitted tokens</dt><dd>{tokens}</dd>")));
     assert!(aggregate_html.contains(analysis));
@@ -273,6 +279,45 @@ fn report_build_rejects_unsupported_grouping_before_opening_the_corpus() {
     }
 }
 
+#[test]
+fn report_build_rejects_a_catalog_it_cannot_run_before_opening_the_corpus() {
+    let dir = tempfile::tempdir().unwrap();
+    let question = dir.path().join("question.json");
+    let output = dir.path().join("report.html");
+    for (source, expected) in [
+        ("p := [upos=NOUN", "error[Syntax]"),
+        (
+            "p := [lemma near 猫 >= 0.9].",
+            "pin the word-vector digest in the question",
+        ),
+    ] {
+        fs::write(
+            &question,
+            serde_json::json!({
+                "format": "lingrep.question/v2", "catalog": {"source": source},
+                "corpus": {"name": "absent", "analysis": "a".repeat(64)},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let failure = lingrep_without_dictionary()
+            .env_remove("LINGREP_VECTORS_PATH")
+            .args(["report", "build"])
+            .arg(&question)
+            .arg("--corpus")
+            .arg(dir.path().join("absent.lingcorpus"))
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert_eq!(failure.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&failure.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("absent.lingcorpus"), "{stderr}");
+        assert!(!output.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
@@ -339,6 +384,32 @@ fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
     assert!(html.contains("Concordance examples"));
     assert!(!html.contains("private-question.json"));
     assert!(!html.contains("private.lingcorpus"));
+
+    let mut scoped = question.clone();
+    scoped["corpus"]["document"].take();
+    scoped["where"] = "@document.year = 2001".into();
+    fs::write(dir.path().join("scoped.json"), scoped.to_string()).unwrap();
+    let warned = run(&[
+        "report",
+        "build",
+        "scoped.json",
+        "--corpus",
+        "private.lingcorpus",
+        "--example-limit",
+        "1",
+        "--output",
+        "scoped.html",
+    ]);
+    assert_success(&warned);
+    let diagnostics = String::from_utf8(warned.stderr).unwrap();
+    assert_eq!(
+        diagnostics
+            .matches("warning[scope_field_unavailable]")
+            .count(),
+        1,
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("lingrep.diagnostic"), "{diagnostics}");
 
     fs::write(dir.path().join("question.json"), question.to_string()).unwrap();
     fs::rename(
