@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- `ling question run --corpus` now verifies the analysis the question records.
+  A script that used `--corpus OTHER` to ask a different corpus must add
+  `--any-analysis`. Questions with a document ordinal or sentence exclusions
+  still require their recorded analysis.
+  [Saved questions](docs/cli-usage-guide.md#saved-questions)
+- Upgrade the web server before sharing links from
+  `ling question run -- --link`. An older server ignores the saved question
+  in the link and opens its default question.
+
+### Added
+
+- Render a completed frequency summary as a standalone HTML page with
+  `ling report render`, optionally with concordance examples from a matching
+  `ling matches --evidence` run. `ling report build` runs a saved question
+  that pins its corpus analysis and renders the result. Each report shows the
+  command that reproduces it.
+  [Static reports](docs/cli-usage-guide.md#static-reports)
+- Recompute counts without a saved count table with `ling table --recompute`
+  and `ling contrast --recompute`. Both verify the corpus, catalog, and matcher
+  recorded in the command before counting. Frequencies and Compare in the web
+  interface copy these commands by default.
+  [Count tables](docs/cli-usage-guide.md#saving-per-document-counts-count-tables)
+- Show one pattern with `ling contrast --select PATTERN`.
+- The `run` record of `ling --json matches` and `ling --json summarize` has a
+  `selection` object with the selected document, the selected pattern, and
+  whether raw matches were requested.
+
+### Changed
+
+- Web Search downloads the displayed search as `question.json` and copies
+  `ling --json question run question.json`. These replace the `query.lx`
+  download and the `ling matches | jq` command.
+  [Saved questions](docs/cli-usage-guide.md#saved-questions)
+- `ling question run FILE -- --link NAME=URL` and `-- --serve` open the saved
+  question in web Search with its catalog, selection, and corpus analysis. A
+  question that records its corpus analysis needs no local copy of the corpus
+  for `--link`.
+  [Saved questions](docs/cli-usage-guide.md#saved-questions)
+
 ## [0.12.1] - 2026-12-08
 
 See the [0.12.1 release notes](docs/release-notes/v0.12.1.md) for an overview and upgrade steps.
