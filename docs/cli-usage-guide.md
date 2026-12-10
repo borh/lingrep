@@ -677,8 +677,8 @@ ling report render summary.jsonl --examples examples.jsonl --output report-with-
 Under **Reproduce this report**, copy the command to render the saved JSONL
 again. Use a new output path each time.
 
-To run a saved question and build the report in one step, pin the corpus
-analysis in the question and run the following command.
+To build the report from a saved frequency question, pin the corpus analysis
+in the question. Use corpus-wide or per-document counts.
 
 ```bash
 ling report build question.json --top 20 --example-limit 20 --output report.html

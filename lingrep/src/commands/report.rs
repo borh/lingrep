@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use lingrep_cli_common::protocol::question::Question;
+use lingrep_cli_common::protocol::question::{GroupBy, Question};
 use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
 
 use super::CommandOutcome;
@@ -63,6 +63,15 @@ pub(super) fn build(
         return Err(invalid(
             &args.question,
             "a report requires a frequency question",
+        ));
+    }
+    if matches!(
+        question.group_by,
+        Some(GroupBy::Section | GroupBy::Metadata { .. } | GroupBy::Window { .. })
+    ) {
+        return Err(invalid(
+            &args.question,
+            "use a corpus or per-document frequency summary",
         ));
     }
 
@@ -219,7 +228,7 @@ fn render(
             .map_err(on_output)?;
         html.flush().map_err(on_output)?;
     }
-    if terminal.cancellation().is_cancelled() {
+    if !terminal.try_claim_completion() {
         return Ok(CommandOutcome::Cancelled);
     }
     lingrep_corpus::fs_capability::persist_noclobber(staged, &args.output).map_err(on_output)?;
@@ -499,9 +508,7 @@ fn render_summary(
     let Some(summary) = summary else {
         return Ok(None);
     };
-    if summary.complete.coverage != Coverage::Full
-        || summary.complete.termination != Termination::Eof
-    {
+    if summary.complete.coverage != Coverage::Full {
         return Err(invalid(
             &args.summary,
             "expected a complete frequency summary",

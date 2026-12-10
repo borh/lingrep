@@ -187,6 +187,43 @@ fn report_command(html: &str) -> &str {
         .0
 }
 
+#[test]
+fn report_build_rejects_unsupported_grouping_before_opening_the_corpus() {
+    let dir = tempfile::tempdir().unwrap();
+    let question = dir.path().join("question.json");
+    let output = dir.path().join("report.html");
+    for group_by in [
+        serde_json::json!({"kind": "section"}),
+        serde_json::json!({"kind": "metadata", "key": "@document.author"}),
+        serde_json::json!({"kind": "window", "sentences": 10}),
+    ] {
+        fs::write(
+            &question,
+            serde_json::json!({
+                "format": "lingrep.question/v2", "catalog": {"source": "p := []."},
+                "corpus": {"name": "absent", "analysis": "a".repeat(64)}, "group_by": group_by,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let failure = lingrep_without_dictionary()
+            .args(["report", "build"])
+            .arg(&question)
+            .arg("--pinned-corpus")
+            .arg(dir.path().join("absent.lingcorpus"))
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert_eq!(failure.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&failure.stderr)
+                .contains("corpus or per-document frequency summary")
+        );
+        assert!(!output.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
