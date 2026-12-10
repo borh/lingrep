@@ -192,6 +192,10 @@ pub fn run_question(
     } else {
         question.catalog.source =
             lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+        crate::catalog_input::question_uses_vectors(
+            &question.catalog.source,
+            request.catalog.question_pattern.as_deref(),
+        )?;
         question.vectors_blake3 = recorded_vectors.map(|digest| digest.to_hex().to_string());
     }
     if matches.overlaps == crate::cli::OverlapsArg::Catalog {

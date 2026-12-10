@@ -59,7 +59,8 @@ pub struct FrequencyPair {
     pub source: String,
     pub(crate) table: CountTable,
     command_inputs: Option<[String; 3]>,
-    recompute_inputs: Option<[String; 2]>,
+    /// Whether the catalog has `near` tests, which the server's word vectors resolve.
+    binds_vectors: bool,
     documents: Arc<documents::Documents>,
     table_documents: documents::TableDocuments,
     patterns: Vec<PatternSource>,
@@ -577,31 +578,20 @@ impl FrequencyViews {
                         .iter()
                         .any(|pattern: &PatternSource| pattern.name == *name)
                 });
+            let vectors =
+                crate::patterns::resolved_vectors(source, crate::patterns::word_vectors());
             let workbench = crate::permalink::encode_query_only(source, name.as_str(), None, None)
-                .and_then(|query| {
-                    crate::permalink::pin_vectors(
-                        format!("{query}&d=0"),
-                        crate::patterns::resolved_vectors(source, crate::patterns::word_vectors()),
-                    )
-                })
+                .and_then(|query| crate::permalink::pin_vectors(format!("{query}&d=0"), vectors))
                 .ok()
                 .map(|query| format!("./workbench{query}"));
-            let catalog_path = pattern_root.join(&catalog);
-            let command_inputs = command_paths(
-                [&path, corpus_path, &catalog_path],
-                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"],
-            );
-            let recompute_inputs = command_paths(
-                [corpus_path, &catalog_path],
-                ["CORPUS.lingcorpus", "CATALOG.lx"],
-            );
+            let command_inputs = command_paths([&path, corpus_path, &pattern_root.join(&catalog)]);
             views.pairs.push(FrequencyPair {
                 corpus: name.clone(),
                 corpus_display: display.clone(),
                 catalog,
                 source: source.to_owned(),
                 command_inputs,
-                recompute_inputs,
+                binds_vectors: vectors.is_some(),
                 table,
                 documents: Arc::clone(&documents.store),
                 table_documents,
@@ -615,21 +605,22 @@ impl FrequencyViews {
     }
 }
 
-fn command_paths<const N: usize>(
-    paths: [&Path; N],
-    placeholders: [&str; N],
-) -> Option<[String; N]> {
+fn command_paths(paths: [&Path; 3]) -> Option<[String; 3]> {
     let paths = paths
         .map(std::path::absolute)
         .into_iter()
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    let mut parent = paths.first()?.parent()?;
+    let mut parent = paths[0].parent()?;
     while !paths.iter().all(|path| path.starts_with(parent)) {
         parent = parent.parent()?;
     }
     if parent.parent().is_none() {
-        return Some(placeholders.map(str::to_owned));
+        return Some([
+            "TABLE.lingtable".into(),
+            "CORPUS.lingcorpus".into(),
+            "CATALOG.lx".into(),
+        ]);
     }
     let relative = paths
         .iter()
@@ -1183,26 +1174,27 @@ impl FrequencyPair {
         let Some([table, corpus, catalog]) = &self.command_inputs else {
             return String::new();
         };
-        Self::count_command(head.quoted(table), corpus, catalog, options)
+        self.count_command(head.quoted(table), corpus, catalog, options)
     }
 
     fn recompute_command(&self, head: LingInvocation, options: &[(&str, &str)]) -> String {
-        let Some([corpus, catalog]) = &self.recompute_inputs else {
+        let Some([_, corpus, catalog]) = &self.command_inputs else {
             return String::new();
         };
         let Ok(key) = serde_json::to_string(self.table.key()) else {
             return String::new();
         };
-        Self::count_command(head.option("--recompute", key), corpus, catalog, options)
+        self.count_command(head.option("--recompute", key), corpus, catalog, options)
     }
 
     fn count_command(
+        &self,
         head: LingInvocation,
         corpus: &str,
         catalog: &str,
         options: &[(&str, &str)],
     ) -> String {
-        options
+        let command = options
             .iter()
             .filter(|(_, value)| !value.is_empty())
             .fold(
@@ -1211,7 +1203,12 @@ impl FrequencyPair {
             )
             .option("--corpus", corpus)
             .option("--patterns", catalog)
-            .to_shell()
+            .to_shell();
+        if self.binds_vectors {
+            format!("LINGREP_VECTORS_PATH=VECTORS.vec {command}")
+        } else {
+            command
+        }
     }
 
     /// Whether `offset` is at or past `pattern`'s last entry, read from the
@@ -1676,7 +1673,7 @@ pub(crate) mod tests {
                     "corpus.lingcorpus".into(),
                     "catalog.lx".into(),
                 ]),
-                recompute_inputs: Some(["corpus.lingcorpus".into(), "catalog.lx".into()]),
+                binds_vectors: false,
                 documents,
                 table_documents,
                 patterns: vec![PatternSource {
@@ -2399,14 +2396,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn command_paths_hide_inputs_outside_the_shared_directory() {
         assert_eq!(
-            command_paths(
-                [
-                    Path::new("/srv/table"),
-                    Path::new("/home/alice/private/corpus"),
-                    Path::new("/nix/store/catalog"),
-                ],
-                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"]
-            ),
+            command_paths([
+                Path::new("/srv/table"),
+                Path::new("/home/alice/private/corpus"),
+                Path::new("/nix/store/catalog"),
+            ]),
             Some([
                 "TABLE.lingtable".into(),
                 "CORPUS.lingcorpus".into(),
@@ -2414,24 +2408,17 @@ pub(crate) mod tests {
             ])
         );
         assert!(
-            command_paths(
-                [
-                    Path::new("/srv/results/../../home/alice/private/table"),
-                    Path::new("/srv/results/corpus"),
-                    Path::new("/srv/results/catalog"),
-                ],
-                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"]
-            )
+            command_paths([
+                Path::new("/srv/results/../../home/alice/private/table"),
+                Path::new("/srv/results/corpus"),
+                Path::new("/srv/results/catalog"),
+            ])
             .is_none()
         );
         use std::os::unix::ffi::OsStrExt;
         let invalid = Path::new(std::ffi::OsStr::from_bytes(b"/srv/\xff"));
         assert!(
-            command_paths(
-                [invalid, Path::new("/srv/corpus"), Path::new("/srv/catalog")],
-                ["TABLE.lingtable", "CORPUS.lingcorpus", "CATALOG.lx"]
-            )
-            .is_none()
+            command_paths([invalid, Path::new("/srv/corpus"), Path::new("/srv/catalog")]).is_none()
         );
     }
 
@@ -2466,11 +2453,34 @@ pub(crate) mod tests {
                  --where '@document.year < 1940' {inputs}"
             )
         );
-        let hidden = FrequencyPair {
-            command_inputs: None,
+        let recompute = pair.commands("", "p", &KeyEquals::new(Vec::new())).1;
+        assert!(
+            recompute.starts_with("ling table --recompute "),
+            "{recompute}"
+        );
+        assert!(
+            recompute.ends_with(&format!("--select 'p' {inputs}")),
+            "{recompute}"
+        );
+        let bound = FrequencyPair {
+            binds_vectors: true,
             ..pair
         };
-        assert_eq!(hidden.commands("", "p", &KeyEquals::new(Vec::new())).0, "");
+        let (table, recompute) = bound.commands("", "p", &KeyEquals::new(Vec::new()));
+        for command in [table, recompute] {
+            assert!(
+                command.starts_with("LINGREP_VECTORS_PATH=VECTORS.vec ling table "),
+                "{command}"
+            );
+        }
+        let hidden = FrequencyPair {
+            command_inputs: None,
+            ..bound
+        };
+        assert_eq!(
+            hidden.commands("", "p", &KeyEquals::new(Vec::new())),
+            (String::new(), String::new())
+        );
     }
 
     #[test]

@@ -49,7 +49,7 @@
   "views.head_documents": "文書数",
   "views.command_unavailable": "入力パスをコピー用コマンドで表せません。手元のファイルを指定して ling table または ling contrast を実行してください。",
   "views.command_context": "手元の件数表・コーパス・カタログを指定してください。相対パスは共通の親ディレクトリを基準にしています。TABLE.lingtable、CORPUS.lingcorpus、CATALOG.lx が表示される場合は、手元のパスに置き換えてください。",
-  "views.recompute_context": "手元のコーパスとカタログから数え直します。共通の親ディレクトリで実行するか、パスを書き換えてください。",
+  "views.recompute_context": "手元のコーパスとカタログから数え直します。パスは、サーバーの件数表・コーパス・カタログを含むディレクトリからの相対パスです。大文字のプレースホルダーも含めて、手元のパスに置き換えてください。",
   "views.copy_table": "件数表を使うコマンドをコピー",
   "views.copy": "コピー",
   "views.copied": "コピーしました",

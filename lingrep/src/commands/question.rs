@@ -124,18 +124,11 @@ pub fn run(
     reject_answer_options(subcommand, &args.options)?;
 
     let recorded = asked.and_then(|corpus| corpus.analysis.as_deref());
-    if args.pinned_corpus.is_some() && recorded.is_none() {
-        return Err(CliError::InvalidArgs(
-            "--pinned-corpus requires corpus.analysis in the question".into(),
-        ));
-    }
-    let required = if args.retarget_corpus.is_none()
-        || question.exclude_sentences.is_some()
-        || document.is_some()
-    {
-        recorded
-    } else {
+    let ordinals = question.exclude_sentences.is_some() || document.is_some();
+    let required = if args.any_analysis && !ordinals {
         None
+    } else {
+        recorded
     };
     if document.is_some() && required.is_none() {
         return Err(CliError::InvalidArgs(
@@ -149,11 +142,7 @@ pub fn run(
             args.file.display()
         )));
     }
-    let supplied = args
-        .corpus
-        .as_deref()
-        .or(args.pinned_corpus.as_deref())
-        .or(args.retarget_corpus.as_deref());
+    let supplied = args.corpus.as_deref();
     let Some(corpus) = supplied.or(asked.map(|corpus| corpus.name.as_str())) else {
         return Err(CliError::InvalidArgs(format!(
             "{}: the question names no corpus; give one with --corpus",
@@ -191,9 +180,7 @@ pub fn run(
     }
     let reference = Reference::parse(corpus);
     let pinned = match (&reference, required) {
-        (Some(reference), Some(analysis))
-            if reference.analysis.is_none() && args.retarget_corpus.is_none() =>
-        {
+        (Some(reference), Some(analysis)) if reference.analysis.is_none() && !args.any_analysis => {
             recorded_analysis(&reference.name, analysis)
         }
         _ => None,
@@ -229,10 +216,15 @@ pub fn run(
                         reference.name
                     )
                 });
+            let unpinned = if ordinals {
+                ""
+            } else {
+                ". Pass --any-analysis to ask this corpus anyway"
+            };
             return Err(CliError::Corpus(format!(
                 "the question was asked of analysis {required}, but corpus '{corpus}' has analysis \
                  {found}; its source or analysis settings differ from when the question was saved\
-                 {elsewhere}"
+                 {elsewhere}{unpinned}"
             )));
         }
     }

@@ -338,7 +338,7 @@ pub struct ReportBuildArgs {
     pub question: PathBuf,
 
     /// Use a local corpus with the recorded analysis, by name or path.
-    #[arg(long, alias = "pinned-corpus", value_name = "CORPUS")]
+    #[arg(long, value_name = "CORPUS")]
     pub corpus: Option<String>,
 
     /// Limit frequency rows per partition.
@@ -406,12 +406,10 @@ pub struct QuestionRunArgs {
     #[arg(long, value_name = "CORPUS")]
     pub corpus: Option<String>,
 
-    /// Ask another corpus, by name or path. Document and sentence ordinals require the saved analysis.
-    #[arg(long, value_name = "CORPUS", conflicts_with_all = ["corpus", "pinned_corpus"])]
-    pub retarget_corpus: Option<String>,
-
-    #[arg(long, hide = true, value_name = "CORPUS", conflicts_with = "corpus")]
-    pub pinned_corpus: Option<String>,
+    /// Accept a corpus whose analysis differs from the saved one. Document and
+    /// sentence ordinals require the saved analysis.
+    #[arg(long)]
+    pub any_analysis: bool,
 
     /// Answer with `summarize` instead of `matches`.
     #[arg(long)]
