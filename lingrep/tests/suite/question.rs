@@ -328,7 +328,7 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
         .env("LINGREP_CORPUS_HOME", &store)
         .args(["--json", "question", "run"])
         .arg(&file)
-        .args(["--retarget-corpus", "animals"])
+        .args(["--corpus", "animals", "--any-analysis"])
         .output()
         .unwrap();
     assert!(!moved.status.success());
@@ -501,13 +501,10 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     }
 
     let file = directory.path().join("question.json");
-    let run = |document: serde_json::Value, corpus: Option<(&str, &str)>| {
+    let run = |document: serde_json::Value, options: &[&str]| {
         fs::write(&file, document.to_string()).unwrap();
         let mut command = ling();
-        command.args(["question", "run"]).arg(&file);
-        if let Some((flag, corpus)) = corpus {
-            command.args([flag, corpus]);
-        }
+        command.args(["question", "run"]).arg(&file).args(options);
         command.args(["--", "--limit", "all"]).output().unwrap()
     };
     let portable = serde_json::json!({
@@ -525,39 +522,36 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     };
 
     for corpus in ["cats", "dogs"] {
-        let answered = run(portable.clone(), Some(("--corpus", corpus)));
+        let answered = run(portable.clone(), &["--corpus", corpus]);
         assert_success(&answered);
         assert_eq!(match_records(&answered.stdout), direct(corpus));
     }
-    let unnamed = run(portable.clone(), None);
+    let unnamed = run(portable.clone(), &[]);
     assert!(!unnamed.status.success());
     assert!(String::from_utf8_lossy(&unnamed.stderr).contains("--corpus"));
 
     let mut pinned = portable.clone();
     pinned["corpus"] = serde_json::json!({"name": "cats", "analysis": analyses[0]});
-    let same = run(pinned.clone(), Some(("--corpus", "cats")));
+    let same = run(pinned.clone(), &["--corpus", "cats"]);
     assert_success(&same);
     assert_eq!(match_records(&same.stdout), direct("cats"));
-    let different = run(pinned.clone(), Some(("--corpus", "dogs")));
+    let different = run(pinned.clone(), &["--corpus", "dogs"]);
     assert!(!different.status.success());
     assert!(different.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&different.stderr).contains(&analyses[0]));
+    let mismatch = String::from_utf8_lossy(&different.stderr);
+    assert!(mismatch.contains(&analyses[0]), "{mismatch}");
+    assert!(mismatch.contains("--any-analysis"), "{mismatch}");
 
-    let moved = run(pinned.clone(), Some(("--retarget-corpus", "dogs")));
+    let moved = run(pinned.clone(), &["--corpus", "dogs", "--any-analysis"]);
     assert_success(&moved);
     assert_eq!(match_records(&moved.stdout), direct("dogs"));
 
-    let legacy = run(pinned.clone(), Some(("--pinned-corpus", "cats")));
-    assert_success(&legacy);
-    assert_eq!(match_records(&legacy.stdout), direct("cats"));
-    let unpinned = run(portable, Some(("--pinned-corpus", "cats")));
-    assert!(!unpinned.status.success());
-    assert!(String::from_utf8_lossy(&unpinned.stderr).contains("corpus.analysis"));
-
     pinned["exclude_sentences"] = serde_json::json!([0]);
-    let tied = run(pinned, Some(("--retarget-corpus", "dogs")));
+    let tied = run(pinned, &["--corpus", "dogs", "--any-analysis"]);
     assert!(!tied.status.success());
-    assert!(String::from_utf8_lossy(&tied.stderr).contains(&analyses[0]));
+    let tied_error = String::from_utf8_lossy(&tied.stderr);
+    assert!(tied_error.contains(&analyses[0]));
+    assert!(!tied_error.contains("--any-analysis"), "{tied_error}");
 }
 
 #[test]

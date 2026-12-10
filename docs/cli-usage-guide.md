@@ -729,7 +729,8 @@ If the question records a corpus analysis, `--link` can use that identity
 and let the server verify it. Use `-- --serve` to search a local corpus in
 the browser.
 
-Use `--retarget-corpus novels` to ask the question of a different analysis.
+Add `--any-analysis` to ask a corpus whose analysis differs from the
+recorded one, such as `--corpus novels --any-analysis` or a rebuilt corpus.
 Questions with a document ordinal or sentence exclusions require their
 recorded analysis.
 
