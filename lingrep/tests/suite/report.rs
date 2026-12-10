@@ -209,7 +209,7 @@ fn report_build_rejects_unsupported_grouping_before_opening_the_corpus() {
         let failure = lingrep_without_dictionary()
             .args(["report", "build"])
             .arg(&question)
-            .arg("--pinned-corpus")
+            .arg("--corpus")
             .arg(dir.path().join("absent.lingcorpus"))
             .arg("--output")
             .arg(&output)
@@ -275,7 +275,7 @@ fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
         "report",
         "build",
         "private-question.json",
-        "--pinned-corpus",
+        "--corpus",
         "private.lingcorpus",
         "--top",
         "1",

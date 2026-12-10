@@ -328,7 +328,7 @@ fn a_question_is_answered_like_its_command_and_only_for_the_analysis_it_names() 
         .env("LINGREP_CORPUS_HOME", &store)
         .args(["--json", "question", "run"])
         .arg(&file)
-        .args(["--corpus", "animals"])
+        .args(["--retarget-corpus", "animals"])
         .output()
         .unwrap();
     assert!(!moved.status.success());
@@ -501,12 +501,12 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     }
 
     let file = directory.path().join("question.json");
-    let run = |document: serde_json::Value, corpus: Option<&str>| {
+    let run = |document: serde_json::Value, corpus: Option<(&str, &str)>| {
         fs::write(&file, document.to_string()).unwrap();
         let mut command = ling();
         command.args(["question", "run"]).arg(&file);
-        if let Some(corpus) = corpus {
-            command.args(["--corpus", corpus]);
+        if let Some((flag, corpus)) = corpus {
+            command.args([flag, corpus]);
         }
         command.args(["--", "--limit", "all"]).output().unwrap()
     };
@@ -525,7 +525,7 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     };
 
     for corpus in ["cats", "dogs"] {
-        let answered = run(portable.clone(), Some(corpus));
+        let answered = run(portable.clone(), Some(("--corpus", corpus)));
         assert_success(&answered);
         assert_eq!(match_records(&answered.stdout), direct(corpus));
     }
@@ -535,32 +535,27 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
 
     let mut pinned = portable.clone();
     pinned["corpus"] = serde_json::json!({"name": "cats", "analysis": analyses[0]});
-    let moved = run(pinned.clone(), Some("dogs"));
-    assert_success(&moved);
-    assert_eq!(match_records(&moved.stdout), direct("dogs"));
-
-    let run_pinned = |document: &serde_json::Value, corpus: &str| {
-        fs::write(&file, document.to_string()).unwrap();
-        ling()
-            .args(["question", "run"])
-            .arg(&file)
-            .args(["--pinned-corpus", corpus])
-            .output()
-            .unwrap()
-    };
-    let same = run_pinned(&pinned, "cats");
+    let same = run(pinned.clone(), Some(("--corpus", "cats")));
     assert_success(&same);
     assert_eq!(match_records(&same.stdout), direct("cats"));
-    let different = run_pinned(&pinned, "dogs");
+    let different = run(pinned.clone(), Some(("--corpus", "dogs")));
     assert!(!different.status.success());
     assert!(different.stdout.is_empty());
     assert!(String::from_utf8_lossy(&different.stderr).contains(&analyses[0]));
-    let unpinned = run_pinned(&portable, "cats");
+
+    let moved = run(pinned.clone(), Some(("--retarget-corpus", "dogs")));
+    assert_success(&moved);
+    assert_eq!(match_records(&moved.stdout), direct("dogs"));
+
+    let legacy = run(pinned.clone(), Some(("--pinned-corpus", "cats")));
+    assert_success(&legacy);
+    assert_eq!(match_records(&legacy.stdout), direct("cats"));
+    let unpinned = run(portable, Some(("--pinned-corpus", "cats")));
     assert!(!unpinned.status.success());
     assert!(String::from_utf8_lossy(&unpinned.stderr).contains("corpus.analysis"));
 
     pinned["exclude_sentences"] = serde_json::json!([0]);
-    let tied = run(pinned, Some("dogs"));
+    let tied = run(pinned, Some(("--retarget-corpus", "dogs")));
     assert!(!tied.status.success());
     assert!(String::from_utf8_lossy(&tied.stderr).contains(&analyses[0]));
 }
@@ -1055,6 +1050,56 @@ fn web_question_replays_pattern_document_and_vector_selections() {
         .unwrap();
     direct_record["data"]["sequence"] = serde_json::json!(0);
     assert_eq!(event, direct_record);
+
+    #[cfg(feature = "web")]
+    {
+        let link = |options: &[&str]| {
+            lingrep()
+                .env("LINGREP_VECTORS_PATH", &vectors)
+                .args(["question", "run"])
+                .arg(&saved)
+                .arg("--corpus")
+                .arg(&artifact)
+                .args(["--", "--link", "research=https://example.test/study/"])
+                .args(options)
+                .output()
+                .unwrap()
+        };
+        let mut with_view = question.clone();
+        with_view["presentation"] = serde_json::json!({"view": {"section": "document"}});
+        with_view["overlaps"] = serde_json::json!("catalog");
+        fs::write(&saved, with_view.to_string()).unwrap();
+        let output = link(&["--limit", "all"]);
+        assert_success(&output);
+        let url = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            url.starts_with("https://example.test/study/#open-question="),
+            "{url}"
+        );
+        for part in [
+            "lingrep.question%2Fv2",
+            "%22pattern%22%3A%22p%22",
+            "%22name%22%3A%22research%22",
+            "%22document%22%3A1",
+            &analysis,
+            &digest,
+        ] {
+            assert!(url.contains(part), "missing {part} in {url}");
+        }
+        assert!(!url.contains("presentation"), "{url}");
+        assert!(!url.contains("%22overlaps%22"), "{url}");
+        let bounded = link(&["--limit", "1"]);
+        assert!(!bounded.status.success());
+        assert!(bounded.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&bounded.stderr).contains("--limit all"));
+        with_view["sample"] = serde_json::json!({"rate_per_million": 500_000});
+        fs::write(&saved, with_view.to_string()).unwrap();
+        let sampled = link(&[]);
+        assert!(!sampled.status.success());
+        assert!(sampled.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&sampled.stderr).contains("sampling"));
+        fs::write(&saved, question.to_string()).unwrap();
+    }
 
     let changed = scratch.path().join("different.vec");
     fs::write(&changed, "2 2\nwalk 1 0\nstroll 0 1\n").unwrap();

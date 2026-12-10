@@ -82,7 +82,7 @@ pub(super) fn build(
     if let Some(top) = args.top {
         summary_options.extend(["--".to_owned(), format!("--top={top}")]);
     }
-    let corpus = args.pinned_corpus.as_deref();
+    let corpus = args.corpus.as_deref();
     let outcome = run_question(
         &question,
         &input,
@@ -137,7 +137,7 @@ fn run_question(
     let mut command = Command::new(std::env::current_exe()?);
     command.args(["--json", "question", "run"]).arg(input);
     if let Some(corpus) = corpus {
-        command.args(["--pinned-corpus", corpus]);
+        command.args(["--corpus", corpus]);
     }
     let mut child = command
         .args(options)
@@ -260,17 +260,17 @@ fn write_reproduction(
             )?;
         }
         Reproduction::Question { args, vectors } => {
-            if args.pinned_corpus.is_some() {
+            if args.corpus.is_some() {
                 html.write_all(b"<p>Use the original <code>question.json</code> and name the matching local corpus <code>corpus.lingcorpus</code>.</p>\n")?;
             } else {
-                html.write_all(b"<p>Save the original question as <code>question.json</code> and use its pinned corpus.</p>\n")?;
+                html.write_all(b"<p>Save the original question as <code>question.json</code> and use the corpus recorded in it.</p>\n")?;
             }
             if vectors.is_some() {
-                html.write_all(b"<p>Set <code>LINGREP_VECTORS_PATH</code> to the word vectors pinned by the question.</p>\n")?;
+                html.write_all(b"<p>Set <code>LINGREP_VECTORS_PATH</code> to the word vectors recorded in the question.</p>\n")?;
             }
             html.write_all(b"<pre><code>ling report build question.json")?;
-            if args.pinned_corpus.is_some() {
-                html.write_all(b" --pinned-corpus corpus.lingcorpus")?;
+            if args.corpus.is_some() {
+                html.write_all(b" --corpus corpus.lingcorpus")?;
             }
             if let Some(top) = args.top {
                 write!(html, " --top {top}")?;

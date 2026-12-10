@@ -686,7 +686,7 @@ ling report build question.json --top 20 --example-limit 20 --output report.html
 
 Omit `--example-limit` for frequencies alone. The report shows the command
 to rerun the question. Keep `question.json` with the report if readers need
-to rerun it. Pass `--pinned-corpus ./local.lingcorpus` to use a local copy.
+to rerun it. Pass `--corpus ./local.lingcorpus` to use a local copy.
 
 ## Saved questions
 
@@ -706,25 +706,27 @@ Pass `--pattern SOURCE` to embed your catalog source. Run
 ```bash
 ling question run question.json
 ling --json question run question.json --summarize -- --top 20
-ling question run question.json --corpus novels
+ling question run question.json --corpus ./local.lingcorpus
 ```
 
-In the web Search results, download `question.json` and copy the CLI command
-under **Query and CLI command**. Run it with the same named corpus or add
-`--pinned-corpus ./local.lingcorpus` before `--`.
+In web Search, download `question.json` and copy the command under **Query
+and CLI command**. Use `--corpus NAME` or `--corpus PATH` to choose a local
+corpus. If the question records an analysis, the CLI verifies it before
+writing results.
 
-Set `corpus.analysis` to pin an analysis. The CLI first tries the recorded
-artifact for that identity. If it is unavailable, the CLI resolves the
-[name](#name-a-corpus) and requires that analysis before writing results.
-Omit the field to use the current analysis.
+To open a saved matching question in web Search, use the corpus name on the
+server:
 
-Pass `--corpus` with a name or path when the question omits `corpus`
-or when you want to override its recorded corpus and analysis. A question with `exclude_sentences` or
-`corpus.document` requires the analysis its ordinals refer to. When the
-name was recorded with that analysis, the error gives the
-`--corpus NAME@ANALYSIS` value that reads the artifact. The question
-interface opens a question without `corpus` against the corpus selected on
-the page.
+```bash
+ling question run question.json -- --link essays=https://example.org/ling/
+```
+
+The link carries the catalog, scope, and selections that affect matches.
+For a local browser session, use `-- --serve`.
+
+Use `--retarget-corpus novels` to ask the question of a different analysis.
+Questions with a document ordinal or sentence exclusions require their
+recorded analysis.
 
 Pass output options such as `--limit`, `--top`, or `--context` after `--`.
 Set scope, sampling, overlap policy, and grouping in the question file.

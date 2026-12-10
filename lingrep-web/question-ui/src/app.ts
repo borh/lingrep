@@ -647,7 +647,7 @@ function render(force=false) {
       $('.kwic-list',panel).addEventListener('click',event=>{const row=(event.target as Element).closest<HTMLElement>('[data-entry-line]');if(row)void openEntryLine(runFor(run.id),Number(row.dataset.entryLine));});
       $<HTMLInputElement>('.line-controls input',panel).addEventListener('input',e=>{filters.set(run.id,(e.target as HTMLInputElement).value);viewLocation=concordanceFor(runFor(run.id));renderLines(panel!,runFor(run.id),true);updateDraft();});
       $('[data-copy]',panel).addEventListener('click',async e=>{
-        const command='ling --json question run question.json -- --context 24';
+        const command='ling --json question run question.json';
         try { await navigator.clipboard.writeText(command);(e.target as HTMLElement).textContent=t('copied'); }
         catch {window.prompt(t('copy'),command);}
       });
@@ -1791,13 +1791,15 @@ function questionDocument(overrides: Partial<SavedQuestion>={}): SavedQuestion {
   return {format:'lingrep.question/v1',...(draftOverlaps?{overlaps:draftOverlaps}:{}),...(digest?{vectors_blake3:digest}:{}),evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),question:'',sections:JSON.stringify(sectionLinks()),...(documentSections.size&&state.current?{attempt:state.current.id}:{}),source,...limitFields(),corpus:$<HTMLSelectElement>('#corpus').value,analysis:analysisExpectation??config.datasets[$<HTMLSelectElement>('#corpus').value].analysis_identity??'',where:controls.where(),...controls.entries(),...(keptPresentation!==null?{presentation:keptPresentation}:{}),...overrides};
 }
 function limitFields():{pattern?:string;document?:number}{const limit=activeLimit();return {...(limit?.pattern?{pattern:limit.pattern}:{}),...(limit?.document!=null?{document:limit.document}:{})};}
-function openQuestion(doc: SavedQuestion) {
+function questionOpenParams(doc: SavedQuestion):URLSearchParams {
   questionSettings(new URLSearchParams(Object.entries(doc).map(([key,value])=>[key,String(value)])));
   const links=parseSections(typeof doc.sections==='string'?doc.sections:null);
-  const dataset=Object.entries(config.datasets).find(([,value])=>value.analysis_identity===doc.analysis)?.[0]??(doc.corpus||$<HTMLSelectElement>('#corpus').value);
+  const dataset=Object.entries(config.datasets).find(([,value])=>value.analysis_identity===doc.analysis)?.[0]??(doc.corpus||$<HTMLSelectElement>('#corpus').value||Object.keys(config.datasets)[0]);
   const {question: _question,...settings}=doc;
-  const params={...settings,corpus:dataset,fresh:'1',run:doc.evidence||links.length?'0':'1'};
-  const url=new URL(location.href);url.hash=new URLSearchParams(params).toString();
+  return new URLSearchParams({...settings,corpus:dataset,fresh:'1',run:doc.evidence||links.length?'0':'1'});
+}
+function openQuestion(doc: SavedQuestion) {
+  const url=new URL(location.href);url.hash=questionOpenParams(doc).toString();
   window.open(url.href,'_blank','noopener');
 }
 $('#remix').addEventListener('click',()=>openQuestion(questionDocument()));
@@ -2098,7 +2100,10 @@ window.addEventListener('popstate',()=>{
 async function init() {
   config=await request<Configuration>('api/questions/config');
   const seed=document.querySelector<HTMLScriptElement>('#question-seed');
-  let params=seedParams(seed?JSON.parse(seed.textContent??'null'):null,location.hash);
+  const open=new URLSearchParams(location.hash.slice(1)).get('open-question');
+  const params=open===null
+    ?seedParams(seed?JSON.parse(seed.textContent??'null'):null,location.hash)
+    :questionOpenParams(savedQuestion(JSON.parse(open)));
   changedCatalog=resolveCatalog(params,servedCatalog()).changed;
   keptPresentation=params.get('presentation');
   $('#catalog-notice').hidden=changedCatalog===null;

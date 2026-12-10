@@ -148,6 +148,19 @@ pub fn pin_vectors(
     Ok(query)
 }
 
+/// Encode a saved question for the browser to open.
+pub fn question_fragment(
+    question: &lingrep_cli_common::protocol::question::Question,
+) -> Result<String, PermalinkError> {
+    let question = serde_json::to_string(question).map_err(|_| PermalinkError::Malformed)?;
+    let fragment = serde_urlencoded::to_string([("open-question", question)])
+        .map_err(|_| PermalinkError::Malformed)?;
+    if fragment.len().saturating_add(2) > MAX_REQUEST_TARGET_LEN {
+        return Err(PermalinkError::TooLarge);
+    }
+    Ok(format!("#{fragment}"))
+}
+
 pub fn decode(query: &str) -> Result<String, PermalinkError> {
     if query.len() > MAX_REQUEST_TARGET_LEN {
         return Err(PermalinkError::Malformed);

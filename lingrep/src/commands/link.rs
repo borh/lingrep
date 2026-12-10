@@ -1,5 +1,8 @@
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
+
+use lingrep_cli_common::protocol::question::{CorpusReference, Question};
 
 use crate::catalog_input::load_and_compile_with_vectors;
 use crate::cli::{
@@ -12,7 +15,10 @@ use super::CommandOutcome;
 use super::query_scope::parse_scope;
 
 enum Target<'a> {
-    Link(&'a str),
+    Link {
+        name: &'a str,
+        base: &'a str,
+    },
     Serve {
         address: &'a str,
         input: &'a QueryInputArgs,
@@ -21,7 +27,7 @@ enum Target<'a> {
 }
 
 struct Request<'a> {
-    target: Target<'a>,
+    target: Result<Target<'a>, CliError>,
     catalog: &'a crate::cli::CatalogArgs,
     clause: Option<&'a str>,
     overlaps: crate::cli::OverlapsArg,
@@ -54,12 +60,20 @@ fn request(cli: &Cli) -> Option<Request<'_>> {
         _ => return None,
     };
     let target = match (link.as_deref(), serve.as_deref()) {
-        (Some(link), _) => Target::Link(link),
-        (None, Some(address)) => Target::Serve {
+        (Some(link), _) => link
+            .split_once('=')
+            .filter(|(name, base)| !name.is_empty() && !base.is_empty())
+            .map(|(name, base)| Target::Link { name, base })
+            .ok_or_else(|| {
+                CliError::InvalidArgs(
+                    "--link takes NAME=URL, such as science=http://127.0.0.1:3000/".into(),
+                )
+            }),
+        (None, Some(address)) => Ok(Target::Serve {
             address,
             input,
             resources,
-        },
+        }),
         (None, None) => return None,
     };
     Some(Request {
@@ -77,19 +91,8 @@ pub fn requested(cli: &Cli) -> bool {
 
 pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliError> {
     let request = request(cli).expect("dispatch checked `requested`");
-    let name = match request.target {
-        Target::Link(link) => {
-            link.split_once('=')
-                .filter(|(name, base)| !name.is_empty() && !base.is_empty())
-                .ok_or_else(|| {
-                    CliError::InvalidArgs(
-                        "--link takes NAME=URL, such as science=http://127.0.0.1:3000/".into(),
-                    )
-                })?
-                .0
-        }
-        Target::Serve { .. } => "default",
-    };
+    let target = request.target?;
+    let name = target.corpus_name();
     let catalog = load_and_compile_with_vectors(
         &request.catalog.catalog_input()?,
         request.vectors,
@@ -115,27 +118,112 @@ pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliE
             }
         })
     })?;
-    match request.target {
-        Target::Link(link) => {
-            let base = link.split_once('=').map_or(link, |(_, base)| base);
-            let base = base.split(['?', '#']).next().unwrap_or(base);
-            let separator = if base.ends_with('/') { "" } else { "/" };
-            writeln!(std::io::stdout(), "{base}{separator}{query}").map_err(CliError::Io)?;
-        }
-        Target::Serve {
-            address,
-            input,
-            resources,
-        } => {
-            lingrep_web::serve::run_until_opening(
-                &server_args(address, input, resources, request.vectors)?,
-                terminal.signal_count(),
-                &query,
-            )
-            .map_err(CliError::from)?;
+    target.open(&query, request.vectors, terminal)
+}
+
+pub fn run_question(
+    cli: &Cli,
+    mut question: Question,
+    artifact: &Path,
+    terminal: &TerminalArbiter,
+) -> Result<CommandOutcome, CliError> {
+    let Command::Matches(matches) = &cli.command else {
+        return Err(CliError::InvalidArgs(
+            "Search links require a matching question. Open the question without grouping or --summarize.".into(),
+        ));
+    };
+    if question.sample.is_some() || question.exclude_sentences.is_some() {
+        return Err(CliError::InvalidArgs(
+            "Search links require a question without sampling or sentence exclusions.".into(),
+        ));
+    }
+    if matches
+        .limit
+        .and_then(crate::presentation::ExplicitLimit::resolve)
+        .is_some()
+        || matches.retain.is_some()
+    {
+        return Err(CliError::InvalidArgs(
+            "Search links run the full question. Drop --retain and omit --limit or use --limit all.".into(),
+        ));
+    }
+    let request = request(cli).expect("dispatch checked `requested`");
+    let target = request.target?;
+    let name = target.corpus_name();
+    lingrep_web::corpus_set::CorpusName::parse(name)
+        .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
+    let catalog = load_and_compile_with_vectors(
+        &request.catalog.catalog_input()?,
+        request.vectors,
+        request.overlaps.into(),
+    )?;
+    parse_scope(request.clause)?;
+    question.catalog.source = catalog.source.text;
+    if matches.overlaps == crate::cli::OverlapsArg::Catalog {
+        question.overlaps = None;
+    }
+    question
+        .catalog
+        .pattern
+        .clone_from(&request.catalog.question_pattern);
+    question.vectors_blake3 = catalog
+        .vectors
+        .as_ref()
+        .map(|table| table.blake3.to_hex().to_string())
+        .or(question.vectors_blake3);
+    question.corpus = Some(CorpusReference {
+        name: name.to_owned(),
+        analysis: Some(crate::corpus_store::analysis_of(artifact)?),
+        document: matches.selection.document,
+    });
+    question.presentation = None;
+    let fragment = lingrep_web::permalink::question_fragment(&question).map_err(|error| {
+        use lingrep_web::permalink::PermalinkError;
+        CliError::InvalidArgs(match error {
+            PermalinkError::TooLarge => {
+                "The question is too large for a link. Open its file in Search.".into()
+            }
+            PermalinkError::Malformed => "could not encode the question link".into(),
+        })
+    })?;
+    target.open(&fragment, request.vectors, terminal)
+}
+
+impl<'a> Target<'a> {
+    fn corpus_name(&self) -> &'a str {
+        match self {
+            Self::Link { name, .. } => name,
+            Self::Serve { .. } => lingrep_web::corpus_set::CorpusName::DEFAULT,
         }
     }
-    Ok(CommandOutcome::Success)
+
+    fn open(
+        self,
+        location: &str,
+        vectors: Option<&Path>,
+        terminal: &TerminalArbiter,
+    ) -> Result<CommandOutcome, CliError> {
+        match self {
+            Self::Link { base, .. } => {
+                let base = base.split(['?', '#']).next().unwrap_or(base);
+                let separator = if base.ends_with('/') { "" } else { "/" };
+                writeln!(std::io::stdout(), "{base}{separator}{location}").map_err(CliError::Io)?;
+            }
+            Self::Serve {
+                address,
+                input,
+                resources,
+            } => {
+                lingrep_web::serve::run_until_opening(
+                    &server_args(address, input, resources, vectors)?,
+                    terminal.signal_count(),
+                    location,
+                )
+                .map_err(CliError::from)?;
+            }
+        }
+        Ok(CommandOutcome::Success)
+    }
 }
 
 fn server_args(

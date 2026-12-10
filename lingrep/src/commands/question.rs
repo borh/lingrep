@@ -137,12 +137,14 @@ pub fn run(
             "--pinned-corpus requires corpus.analysis in the question".into(),
         ));
     }
-    let required =
-        if args.corpus.is_none() || question.exclude_sentences.is_some() || document.is_some() {
-            recorded
-        } else {
-            None
-        };
+    let required = if args.retarget_corpus.is_none()
+        || question.exclude_sentences.is_some()
+        || document.is_some()
+    {
+        recorded
+    } else {
+        None
+    };
     if document.is_some() && required.is_none() {
         return Err(CliError::InvalidArgs(
             "`corpus.document` needs `corpus.analysis`, which identifies the document's artifact"
@@ -155,7 +157,11 @@ pub fn run(
             args.file.display()
         )));
     }
-    let supplied = args.pinned_corpus.as_deref().or(args.corpus.as_deref());
+    let supplied = args
+        .corpus
+        .as_deref()
+        .or(args.pinned_corpus.as_deref())
+        .or(args.retarget_corpus.as_deref());
     let Some(corpus) = supplied.or(asked.map(|corpus| corpus.name.as_str())) else {
         return Err(CliError::InvalidArgs(format!(
             "{}: the question names no corpus; give one with --corpus",
@@ -163,8 +169,10 @@ pub fn run(
         )));
     };
     let reference = Reference::parse(corpus);
-    let pinned = match (&args.corpus, &reference, recorded) {
-        (None, Some(reference), Some(analysis)) if reference.analysis.is_none() => {
+    let pinned = match (&reference, required) {
+        (Some(reference), Some(analysis))
+            if reference.analysis.is_none() && args.retarget_corpus.is_none() =>
+        {
             recorded_analysis(&reference.name, analysis)
         }
         _ => None,
@@ -278,12 +286,16 @@ pub fn run(
         "--pattern".into(),
         source.into(),
         "--corpus".into(),
-        artifact.into(),
+        artifact.as_os_str().to_owned(),
     ];
-    if let Some(clause) = question.scope.filter(|clause| !clause.trim().is_empty()) {
+    if let Some(clause) = question
+        .scope
+        .as_deref()
+        .filter(|clause| !clause.trim().is_empty())
+    {
         command.extend(["--where".into(), clause.into()]);
     }
-    if let Some(overlaps) = question.overlaps {
+    if let Some(overlaps) = question.overlaps.as_deref() {
         command.extend(["--overlaps".into(), overlaps.into()]);
     }
     if let Some(sample) = &question.sample {
@@ -320,9 +332,23 @@ pub fn run(
         Command::Summarize(args) => (&mut args.catalog, &mut args.selection),
         _ => return Err(CliError::InvalidArgs("expected a matching command".into())),
     };
-    catalog.question_pattern = question.catalog.pattern.filter(|name| !name.is_empty());
+    catalog.question_pattern = question
+        .catalog
+        .pattern
+        .as_ref()
+        .filter(|name| !name.is_empty())
+        .cloned();
     catalog.question_vectors = vectors;
     selection.document = document;
+    #[cfg(feature = "web")]
+    if super::link::requested(&lowered) {
+        if args.save_match_set.is_some() {
+            return Err(CliError::InvalidArgs(
+                "open the question and save its match set in separate commands".into(),
+            ));
+        }
+        return super::link::run_question(&lowered, question, &artifact, terminal);
+    }
     let config = lowered.execution_config()?;
     if let (Some(destination), Some(question), Command::Matches(matches)) =
         (&args.save_match_set, stored_question, &lowered.command)
