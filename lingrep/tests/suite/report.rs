@@ -188,6 +188,55 @@ fn report_command(html: &str) -> &str {
 }
 
 #[test]
+fn report_renders_a_sampled_summary_that_omits_documents_without_sampled_sentences() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.jsonl");
+    fs::write(&input, "{\"text\":\"猫。猫。\"}\n{\"text\":\"猫。\"}\n").unwrap();
+    let dictionary = MiniDictionary::new();
+    let corpus = dir.path().join("fixture.lingcorpus");
+    assert_success(
+        &lingrep()
+            .args(["corpus", "build", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--output")
+            .arg(&corpus)
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let sampled = (0..32)
+        .map(|seed| {
+            let output = lingrep_without_dictionary()
+                .args(["--json", "summarize", "--by-document", "--corpus"])
+                .arg(&corpus)
+                .args(["--pattern", "cat := [text=猫].", "--sample", "0.5"])
+                .args(["--sample-seed", &seed.to_string()])
+                .output()
+                .unwrap();
+            assert_success(&output);
+            output.stdout
+        })
+        .find(|summary| {
+            let events = crate::support::parse_jsonl(summary);
+            let documents = events
+                .iter()
+                .filter(|event| event["type"] == "document")
+                .count();
+            let complete = events.last().unwrap();
+            documents == 1 && complete["data"]["counters"]["documents_admitted"] == 2
+        })
+        .expect("a seed samples sentences from one of the two admitted documents");
+    let summary = dir.path().join("summary.jsonl");
+    fs::write(&summary, sampled).unwrap();
+
+    let report = dir.path().join("report.html");
+    assert_success(&render_report(&summary, None, &report));
+    let html = fs::read_to_string(&report).unwrap();
+    assert!(html.contains("<dt>Admitted documents</dt><dd>2</dd>"));
+    assert!(html.contains("<dt>Sample</dt>"));
+}
+
+#[test]
 fn report_build_rejects_unsupported_grouping_before_opening_the_corpus() {
     let dir = tempfile::tempdir().unwrap();
     let question = dir.path().join("question.json");

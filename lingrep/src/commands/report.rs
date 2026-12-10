@@ -495,9 +495,13 @@ fn render_summary(
         ));
     }
     let counts = &summary.complete.counters;
+    let documents_agree = if summary.run.sample.is_some() {
+        admitted.documents <= counts.documents_admitted
+    } else {
+        admitted.documents == counts.documents_admitted
+    };
     if admitted.last_document.is_some()
-        && (admitted.documents != counts.documents_admitted
-            || admitted.sentences != counts.sentences_admitted)
+        && !(documents_agree && admitted.sentences == counts.sentences_admitted)
     {
         return Err(invalid(
             &args.summary,
