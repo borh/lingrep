@@ -95,7 +95,7 @@ tikv-jemallocator.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { workspace = true, features = ["resource"] }
+nix = { workspace = true, features = ["resource", "signal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sysctl = "0.7.1"

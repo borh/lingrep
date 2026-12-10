@@ -518,6 +518,13 @@ pub(crate) fn resolve_query_sample(
     Ok(sample)
 }
 
+/// How long a cancelled child may take to exit before it is killed.
+const CHILD_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Waits for a `ling` child. On cancellation the child is sent SIGTERM, which
+/// `ling` handles as a cancellation, and is killed only if it outlives
+/// [`CHILD_CANCEL_GRACE`].
 pub(super) fn wait_for_child(
     child: &mut std::process::Child,
     terminal: &crate::terminal::TerminalArbiter,
@@ -529,11 +536,25 @@ pub(super) fn wait_for_child(
             break status;
         }
         if terminal.cancellation().is_cancelled() {
-            let _ = child.kill();
-            child.wait()?;
+            #[cfg(unix)]
+            if let Ok(pid) = i32::try_from(child.id()) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGTERM,
+                );
+            }
+            let deadline = std::time::Instant::now() + CHILD_CANCEL_GRACE;
+            while child.try_wait()?.is_none() {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait()?;
+                    break;
+                }
+                std::thread::sleep(CHILD_POLL);
+            }
             return Ok(CommandOutcome::Cancelled);
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::thread::sleep(CHILD_POLL);
     };
     Ok(if terminal.cancellation().is_cancelled() {
         CommandOutcome::Cancelled
@@ -657,5 +678,32 @@ mod tests {
             outcome,
             Finished::Publish(("validated", "validated then finalized".to_owned()))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_child_exits_through_its_own_signal_handler() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let terminal = TerminalArbiter::new();
+        assert!(terminal.try_cancel(signal_hook::consts::SIGINT));
+
+        let outcome = wait_for_child(&mut child, &terminal).unwrap();
+
+        assert_eq!(outcome, crate::commands::CommandOutcome::Cancelled);
+        assert_eq!(child.wait().unwrap().code(), Some(7));
     }
 }
