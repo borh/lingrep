@@ -3003,9 +3003,20 @@ async function init() {
     config = await request('api/questions/config');
     const seed = document.querySelector('#question-seed');
     const open = new URLSearchParams(location.hash.slice(1)).get('open-question');
-    const params = open === null
-        ? seedParams(seed ? JSON.parse(seed.textContent ?? 'null') : null, location.hash)
-        : questionOpenParams(savedQuestion(JSON.parse(open)));
+    const seeded = (hash) => seedParams(seed ? JSON.parse(seed.textContent ?? 'null') : null, hash);
+    let params;
+    if (open === null)
+        params = seeded(location.hash);
+    else
+        try {
+            params = questionOpenParams(savedQuestion(JSON.parse(open)));
+        }
+        catch (error) {
+            const ja = locale === 'ja';
+            const reason = error instanceof SyntaxError ? (ja ? 'この問いのリンクは不完全です。' : 'This question link is incomplete.') : errorMessage(error);
+            params = seeded('');
+            params.set('notice', `${reason}${ja ? '既定の問いを表示しています。' : ' The default question is shown instead.'}`);
+        }
     changedCatalog = resolveCatalog(params, servedCatalog()).changed;
     keptPresentation = params.get('presentation');
     $('#catalog-notice').hidden = changedCatalog === null;

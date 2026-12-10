@@ -4141,6 +4141,48 @@ async fn the_skip_links_move_focus_and_a_pasted_question_link_runs_without_an_er
     result
 }
 
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn a_question_link_runs_its_question_and_a_truncated_link_leaves_search_enabled()
+-> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        let root = served.base.trim_end_matches("frequencies");
+        let question = serde_json::from_value(json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": ENTRY_CATALOG, "pattern": "noun"},
+        }))
+        .unwrap();
+        let fragment = lingrep_web::permalink::question_fragment(&question).unwrap();
+        let opened = format!(
+            "return document.querySelector('#source').value === {ENTRY_CATALOG:?} && document.querySelectorAll('.kwic-row').length > 0 && document.querySelector('#error').hidden"
+        );
+        open(&driver, &format!("{root}{fragment}"), &opened).await?;
+        assert_no_page_errors(&driver).await?;
+
+        open(
+            &driver,
+            &format!("{root}{}", &fragment[..fragment.len() / 2]),
+            "return !document.querySelector('#error').hidden",
+        )
+        .await?;
+        observed(
+            &driver,
+            &format!(
+                "return [document.querySelector('#run').disabled, document.querySelector('#error').textContent, document.querySelector('#source').value === {ENTRY_CATALOG:?}]"
+            ),
+            json!([false, "This question link is incomplete. The default question is shown instead.", false]),
+            "the link error beside an enabled Search button and the default question",
+        )
+        .await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
 /// Safari does not focus a button on mouse click, so after a token click focus
 /// is on `#results`; the test focuses `#results` to reproduce that in Chromium.
 #[tokio::test]
