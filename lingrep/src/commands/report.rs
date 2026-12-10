@@ -333,7 +333,7 @@ fn read_query(
     path: &Path,
     mode: QueryMode,
     terminal: &TerminalArbiter,
-    mut visit: impl FnMut(QueryEvent) -> Result<(), CliError>,
+    mut visit: impl FnMut(&QueryRun, QueryEvent) -> Result<(), CliError>,
 ) -> Result<Option<QueryStream>, CliError> {
     let read_error = |error| CliError::from(error).at_path(path);
     let mut reader = BufReader::new(File::open(path).map_err(read_error)?);
@@ -380,7 +380,10 @@ fn read_query(
                 if matches!(event, QueryEvent::Match(_) | QueryEvent::Summary(_)) {
                     result_rows += 1;
                 }
-                visit(event)?;
+                let Some(run) = &run else {
+                    return Err(invalid(path, "expected a run record first"));
+                };
+                visit(run, event)?;
             }
         }
     }
@@ -486,66 +489,72 @@ fn render_summary(
     let on_output = |error| CliError::from(error).at_path(&args.output);
     let mut active = None;
     let mut admitted = DocumentAdmissions::default();
-    let summary = read_query(&args.summary, QueryMode::Summarize, terminal, |event| {
-        match event {
-            QueryEvent::Document(document) => {
-                if matches!(active, Some(SummaryTable::Frequencies { .. })) {
-                    return Err(invalid(
-                        &args.summary,
-                        "document admissions must precede frequency rows",
-                    ));
+    let summary = read_query(
+        &args.summary,
+        QueryMode::Summarize,
+        terminal,
+        |run, event| {
+            match event {
+                QueryEvent::Document(document) => {
+                    if matches!(active, Some(SummaryTable::Frequencies { .. })) {
+                        return Err(invalid(
+                            &args.summary,
+                            "document admissions must precede frequency rows",
+                        ));
+                    }
+                    admitted
+                        .push(&document)
+                        .map_err(|reason| invalid(&args.summary, reason))?;
+                    SummaryTable::Documents
+                        .start(&mut active, html)
+                        .map_err(on_output)?;
+                    writeln!(
+                        html,
+                        "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td></tr>",
+                        document.document, document.sentences_admitted, document.tokens_admitted
+                    )
+                    .map_err(on_output)?;
                 }
-                admitted
-                    .push(&document)
-                    .map_err(|reason| invalid(&args.summary, reason))?;
-                SummaryTable::Documents
+                QueryEvent::Summary(row) => {
+                    if row.document.is_some() != admitted.last_document.is_some() {
+                        return Err(invalid(
+                            &args.summary,
+                            "frequency rows disagree with document admissions",
+                        ));
+                    }
+                    SummaryTable::Frequencies {
+                        by_document: row.document.is_some(),
+                    }
                     .start(&mut active, html)
                     .map_err(on_output)?;
-                writeln!(
-                    html,
-                    "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td></tr>",
-                    document.document, document.sentences_admitted, document.tokens_admitted
-                )
-                .map_err(on_output)?;
-            }
-            QueryEvent::Summary(row) => {
-                if row.document.is_some() != admitted.last_document.is_some() {
+                    write!(
+                        html,
+                        "<tr><th scope=\"row\">{}</th><td>",
+                        Html(&row.pattern)
+                    )
+                    .map_err(on_output)?;
+                    write_group(html, &row.group, &run.analyzer.language_policy)
+                        .map_err(on_output)?;
+                    if let Some(width) = row.token_width {
+                        write!(html, " ({width} tokens)").map_err(on_output)?;
+                    }
+                    html.write_all(b"</td>").map_err(on_output)?;
+                    if let Some(document) = row.document {
+                        write!(html, "<td>{document}</td>").map_err(on_output)?;
+                    }
+                    writeln!(html, "<td>{}</td><td>{}</td></tr>", row.rank, row.count)
+                        .map_err(on_output)?;
+                }
+                _ => {
                     return Err(invalid(
                         &args.summary,
-                        "frequency rows disagree with document admissions",
+                        "use a corpus or per-document frequency summary",
                     ));
                 }
-                SummaryTable::Frequencies {
-                    by_document: row.document.is_some(),
-                }
-                .start(&mut active, html)
-                .map_err(on_output)?;
-                write!(
-                    html,
-                    "<tr><th scope=\"row\">{}</th><td>",
-                    Html(&row.pattern)
-                )
-                .map_err(on_output)?;
-                write_group(html, &row.group).map_err(on_output)?;
-                if let Some(width) = row.token_width {
-                    write!(html, " ({width} tokens)").map_err(on_output)?;
-                }
-                html.write_all(b"</td>").map_err(on_output)?;
-                if let Some(document) = row.document {
-                    write!(html, "<td>{document}</td>").map_err(on_output)?;
-                }
-                writeln!(html, "<td>{}</td><td>{}</td></tr>", row.rank, row.count)
-                    .map_err(on_output)?;
             }
-            _ => {
-                return Err(invalid(
-                    &args.summary,
-                    "use a corpus or per-document frequency summary",
-                ));
-            }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     let Some(summary) = summary else {
         return Ok(None);
     };
@@ -585,11 +594,14 @@ fn render_summary(
     Ok(Some(summary))
 }
 
-fn write_group(html: &mut impl Write, group: &SummaryGroupData) -> io::Result<()> {
+fn write_group(html: &mut impl Write, group: &SummaryGroupData, lang: &str) -> io::Result<()> {
+    let lang = Html(lang);
     match group {
         SummaryGroupData::Surface { value }
         | SummaryGroupData::Unit { value }
-        | SummaryGroupData::Term { value } => write!(html, "{}", Html(value)),
+        | SummaryGroupData::Term { value } => {
+            write!(html, "<span lang=\"{lang}\">{}</span>", Html(value))
+        }
         SummaryGroupData::Key { fields } => {
             for (index, field) in fields.iter().enumerate() {
                 if index != 0 {
@@ -597,7 +609,12 @@ fn write_group(html: &mut impl Write, group: &SummaryGroupData) -> io::Result<()
                 }
                 match field {
                     ProtocolKeyField::Scalar { name, value } => {
-                        write!(html, "{} = <q>{}</q>", Html(name), Html(value))?;
+                        write!(
+                            html,
+                            "{} = <q lang=\"{lang}\">{}</q>",
+                            Html(name),
+                            Html(value)
+                        )?;
                     }
                     ProtocolKeyField::List { name, values } => {
                         write!(html, "{} = [", Html(name))?;
@@ -605,7 +622,7 @@ fn write_group(html: &mut impl Write, group: &SummaryGroupData) -> io::Result<()
                             if index != 0 {
                                 html.write_all(b", ")?;
                             }
-                            write!(html, "<q>{}</q>", Html(value))?;
+                            write!(html, "<q lang=\"{lang}\">{}</q>", Html(value))?;
                         }
                         html.write_all(b"]")?;
                     }
@@ -760,16 +777,17 @@ fn render_examples(
         <thead><tr><th scope=\"col\">Pattern</th><th scope=\"col\">Document ID</th>\
         <th scope=\"col\">Sentence ID</th><th scope=\"col\">Match</th><th scope=\"col\">Sentence</th>\
         </tr></thead><tbody>\n")?;
-    let examples = read_query(path, QueryMode::Matches, terminal, |event| {
+    let examples = read_query(path, QueryMode::Matches, terminal, |run, event| {
         let QueryEvent::Match(record) = event else {
             return Err(invalid(path, "expected a match record"));
         };
         let evidence = record
             .evidence
             .ok_or_else(|| invalid(path, "rerun matches with --evidence"))?;
+        let lang = Html(&run.analyzer.language_policy);
         writeln!(
             html,
-            "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td><td lang=\"{lang}\">{}</td><td lang=\"{lang}\">{}</td></tr>",
             Html(&record.pattern),
             record.document_ordinal,
             record.document_sentence_ordinal,
