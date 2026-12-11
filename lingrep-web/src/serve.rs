@@ -43,9 +43,8 @@ pub fn run_until(args: &Args, signals: watch::Receiver<u32>) -> Result<(), Serve
     run_with(args, move || signals, None)
 }
 
-/// As [`run_until`], and prints the address of `query`, a
-/// [`crate::permalink::workbench_link`], on the line after the listening
-/// address, then opens it with the program named by `BROWSER` or the
+/// As [`run_until`], with `source` as the default catalog. Prints the URL
+/// with the supplied query or fragment and opens it with `BROWSER` or the
 /// platform's opener.
 ///
 /// # Errors
@@ -55,14 +54,20 @@ pub fn run_until_opening(
     args: &Args,
     signals: watch::Receiver<u32>,
     query: &str,
+    source: &str,
 ) -> Result<(), ServeError> {
-    run_with(args, move || signals, Some(query))
+    run_with(args, move || signals, Some(Opening { query, source }))
+}
+
+struct Opening<'a> {
+    query: &'a str,
+    source: &'a str,
 }
 
 fn run_with(
     args: &Args,
     signals: impl FnOnce() -> watch::Receiver<u32> + Send,
-    query: Option<&str>,
+    opening: Option<Opening<'_>>,
 ) -> Result<(), ServeError> {
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
     tracing_subscriber::fmt()
@@ -82,7 +87,7 @@ fn run_with(
     );
     block_on(async move {
         let signals = signals();
-        let result = serve(args, config, Arc::clone(&context), signals.clone(), query).await;
+        let result = serve(args, config, Arc::clone(&context), signals.clone(), opening).await;
         stop_corpus_builds(&context, signals).await;
         result
     })
@@ -163,7 +168,7 @@ async fn serve(
     config: Config,
     context: Arc<ServerContext>,
     signals: watch::Receiver<u32>,
-    query: Option<&str>,
+    opening: Option<Opening<'_>>,
 ) -> Result<(), String> {
     let addr = format!("{}:{}", args.host, args.port);
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -172,7 +177,9 @@ async fn serve(
     let addr = listener
         .local_addr()
         .map_err(|error| format!("cannot listen on {addr}: {error}"))?;
-    let Some(store) = unless_signalled(&signals, store_in(args, config, context)).await else {
+    let seed = opening.as_ref().map(|opening| opening.source);
+    let Some(store) = unless_signalled(&signals, store_in(args, config, context, seed)).await
+    else {
         tracing::info!("termination signal received during startup");
         return Ok(());
     };
@@ -181,7 +188,7 @@ async fn serve(
     let app = app_router_at(store, &args.base_path);
 
     println!("lingrep-web listening on http://{addr}");
-    if let Some(query) = query {
+    if let Some(Opening { query, .. }) = opening {
         let base = args.base_path.as_str().trim_end_matches('/');
         let link = format!("http://{addr}{base}/{query}");
         println!("{link}");
@@ -322,13 +329,14 @@ pub async fn store(args: &Args, config: Config) -> Result<RequestStore, String> 
         ServerContext::with_dictionary(config.dict_path.as_ref().map(PathBuf::from))
             .map_err(|error| format!("cannot create server scan pool: {error}"))?,
     );
-    store_in(args, config, context).await
+    store_in(args, config, context, None).await
 }
 
 async fn store_in(
     args: &Args,
     config: Config,
     context: Arc<ServerContext>,
+    seed: Option<&str>,
 ) -> Result<RequestStore, String> {
     use lingrep_core::analysis::{NormalizationPolicy, SudachiSplit};
     let normalization = if args.sample_nfc {
@@ -392,8 +400,11 @@ async fn store_in(
         &args.reading_sidecar,
         &config.corpora,
     )?);
-    let default_pattern = crate::cli::read_default_pattern(args.patterns_path());
-    let sample_seed = args.patterns.is_some().then(|| default_pattern.clone());
+    let default_pattern = seed.map_or_else(
+        || crate::cli::read_default_pattern(args.patterns_path()),
+        str::to_owned,
+    );
+    let sample_seed = (seed.is_some() || args.patterns.is_some()).then(|| default_pattern.clone());
     let catalogs = std::sync::Arc::new(crate::catalog_index::CatalogIndex::discover(
         &crate::cli::resolve_pattern_root(args),
     ));

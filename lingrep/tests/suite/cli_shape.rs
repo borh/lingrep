@@ -288,17 +288,22 @@ fn serve_flag_serves_the_commands_corpus_and_prints_the_link_for_its_query() {
         lingrep_core::fsm::policy_program::Overlaps::Catalog,
     )
     .unwrap();
-    let serve = |arguments: &[&str]| {
-        let mut child = lingrep_std()
-            .args(arguments)
-            .arg("--patterns")
-            .arg(&patterns)
+    let serve = |arguments: &[&str], inline: bool| {
+        let mut command = lingrep_std();
+        command.args(arguments).current_dir(directory.path());
+        if inline {
+            command.args(["--pattern", "cat := [text=猫].\n"]);
+        } else {
+            command.arg("--patterns").arg(&patterns);
+        }
+        let mut child = command
             .arg(&input)
             .arg("--dict-path")
             .arg(dictionary.path())
             .env("BROWSER", &browser)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
+            .env("RUST_LOG", "warn")
             .spawn()
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -330,13 +335,25 @@ fn serve_flag_serves_the_commands_corpus_and_prints_the_link_for_its_query() {
         let link = std::fs::read_to_string(&opened).unwrap_or_default();
         let _ = std::fs::remove_file(&opened);
         crate::support::signal_child(&child, libc::SIGINT).unwrap();
-        let code = child.wait().unwrap().code();
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("default pattern file unreadable"),
+            "{stderr}"
+        );
+        let code = output.status.code();
         (lines, address, response, link, code)
     };
 
-    for subcommand in ["matches", "summarize"] {
-        let (lines, address, response, link, code) =
-            serve(&[subcommand, "--serve", "--where", "@document.year >= 2010"]);
+    for (subcommand, inline) in [
+        ("matches", false),
+        ("summarize", false),
+        ("summarize", true),
+    ] {
+        let (lines, address, response, link, code) = serve(
+            &[subcommand, "--serve", "--where", "@document.year >= 2010"],
+            inline,
+        );
         assert_eq!(format!("{link}\n"), lines[1], "{subcommand}");
         assert_eq!(
             lines,
@@ -357,7 +374,7 @@ fn serve_flag_serves_the_commands_corpus_and_prints_the_link_for_its_query() {
         .local_addr()
         .unwrap()
         .port();
-    let (_, address, _, _, code) = serve(&["matches", &format!("--serve=localhost:{port}")]);
+    let (_, address, _, _, code) = serve(&["matches", &format!("--serve=localhost:{port}")], false);
     assert!(address.ends_with(&format!(":{port}")), "{address}");
     assert_eq!(code, Some(0));
 

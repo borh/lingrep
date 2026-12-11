@@ -126,7 +126,7 @@ pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliE
             }
         })
     })?;
-    target.open(&query, request.vectors, terminal)
+    target.open(&query, &catalog.source.text, request.vectors, terminal)
 }
 
 pub fn run_question(
@@ -221,7 +221,12 @@ pub fn run_question(
             PermalinkError::Malformed => "could not encode the question link".into(),
         })
     })?;
-    target.open(&fragment, request.vectors, terminal)
+    target.open(
+        &fragment,
+        &question.catalog.source,
+        request.vectors,
+        terminal,
+    )
 }
 
 impl<'a> Target<'a> {
@@ -235,6 +240,7 @@ impl<'a> Target<'a> {
     fn open(
         self,
         location: &str,
+        source: &str,
         vectors: Option<&Path>,
         terminal: &TerminalArbiter,
     ) -> Result<CommandOutcome, CliError> {
@@ -253,6 +259,7 @@ impl<'a> Target<'a> {
                     &server_args(address, input, resources, vectors)?,
                     terminal.signal_count(),
                     location,
+                    source,
                 )
                 .map_err(CliError::from)?;
             }
