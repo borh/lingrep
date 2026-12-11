@@ -87,8 +87,11 @@ to free space. If a run fills its index, narrow the pattern or scope. If
 the server reaches its limit, retry after other runs or exports finish.
 Use concordance pages beyond the 4 MiB preview.
 An oversized preview row keeps its position and links to JSONL.
-`lingrep.question-results/v1` exports all indexed matches. Export memory
-depends on the largest matched sentence.
+`lingrep.question-results/v2` exports all indexed matches. Export memory
+depends on the largest matched sentence. A match record has the fields of a
+`ling --json matches` record. Its `left_context` and `right_context` are the
+tokens next to `span`, in order and without an `index`; a context token whose
+`text` equals its `surface` gives only `surface`.
 
 ## Configure live analysis for the Sample debugger
 

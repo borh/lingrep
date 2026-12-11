@@ -56,6 +56,10 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
   shared equally among the patterns. Each pattern's sheet was limited to 20
   rows.
 - Web Search compresses its results download for browsers that accept it.
+  The download is now `lingrep.question-results/v2`: a context token has no
+  `index`, because the contexts are the tokens next to `span`, and no `text`
+  when it equals `surface`. Scripts that read either field from
+  `left_context` or `right_context` must derive it.
 
 ### Fixed
 
