@@ -207,7 +207,7 @@ pub fn run(
         if !found.eq_ignore_ascii_case(required) {
             let prefix = required.get(..12).unwrap_or(required);
             let elsewhere = Reference::parse(corpus)
-                .filter(|reference| reference.analysis.is_none() && supplied.is_some())
+                .filter(|reference| reference.analysis.is_none())
                 .filter(|reference| recorded_analysis(&reference.name, required).is_some())
                 .map_or_else(String::new, |reference| {
                     format!(

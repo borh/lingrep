@@ -552,6 +552,28 @@ fn a_question_without_a_corpus_is_asked_of_the_one_given() {
     let tied_error = String::from_utf8_lossy(&tied.stderr);
     assert!(tied_error.contains(&analyses[0]));
     assert!(!tied_error.contains("--any-analysis"), "{tied_error}");
+
+    let root = directory.path().join("cats.md");
+    fs::write(&root, "猫。\n猫と犬。\n猫。\n").unwrap();
+    let rebuild = ling()
+        .args(["corpus", "build", "--name", "cats", "--dict-path"])
+        .arg(dictionary.path())
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_success(&rebuild);
+    let mut rebuilt = portable;
+    rebuilt["corpus"] = serde_json::json!({"name": "cats", "analysis": analyses[0]});
+    rebuilt["exclude_sentences"] = serde_json::json!([0]);
+    let recorded = run(rebuilt.clone(), &[]);
+    assert_success(&recorded);
+    let current = run(rebuilt, &["--any-analysis"]);
+    assert!(!current.status.success());
+    let current_error = String::from_utf8_lossy(&current.stderr);
+    assert!(
+        current_error.contains(&format!("--corpus cats@{}", analyses[0].get(..12).unwrap())),
+        "{current_error}"
+    );
 }
 
 #[test]
