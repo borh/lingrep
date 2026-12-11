@@ -579,7 +579,7 @@ mod tests {
         .unwrap()
         .unwrap()
         .to_string();
-        assert!(html.contains("pattern–sentence occurrences"));
+        assert!(html.contains("data-i18n=\"results.pattern_metadata_counts\""));
         assert!(html.contains("value=\"aspect\" selected"));
         assert!(html.contains("name=\"group_patterns_by\" value=\"aspect\""));
         assert!(!html.contains("data-select-pattern="));
@@ -597,6 +597,7 @@ mod tests {
         .to_string();
         assert!(html.contains("data-pattern-metadata-omitted=\"2\""));
         assert!(html.contains("pattern-2"));
+        assert!(!html.contains("data-i18n=\"results.pattern_metadata_counts\""));
         assert!(!html.contains("data-select-pattern=\"0\""));
     }
 

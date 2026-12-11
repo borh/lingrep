@@ -27,6 +27,42 @@
       hx-swap="innerHTML"
       data-pattern-submit="corpus-pattern" data-corpus-search{% if auto_run %} data-autorun{% endif %}{% if run_when_ready %} data-run-when-ready{% endif %}>
     <input type="hidden" name="corpus" value="{{ corpus_context.corpus_key }}">
+    <div class="workbench-run">
+      <div class="permalink-controls">
+          <button type="submit" class="btn btn-primary"><span data-i18n="editor.search">Search corpus</span></button>
+          <button type="button" class="btn btn-secondary sample-drawer-toggle"
+                  data-sample-drawer-toggle aria-expanded="false"
+                  aria-controls="inline-sample-drawer"><span data-i18n="editor.test_sample">Test on sample</span></button>
+          <details class="workbench-starter">
+            <summary data-i18n="results.start_heading">Try one pattern</summary>
+              <p data-i18n="results.start_intro">Select an example to replace the editor contents with one pattern.</p>
+              <ul>
+                <li><button type="button" class="link-button" data-starter-pattern="pattern verb := [upos=VERB]."><code>pattern verb := [upos=VERB].</code></button> <span data-i18n="results.start_tag">Every verb.</span></li>
+                <li><button type="button" class="link-button" data-starter-pattern="pattern okonau := [lemma=行う]."><code>pattern okonau := [lemma=行う].</code></button> <span data-i18n="results.start_lemma">Every form of 行う.</span></li>
+                <li><button type="button" class="link-button" data-starter-pattern="pattern noun_o_verb := [upos=NOUN] を [upos=VERB]."><code>pattern noun_o_verb := [upos=NOUN] を [upos=VERB].</code></button> <span data-i18n="results.start_sequence">A noun, を, then a verb.</span></li>
+              </ul>
+              <p class="muted" data-i18n="results.start_attributes">Tests read the attributes text, surface, lemma, norm, upos and xpos, and namespaced ones such as unidic.cform.</p>
+          </details>
+      </div>
+      <details class="search-scope" data-search-scope data-imrad-labels="{{ self.imrad_labels_json() }}">
+        <summary><span data-i18n="scope.title">Scope</span>: <span data-scope-summary data-i18n="scope.all">All text</span></summary>
+        <input type="hidden" name="search_scope" value="{{ self.scope_json() }}" data-search-scope-value>
+        <div class="scope-presets">
+          <button type="button" class="btn btn-secondary" data-scope-preset="all" data-i18n="scope.all_sections">All sections</button>
+          <button type="button" class="btn btn-secondary" data-scope-preset="main" data-i18n="scope.main">IMRAD + related</button>
+          <button type="button" class="btn btn-secondary" data-scope-preset="clear" data-i18n="scope.clear_all">Clear all filters</button>
+        </div>
+        <fieldset><legend data-i18n="scope.include">Include sections</legend>
+          <div class="scope-options" data-search-scope-options>{% for section in corpus_context.sections() %}<label class="section-scope-option"><input type="checkbox" data-scope-include value="{{ section.label }}"><span>{{ section.label }}</span></label>{% endfor %}</div>
+        </fieldset>
+        <label class="section-scope-option"><input type="checkbox" data-scope-unlabelled checked><span data-i18n="scope.unlabelled">Include unlabelled text</span></label>
+        <label class="scope-clause"><span data-i18n="scope.clause">Only where</span> <input type="text" data-scope-clause aria-describedby="workbench-scope-help workbench-scope-error" spellcheck="false" autocomplete="off" placeholder="@document.year >= 2010"></label>
+        <p class="scope-help" id="workbench-scope-help" data-i18n="scope.clause_help">Filter document or sentence metadata with a --where clause.</p>
+        <div id="workbench-scope-error" data-scope-error></div>
+        <p class="scope-pending" data-scope-pending hidden data-i18n="scope.pending">Changes not applied</p>
+        <button type="submit" class="btn btn-secondary" data-i18n="scope.apply">Apply &amp; rerun</button>
+      </details>
+    </div>
     <div>
         <label class="visually-hidden" for="corpus-pattern"><span data-i18n="editor.pattern_label">Pattern</span></label>
         <div id="corpus-editor" class="corpus-pattern-editor" data-editor-size>
@@ -58,27 +94,7 @@
           <div class="pattern-compare-body" data-compare-body aria-live="polite"></div>
         </details>
     </div>
-    <details class="search-scope" data-search-scope data-imrad-labels="{{ self.imrad_labels_json() }}">
-      <summary><span data-i18n="scope.title">Scope</span>: <span data-scope-summary data-i18n="scope.all">All text</span></summary>
-      <input type="hidden" name="search_scope" value="{{ self.scope_json() }}" data-search-scope-value>
-      <div class="scope-presets">
-        <button type="button" class="btn btn-secondary" data-scope-preset="all" data-i18n="scope.all">All text</button>
-        <button type="button" class="btn btn-secondary" data-scope-preset="main" data-i18n="scope.main">IMRAD + related</button>
-      </div>
-      <fieldset><legend data-i18n="scope.include">Include sections</legend>
-        <div class="scope-options" data-search-scope-options>{% for section in corpus_context.sections() %}<label class="section-scope-option"><input type="checkbox" data-scope-include value="{{ section.label }}"><span>{{ section.label }}</span></label>{% endfor %}</div>
-      </fieldset>
-      <label class="section-scope-option"><input type="checkbox" data-scope-unlabelled checked><span data-i18n="scope.unlabelled">Include unlabelled text</span></label>
-      <label class="scope-clause"><span data-i18n="scope.clause">Only where</span> <input type="text" data-scope-clause spellcheck="false" autocomplete="off" placeholder="@document.year >= 2010"></label>
-      <small class="compound-help" data-i18n="scope.clause_help">Restrict the scope by document or sentence metadata with a --where clause.</small>
-      <p class="scope-pending" data-scope-pending hidden data-i18n="scope.pending">Changes not applied</p>
-      <button type="submit" class="btn btn-secondary" data-i18n="scope.apply">Apply &amp; rerun</button>
-    </details>
     <div class="permalink-controls">
-        <button type="submit" class="btn btn-primary"><span data-i18n="editor.search">Search corpus</span></button>
-        <button type="button" class="btn btn-secondary sample-drawer-toggle"
-                data-sample-drawer-toggle aria-expanded="false"
-                aria-controls="inline-sample-drawer"><span data-i18n="editor.test_sample">Test on sample</span></button>
         <details class="run-options" data-run-options>
             <summary><span data-i18n="editor.run_options">Run options</span>: <span data-run-options-summary></span></summary>
             <div class="run-options-panel">
@@ -238,14 +254,5 @@
 {% endmatch %}
 
 <div id="live-results"></div>
-<div id="results"><section class="idle-start" data-idle-start>
-  <h2 data-i18n="results.start_heading">Start with one pattern</h2>
-  <p data-i18n="results.start_intro">Select an example to replace the editor contents with one pattern.</p>
-  <ul>
-    <li><button type="button" class="link-button" data-starter-pattern="pattern verb := [upos=VERB]."><code>pattern verb := [upos=VERB].</code></button> <span data-i18n="results.start_tag">Every verb.</span></li>
-    <li><button type="button" class="link-button" data-starter-pattern="pattern okonau := [lemma=行う]."><code>pattern okonau := [lemma=行う].</code></button> <span data-i18n="results.start_lemma">Every form of 行う.</span></li>
-    <li><button type="button" class="link-button" data-starter-pattern="pattern noun_o_verb := [upos=NOUN] を [upos=VERB]."><code>pattern noun_o_verb := [upos=NOUN] を [upos=VERB].</code></button> <span data-i18n="results.start_sequence">A noun, を, then a verb.</span></li>
-  </ul>
-  <p class="muted" data-i18n="results.start_attributes">Tests read the attributes text, surface, lemma, norm, upos and xpos, and namespaced ones such as unidic.cform.</p>
-</section></div>
+<div id="results"><div data-idle-start hidden></div></div>
 {% endblock %}

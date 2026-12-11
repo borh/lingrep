@@ -296,7 +296,7 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
     assert_eq!(
         driver
             .find_all(By::Css(
-                "[data-section-comparison] #comparison-section-control"
+                "[data-section-analysis] #comparison-section-control"
             ))
             .await?
             .len(),
@@ -395,7 +395,7 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
         .click()
         .await?;
     driver
-        .find(By::Css("[data-scope-preset='all']"))
+        .find(By::Css("[data-scope-preset='clear']"))
         .await?
         .click()
         .await?;
@@ -457,6 +457,34 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
         .find(By::Css("[data-scope-clause]"))
         .await?
         .clear()
+        .await?;
+    driver
+        .find(By::Css("[data-scope-clause]"))
+        .await?
+        .send_keys("@document.")
+        .await?;
+    driver
+        .find(By::Css("[data-search-scope] button[type='submit']"))
+        .await?
+        .click()
+        .await?;
+    wait_for_selector(
+        &driver,
+        "[data-search-scope][open] [data-scope-error] [data-scope-rejected]",
+    )
+    .await?;
+    let recovery: bool = driver.execute(
+        "const input=document.querySelector('[data-scope-clause]'); return document.activeElement===input && input.getAttribute('aria-invalid')==='true' && document.querySelector('[data-scope-clause-applied]').textContent==='@section = introduction'",
+        vec![],
+    ).await?.convert()?;
+    assert!(
+        recovery,
+        "the invalid clause stays editable beside the applied result scope"
+    );
+    driver
+        .find(By::Css("[data-scope-preset='clear']"))
+        .await?
+        .click()
         .await?;
     driver
         .find(By::Css("[data-search-scope] button[type='submit']"))

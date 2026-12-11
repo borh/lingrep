@@ -1,18 +1,19 @@
 {% import "macros.html" as macros %}
 <div id="section-analysis" data-section-analysis>
+{% match comparison_control %}{% when Some with (control) %}{{ control|safe }}{% when None %}{% endmatch %}
 <section class="detail-view section-comparison-band" data-detail-view="sections" data-section-comparison aria-labelledby="comparison-heading">
-  {% match comparison_control %}{% when Some with (control) %}{{ control|safe }}{% when None %}{% endmatch %}
   {% if metadata_omitted > 0 %}<p class="comparison-note" data-pattern-metadata-omitted="{{ metadata_omitted }}" data-i18n="results.pattern_metadata_omitted" data-i18n-args='{"n": {{ metadata_omitted }}}'>Patterns excluded by the selected filter or grouping · {{ metadata_omitted }}</p>{% endif %}
   {% if grouped_by_catalog %}<p class="comparison-note" data-i18n="results.named_group_counts">Each published pattern contributes its full counts once to every named group that includes any of its definitions. Patterns outside these groups, including derived compounds, are omitted.</p>{% endif %}
-  {% if grouped %}<p class="comparison-note" data-i18n="results.pattern_metadata_counts">Counts sum pattern–sentence occurrences. Two member patterns matching one sentence contribute two; rates may exceed 100%.</p>{% endif %}
+  {% if grouped %}<p class="comparison-note" data-i18n="results.pattern_metadata_counts">Counts are pattern–sentence pairs. Each pattern contributes once per matching sentence. Group rates may exceed 100%.</p>{% endif %}
   <h3 id="comparison-heading">{% if grouped || !pattern_filter.is_empty() %}<span data-i18n="results.selected_section_distribution">Section distribution</span>{% else %}<span data-i18n="results.compare_sections">Section distribution — all patterns</span>{% endif %}</h3>
   {% if !has_selection %}<p class="comparison-note" data-i18n="results.section_selection_empty">Choose at least one section above to show the analyses.</p>{% endif %}
   {% if has_selection && !has_comparison %}<p class="comparison-note" data-i18n="results.section_selection_unavailable">No comparison is available for the selected sections and patterns.</p>{% endif %}
   {% match comparison %}{% when Some with (comparison) %}
-    <div class="section-comparison-scroll">
+    {% if comparison.columns.len() > 3 %}<p class="section-matrix-pan comparison-note" data-i18n="results.matrix_pan">Scroll the table sideways to compare the sections.</p>{% endif %}
+    <div class="section-comparison-scroll" tabindex="0" role="region" aria-labelledby="comparison-heading">
       <table class="section-comparison">
         <thead><tr>
-          <th scope="col">{% if grouped %}<span data-i18n="results.pattern_group_heading">Group</span>{% else %}<span data-i18n="results.col_pattern">Pattern</span>{% endif %}</th>
+          <th scope="col" class="comparison-pattern">{% if grouped %}<span data-i18n="results.pattern_group_heading">Group</span>{% else %}<span data-i18n="results.col_pattern">Pattern</span>{% endif %}</th>
           {% for column in comparison.columns %}<th scope="col" class="comparison-column"><span class="comparison-label">{{ column.label }}</span><span class="comparison-universe">{{ column.universe }}</span></th>{% endfor %}
         </tr></thead>
         <tbody>
@@ -24,7 +25,7 @@
         </tbody>
       </table>
     </div>
-    {% if !grouped %}<p class="comparison-note" data-i18n="results.compare_scale">Every cell is shaded on one scale across the whole table, so rows are comparable. A cell's tooltip gives its share of that section.</p>{% endif %}
+    {% if !grouped %}<p class="comparison-note" data-i18n="results.compare_scale">Cells count sentences with a match. Shading uses one scale across the table. A cell’s tooltip gives its share of that section.</p>{% endif %}
     {% if comparison.hidden_sections > 0 %}<p class="comparison-note" data-i18n="results.compare_hidden" data-i18n-args='{"n": {{ comparison.hidden_sections }}}'>{{ comparison.hidden_sections }} smaller sections are not shown.</p>{% endif %}
     <section class="section-contrast-band" data-detail-view="sections" data-section-contrast aria-labelledby="contrast-heading">
       <h3 id="contrast-heading"><span data-i18n="results.contrast_heading">Rate contrast between two sections</span></h3>
@@ -59,7 +60,7 @@
       </form>
       {% if contrast_selection.is_same_section() %}<p class="comparison-note" data-i18n="results.contrast_same_section">Choose two different sections.</p>{% endif %}
       {% match contrast %}{% when Some with (contrast) %}
-      <div class="section-comparison-scroll">
+      <div class="section-comparison-scroll" tabindex="0" role="region" aria-labelledby="contrast-heading">
         <table class="section-comparison section-contrast">
           <thead><tr>
             <th scope="col">{% if grouped %}<span data-i18n="results.pattern_category">Category</span>{% else %}<span data-i18n="results.col_pattern">Pattern</span>{% endif %}</th>
@@ -80,7 +81,9 @@
           </tbody>
         </table>
       </div>
-      <p class="comparison-note" data-i18n="results.contrast_note">Rates are occurrences per million sentences of each section; the header shows each section’s sentence count and a cell’s tooltip its count. Difference is the compared rate minus the reference rate; ratio is the compared rate over the reference rate.</p>
+      {% if grouped %}<p class="comparison-note" data-i18n="results.contrast_group_unit">Rates are pattern–sentence pairs per million section sentences.</p>
+      {% else %}<p class="comparison-note" data-i18n="results.contrast_sentence_unit">Rates are sentences with a match per million section sentences.</p>{% endif %}
+      <p class="comparison-note" data-i18n="results.contrast_note">Difference subtracts the reference rate from the compared rate. Ratio divides the compared rate by the reference rate.</p>
       {% when None %}{% endmatch %}
     </section>
   {% when None %}{% endmatch %}
@@ -103,7 +106,7 @@
         <option value="cosine"{% if distance_cosine %} selected{% endif %} data-i18n="results.distance_cosine">Cosine</option>
       </select>
     </label>
-    <label class="section-distance"><span data-i18n="results.cluster_minimum_label">Minimum occurrences</span>
+    <label class="section-distance">{% if grouped %}<span data-i18n="results.cluster_minimum_group_label">Minimum pattern–sentence pairs</span>{% else %}<span data-i18n="results.cluster_minimum_label">Minimum matching sentences</span>{% endif %}
       <input type="number" id="cluster-minimum" name="cluster_minimum" value="{{ cluster_minimum }}" min="1" step="1" inputmode="numeric" data-cluster-minimum>
     </label>
   </form>
@@ -119,8 +122,8 @@
 {% if grouped %}    <h3 id="cluster-patterns-heading"><span data-i18n="results.cluster_categories">Groups clustered by section profile</span>{% if !grouped_by_catalog %} · {{ group_patterns_by }}{% endif %}</h3>{% else %}    <h3 id="cluster-patterns-heading"><span data-i18n="results.cluster_patterns">Patterns clustered by section profile</span></h3>{% endif %}
     {% if grouped %}{% call macros::dendrogram_plot(tree, "dendrogram-patterns-title", "results.cluster_categories_aria", "Groups clustered by their section profiles (average linkage).") %}{% endcall %}{% else %}{% call macros::dendrogram_plot(tree, "dendrogram-patterns-title", "results.cluster_aria", "Dendrogram of patterns clustered by their section profiles (agglomerative, average linkage).") %}{% endcall %}{% endif %}
     {% if distance_cosine %}<p class="comparison-note" data-i18n="results.cluster_cosine_distance">Merge height is cosine distance (1 − cosine similarity): 0 means profiles point in the same direction; 1 means they are orthogonal.</p>{% else %}<p class="comparison-note" data-i18n="results.cluster_js_distance">Merge height is Jensen–Shannon distance: 0 means identical profiles; 1 means no shared support.</p>{% endif %}
-{% if grouped %}    <p class="comparison-note" data-i18n="results.cluster_category_scale">Each group is profiled by its pattern–sentence occurrence rate in each section, normalized to unit sum. Linkage is average (UPGMA).</p>{% else %}    <p class="comparison-note" data-i18n="results.cluster_scale">Each pattern is profiled by its occurrence rate per million sentences in each section, normalized to unit sum, so a pattern distributed in proportion to section size has a uniform profile. Linkage is average (UPGMA).</p>{% endif %}
-{% if grouped %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_categories_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} groups with fewer than {{ cluster_minimum }} pattern–sentence occurrences in the displayed sections are left out.</p>{% endif %}{% else %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} patterns with fewer than {{ cluster_minimum }} occurrences in the displayed sections are left out.</p>{% endif %}{% endif %}
+{% if grouped %}    <p class="comparison-note" data-i18n="results.cluster_category_scale">Each group is profiled by its rate of pattern–sentence pairs in each section, normalized to unit sum. Linkage is average (UPGMA).</p>{% else %}    <p class="comparison-note" data-i18n="results.cluster_scale">Each pattern is profiled by the rate of matching sentences per million sentences in each section, normalized to unit sum. A pattern distributed in proportion to section size has a uniform profile. Linkage is average (UPGMA).</p>{% endif %}
+{% if grouped %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_categories_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} groups with fewer than {{ cluster_minimum }} pattern–sentence pairs in the displayed sections are left out.</p>{% endif %}{% else %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} patterns with fewer than {{ cluster_minimum }} matching sentences across the displayed sections are left out.</p>{% endif %}{% endif %}
 {% if grouped %}    {% if tree.insufficient_evidence %}<p class="comparison-note" data-i18n="results.cluster_categories_insufficient">Fewer than two groups have observed occurrences in the displayed sections, so no clustering is reported.</p>{% endif %}{% else %}    {% if tree.insufficient_evidence %}<p class="comparison-note" data-i18n="results.cluster_insufficient">Fewer than two patterns have observed occurrences in the displayed sections, so no clustering is reported.</p>{% endif %}{% endif %}
     {% if tree.degenerate %}<p class="comparison-note" data-i18n="results.cluster_flat">All profiles are identical, so no structure is resolved.</p>{% endif %}
 {% if grouped %}    {% if tree.entities_without_observations > 0 %}<p class="comparison-note" data-i18n="results.cluster_categories_no_data" data-i18n-args='{"n": {{ tree.entities_without_observations }}}'>{{ tree.entities_without_observations }} groups with no occurrences in the displayed sections are omitted.</p>{% endif %}{% else %}    {% if tree.entities_without_observations > 0 %}<p class="comparison-note" data-i18n="results.cluster_no_data" data-i18n-args='{"n": {{ tree.entities_without_observations }}}'>{{ tree.entities_without_observations }} patterns with no occurrences in the displayed sections have no profile to cluster and are omitted.</p>{% endif %}{% endif %}
@@ -133,7 +136,7 @@
     {% if grouped %}{% call macros::dendrogram_plot(tree, "dendrogram-sections-title", "results.cluster_sections_categories_aria", "Sections clustered by their group profiles (average linkage).") %}{% endcall %}{% else %}{% call macros::dendrogram_plot(tree, "dendrogram-sections-title", "results.cluster_sections_aria", "Dendrogram of sections clustered by their pattern profiles (agglomerative, average linkage).") %}{% endcall %}{% endif %}
     {% if distance_cosine %}<p class="comparison-note" data-i18n="results.cluster_cosine_distance">Merge height is cosine distance (1 − cosine similarity): 0 means profiles point in the same direction; 1 means they are orthogonal.</p>{% else %}<p class="comparison-note" data-i18n="results.cluster_js_distance">Merge height is Jensen–Shannon distance: 0 means identical profiles; 1 means no shared support.</p>{% endif %}
 {% if grouped %}    <p class="comparison-note" data-i18n="results.cluster_sections_category_scale">Each section is profiled by its composition over groups: counts are divided by each group's total across the displayed sections, then normalized to unit sum. Linkage is average (UPGMA).</p>{% else %}    <p class="comparison-note" data-i18n="results.cluster_sections_scale">Each section is profiled by its composition over patterns: every count is divided by that pattern's total across the displayed sections, so that a frequent pattern does not dominate, and the result is normalized to unit sum. A section whose composition matches the catalog's overall one therefore has a uniform profile.</p>{% endif %}
-{% if grouped %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_categories_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} groups with fewer than {{ cluster_minimum }} pattern–sentence occurrences in the displayed sections are left out.</p>{% endif %}{% else %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} patterns with fewer than {{ cluster_minimum }} occurrences in the displayed sections are left out.</p>{% endif %}{% endif %}
+{% if grouped %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_categories_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} groups with fewer than {{ cluster_minimum }} pattern–sentence pairs in the displayed sections are left out.</p>{% endif %}{% else %}    {% if below_minimum > 0 %}<p class="comparison-note" data-cluster-below-minimum data-i18n="results.cluster_below_minimum" data-i18n-args='{"n": {{ below_minimum }}, "min": {{ cluster_minimum }}}'>{{ below_minimum }} patterns with fewer than {{ cluster_minimum }} matching sentences across the displayed sections are left out.</p>{% endif %}{% endif %}
     {% if tree.insufficient_evidence %}<p class="comparison-note" data-i18n="results.cluster_sections_insufficient">Fewer than two sections have observed occurrences, so no clustering is reported.</p>{% endif %}
     {% if tree.degenerate %}<p class="comparison-note" data-i18n="results.cluster_sections_flat">All profiles are identical, so no structure is resolved.</p>{% endif %}
 {% if grouped %}    {% if tree.entities_without_observations > 0 %}<p class="comparison-note" data-i18n="results.cluster_sections_categories_no_data" data-i18n-args='{"n": {{ tree.entities_without_observations }}}'>{{ tree.entities_without_observations }} sections with no group occurrences are omitted.</p>{% endif %}{% else %}    {% if tree.entities_without_observations > 0 %}<p class="comparison-note" data-i18n="results.cluster_sections_no_data" data-i18n-args='{"n": {{ tree.entities_without_observations }}}'>{{ tree.entities_without_observations }} sections with no matching patterns have no profile to cluster and are omitted.</p>{% endif %}{% endif %}

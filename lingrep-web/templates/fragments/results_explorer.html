@@ -24,16 +24,16 @@
     <summary><span data-selected-pattern data-i18n="results.patterns">Patterns</span></summary>
     {% if !grouping_fields.is_empty() %}
     <div class="pattern-group-controls">
-      <label><input type="checkbox" class="pattern-group-toggle"> <span data-i18n="results.group_patterns">Group patterns</span></label>
+      <label><input type="checkbox" class="pattern-group-toggle"> <span data-i18n="results.group_patterns">Group pattern list</span></label>
       <label><span data-i18n="results.metadata_field">Metadata field</span> <select class="pattern-group-field" disabled>
         {% for field in grouping_fields %}<option value="{{ field.key }}"{% if field.key == default_grouping_field %} selected{% endif %}>{{ field.label }}</option>{% endfor %}
       </select></label>
     </div>
     {% endif %}
     {% if has_results %}
-    <label class="visually-hidden" for="pattern-rail-filter" data-i18n="results.filter_patterns">Filter patterns by name</label>
+    <label class="visually-hidden" for="pattern-rail-filter" data-i18n="results.filter_patterns">Find a pattern by name</label>
     <input type="search" id="pattern-rail-filter" class="pattern-rail-filter"
-           data-pattern-rail-filter placeholder="Filter patterns…" data-i18n-placeholder="results.filter_placeholder"
+           data-pattern-rail-filter placeholder="Find a pattern…" data-i18n-placeholder="results.filter_placeholder"
            autocomplete="off" spellcheck="false">
     <div id="export-control">{% call macros::export_link(workbench_id, revision) %}{% endcall %}</div>
     <table id="pattern-table"><thead><tr><th data-i18n="results.col_pattern">Pattern</th><th class="numeric-heading" data-i18n="results.col_matches">Corpus matches</th></tr></thead><tbody id="pattern-rows">

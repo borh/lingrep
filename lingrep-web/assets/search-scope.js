@@ -7,6 +7,12 @@ export function defaultScope(labels, preferred) {
         : { included_sections: null, include_unlabelled: true };
 }
 
+export function scopeWithPreset(scope, preset, labels, preferred) {
+    if (preset === "clear") return { included_sections: null, include_unlabelled: true };
+    if (preset === "main") return { ...scope, ...defaultScope(labels, preferred) };
+    return { ...scope, included_sections: null };
+}
+
 export function readScope(control) {
     const inputs = [...control.querySelectorAll("[data-scope-include]")];
     const selected = inputs.filter(input => input.checked).map(input => input.value).sort();
@@ -20,20 +26,29 @@ export function readScope(control) {
 }
 
 let useDefault = false;
+let appliedScope;
+let submittedScope;
 
 function seed(control, scope) {
     const clause = control.querySelector("[data-scope-clause]");
-    if (clause && "clause" in scope) clause.value = scope.clause ?? "";
+    if (clause) clause.value = scope.clause ?? "";
     control.querySelector("[data-scope-unlabelled]").checked = scope.include_unlabelled;
     for (const input of control.querySelectorAll("[data-scope-include]")) {
         input.checked = scope.included_sections === null || scope.included_sections.includes(input.value);
     }
 }
 
-function update(control, changed = true) {
+function clearError(control) {
+    control.querySelector("[data-scope-error]")?.replaceChildren();
+    control.querySelector("[data-scope-clause]")?.removeAttribute("aria-invalid");
+}
+
+function update(control) {
     if (!document.querySelector(".corpus-context[data-corpus-digest]")) return;
     const scope = readScope(control);
-    control.querySelector("[data-search-scope-value]").value = JSON.stringify(scope);
+    const encoded = JSON.stringify(scope);
+    control.querySelector("[data-search-scope-value]").value = encoded;
+    appliedScope ??= encoded;
     const summary = control.querySelector("[data-scope-summary]");
     delete summary.dataset.i18n;
     const available = [...control.querySelectorAll("[data-scope-include]")].map(input => input.value);
@@ -42,10 +57,13 @@ function update(control, changed = true) {
         : JSON.stringify(scope.included_sections) === JSON.stringify(imrad.included_sections)
             ? [t("scope.main")] : [...scope.included_sections];
     if (scope.include_unlabelled) labels.push(t("scope.unlabelled_short"));
+    if (scope.included_sections?.length && available.length) {
+        labels.push(t("scope.label_coverage", { selected: scope.included_sections.length, total: available.length }));
+    }
     const sections = scope.included_sections === null && scope.include_unlabelled
         ? t("scope.all") : labels.join(", ") || t("scope.none");
-    summary.textContent = scope.clause ? `${sections}; ${t("scope.where")} ${scope.clause}` : sections;
-    if (changed) control.querySelector("[data-scope-pending]").hidden = false;
+    summary.textContent = scope.clause ? `${sections} · ${t("scope.where")} ${scope.clause}` : sections;
+    control.querySelector("[data-scope-pending]").hidden = encoded === appliedScope;
     control.dispatchEvent(new CustomEvent("scope:updated", { bubbles: true }));
 }
 
@@ -73,7 +91,7 @@ function refreshVocabulary() {
         }));
     }
     seed(control, scope);
-    update(control, false);
+    update(control);
 }
 
 if (typeof document !== "undefined") {
@@ -88,7 +106,7 @@ if (typeof document !== "undefined") {
     }
     const changed = event => {
         const control = event.target.closest("[data-search-scope]");
-        if (control) { useDefault = false; update(control); }
+        if (control) { useDefault = false; clearError(control); update(control); }
     };
     document.addEventListener("change", changed);
     document.addEventListener("input", event => {
@@ -99,10 +117,10 @@ if (typeof document !== "undefined") {
         if (!preset) return;
         const control = preset.closest("[data-search-scope]");
         const labels = [...control.querySelectorAll("[data-scope-include]")].map(input => input.value);
-        useDefault = preset.dataset.scopePreset === "main";
-        seed(control, preset.dataset.scopePreset === "main"
-            ? defaultScope(labels, JSON.parse(control.dataset.imradLabels))
-            : { included_sections: null, include_unlabelled: true });
+        useDefault = false;
+        clearError(control);
+        seed(control, scopeWithPreset(readScope(control), preset.dataset.scopePreset,
+            labels, JSON.parse(control.dataset.imradLabels)));
         update(control);
     });
     document.addEventListener("htmx:configRequest", event => {
@@ -114,15 +132,32 @@ if (typeof document !== "undefined") {
             return;
         }
         refreshVocabulary();
-        update(control, false);
-        event.detail.parameters.search_scope = control.querySelector("[data-search-scope-value]").value;
-        control.querySelector("[data-scope-pending]").hidden = true;
-        control.open = false;
+        submittedScope = control.querySelector("[data-search-scope-value]").value;
+        event.detail.parameters.search_scope = submittedScope;
         useDefault = false;
     });
-    document.addEventListener("htmx:afterSwap", refreshVocabulary);
+    document.addEventListener("htmx:afterSwap", event => {
+        refreshVocabulary();
+        const target = event.detail?.target;
+        if (target?.id !== "search-status" || submittedScope === undefined || !control) return;
+        const error = target.querySelector("[data-scope-rejected]");
+        if (error) {
+            control.open = true;
+            control.querySelector("[data-scope-error]").replaceChildren(error);
+            localize(error);
+            const clause = control.querySelector("[data-scope-clause]");
+            clause.setAttribute("aria-invalid", "true");
+            clause.focus();
+        } else if (target.querySelector("#search-stream")) {
+            appliedScope = submittedScope;
+            clearError(control);
+            if (control.querySelector("[data-search-scope-value]").value === appliedScope) control.open = false;
+            update(control);
+        }
+        submittedScope = undefined;
+    });
     onLocaleChange(() => {
         const control = document.querySelector("[data-search-scope]");
-        if (control) { localize(control); update(control, false); }
+        if (control) { localize(control); update(control); }
     });
 }

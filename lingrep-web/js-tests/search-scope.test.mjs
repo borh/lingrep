@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultScope, readScope } from "../assets/search-scope.js";
+import { defaultScope, readScope, scopeWithPreset } from "../assets/search-scope.js";
 
 const preferred = ["introduction", "methods", "results", "discussion"];
 test("IMRAD default uses only labels the destination corpus carries", () => {
@@ -10,6 +10,14 @@ test("IMRAD default uses only labels the destination corpus carries", () => {
     for (const labels of [[], ["news", "fiction"]]) {
         assert.deepEqual(defaultScope(labels, preferred), { included_sections: null, include_unlabelled: true });
     }
+});
+
+test("section presets keep document conditions and clearing resets the whole scope", () => {
+    const labels = ["abstract", "methods"];
+    const scope = { included_sections: ["methods"], include_unlabelled: false, clause: "@document.year >= 2015" };
+    assert.deepEqual(scopeWithPreset(scope, "all", labels, preferred), { ...scope, included_sections: null });
+    assert.deepEqual(scopeWithPreset(scope, "main", labels, preferred), scope);
+    assert.deepEqual(scopeWithPreset(scope, "clear", labels, preferred), { included_sections: null, include_unlabelled: true });
 });
 
 test("unchecked sections mean no labelled text, rather than all text", () => {

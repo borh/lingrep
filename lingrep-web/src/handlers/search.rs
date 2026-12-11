@@ -100,7 +100,7 @@ pub async fn search(
         Ok(scope) => scope,
         Err(message) => {
             return Html(format!(
-                "<div class=\"alert alert-error\" role=\"status\"><span data-i18n=\"status.invalid_scope\">Invalid scope.</span> <span lang=\"en\">{}</span></div>",
+                "<div class=\"alert alert-error\" role=\"status\" data-scope-rejected><span data-i18n=\"status.invalid_scope\">Invalid scope.</span> <span lang=\"en\">{}</span></div>",
                 askama::filters::escape(&message, askama::filters::Html)
                     .map_or_default(|escaped| escaped.to_string())
             ));

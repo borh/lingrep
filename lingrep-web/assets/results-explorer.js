@@ -1226,6 +1226,8 @@ function applyDetailView() {
   for (const [name, views] of panels) {
     for (const view of views) view.hidden = name !== shown;
   }
+  const inputs = tabs.parentElement.querySelector(".analysis-inputs");
+  if (inputs) inputs.hidden = shown !== "sections" && shown !== "clusters";
 }
 
 function selectDetailView(name, { focus = false } = {}) {

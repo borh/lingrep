@@ -551,6 +551,7 @@ code { background: var(--code-bg); padding: 0.1rem 0.3rem; border-radius: 3px; f
   border-radius: 999px;
   background: var(--bar-fill);
 }
+.detail-panel:has([data-detail-tab="clusters"][aria-selected="true"]) > #detail-body { display: none; }
 .detail-view[hidden] { display: none; }
 
 .surface-overview { list-style: none; padding: 0; }
@@ -1154,15 +1155,22 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
    whole table. The scroller is the concession to width — a catalog can carry
    more patterns than a viewport, and the pattern column stays put. */
 .section-comparison-scroll { overflow-x: auto; max-width: 100%; }
-.section-comparison { border-collapse: collapse; font-size: var(--text-sm); }
+.section-comparison {
+  border-collapse: collapse;
+  table-layout: auto;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  font-size: var(--text-sm);
+}
+.section-comparison-scroll:focus-visible { outline: 2px solid var(--focus-ring); }
 .section-comparison th,
 .section-comparison td {
   border: 1px solid var(--border-light);
   padding: 0.15rem 0.4rem;
 }
 .section-comparison thead th { text-align: start; vertical-align: bottom; }
-.comparison-column { white-space: nowrap; }
-.comparison-label { display: block; }
+.comparison-label { display: block; max-inline-size: 16rem; overflow-wrap: anywhere; }
 .comparison-universe {
   display: block;
   font-weight: 400;
@@ -1172,9 +1180,11 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .comparison-pattern {
   position: sticky;
   inset-inline-start: 0;
+  z-index: 1;
   background: var(--surface);
   text-align: start;
-  white-space: nowrap;
+  max-inline-size: min(12rem, 42vw);
+  overflow-wrap: anywhere;
 }
 .comparison-pattern-select {
   border: 0;
@@ -1231,6 +1241,17 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
   box-shadow: 0 8px 24px rgb(0 0 0 / 20%);
 }
 .section-scope-form fieldset { margin: 0; padding: 0; border: 0; }
+.analysis-inputs { margin-block: var(--space-2); }
+.analysis-inputs .corpus-analysis-scope { flex: 1; min-width: 0; }
+.analysis-inputs summary { white-space: normal; overflow-wrap: anywhere; }
+.analysis-inputs .section-scope-form {
+  position: static;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  margin-block-start: var(--space-2);
+  box-shadow: none;
+}
+.analysis-setting { margin-inline-start: var(--space-2); font-weight: 400; }
 .section-scope-form legend { font-weight: 600; }
 .scope-help { margin-block: var(--space-1) var(--space-2); color: var(--text-muted); font-size: var(--text-sm); }
 .scope-presets, .scope-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
@@ -1269,6 +1290,8 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .section-dendrogram-scroll { overflow: auto; max-width: 100%; }
 .section-dendrogram { display: block; }
 .correspondence-figure { max-width: 44rem; margin: var(--space-2) 0; }
+:is(.correspondence-pan, .section-matrix-pan) { display: none; }
+@media (max-width: 34rem) { :is(.correspondence-pan, .section-matrix-pan) { display: block; } }
 .correspondence-key { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-sm); }
 .correspondence-key span::before { content: ""; display: inline-block; margin-inline-end: .45em; width: .55em; height: .55em; background: currentColor; }
 .correspondence-key .correspondence-row::before { border-radius: 50%; }
@@ -2015,7 +2038,7 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
     max-block-size: 60vh;
   }
   .query-band .pattern-editor .cm-editor { min-height: 4lh; }
-  main:has(.idle-start) .query-band .corpus-pattern-editor:not([data-editor-expanded="true"]) { --corpus-editor-height: 17rem; }
+  main:has([data-idle-start]) .query-band .corpus-pattern-editor:not([data-editor-expanded="true"]) { --corpus-editor-height: 17rem; }
 }
 
 /* Folded query workspace: a one-line bar keeps the edit→run loop in view. */
@@ -2466,7 +2489,24 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .search-scope fieldset { margin: var(--space-2) 0; padding: var(--space-2); border: 1px solid var(--border-light); }
 .search-scope .scope-options { max-height: 12rem; overflow: auto; }
 .search-scope .scope-presets { margin-top: var(--space-2); }
-.search-scope:has([data-search-scope-options]:empty) :is(.scope-presets, fieldset) { display: none; }
+.search-scope:has([data-search-scope-options]:empty) :is(fieldset, [data-scope-preset="all"], [data-scope-preset="main"]) { display: none; }
+.workbench-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin-block-end: var(--space-2);
+}
+.query-band .workbench-run :is(.permalink-controls, .search-scope) { margin-block: 0; }
+.workbench-run .search-scope[open],
+.workbench-run:has(.workbench-starter[open]) .permalink-controls,
+.workbench-starter[open] { flex-basis: 100%; }
+.workbench-starter { min-width: 0; }
+.workbench-starter :is(p, ul) { margin-block: var(--space-2); }
+.workbench-starter ul { list-style: none; padding-inline-start: 0; }
+.workbench-starter li + li { margin-block-start: var(--space-1); }
+main:not(:has([data-idle-start])) .workbench-starter,
+main:has(#live-results:not(:empty)) .workbench-starter { display: none; }
 .scope-pending { color: var(--text-muted); font-size: var(--text-sm); margin-block: var(--space-1); }
 .applied-search-scope { grid-column: 1 / -1; margin: 0; padding: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; border-bottom: 1px solid var(--border-light); }
 .reading-excluded-gap { color: var(--text-muted); border-block: 1px dashed var(--border-light); padding-block: var(--space-1); font-size: var(--text-sm); }
@@ -2499,11 +2539,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .pattern-help h2[id] { scroll-margin-block-start: var(--space-3); }
 
 :where(a) { color: var(--link-color); text-underline-offset: 0.18em; }
-.idle-start { max-inline-size: 70ch; padding-block: var(--space-4); }
-.idle-start h2 { margin-block: 0 var(--space-2); font-size: var(--font-size-title); }
-.idle-start ul { margin-block: 0 var(--space-3); padding-inline-start: 0; list-style: none; }
-.idle-start li { margin-block-end: var(--space-2); }
-#live-results:not(:empty) ~ #results .idle-start { display: none; }
 .catalog-coverage { text-wrap: pretty; }
 .sample-workspace .pattern-editor .cm-line { padding-inline-end: var(--space-2); }
 .empty-run { max-inline-size: 65ch; padding-block: var(--space-4); }

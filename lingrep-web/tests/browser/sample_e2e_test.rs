@@ -1360,9 +1360,12 @@ async fn pattern_metadata_categories_preserve_controls_and_exact_section_counts(
         wait_for(&driver, "return document.readyState==='complete' && !!window.htmx && !document.querySelector('.htmx-settling') && !!document.querySelector('form[data-corpus-search]')", "the workbench search form").await?;
         driver.execute("const editor=document.querySelector('#corpus-pattern');editor.value='aspect: \"perfect\"\\npattern a := [text=HIT].\\naspect: \"perfect\"\\npattern b := [text=HIT].\\naspect: \"progressive\"\\npattern c := [text=OTHER].\\npattern missing := [text=rare].';editor.dispatchEvent(new Event('input',{bubbles:true}));HTMLFormElement.prototype.requestSubmit.call(document.querySelector('form[data-corpus-search]'));", vec![]).await?;
         wait_for(&driver, "return !document.querySelector('.htmx-settling') && !!document.querySelector('.section-scope-form select[name=group_patterns_by] option[value=aspect]')", "metadata controls after the search").await?;
-        driver.find(By::Css("[data-detail-tab=sections]")).await?.click().await?;
+        driver.find(By::Css("[data-detail-tab=clusters]")).await?.click().await?;
+        assert!(driver.find(By::Css("#comparison-section-control summary")).await?.is_displayed().await?);
         driver.execute("window.__oldMetadata=document.querySelector('#section-analysis');document.querySelector('.section-scope-form select[name=group_patterns_by]').value='aspect';HTMLFormElement.prototype.requestSubmit.call(document.querySelector('form.section-scope-form'));", vec![]).await?;
         wait_for(&driver, "return !document.querySelector('.htmx-settling') && !!window.__oldMetadata && !window.__oldMetadata.isConnected && document.querySelector('.section-scope-form select[name=group_patterns_by]')?.value==='aspect'", "the category projection").await?;
+        assert!(driver.find(By::Css("#comparison-section-control summary")).await?.text().await?.contains("aspect"));
+        driver.find(By::Css("[data-detail-tab=sections]")).await?.click().await?;
         let rows = driver.execute("return [...document.querySelectorAll('.section-comparison-band > .section-comparison-scroll tbody tr')].map(row=>[row.querySelector('th').textContent.trim(),[...row.querySelectorAll('td')].map(cell=>Number(cell.dataset.count))])", vec![]).await?.json().clone();
         assert_eq!(rows, json!([["perfect",[4,4]],["progressive",[2,0]]]));
         assert_eq!(driver.execute("return document.querySelector('[data-pattern-metadata-omitted]').dataset.patternMetadataOmitted",vec![]).await?.json(), &json!("1"));

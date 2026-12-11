@@ -27,6 +27,7 @@ JS = [
     WEB / "assets" / "frequency.js",
     WEB / "assets" / "compare.js",
     WEB / "assets" / "condition-picker.js",
+    WEB / "assets" / "search-scope.js",
 ]
 
 KEY_ATTR = re.compile(r'data-i18n(?:-title|-placeholder|-aria-label)?="([a-z][\w.]*\w)"')
