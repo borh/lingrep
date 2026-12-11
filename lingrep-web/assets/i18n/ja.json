@@ -576,6 +576,7 @@
   "results.cluster_flat": "すべてのプロファイルが同一のため、構造は検出されません。",
   "results.cluster_insufficient": "表示中のセクションに出現するパターンが2件未満のため、クラスタリングは行いません。",
   "results.cluster_minimum_label": "最小出現数",
+  "results.cluster_pattern_limit": "パターンの樹形図は最大{limit}行です。最小出現数を上げるか、パターンを絞り込んでください。",
   "results.cluster_no_data": "表示中のセクションに出現しない{n}件のパターンはプロファイルを作成できないため除外します。",
   "results.cluster_js_distance": "結合の高さはJensen–Shannon距離で、0はプロファイルが同一、1は共通する支持がないことを表します。",
   "results.cluster_patterns": "セクションプロファイルによるパターンのクラスタリング",

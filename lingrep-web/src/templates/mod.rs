@@ -267,6 +267,7 @@ pub struct SectionAnalysis<'a> {
     pub cluster_minimum: u64,
     /// Patterns the occurrence threshold left out of the trees.
     pub below_minimum: usize,
+    pub pattern_dendrogram_limit: Option<usize>,
     pub comparison: Option<&'a crate::section_comparison::SectionComparison>,
     pub contrast_selection: &'a crate::section_contrast::ContrastSelection,
     pub contrast: Option<&'a crate::section_contrast::SectionContrast>,
@@ -532,6 +533,7 @@ mod tests {
             distance_cosine: false,
             cluster_minimum: 1,
             below_minimum: 0,
+            pattern_dendrogram_limit: None,
             comparison,
             contrast_selection: &crate::section_contrast::ContrastSelection::default(),
             contrast: None,

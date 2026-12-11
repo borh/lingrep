@@ -20,6 +20,8 @@ pub(crate) const DEFAULT_SECTION_LABELS: [&str; 9] = [
     "literature_review",
 ];
 
+const PATTERN_DENDROGRAM_ROW_LIMIT: usize = 256;
+
 fn default_labels(labels: &[String]) -> Vec<String> {
     let preferred = labels
         .iter()
@@ -273,8 +275,13 @@ pub(crate) fn render_metadata(
         }
     });
     let below_minimum = clustered.as_ref().map_or(0, |(_, omitted)| *omitted);
+    let pattern_dendrogram_limit = clustered
+        .as_ref()
+        .is_some_and(|(comparison, _)| comparison.rows.len() > PATTERN_DENDROGRAM_ROW_LIMIT)
+        .then_some(PATTERN_DENDROGRAM_ROW_LIMIT);
     let dendrogram = clustered
         .as_ref()
+        .filter(|_| pattern_dendrogram_limit.is_none())
         .and_then(|(comparison, _)| SectionDendrogram::with_distance(comparison, distance));
     let section_dendrogram = clustered.as_ref().and_then(|(comparison, _)| {
         SectionDendrogram::by_pattern_profile_with_distance(comparison, distance)
@@ -308,6 +315,7 @@ pub(crate) fn render_metadata(
         distance_cosine: distance == DistanceMetric::Cosine,
         cluster_minimum: cluster.minimum_occurrences,
         below_minimum,
+        pattern_dendrogram_limit,
         comparison: comparison.as_ref(),
         contrast_selection,
         contrast: contrast.as_ref(),
@@ -778,6 +786,67 @@ mod tests {
             3,
             "the scope, contrast and clustering forms carry the threshold: {frequent}"
         );
+    }
+
+    #[test]
+    fn large_comparisons_keep_the_counts_and_section_tree() {
+        let mut snapshot = snapshot_with_sections();
+        let keys = (0..257)
+            .map(|index| PatternKey::new(index).unwrap())
+            .collect::<Vec<_>>();
+        snapshot.patterns = keys
+            .iter()
+            .map(|&key| PatternDescriptor {
+                key,
+                name: format!("pattern-{}", key.index()),
+                ..snapshot.patterns[0].clone()
+            })
+            .collect();
+        let labels = ["methods", "results"].map(|label| lingrep_corpus::SectionCoverage {
+            label: label.into(),
+            coverage: 1,
+        });
+        let events = SpanEvents::from_events(vec![
+            SpanEvent {
+                slot: 0,
+                first: 0,
+                end: 1,
+            },
+            SpanEvent {
+                slot: 1,
+                first: 1,
+                end: 2,
+            },
+        ]);
+        let mut tally = build(&labels, keys.len(), events).unwrap();
+        tally.observe(0, &keys, &[]).unwrap();
+        tally.observe(1, &keys[..2], &[]).unwrap();
+        snapshot.sections = SectionAvailability::Available(tally.finish().unwrap());
+
+        let render_with = |minimum_occurrences| {
+            render(
+                &snapshot,
+                "wb",
+                None,
+                ClusterOptions {
+                    minimum_occurrences,
+                    ..ClusterOptions::default()
+                },
+                &no_contrast(),
+            )
+            .unwrap()
+            .to_string()
+        };
+        let all = render_with(1);
+        assert!(all.contains(r#"data-i18n="results.cluster_pattern_limit""#));
+        assert!(!all.contains("data-section-dendrogram aria-labelledby"));
+        assert!(all.contains("data-section-dendrogram-transposed"));
+        assert!(all.contains(r#"data-select-pattern="256""#));
+
+        let frequent = render_with(2);
+        assert!(!frequent.contains(r#"data-i18n="results.cluster_pattern_limit""#));
+        assert!(frequent.contains("data-section-dendrogram aria-labelledby"));
+        assert!(frequent.contains(r#"data-select-pattern="256""#));
     }
 
     #[test]

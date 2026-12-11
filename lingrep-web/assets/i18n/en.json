@@ -576,6 +576,7 @@
   "results.cluster_flat": "All profiles are identical, so no structure is resolved.",
   "results.cluster_insufficient": "Fewer than two patterns have observed occurrences in the displayed sections, so no clustering is reported.",
   "results.cluster_minimum_label": "Minimum occurrences",
+  "results.cluster_pattern_limit": "The pattern dendrogram supports up to {limit} rows. Increase Minimum occurrences or filter patterns.",
   "results.cluster_no_data": "{n} patterns with no occurrences in the displayed sections have no profile to cluster and are omitted.",
   "results.cluster_js_distance": "Merge height is Jensen–Shannon distance: 0 means identical profiles; 1 means no shared support.",
   "results.cluster_patterns": "Patterns clustered by section profile",

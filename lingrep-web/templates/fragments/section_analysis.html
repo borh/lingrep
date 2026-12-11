@@ -106,6 +106,9 @@
       <input type="number" id="cluster-minimum" name="cluster_minimum" value="{{ cluster_minimum }}" min="1" step="1" inputmode="numeric" data-cluster-minimum>
     </label>
   </form>
+  {% if let Some(limit) = pattern_dendrogram_limit %}
+  <p class="comparison-note" data-i18n="results.cluster_pattern_limit" data-i18n-args='{"limit": {{ limit }}}'>The pattern dendrogram supports up to {{ limit }} rows. Increase Minimum occurrences or filter patterns.</p>
+  {% endif %}
 </section>
 {% endif %}
   {% match dendrogram %}{% when Some with (tree) %}
