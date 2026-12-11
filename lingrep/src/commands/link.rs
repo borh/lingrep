@@ -178,8 +178,9 @@ pub fn run_question(
             .to_string()
     };
     let recorded_vectors = request.catalog.question_vectors;
-    if artifact.is_some() && (!matches!(target, Target::Link { .. }) || recorded_vectors.is_none())
-    {
+    let binds_local_vectors = artifact.is_some()
+        && (!matches!(target, Target::Link { .. }) || recorded_vectors.is_none());
+    if binds_local_vectors {
         let catalog = load_and_compile_with_vectors(
             &request.catalog.catalog_input()?,
             request.vectors,
