@@ -677,7 +677,9 @@ ling report render summary.jsonl --output report.html
 ```
 
 Open the file in a browser or publish it on a static host. `--by-document`
-includes admitted token counts, even for documents with zero matches.
+includes admitted token counts, even for documents with zero matches. Bound
+the table with `--top`: `ling report` warns above 50,000 frequency rows,
+which browsers load slowly.
 
 To publish example sentences, use the same prepared corpus, catalog, scope,
 and selection settings for both queries. If Lingrep asks you to rerun a query,

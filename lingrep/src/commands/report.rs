@@ -23,6 +23,8 @@ use crate::protocol::query::{
 };
 use crate::terminal::TerminalArbiter;
 
+const LARGE_REPORT_ROWS: u64 = 50_000;
+
 struct QueryStream {
     run: Box<QueryRun>,
     complete: QueryComplete,
@@ -77,14 +79,9 @@ pub(super) fn build(
             "use a corpus or per-document frequency summary",
         ));
     }
-    let pattern = question
-        .catalog
-        .pattern
-        .as_deref()
-        .filter(|name| !name.is_empty());
     if crate::catalog_input::question_uses_vectors(
-        &lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source),
-        pattern,
+        &question.catalog.normalized_source(),
+        question.catalog.selected_pattern(),
     )? && question.vectors_blake3.is_none()
     {
         return Err(invalid(
@@ -191,16 +188,16 @@ fn relay_diagnostics(stderr: impl Read, shown: &mut BTreeSet<String>) {
         let text = match serde_json::from_str::<DiagnosticEnvelope>(&line) {
             Ok(envelope) => {
                 let DiagnosticEvent::Diagnostic(diagnostic) = envelope.event;
-                let severity = match diagnostic.severity {
-                    DiagnosticSeverity::Error => "error",
-                    DiagnosticSeverity::Warning => "warning",
+                let (severity, suggestions) = match diagnostic.severity {
+                    DiagnosticSeverity::Error => ("error", diagnostic.suggestions.as_slice()),
+                    DiagnosticSeverity::Warning => ("warning", &[][..]),
                 };
                 let mut text = format!(
                     "{severity}[{}]: {}",
                     SafeText::from_untrusted(&diagnostic.code),
                     SafeText::from_untrusted(&diagnostic.message)
                 );
-                for suggestion in &diagnostic.suggestions {
+                for suggestion in suggestions {
                     text.push_str(&format!("\nhelp: {}", SafeText::from_untrusted(suggestion)));
                 }
                 if !shown.insert(text.clone()) {
@@ -241,18 +238,10 @@ fn render(
     terminal: &TerminalArbiter,
     reproduction: Reproduction<'_>,
 ) -> Result<CommandOutcome, CliError> {
-    let parent = args
-        .output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty());
     let on_output = |error| CliError::from(error).at_path(&args.output);
-    let mut staged = tempfile::Builder::new();
-    #[cfg(unix)]
-    staged.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut staged = staged
-        .tempfile_in(parent.unwrap_or(Path::new(".")))
-        .map_err(on_output)?;
-    {
+    let mut staged =
+        lingrep_corpus::fs_capability::stage_noclobber(&args.output).map_err(on_output)?;
+    let rows = {
         let mut html = BufWriter::new(staged.as_file_mut());
         html.write_all(include_bytes!("../../templates/report.html"))
             .map_err(on_output)?;
@@ -268,11 +257,19 @@ fn render(
         html.write_all(b"</main>\n</body>\n</html>\n")
             .map_err(on_output)?;
         html.flush().map_err(on_output)?;
-    }
+        summary.complete.counters.records_emitted
+    };
     if !terminal.try_claim_completion() {
         return Ok(CommandOutcome::Cancelled);
     }
     lingrep_corpus::fs_capability::persist_noclobber(staged, &args.output).map_err(on_output)?;
+    if rows > LARGE_REPORT_ROWS {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "warning[large_report]: the report has {rows} frequency rows; browsers load a report \
+             over {LARGE_REPORT_ROWS} rows slowly. Lower --top to shorten it."
+        );
+    }
     Ok(CommandOutcome::Success)
 }
 
@@ -527,18 +524,15 @@ fn render_summary(
                     }
                     .start(&mut active, html)
                     .map_err(on_output)?;
-                    write!(
+                    write!(html, "<tr><th scope=\"row\">{}</th>", Html(&row.pattern))
+                        .map_err(on_output)?;
+                    write_group_cell(
                         html,
-                        "<tr><th scope=\"row\">{}</th><td>",
-                        Html(&row.pattern)
+                        &row.group,
+                        row.token_width,
+                        &run.analyzer.language_policy,
                     )
                     .map_err(on_output)?;
-                    write_group(html, &row.group, &run.analyzer.language_policy)
-                        .map_err(on_output)?;
-                    if let Some(width) = row.token_width {
-                        write!(html, " ({width} tokens)").map_err(on_output)?;
-                    }
-                    html.write_all(b"</td>").map_err(on_output)?;
                     if let Some(document) = row.document {
                         write!(html, "<td>{document}</td>").map_err(on_output)?;
                     }
@@ -594,15 +588,30 @@ fn render_summary(
     Ok(Some(summary))
 }
 
-fn write_group(html: &mut impl Write, group: &SummaryGroupData, lang: &str) -> io::Result<()> {
+/// Writes the group cell of a frequency row. `lang` marks the corpus text and nothing else
+/// in the cell.
+fn write_group_cell(
+    html: &mut impl Write,
+    group: &SummaryGroupData,
+    token_width: Option<impl fmt::Display>,
+    lang: &str,
+) -> io::Result<()> {
     let lang = Html(lang);
-    match group {
-        SummaryGroupData::Surface { value }
-        | SummaryGroupData::Unit { value }
-        | SummaryGroupData::Term { value } => {
-            write!(html, "<span lang=\"{lang}\">{}</span>", Html(value))
-        }
-        SummaryGroupData::Key { fields } => {
+    match (group, &token_width) {
+        (
+            SummaryGroupData::Surface { value }
+            | SummaryGroupData::Unit { value }
+            | SummaryGroupData::Term { value },
+            None,
+        ) => return write!(html, "<td lang=\"{lang}\">{}</td>", Html(value)),
+        (
+            SummaryGroupData::Surface { value }
+            | SummaryGroupData::Unit { value }
+            | SummaryGroupData::Term { value },
+            Some(_),
+        ) => write!(html, "<td><span lang=\"{lang}\">{}</span>", Html(value))?,
+        (SummaryGroupData::Key { fields }, _) => {
+            html.write_all(b"<td>")?;
             for (index, field) in fields.iter().enumerate() {
                 if index != 0 {
                     html.write_all(b"<br>")?;
@@ -628,9 +637,12 @@ fn write_group(html: &mut impl Write, group: &SummaryGroupData, lang: &str) -> i
                     }
                 }
             }
-            Ok(())
         }
     }
+    if let Some(width) = token_width {
+        write!(html, " ({width} tokens)")?;
+    }
+    html.write_all(b"</td>")
 }
 
 fn scope(stream: &QueryStream) -> Option<&str> {

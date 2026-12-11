@@ -29,9 +29,14 @@ use super::{BoundProvenance, read_provenance};
 /// matches but stops appending rows, so the concordance is bounded while the
 /// About counts stay truthful.
 const MAX_EXPORT_ROWS: usize = 100_000;
-/// Keep the spreadsheet useful as a set of examples without letting its
-/// whole-corpus rescan retain an unbounded number for one pattern.
-const MAX_EXPORT_ROWS_PER_PATTERN: usize = 20;
+/// The fewest rows a pattern's sheet may hold before [`MAX_EXPORT_ROWS`] ends the export.
+const MIN_EXPORT_ROWS_PER_PATTERN: usize = 20;
+
+/// An equal share of [`MAX_EXPORT_ROWS`], so that rows are filled in corpus order without a
+/// frequent pattern taking the rows of a rare one.
+fn export_rows_per_pattern(patterns: usize) -> usize {
+    (MAX_EXPORT_ROWS / patterns.max(1)).max(MIN_EXPORT_ROWS_PER_PATTERN)
+}
 /// Per-field character cap the sink applies to left/key/right, bounding retained
 /// memory. A whole sentence is normally far under this.
 // Practical per-field cap chosen from the peak-RSS measurement in
@@ -126,7 +131,7 @@ fn run_export_scan_with_compounds(
     let mut sink = ExportSink::new_with_compounds(
         &name_refs,
         MAX_EXPORT_ROWS,
-        MAX_EXPORT_ROWS_PER_PATTERN,
+        export_rows_per_pattern(name_refs.len()),
         EXPORT_KWIC_CHAR_CAP,
         compounds,
     );
@@ -446,6 +451,17 @@ mod tests {
     use lingrep_core::testing::execution::execute_fixture;
 
     #[test]
+    fn each_pattern_may_fill_an_equal_share_of_the_export() {
+        assert_eq!(export_rows_per_pattern(1), MAX_EXPORT_ROWS);
+        assert_eq!(export_rows_per_pattern(4), MAX_EXPORT_ROWS / 4);
+        assert_eq!(export_rows_per_pattern(0), MAX_EXPORT_ROWS);
+        assert_eq!(
+            export_rows_per_pattern(MAX_EXPORT_ROWS),
+            MIN_EXPORT_ROWS_PER_PATTERN
+        );
+    }
+
+    #[test]
     fn export_attributes_add_orth_beside_kwic_demand() {
         use lingrep_core::token_match::{AttributeKey, TokenAttributeIndex, TokenSchema};
 
@@ -478,7 +494,7 @@ mod tests {
         let mut sink = ExportSink::new(
             &name_refs,
             MAX_EXPORT_ROWS,
-            MAX_EXPORT_ROWS_PER_PATTERN,
+            export_rows_per_pattern(name_refs.len()),
             EXPORT_KWIC_CHAR_CAP,
         );
         let schema = ready.artifact.token_schema().unwrap();

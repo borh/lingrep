@@ -178,8 +178,9 @@ pub fn run_question(
             .to_string()
     };
     let recorded_vectors = request.catalog.question_vectors;
-    if artifact.is_some() && (!matches!(target, Target::Link { .. }) || recorded_vectors.is_none())
-    {
+    let binds_local_vectors = artifact.is_some()
+        && (!matches!(target, Target::Link { .. }) || recorded_vectors.is_none());
+    if binds_local_vectors {
         let catalog = load_and_compile_with_vectors(
             &request.catalog.catalog_input()?,
             request.vectors,
@@ -190,8 +191,7 @@ pub fn run_question(
             question.vectors_blake3 = Some(table.blake3.to_hex().to_string());
         }
     } else {
-        question.catalog.source =
-            lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+        question.catalog.source = question.catalog.normalized_source();
         crate::catalog_input::question_uses_vectors(
             &question.catalog.source,
             request.catalog.question_pattern.as_deref(),

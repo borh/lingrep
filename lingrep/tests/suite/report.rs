@@ -127,6 +127,16 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
         html.contains("<td lang=\"ja\">猫</td><td lang=\"ja\">猫&lt;script&gt;。</td>"),
         "{html}"
     );
+    assert!(!html.contains("<span lang"), "{html}");
+    let widths = dir.path().join("widths.jsonl");
+    fs::write(&widths, query("summarize", &["--by-token-width"])).unwrap();
+    let by_width = dir.path().join("widths.html");
+    assert_success(&render_report(&widths, None, &by_width));
+    let by_width = fs::read_to_string(by_width).unwrap();
+    assert!(
+        by_width.contains("<td><span lang=\"ja\">猫</span> (1 tokens)</td>"),
+        "{by_width}"
+    );
     for excluded in ["<script>", "private-source.jsonl", "private-marker"] {
         assert!(!html.contains(excluded), "{excluded}");
     }
@@ -383,7 +393,7 @@ fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
     ]));
     let html = fs::read_to_string(dir.path().join("study.html")).unwrap();
     assert!(html.contains("<dt>Selected pattern</dt><dd>cat</dd>"));
-    assert!(html.contains("<td><span lang=\"und\">猫</span></td><td>0</td><td>1</td><td>1</td>"));
+    assert!(html.contains("<td lang=\"und\">猫</td><td>0</td><td>1</td><td>1</td>"));
     assert!(html.contains("Concordance examples"));
     assert!(!html.contains("private-question.json"));
     assert!(!html.contains("private.lingcorpus"));
@@ -413,6 +423,17 @@ fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
         "{diagnostics}"
     );
     assert!(!diagnostics.contains("lingrep.diagnostic"), "{diagnostics}");
+    let direct = run(&[
+        "summarize",
+        "--corpus",
+        "private.lingcorpus",
+        "--pattern",
+        "cat := [].",
+        "--where",
+        "@document.year = 2001",
+    ]);
+    assert_success(&direct);
+    assert_eq!(diagnostics, String::from_utf8(direct.stderr).unwrap());
 
     fs::write(dir.path().join("question.json"), question.to_string()).unwrap();
     fs::rename(
@@ -564,4 +585,47 @@ fn report_pairs_only_runs_with_recorded_matching_selections() {
         None,
         &dir.path().join("legacy.html"),
     ));
+}
+
+#[test]
+fn report_warns_above_fifty_thousand_frequency_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("words.conllu");
+    let mut conllu = String::new();
+    for word in 0..50_001 {
+        conllu.push_str(&format!(
+            "1\tw{word}\tw{word}\tNOUN\t_\t_\t0\troot\t_\t_\n\n"
+        ));
+    }
+    fs::write(&input, conllu).unwrap();
+    let corpus = dir.path().join("words.lingcorpus");
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--output"])
+            .arg(&corpus)
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let render = |name: &str, flags: &[&str]| {
+        let summary = dir.path().join(format!("{name}.jsonl"));
+        let output = lingrep_without_dictionary()
+            .args(["--json", "summarize", "--corpus"])
+            .arg(&corpus)
+            .args(["--pattern", "word := [upos=NOUN]."])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        fs::write(&summary, output.stdout).unwrap();
+        let rendered = render_report(&summary, None, &dir.path().join(format!("{name}.html")));
+        assert_success(&rendered);
+        String::from_utf8(rendered.stderr).unwrap()
+    };
+    assert_eq!(render("bounded", &["--top", "50000"]), "");
+    assert_eq!(
+        render("unbounded", &[]),
+        "warning[large_report]: the report has 50001 frequency rows; browsers load a report over \
+         50000 rows slowly. Lower --top to shorten it.\n"
+    );
 }

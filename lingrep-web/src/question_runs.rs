@@ -82,7 +82,10 @@ pub(crate) fn routes() -> Router<RequestStore> {
         .route("/runs/{id}/work-samples", get(work_samples))
         .route("/runs/{id}/work-results", get(work_results))
         .route("/runs/{id}/occurrence", get(occurrence))
-        .route("/runs/{id}/export", get(export))
+        .route(
+            "/runs/{id}/export",
+            get(export).layer(tower_http::compression::CompressionLayer::new()),
+        )
 }
 
 #[derive(Deserialize)]

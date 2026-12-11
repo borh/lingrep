@@ -203,30 +203,7 @@ pub fn run(
         }
     };
     if let Some(required) = required {
-        let found = crate::corpus_store::analysis_of(&artifact)?;
-        if !found.eq_ignore_ascii_case(required) {
-            let prefix = required.get(..12).unwrap_or(required);
-            let elsewhere = Reference::parse(corpus)
-                .filter(|reference| reference.analysis.is_none() && supplied.is_some())
-                .filter(|reference| recorded_analysis(&reference.name, required).is_some())
-                .map_or_else(String::new, |reference| {
-                    format!(
-                        ". The corpus was recorded with the question's analysis; ask that \
-                         artifact with --corpus {}@{prefix}",
-                        reference.name
-                    )
-                });
-            let unpinned = if ordinals {
-                ""
-            } else {
-                ". Pass --any-analysis to ask this corpus anyway"
-            };
-            return Err(CliError::Corpus(format!(
-                "the question was asked of analysis {required}, but corpus '{corpus}' has analysis \
-                 {found}; its source or analysis settings differ from when the question was saved\
-                 {elsewhere}{unpinned}"
-            )));
-        }
+        require_analysis(&artifact, corpus, required, ordinals)?;
     }
 
     let exclusions = match (&question.exclude_sentences, required) {
@@ -273,7 +250,7 @@ pub fn run(
 
     if let Some(contrast) = question.contrast {
         return contrast_answer(
-            &lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source),
+            &question.catalog.normalized_source(),
             &artifact,
             question.scope.as_deref(),
             contrast.versus.as_deref(),
@@ -327,7 +304,7 @@ fn matching_command(
     exclusions: Option<&Path>,
     json: bool,
 ) -> Result<Cli, CliError> {
-    let source = lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+    let source = question.catalog.normalized_source();
     let mut command: Vec<OsString> = vec![
         "ling".into(),
         color.into(),
@@ -381,12 +358,7 @@ fn matching_command(
         Command::Summarize(args) => (&mut args.catalog, &mut args.selection),
         _ => return Err(CliError::InvalidArgs("expected a matching command".into())),
     };
-    catalog.question_pattern = question
-        .catalog
-        .pattern
-        .as_ref()
-        .filter(|name| !name.is_empty())
-        .cloned();
+    catalog.question_pattern = question.catalog.selected_pattern().map(str::to_owned);
     catalog.question_vectors = vector_digest(question)?;
     selection.document = question.corpus.as_ref().and_then(|corpus| corpus.document);
     Ok(lowered)
@@ -478,6 +450,41 @@ fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), Cli
     Ok(())
 }
 
+/// Fails unless `artifact` has the analysis the question records. `ordinals` says the
+/// question counts sentences or documents of that analysis, so no other can answer it.
+fn require_analysis(
+    artifact: &Path,
+    corpus: &str,
+    required: &str,
+    ordinals: bool,
+) -> Result<(), CliError> {
+    let found = crate::corpus_store::analysis_of(artifact)?;
+    if found.eq_ignore_ascii_case(required) {
+        return Ok(());
+    }
+    let prefix = required.get(..12).unwrap_or(required);
+    let elsewhere = Reference::parse(corpus)
+        .filter(|reference| reference.analysis.is_none())
+        .filter(|reference| recorded_analysis(&reference.name, required).is_some())
+        .map_or_else(String::new, |reference| {
+            format!(
+                ". The corpus was recorded with the question's analysis; ask that artifact with \
+                 --corpus {}@{prefix}",
+                reference.name
+            )
+        });
+    let unpinned = if ordinals {
+        ""
+    } else {
+        ". Pass --any-analysis to ask this corpus anyway"
+    };
+    Err(CliError::Corpus(format!(
+        "the question was asked of analysis {required}, but corpus '{corpus}' has analysis \
+         {found}; its source or analysis settings differ from when the question was saved\
+         {elsewhere}{unpinned}"
+    )))
+}
+
 fn lower(command: Vec<OsString>, subcommand: &str) -> Result<Cli, CliError> {
     let parsed = if subcommand == "contrast" {
         Cli::try_parse_question_contrast(command)
@@ -548,11 +555,5 @@ fn contrast_answer(
         ));
     };
 
-    super::contrast::answer(
-        contrast,
-        super::table::CountTableInput::Recompute { expected: None },
-        config,
-        terminal,
-        lowered.output,
-    )
+    super::contrast::run(contrast, config, terminal, lowered.output)
 }

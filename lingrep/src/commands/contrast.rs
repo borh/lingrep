@@ -101,18 +101,8 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
-    let input = CountTableInput::from_flags(args.table.as_deref(), args.recompute.as_ref())?;
-    answer(args, input, config, terminal, output)
-}
-
-pub(super) fn answer(
-    args: &ContrastArgs,
-    input: CountTableInput<'_>,
-    config: &ExecutionCliConfig,
-    terminal: &TerminalArbiter,
-    output: OutputMode,
-) -> Result<CommandOutcome, CliError> {
     let started = Instant::now();
+    let input = CountTableInput::from_flags(args.table.as_deref(), args.recompute.as_ref());
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let top = resolve_summary_top(output, args.top);
     let where_clause = document_clause("contrast --where", args.clause.as_deref())?;

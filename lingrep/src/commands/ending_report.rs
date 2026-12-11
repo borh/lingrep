@@ -192,14 +192,7 @@ impl EndingReport {
         corpus: &crate::protocol::query::CompleteCorpus,
         scope: Option<&crate::protocol::query::ScopeReport>,
     ) -> io::Result<()> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut file = tempfile::Builder::new();
-        #[cfg(unix)]
-        file.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut file = file.tempfile_in(parent)?;
+        let mut file = lingrep_corpus::fs_capability::stage_noclobber(path)?;
         #[derive(Serialize)]
         struct Report<'a> {
             version: u32,

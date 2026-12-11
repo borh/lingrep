@@ -179,6 +179,20 @@ pub fn persist_noclobber(file: tempfile::NamedTempFile, to: &Path) -> io::Result
     persist_noclobber_with(&System, file, to)
 }
 
+/// Creates the temporary file that [`persist_noclobber`] will publish as `to`, in `to`'s
+/// directory so the two share a filesystem. On Unix the umask decides its mode, as it would
+/// for a file created at `to`.
+pub fn stage_noclobber(to: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let parent = to
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::Builder::new();
+    #[cfg(unix)]
+    staged.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    staged.tempfile_in(parent)
+}
+
 pub(crate) fn persist_noclobber_with(
     primitives: &impl Primitives,
     file: tempfile::NamedTempFile,
