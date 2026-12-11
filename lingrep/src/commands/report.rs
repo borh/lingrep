@@ -243,17 +243,9 @@ fn render(
     terminal: &TerminalArbiter,
     reproduction: Reproduction<'_>,
 ) -> Result<CommandOutcome, CliError> {
-    let parent = args
-        .output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty());
     let on_output = |error| CliError::from(error).at_path(&args.output);
-    let mut staged = tempfile::Builder::new();
-    #[cfg(unix)]
-    staged.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut staged = staged
-        .tempfile_in(parent.unwrap_or(Path::new(".")))
-        .map_err(on_output)?;
+    let mut staged =
+        lingrep_corpus::fs_capability::stage_noclobber(&args.output).map_err(on_output)?;
     let rows = {
         let mut html = BufWriter::new(staged.as_file_mut());
         html.write_all(include_bytes!("../../templates/report.html"))
