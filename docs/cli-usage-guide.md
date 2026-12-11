@@ -180,6 +180,14 @@ policy and `--trace-policy N` to inspect publication decisions. See the
 [pattern reference](pattern-language-reference.md#policy-block) for each
 statement and `ling contracts lingrep.query/v2 --json` for output fields.
 
+Use `ling summarize --json --policy-drops` to add attribution to the
+completion record. The report keys each removal by the effective statement
+and the dropped definition's authored name. A resolve row names the first
+blocking cohort's definition when it has one definition and both cohorts
+have uniform raw spans. Statement totals remain available if the attribution
+table exceeds its budget. In the Workbench, enable **Attribute policy drops**
+in Run options to see the same report.
+
 ### Open Search without compound derivation
 
 If Search reaches its compound limit, use `--no-compounds` with `--serve` or

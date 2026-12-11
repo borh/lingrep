@@ -57,6 +57,10 @@ impl SectionTallyState {
         matches!(self, Self::Collecting(_))
     }
 
+    fn counts_chains(&self) -> bool {
+        matches!(self, Self::Collecting(builder) if builder.counts_chains())
+    }
+
     fn ensure_patterns(&mut self, count: usize) {
         if let Self::Collecting(builder) = self
             && let Err(refusal) = builder.ensure_patterns(count)
@@ -70,10 +74,11 @@ impl SectionTallyState {
         sentence_index: u64,
         matched: &[PatternKey],
         surfaces: &[(PatternKey, String)],
+        chained: &[PatternKey],
     ) -> Result<(), ExecutionError> {
         if let Self::Collecting(builder) = self {
             builder
-                .observe(sentence_index, matched, surfaces)
+                .observe_with_chains(sentence_index, matched, surfaces, chained)
                 .map_err(sink_error)?;
         }
         Ok(())
@@ -576,6 +581,7 @@ impl CaptureInterner {
 /// nor section-tally surface joining allocates in steady state.
 #[derive(Debug, Default)]
 struct SentenceScratch {
+    chained: Vec<PatternKey>,
     matched: Vec<PatternKey>,
     /// The distinct `(pattern, surface)` pairs of one sentence, for the
     /// section tally's surface axis.
@@ -590,6 +596,7 @@ struct SentenceScratch {
 impl SentenceScratch {
     fn reset(&mut self) {
         self.matched.clear();
+        self.chained.clear();
         self.surface_used = 0;
     }
 
@@ -641,6 +648,7 @@ impl SentenceScratch {
 
 #[derive(Debug)]
 pub(crate) struct SnapshotSink {
+    pub(crate) policy_drops: Option<lingrep_core::fsm::PolicyDropReport>,
     definition_hits: DefinitionHits,
     definition_coverage: Option<DefinitionCoverage>,
     named_groups: BTreeMap<String, Vec<PatternKey>>,
@@ -664,7 +672,7 @@ impl SnapshotSink {
         max_refs: usize,
         pattern_data: Vec<(String, Box<[(String, PatternMetadataValue)]>)>,
         metadata_conflicts: BTreeMap<String, Box<[String]>>,
-        sections: SectionScanState,
+        mut sections: SectionScanState,
         result_index: Option<(Arc<[AttributeKey]>, TempReservation)>,
         meta: SnapshotSinkMeta,
     ) -> Result<Self, SnapshotSinkInitError> {
@@ -676,8 +684,14 @@ impl SnapshotSink {
             None => ResultIndexState::Absent,
         };
         let document_tally = meta.run_options.document_reach.then(DocumentTally::default);
+        if meta.run_options.compounds.derived()
+            && let SectionScanState::Building(builder) = &mut sections
+        {
+            builder.enable_chain_counts();
+        }
         Ok(Self {
             definition_hits: DefinitionHits::default(),
+            policy_drops: None,
             definition_coverage: None,
             named_groups: BTreeMap::new(),
             meta,
@@ -868,6 +882,7 @@ impl SnapshotSink {
         let documents = self.document_summary();
         let sections = self.sections.into_finalized()?;
         Some(CompletedSnapshot {
+            policy_drops: self.policy_drops,
             definition_coverage: self.definition_coverage,
             named_groups: self.named_groups,
             search_scope: self.meta.search_scope,
@@ -955,6 +970,10 @@ impl SnapshotSink {
         // already exact because publication was never capped.
         let seen = self.catalog.record_match(pattern_key, in_chain);
         self.scratch.note_pattern(pattern_key);
+        if in_chain && self.sections.counts_chains() && !self.scratch.chained.contains(&pattern_key)
+        {
+            self.scratch.chained.push(pattern_key);
+        }
         if counting_surfaces {
             self.scratch
                 .stage_surface(pattern_key, sentence, matched.start..matched.end);
@@ -1253,6 +1272,7 @@ impl SnapshotSink {
             sentence_index,
             self.scratch.matched(),
             self.scratch.surfaces(),
+            &self.scratch.chained,
         )?;
         // `max_refs` caps retained detail, not publication: every match still
         // increments the pattern's exact total, which the snapshot publishes.
@@ -1618,6 +1638,110 @@ mod tests {
             tally.count(PatternKey::new(0).unwrap(), 0),
             3,
             "the count the retained refs cannot produce"
+        );
+    }
+
+    #[test]
+    fn in_chain_prevalence_counts_sentences_before_sampling_and_compound_deduplication() {
+        let labels = ["methods", "results", "background", "unobserved"].map(|label| {
+            lingrep_corpus::SectionCoverage {
+                label: label.into(),
+                coverage: 1,
+            }
+        });
+        let events = SpanEvents::from_events(vec![
+            SpanEvent {
+                slot: 0,
+                first: 0,
+                end: 2,
+            },
+            SpanEvent {
+                slot: 1,
+                first: 1,
+                end: 3,
+            },
+            SpanEvent {
+                slot: 2,
+                first: 2,
+                end: 3,
+            },
+        ]);
+        let builder = crate::section_tally::build(&labels, 2, events).unwrap();
+        let mut sink = SnapshotSink::new_with_compounds(
+            1,
+            vec![("p".into(), Box::default()), ("q".into(), Box::default())],
+            SectionScanState::Building(Box::new(builder)),
+            RunOptions {
+                compounds: Compounds::Derive(CompoundCategory::Compound),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap();
+        let sentence = ["a", "b", "a", "c", "a"].map(|text| TokenInfo::default().with_orth(text));
+        let p = |start| a_span_match("p", start..start + 1);
+        // Equal spans can carry different analyses and collapse to one displayed chain.
+        let mut alternate = p(0);
+        alternate.captures = vec![lingrep_core::fsm::Capture {
+            name: "different".into(),
+            path: "different".into(),
+            start: 0,
+            end: 1,
+        }]
+        .into_boxed_slice();
+        sink.push(
+            &location(0),
+            &sentence,
+            &[p(0), alternate, a_span_match("q", 1..2), p(4)],
+        )
+        .unwrap();
+        sink.push(&location(1), &sentence, &[p(0), p(2)]).unwrap();
+        sink.push(&location(2), &sentence, &[]).unwrap();
+        sink.finish().unwrap();
+        let key = PatternKey::new(0).unwrap();
+        assert_eq!(
+            sink.refs()
+                .iter()
+                .filter(|hit| hit.pattern_key == key)
+                .count(),
+            1
+        );
+        let Some(SectionAvailability::Available(tally)) = sink.finalized_sections() else {
+            panic!("completed section tally");
+        };
+        assert_eq!(
+            (0..3)
+                .map(|slot| (
+                    tally.universe(slot),
+                    tally.count(key, slot),
+                    tally.chain_count(key, slot)
+                ))
+                .collect::<Vec<_>>(),
+            [(2, 2, Some(1)), (2, 1, Some(0)), (1, 0, Some(0))],
+        );
+        assert_eq!(tally.chain_count(PatternKey::new(2).unwrap(), 0), None);
+        let projection = crate::pattern_detail::PatternDetailProjection::new(
+            Vec::new(),
+            &SectionAvailability::Available(tally.clone()),
+            key,
+        );
+        let crate::pattern_detail::ChainSectionComparison::Counted(rows) =
+            projection.chain_sections
+        else {
+            panic!("chain comparison available");
+        };
+        assert_eq!(
+            rows.iter()
+                .map(|row| (
+                    row.label.as_str(),
+                    row.overall_rate.as_str(),
+                    row.in_chain_rate.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("methods", "1000000.0", "500000.0"),
+                ("results", "500000.0", "0.0"),
+                ("background", "0.0", "0.0")
+            ],
         );
     }
 

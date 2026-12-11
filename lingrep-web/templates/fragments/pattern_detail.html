@@ -133,6 +133,34 @@
     </section>
     {% endif %}
     {% endmatch %}
+    {% match projection.chain_sections %}
+    {% when crate::pattern_detail::ChainSectionComparison::Counted with (rows) %}
+    <section class="detail-view section-distribution" data-detail-view="sections" data-chain-section-comparison aria-labelledby="chain-section-heading">
+      <h3 id="chain-section-heading" data-i18n="detail.chain_section_heading">Section rates for in-chain matches</h3>
+      <p class="section-rate-note" data-i18n="detail.chain_section_rate">Rates count sentences per million in each section. Overall includes every sentence with this pattern. In-chain includes sentences with at least one match adjacent to another match. Both rates use the full search scope.</p>
+      <div class="section-comparison-scroll">
+        <table class="section-comparison">
+          <thead><tr>
+            <th scope="col" data-i18n="results.ca_section">Section</th>
+            <th scope="col" class="numeric-heading" data-i18n="detail.chain_section_sentences">Sentences</th>
+            <th scope="col" class="numeric-heading" data-i18n="detail.chain_section_overall">Overall ppm</th>
+            <th scope="col" class="numeric-heading" data-i18n="detail.chain_section_chained">In-chain ppm</th>
+          </tr></thead>
+          <tbody>
+            {% for row in rows %}
+            <tr><th scope="row">{{ row.label }}</th><td class="numeric-heading">{{ crate::templates::grouped(row.universe) }}</td><td class="numeric-heading" data-count="{{ row.overall }}" data-universe="{{ row.universe }}">{{ row.overall_rate }}</td><td class="numeric-heading" data-count="{{ row.in_chain }}" data-universe="{{ row.universe }}">{{ row.in_chain_rate }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% when crate::pattern_detail::ChainSectionComparison::Refused %}
+    <section class="detail-view section-distribution" data-detail-view="sections" data-chain-section-unavailable aria-labelledby="chain-section-heading">
+      <h3 id="chain-section-heading" data-i18n="detail.chain_section_heading">Section rates for in-chain matches</h3>
+      <p class="section-rate-note" data-i18n="detail.chain_section_limit">The in-chain counts exceed the memory allowance for this search. Narrow the catalog or select fewer sections.</p>
+    </section>
+    {% when crate::pattern_detail::ChainSectionComparison::Unavailable %}
+    {% endmatch %}
     {% match chains %}{% when Some with (chains) %}
     <section class="detail-view chain-panel" data-detail-view="chains" aria-labelledby="chains-heading">
       <h3 id="chains-heading"><span data-i18n="detail.chains">Chains</span></h3>

@@ -1,0 +1,57 @@
+{% if let Some(report) = policy_drops %}
+<details class="policy-drops" data-policy-drops>
+  <summary data-i18n="results.policy_drops">Policy drop attribution</summary>
+  {% if report.statements.is_empty() %}
+  <p class="comparison-note" data-i18n="results.policy_drops_no_statements">This search ran without policy statements.</p>
+  {% else %}
+  <p class="comparison-note" data-i18n="results.policy_drops_basis">Each removal is counted at the first statement that drops it. Resolve names the first blocking cohort in rank order when its definition and the spans are unambiguous. A later statement can drop that witness.</p>
+  <div class="section-comparison-scroll">
+    <table class="section-comparison">
+      <thead><tr>
+        <th scope="col" data-i18n="results.policy_statement">Statement</th>
+        <th scope="col" class="numeric-heading" data-i18n="results.policy_dropped">Records dropped</th>
+      </tr></thead>
+      <tbody>
+      {% for statement in report.statements %}
+        <tr id="policy-drop-statement-{{ statement.statement }}"><th scope="row">
+          {{ statement.statement }}. <code>{{ statement.text }}</code>
+          {% if let Some(source) = statement.source %}<small>{{ source }}{% if let Some(line) = statement.line %}:{{ line }}{% endif %}{% if let Some(column) = statement.column %}:{{ column }}{% endif %}</small>
+          {% else %}<small data-i18n="results.policy_override">Overlap override</small>{% endif %}
+        </th><td class="numeric-heading">{{ crate::templates::grouped(statement.dropped) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if let Some(rows) = report.rows %}
+  {% if rows.is_empty() %}
+  <p class="comparison-note" data-i18n="results.policy_drops_empty">No records were removed by these statements.</p>
+  {% else %}
+  <div class="section-comparison-scroll">
+    <table class="section-comparison">
+      <thead><tr>
+        <th scope="col" data-i18n="results.policy_statement">Statement</th>
+        <th scope="col" data-i18n="results.policy_dropped_definition">Dropped definition</th>
+        <th scope="col" data-i18n="results.policy_drop_cause">Removal cause</th>
+        <th scope="col" class="numeric-heading" data-i18n="results.policy_dropped">Records dropped</th>
+      </tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr data-policy-drop-row><td><a href="#policy-drop-statement-{{ row.statement }}">{{ row.statement }}</a></td><th scope="row">{{ row.dropped_definition }}</th>
+          <td>{% match row.cause %}
+            {% when lingrep_core::fsm::PolicyDropCause::ResolveWitness { witness } %}{{ witness }}
+            {% when lingrep_core::fsm::PolicyDropCause::AmbiguousResolve %}<span data-i18n="results.policy_mixed_cohort">Mixed resolve cohort</span>
+            {% when lingrep_core::fsm::PolicyDropCause::Statement %}<span data-i18n="results.policy_statement_drop">Admission or association</span>
+          {% endmatch %}</td>
+          <td class="numeric-heading">{{ crate::templates::grouped(row.count) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="comparison-note" data-i18n="results.policy_drops_limit">The attribution table exceeds this search’s memory allowance. The statement totals above cover the full search.</p>
+  {% endif %}
+  {% endif %}
+</details>
+{% endif %}

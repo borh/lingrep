@@ -34,6 +34,7 @@ pub struct SearchForm {
     pub compound_category: Option<String>,
     #[serde(default)]
     pub document_reach: Option<bool>,
+    pub policy_drops: Option<bool>,
     #[serde(default)]
     pub index_results: Option<bool>,
     /// `keep` or `longest`; absent or any other value is the catalog's own
@@ -133,6 +134,7 @@ pub async fn search(
                 run_options: RunOptions {
                     compounds,
                     document_reach: form.document_reach.unwrap_or(false),
+                    policy_drops: form.policy_drops.unwrap_or(false),
                     overlaps: overlaps_of_form(form.overlaps.as_deref()),
                 },
                 search_scope: scope,

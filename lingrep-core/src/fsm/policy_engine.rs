@@ -65,7 +65,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use compact_str::CompactString;
 use indexmap::IndexMap;
 
+use super::policy::CatalogPolicy;
 use super::policy::Terminal;
+use super::policy_drops::{DropCause, DropCounts, PolicyDropReport};
 use super::policy_program::{
     BoundOp, BoundOperand, BoundSubject, Criterion, DefId, Effect, Evidence, GroupIndex,
     PartitionMap, RawId, Relation,
@@ -128,6 +130,7 @@ pub(crate) struct ExecContext<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProgramStats {
     per_operation: Vec<OperationCounters>,
+    drops: Option<Box<DropCounts>>,
 }
 
 /// What one operation did, summed over every sentence it ran on.
@@ -153,7 +156,24 @@ impl ProgramStats {
     pub fn for_program(program: &super::policy_program::BoundProgram) -> Self {
         Self {
             per_operation: vec![OperationCounters::default(); program.ops.len()],
+            drops: None,
         }
+    }
+
+    pub(crate) fn enable_drop_counts(&mut self) {
+        self.drops = Some(Box::new(DropCounts::new()));
+    }
+
+    pub(crate) fn counts_drops(&self) -> bool {
+        self.drops.is_some()
+    }
+
+    /// Reports complete attribution for this run, or only statement totals if
+    /// the attribution table exceeded its budget. Pass the effective run policy.
+    pub fn policy_drops(&self, policy: &CatalogPolicy) -> Option<PolicyDropReport> {
+        self.drops
+            .as_ref()
+            .map(|drops| drops.report(policy.program(), policy.definitions(), &self.per_operation))
     }
 
     /// Each operation's counters, in authored order.
@@ -163,6 +183,7 @@ impl ProgramStats {
     }
 
     pub(crate) fn merge_from(&mut self, other: Self) {
+        debug_assert!(other.drops.is_none());
         debug_assert_eq!(self.per_operation.len(), other.per_operation.len());
         for (total, sentence) in self.per_operation.iter_mut().zip(other.per_operation) {
             total.before += sentence.before;
@@ -281,6 +302,7 @@ fn decide_operation(
     raw: &[Match],
     snapshot: &[Candidate],
     context: &ExecContext<'_>,
+    attribution: Option<(usize, &mut DropCounts)>,
 ) -> Vec<Decision> {
     match op {
         BoundOp::Resolve {
@@ -288,14 +310,39 @@ fn decide_operation(
             rank,
             partition,
             ..
-        } => decide_resolve(
-            &selected(*subject, snapshot, context),
-            snapshot,
-            raw,
-            rank,
-            partition.as_ref(),
-            context,
-        ),
+        } => {
+            let selected = selected(*subject, snapshot, context);
+            match attribution {
+                Some((statement, drops)) => decide_resolve(
+                    &selected,
+                    snapshot,
+                    raw,
+                    rank,
+                    partition.as_ref(),
+                    context,
+                    (
+                        |cohort| cohort_definition(cohort, snapshot, raw),
+                        |cohort, witness| {
+                            let cause = witness
+                                .filter(|_| uniform_span(cohort, snapshot, raw))
+                                .map_or(DropCause::Ambiguous, DropCause::Witness);
+                            for &position in cohort {
+                                drops.record(statement, snapshot[position].definition, cause);
+                            }
+                        },
+                    ),
+                ),
+                None => decide_resolve(
+                    &selected,
+                    snapshot,
+                    raw,
+                    rank,
+                    partition.as_ref(),
+                    context,
+                    (|_| (), |_, ()| {}),
+                ),
+            }
+        }
         BoundOp::Associate {
             effect,
             subject,
@@ -530,17 +577,26 @@ fn holds(relation: Relation, subject: &Match, operands: &[RawId], raw: &[Match])
 /// unpartitioned resolve over that class would decide. A selected record whose
 /// definition has **no** entry joins no class: it is not selected by this
 /// statement at all, and keeps its `Keep` the way an unselected record does.
-fn decide_resolve(
+fn decide_resolve<W: Copy>(
     selected: &[usize],
     snapshot: &[Candidate],
     raw: &[Match],
     rank: &[Criterion],
     partition: Option<&PartitionMap>,
     context: &ExecContext<'_>,
+    mut observe: (impl Fn(&[usize]) -> W, impl FnMut(&[usize], W)),
 ) -> Vec<Decision> {
     let mut decisions = vec![Decision::Keep; snapshot.len()];
     match partition {
-        None => contest(&mut decisions, selected, snapshot, raw, rank, context),
+        None => contest(
+            &mut decisions,
+            selected,
+            snapshot,
+            raw,
+            rank,
+            context,
+            &mut observe,
+        ),
         Some(classes) => {
             // A `BTreeMap` makes class order a property of class names rather
             // than snapshot order.
@@ -551,7 +607,15 @@ fn decide_resolve(
                 }
             }
             for members in by_class.values() {
-                contest(&mut decisions, members, snapshot, raw, rank, context);
+                contest(
+                    &mut decisions,
+                    members,
+                    snapshot,
+                    raw,
+                    rank,
+                    context,
+                    &mut observe,
+                );
             }
         }
     }
@@ -582,13 +646,14 @@ fn partition_class_of<'a>(
 /// [`decide_resolve`], factored out so the partitioned and unpartitioned forms
 /// run one implementation. The kept set is local, which is what makes two
 /// classes' contests independent.
-fn contest(
+fn contest<W: Copy>(
     decisions: &mut [Decision],
     selected: &[usize],
     snapshot: &[Candidate],
     raw: &[Match],
     rank: &[Criterion],
     context: &ExecContext<'_>,
+    observe: &mut (impl Fn(&[usize]) -> W, impl FnMut(&[usize], W)),
 ) {
     let mut order: Vec<usize> = selected.to_vec();
     order.sort_by(|&left, &right| {
@@ -601,7 +666,7 @@ fn contest(
         decisions[*position] = Decision::Drop;
     }
 
-    let mut kept: Vec<(usize, usize)> = Vec::new();
+    let mut kept: Vec<(usize, usize, W)> = Vec::new();
     let mut cursor = 0;
     while cursor < order.len() {
         let cohort_end = (cursor + 1..order.len())
@@ -616,17 +681,37 @@ fn contest(
             })
             .unwrap_or(order.len());
         let candidate = &raw[snapshot[order[cursor]].raw.index()];
-        let overlaps = kept
+        let cohort = &order[cursor..cohort_end];
+        let blocker = kept
             .iter()
-            .any(|&(start, end)| candidate.start < end && start < candidate.end);
-        if !overlaps {
-            kept.push((candidate.start, candidate.end));
-            for &position in &order[cursor..cohort_end] {
+            .find(|&&(start, end, _)| candidate.start < end && start < candidate.end);
+        if let Some(&(_, _, witness)) = blocker {
+            observe.1(cohort, witness);
+        } else {
+            kept.push((candidate.start, candidate.end, observe.0(cohort)));
+            for &position in cohort {
                 decisions[position] = Decision::Keep;
             }
         }
         cursor = cohort_end;
     }
+}
+
+fn uniform_span(cohort: &[usize], snapshot: &[Candidate], raw: &[Match]) -> bool {
+    let first = &raw[snapshot[cohort[0]].raw.index()];
+    cohort[1..].iter().all(|&position| {
+        let other = &raw[snapshot[position].raw.index()];
+        other.start == first.start && other.end == first.end
+    })
+}
+
+fn cohort_definition(cohort: &[usize], snapshot: &[Candidate], raw: &[Match]) -> Option<DefId> {
+    let definition = snapshot[cohort[0]].definition;
+    (uniform_span(cohort, snapshot, raw)
+        && cohort[1..]
+            .iter()
+            .all(|&position| snapshot[position].definition == definition))
+    .then_some(definition)
 }
 
 /// Orders two contestants by the authored rank, first deciding criterion wins.
@@ -710,7 +795,22 @@ pub(crate) fn run_program(
         // pass would let an early drop change what a later record in the same
         // operation sees.
         let snapshot = current.clone();
-        let decisions = decide_operation(op, raw, &snapshot, context);
+        let decisions = decide_operation(
+            op,
+            raw,
+            &snapshot,
+            context,
+            stats.drops.as_deref_mut().map(|drops| (index, drops)),
+        );
+        if !matches!(op, BoundOp::Resolve { .. })
+            && let Some(drops) = stats.drops.as_deref_mut()
+        {
+            for (candidate, decision) in snapshot.iter().zip(&decisions) {
+                if matches!(decision, Decision::Drop) {
+                    drops.record(index, candidate.definition, DropCause::Statement);
+                }
+            }
+        }
         debug_assert_eq!(
             decisions.len(),
             snapshot.len(),
@@ -1078,6 +1178,7 @@ mod tests {
     fn counters_are_sized_for_the_program_and_accumulate_across_sentences() {
         let mut stats = ProgramStats {
             per_operation: vec![OperationCounters::default(); 2],
+            drops: None,
         };
         stats.record(0, 5, 3);
         stats.record(0, 4, 4);
@@ -1147,6 +1248,135 @@ mod tests {
             });
         }
         (raw, candidates)
+    }
+
+    #[test]
+    fn first_resolve_witness_survives_attribution_even_when_later_dropped() {
+        use crate::fsm::{
+            Capture, PatternSource, PolicyStats, apply_policy_records, compile_catalog,
+        };
+        use crate::token_match::TokenInfo;
+
+        let compiled = compile_catalog(
+            PatternSource::named(
+                "fixture.lx",
+                r#"
+layer: "shared"
+early := [text=a] [text=b].
+layer: "shared"
+late := [text=d] [text=e].
+layer: "shared"
+priority_order: 1
+spanning := [text=b] [text=c] [text=d].
+layer: "other"
+other := [text=b] [text=c] [text=d].
+layer: "reshape"
+detachable := [text=d] [text=e].
+fragment TAIL := [text=e].
+policy
+  resolve all partition: layer, rank: [priority_order, start, end, pattern].
+  detach @detachable with: @TAIL, relation: at_end, evidence: raw.
+  admit @early terminal: {exact: true, anchor: sentence_end}.
+  require @other with: @early, relation: after, evidence: current.
+end
+"#,
+            ),
+            Default::default(),
+        )
+        .unwrap();
+        let matcher = &compiled.matcher;
+        let policy = matcher.catalog_policy();
+        let tokens = ["a", "b", "c", "d", "e"].map(|text| TokenInfo::default().with_orth(text));
+        let mut matches = matcher.try_find_matches(&tokens).unwrap();
+        let tied = matches
+            .iter()
+            .find(|record| record.pattern == "spanning")
+            .unwrap()
+            .clone();
+        let mut tied = tied;
+        tied.captures = vec![Capture {
+            name: "x".into(),
+            path: "x".into(),
+            start: 1,
+            end: 2,
+        }]
+        .into_boxed_slice();
+        matches.push(tied);
+        matches.sort_by(|a, b| (a.start, a.end, &a.pattern).cmp(&(b.start, b.end, &b.pattern)));
+        let anchors = matcher.anchor_positions(&tokens);
+        let publish = |counters: &mut ProgramStats| {
+            apply_policy_records(
+                policy,
+                &matches,
+                &tokens,
+                &anchors,
+                &mut PolicyStats::default(),
+                counters,
+                None,
+            )
+            .unwrap()
+        };
+        let mut baseline = ProgramStats::for_program(policy.program());
+        let mut instrumented = ProgramStats::for_program(policy.program());
+        instrumented.enable_drop_counts();
+        let expected = publish(&mut baseline);
+        assert_eq!(publish(&mut instrumented), expected);
+        assert_eq!(instrumented.per_operation(), baseline.per_operation());
+        assert_eq!(instrumented.per_operation()[1].narrowed, 1);
+        let report = instrumented.policy_drops(policy).unwrap();
+        assert_eq!(
+            report
+                .rows
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.statement, row.dropped_definition, row.cause, row.count))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    1,
+                    "spanning".into(),
+                    super::super::PolicyDropCause::ResolveWitness {
+                        witness: "early".into()
+                    },
+                    2
+                ),
+                (
+                    3,
+                    "early".into(),
+                    super::super::PolicyDropCause::Statement,
+                    1
+                ),
+                (
+                    4,
+                    "other".into(),
+                    super::super::PolicyDropCause::Statement,
+                    1
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn resolve_attribution_marks_mixed_raw_cohorts() {
+        let (raw, candidates) = distinct_records(&[(0, 2, 0), (1, 2, 1), (0, 0, 2)]);
+        let groups = GroupIndex::empty();
+        let anchors = no_anchors();
+        let context = context(&groups, &|_| None, &|_| 0, &anchors);
+        let mut observed = Vec::new();
+        let decisions = decide_resolve(
+            &[0, 1, 2],
+            &candidates,
+            &raw,
+            &[Criterion::Longest],
+            None,
+            &context,
+            (
+                |cohort| cohort_definition(cohort, &candidates, &raw),
+                |cohort, witness| observed.push((cohort.to_vec(), witness)),
+            ),
+        );
+        assert_eq!(decisions, [Decision::Keep, Decision::Keep, Decision::Drop]);
+        assert_eq!(observed, [(vec![2], None)]);
     }
 
     proptest::proptest! {

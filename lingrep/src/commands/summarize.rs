@@ -996,6 +996,11 @@ pub fn run(
     terminal: &TerminalArbiter,
     output: OutputMode,
 ) -> Result<CommandOutcome, CliError> {
+    if args.policy_drops && output != OutputMode::Jsonl {
+        return Err(CliError::InvalidArgs(
+            "--policy-drops requires --json".into(),
+        ));
+    }
     if let Some(path) = &args.match_set {
         return super::match_set::summarize(path, args, config, terminal, output);
     }
@@ -1171,7 +1176,8 @@ pub fn run(
         // would count records the catalog does not publish.
         let outcome = match execute_summary_session(
             session,
-            publication(PolicySelection::Apply, args.trace_policy),
+            publication(PolicySelection::Apply, args.trace_policy)
+                .with_policy_drops(args.policy_drops),
             config,
             terminal,
             &mut sink,
@@ -1294,6 +1300,11 @@ pub fn run(
             &run_id,
         )?;
         let complete = QueryComplete {
+            policy_drops: completed
+                .metrics
+                .report
+                .program_stats
+                .policy_drops(catalog_policy),
             definition_coverage,
             grouping_coverage: complete_grouping_coverage,
             retained_matches: None,
@@ -2800,6 +2811,7 @@ mod tests {
 
     fn complete_fixture() -> QueryComplete {
         QueryComplete {
+            policy_drops: None,
             definition_coverage: None,
             grouping_coverage: None,
             retained_matches: None,

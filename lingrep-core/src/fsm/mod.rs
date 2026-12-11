@@ -14,6 +14,7 @@ pub(crate) mod labels;
 pub mod matcher;
 pub mod metadata_projection;
 pub mod policy;
+mod policy_drops;
 /// Private: its only public surface is [`ProgramStats`] and
 /// [`OperationCounters`], re-exported below. `Candidate`, `Decision` and
 /// `ExecContext` are the engine's own vocabulary, and a caller holding one
@@ -83,6 +84,9 @@ pub use policy::{
     PolicyStats, ProjectedKeyField, PublishedRecord, RENDERER_REGISTRY, RecordView,
     SubstituteTarget, TagSource, Terminal, TransformOp, apply_policy, apply_policy_records,
     project_key, strip_hidden,
+};
+pub use policy_drops::{
+    PolicyDropCause, PolicyDropReport, PolicyDropRow, PolicyDropStatement, PolicyStatementSource,
 };
 pub use policy_engine::{OperationCounters, ProgramStats};
 pub use policy_trace::{PolicyTrace, TracedOutcome, TracedRecord};

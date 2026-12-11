@@ -150,7 +150,13 @@ fn run_export_scan_with_compounds(
             }
         })?;
     let mut progress = |_, _: &ExportSink| {};
-    let (outcome, omissions) = bound_scan.execute(pool, cancel, &mut sink, &mut progress);
+    let (outcome, omissions) = bound_scan.execute(
+        pool,
+        cancel,
+        lingrep_core::execution::PolicySelection::Apply.into(),
+        &mut sink,
+        &mut progress,
+    );
     let data = classify_outcome(outcome, sink)?;
     Ok((data, omissions))
 }

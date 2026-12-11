@@ -73,6 +73,71 @@ pub struct SectionCount {
     pub rate_label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChainSectionComparison {
+    Unavailable,
+    Refused,
+    Counted(Vec<ChainSectionRate>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainSectionRate {
+    pub label: String,
+    pub universe: u64,
+    pub overall: u64,
+    pub in_chain: u64,
+    pub overall_rate: String,
+    pub in_chain_rate: String,
+}
+
+impl ChainSectionComparison {
+    fn project(sections: &SectionAvailability, pattern: PatternKey) -> Self {
+        let SectionAvailability::Available(tally) = sections else {
+            return Self::Unavailable;
+        };
+        if tally.chain_counts_refused(pattern) {
+            return Self::Refused;
+        }
+        let mut rows = tally
+            .slots()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, section)| {
+                let SectionSlot::Label(label) = section else {
+                    return None;
+                };
+                let universe = tally.universe(slot);
+                if universe == 0 {
+                    return None;
+                }
+                let overall = tally.count(pattern, slot);
+                let in_chain = tally.chain_count(pattern, slot)?;
+                let overall_tenths = rate_tenths(saturate(overall), universe);
+                Some((
+                    overall_tenths,
+                    ChainSectionRate {
+                        label: label.clone(),
+                        universe,
+                        overall,
+                        in_chain,
+                        overall_rate: rate_label(overall_tenths),
+                        in_chain_rate: rate_label(rate_tenths(saturate(in_chain), universe)),
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            return Self::Unavailable;
+        }
+        rows.sort_by(|(left_rate, left), (right_rate, right)| {
+            right_rate
+                .cmp(left_rate)
+                .then_with(|| left.label.cmp(&right.label))
+        });
+        Self::Counted(rows.into_iter().map(|(_, row)| row).collect())
+    }
+}
+
 /// The unlabelled slot: a section row in every respect except that it is not a
 /// section, which is why it is not in `sections` and carries no filter index.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -165,6 +230,7 @@ pub struct PatternDetailProjection {
     /// Every section this pattern occurs in, in rank order. Not truncated;
     /// see [`SECTION_TOOLS_THRESHOLD`].
     pub sections: Vec<SectionCount>,
+    pub chain_sections: ChainSectionComparison,
     pub no_section: NoSectionCount,
     /// The largest rate among the drawn rows, which is what the bars are
     /// scaled against.
@@ -462,6 +528,7 @@ impl PatternDetailProjection {
             tail,
             hits,
             sections,
+            chain_sections: ChainSectionComparison::project(availability, pattern),
             no_section,
             max_section_rate_tenths,
             max_section_count,

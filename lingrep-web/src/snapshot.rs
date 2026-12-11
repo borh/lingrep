@@ -50,6 +50,7 @@ impl Compounds {
 /// The options a workbench run applies on top of its catalog.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunOptions {
+    pub policy_drops: bool,
     pub compounds: Compounds,
     /// Count, per pattern, the documents it occurs in.
     pub document_reach: bool,
@@ -168,6 +169,7 @@ pub struct LexicalMatchRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedSnapshot {
+    pub policy_drops: Option<lingrep_core::fsm::PolicyDropReport>,
     pub definition_coverage: Option<lingrep_core::fsm::DefinitionCoverage>,
     pub named_groups: std::collections::BTreeMap<String, Vec<PatternKey>>,
     pub search_scope: crate::search_scope::SearchScope,

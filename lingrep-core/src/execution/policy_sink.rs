@@ -69,11 +69,12 @@ pub enum PolicySelection {
     Raw,
 }
 
-/// Selects policy application and the maximum number of trace records.
+/// Selects policy application and optional policy diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Publication {
     selection: PolicySelection,
     trace_capacity: Option<usize>,
+    policy_drops: bool,
 }
 
 impl Publication {
@@ -85,6 +86,17 @@ impl Publication {
     pub fn with_trace(mut self, capacity: usize) -> Self {
         self.trace_capacity = Some(capacity);
         self
+    }
+
+    /// Counts corpus-wide policy drops when publication policy is applied.
+    #[must_use]
+    pub fn with_policy_drops(mut self, enabled: bool) -> Self {
+        self.policy_drops = enabled && self.selection == PolicySelection::Apply;
+        self
+    }
+
+    pub(super) fn counts_policy_drops(&self) -> bool {
+        self.policy_drops
     }
 
     /// Which stream to publish.
@@ -105,6 +117,7 @@ impl From<PolicySelection> for Publication {
         Self {
             selection,
             trace_capacity: None,
+            policy_drops: false,
         }
     }
 }
@@ -221,6 +234,10 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
     pub fn with_trace(mut self, capacity: usize) -> Self {
         self.trace = Some(PolicyTrace::with_capacity(capacity));
         self
+    }
+
+    pub(super) fn enable_policy_drops(&mut self) {
+        self.program_stats.enable_drop_counts();
     }
 
     /// The explanation trace, if one was requested.
@@ -370,6 +387,7 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
         }
         if self.mode != PolicyMode::Apply
             || self.trace.is_some()
+            || self.program_stats.counts_drops()
             || !self.inner.wants_parallel_records_partition()
         {
             return publish_ordered(
@@ -515,6 +533,7 @@ impl<'a> BlockMatcher<'a> {
     ) -> Option<Self> {
         let compiled = &catalog.compiled;
         if publication.trace_capacity().is_some()
+            || publication.counts_policy_drops()
             || !compiled.lookaround_reach().is_empty()
             || compiled.requires_enhanced_graph()
             || !compiled.label_declarations().is_empty()

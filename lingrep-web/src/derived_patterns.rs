@@ -178,15 +178,21 @@ fn extend(
     budget: &mut usize,
     output: &mut ContiguousChains,
 ) -> Result<(), CompoundLimitExceeded> {
+    // Every adjacent pair is visited as a two-match path, including pairs
+    // whose component keys and span collapse to the same displayed compound.
+    if let [(left, _), (right, _)] = path.as_slice() {
+        output.in_chain[*left] = true;
+        let (_, left_start, left_end) = matches[*left];
+        if left_start < left_end {
+            output.in_chain[*right] = true;
+        }
+    }
     if path.len() >= 2 {
         *budget = budget
             .checked_sub(chain_bytes(path.len()))
             .ok_or(CompoundLimitExceeded)?;
         let components = path.iter().map(|(_, key)| *key).collect::<Vec<_>>();
         if seen.insert((components.clone(), start, end)) {
-            for (index, _) in path.iter() {
-                output.in_chain[*index] = true;
-            }
             output.chains.push(DerivedMatch {
                 components,
                 start,
@@ -213,6 +219,19 @@ mod tests {
 
     fn key(index: usize) -> PatternKey {
         PatternKey::new(index).unwrap()
+    }
+
+    #[test]
+    fn paths_with_the_same_compound_identity_mark_every_component() {
+        let chains = contiguous_chains(&[
+            (key(0), 0, 1),
+            (key(0), 0, 2),
+            (key(1), 1, 3),
+            (key(1), 2, 3),
+        ])
+        .unwrap();
+        assert_eq!(chains.chains.len(), 1);
+        assert_eq!(chains.in_chain, [true, true, true, true]);
     }
 
     #[test]

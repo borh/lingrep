@@ -128,6 +128,76 @@ copula := [lemma=だ].
     }
 }
 
+#[test]
+fn policy_drop_summary_keeps_authored_names_and_the_first_blocking_cohort() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(
+        &fixture.patterns,
+        r#"
+output_name: "alias"
+winner := [text=研究] [lemma=だ].
+loser := [text=研究].
+policy
+  resolve patterns rank: [longest, start, end, pattern].
+  admit @winner terminal: {exact: true, anchor: sentence_end}.
+end
+"#,
+    )
+    .unwrap();
+    let baseline = fixture.run(&["summarize"]);
+    let attributed = fixture.run(&["summarize", "--policy-drops"]);
+    assert_success(&baseline, "baseline");
+    assert_success(&attributed, "policy drops");
+    let mut attributed = parse_jsonl(&attributed.stdout);
+    let data = attributed
+        .iter_mut()
+        .find(|event| event["type"] == "complete")
+        .unwrap()["data"]
+        .as_object_mut()
+        .unwrap();
+    let report = data.remove("policy_drops").expect("policy drop report");
+    assert_eq!(
+        report["rows"],
+        serde_json::json!([
+            {"statement": 1, "dropped_definition": "loser", "cause": "resolve_witness", "witness": "winner", "count": 1},
+            {"statement": 2, "dropped_definition": "winner", "cause": "statement", "count": 1}
+        ])
+    );
+    assert_eq!(report["statements"][0]["line"], 6);
+    assert_eq!(report["statements"][0]["dropped"], 1);
+    assert_eq!(report["statements"][1]["dropped"], 1);
+    let mut baseline = parse_jsonl(&baseline.stdout);
+    for event in attributed.iter_mut().chain(baseline.iter_mut()) {
+        lingrep_cli_common::protocol::query::normalize_run_variance(event);
+    }
+    assert_eq!(attributed, baseline);
+}
+
+#[test]
+fn policy_drop_summary_identifies_an_override_added_statement() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(
+        &fixture.patterns,
+        "wide := [text=研究] [lemma=だ].\nshort := [text=研究].",
+    )
+    .unwrap();
+    let attributed = fixture.run(&["summarize", "--policy-drops", "--overlaps", "longest"]);
+    assert_success(&attributed, "policy drops");
+    let events = parse_jsonl(&attributed.stdout);
+    let report = &events
+        .iter()
+        .find(|event| event["type"] == "complete")
+        .unwrap()["data"]["policy_drops"];
+    assert_eq!(report["statements"][0]["source_kind"], "overlap_override");
+    assert!(report["statements"][0]["line"].is_null());
+    assert_eq!(
+        report["rows"],
+        serde_json::json!([
+            {"statement": 1, "dropped_definition": "short", "cause": "resolve_witness", "witness": "wide", "count": 1}
+        ])
+    );
+}
+
 fn assert_success(output: &Output, surface: &str) {
     assert!(
         output.status.success(),

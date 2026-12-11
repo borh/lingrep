@@ -94,6 +94,7 @@ impl BoundScan {
         mut self,
         pool: &rayon::ThreadPool,
         cancel: &CancellationFlag,
+        publication: lingrep_core::execution::Publication,
         sink: &mut S,
         progress: &mut P,
     ) -> (
@@ -111,7 +112,7 @@ impl BoundScan {
                 limits: ExecutionLimits::default(),
                 logical_batch_sentences: DEFAULT_BATCH_SIZE,
                 admission: &SentenceAdmission::All,
-                publication: PolicySelection::Apply.into(),
+                publication,
             },
             &mut self.source,
             pool,
@@ -550,14 +551,20 @@ pub(super) fn run_scan_blocking_with_options(
         },
     })?;
     let mut progress = WatchProgress::new(progress_tx, LIVE_SUMMARY_INTERVAL);
-    let (outcome, omissions) = bound_scan.execute(&ready.pool, cancel, &mut sink, &mut progress);
+    let publication = lingrep_core::execution::Publication::from(PolicySelection::Apply)
+        .with_policy_drops(request.run_options.policy_drops);
+    let (outcome, omissions) =
+        bound_scan.execute(&ready.pool, cancel, publication, &mut sink, &mut progress);
     let outcome = outcome.map_err(|error| classify_execution_error(&error))?;
     // Finalization runs here, on the blocking thread, because the span source
     // drains its channel with `blocking_recv`, which panics on a runtime
     // worker. Either way the builder — and with it the channel receiver — is
     // dropped before the caller joins the producer.
-    if matches!(outcome, RunOutcome::Completed(_)) {
+    if let RunOutcome::Completed(report) = &outcome {
         sink.finish_catalog_summary(&output);
+        sink.policy_drops = report
+            .program_stats
+            .policy_drops(output.matcher.catalog_policy());
         sink.finish().map_err(|error| {
             tracing::warn!(%error, "span stream did not drain cleanly");
             integrity_failure()

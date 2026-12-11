@@ -1558,6 +1558,7 @@ fn query_v7_round_trips_tagged_graph_assignments() {
 
 fn query_complete() -> QueryEnvelope {
     QueryEnvelope::new(QueryEvent::Complete(QueryComplete {
+        policy_drops: None,
         definition_coverage: None,
         grouping_coverage: None,
         retained_matches: None,

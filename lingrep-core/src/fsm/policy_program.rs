@@ -235,6 +235,8 @@ impl Op {
 pub struct StatementLabel {
     text: CompactString,
     line: u32,
+    source: Option<std::sync::Arc<str>>,
+    column: Option<u32>,
 }
 
 impl StatementLabel {
@@ -250,7 +252,23 @@ impl StatementLabel {
                 .join(" ")
                 .into(),
             line,
+            source: None,
+            column: None,
         }
+    }
+
+    pub(crate) fn with_source(mut self, source: std::sync::Arc<str>, column: u32) -> Self {
+        self.source = Some(source);
+        self.column = Some(column);
+        self
+    }
+
+    pub(crate) fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    pub(crate) fn column(&self) -> Option<u32> {
+        self.column
     }
 
     /// The statement as written, with runs of whitespace collapsed to one

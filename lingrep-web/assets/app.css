@@ -192,7 +192,8 @@ kbd {
 tr:hover { background: var(--row-hover-bg); }
 .kwic-row:hover { cursor: pointer; }
 .results-explorer { display: block; margin-top: 1rem; }
-.results-explorer > .cli-command { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.results-explorer > .cli-command,
+.results-explorer > .policy-drops { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
 .pattern-catalog { margin-bottom: 1rem; }
 .pattern-group-controls {
   display: flex;
@@ -264,6 +265,11 @@ button.export-download:disabled {
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
+.policy-drops { margin-block: var(--space-2); }
+.policy-drops > summary { cursor: pointer; }
+.policy-drops table { margin-block: var(--space-2); }
+.policy-drops code { overflow-wrap: anywhere; }
+.policy-drops th small { display: block; color: var(--text-muted); font-weight: normal; }
 .definition-coverage {
   margin-block: var(--space-2);
   font-size: var(--text-sm);

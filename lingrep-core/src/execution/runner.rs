@@ -609,6 +609,9 @@ where
     if let Some(capacity) = publication.trace_capacity() {
         sealed = sealed.with_trace(capacity);
     }
+    if publication.counts_policy_drops() {
+        sealed.enable_policy_drops();
+    }
     let window_widths = sealed
         .counts_token_windows()
         .then(|| fsm.compiled.token_windows())

@@ -4,11 +4,12 @@
 
 import { localize, onLocaleChange, t } from "./i18n.js";
 
-export function runOptionsSummary({ retained, deriveCompounds, documentReach, overlaps }, translate) {
+export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, overlaps }, translate) {
     return [
         translate("editor.run_options_retained", { n: retained }),
         deriveCompounds && translate("editor.derive_compounds"),
         documentReach && translate("editor.document_reach"),
+        policyDrops && translate("editor.policy_drops"),
         overlaps === "keep" && translate("editor.overlaps_keep"),
         overlaps === "longest" && translate("editor.overlaps_longest"),
     ].filter(Boolean).join(" · ");
@@ -80,6 +81,7 @@ export function permalinkRequestBody(pattern, corpus, retained, searchScope, run
     if (runOptions?.deriveCompounds === false) params.set("derive_compounds", "false");
     if (runOptions?.compoundCategory === "source") params.set("compound_category", "source");
     if (runOptions?.documentReach === false) params.set("document_reach", "false");
+    if (runOptions?.policyDrops) params.set("policy_drops", "true");
     if (runOptions?.overlaps && runOptions.overlaps !== "catalog") params.set("overlaps", runOptions.overlaps);
     if (searchScope && searchScope !== "null") params.set("search_scope", searchScope);
     return params.toString();
@@ -90,6 +92,7 @@ function runOptionsOfForm(form) {
         deriveCompounds: form?.querySelector("input[name=derive_compounds]")?.checked,
         compoundCategory: form?.querySelector("select[name=compound_category]")?.value,
         documentReach: form?.querySelector("input[name=document_reach]")?.checked,
+        policyDrops: form?.querySelector("input[name=policy_drops]")?.checked,
         overlaps: form?.querySelector("select[name=overlaps]")?.value,
     };
 }
@@ -593,6 +596,7 @@ if (typeof document !== "undefined") {
                 retained: form.querySelector("select[name=retained]").value,
                 deriveCompounds: form.querySelector("input[name=derive_compounds]").checked,
                 documentReach: form.querySelector("input[name=document_reach]").checked,
+                policyDrops: form.querySelector("input[name=policy_drops]").checked,
                 overlaps: form.querySelector("select[name=overlaps]").value,
             }, t);
         };

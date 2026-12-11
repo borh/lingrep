@@ -9,6 +9,13 @@ use crate::snapshot::PatternKey;
 
 /// Maximum retained matrix bytes per workbench; registry size bounds the aggregate.
 pub const RETAINED_CEILING_BYTES: usize = 640 * 1024;
+const CHAIN_CEILING_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChainCounts {
+    authored_rows: usize,
+    cells: Option<Box<[u64]>>,
+}
 
 /// A column of the count table. Explicit rather than positional, so `None`
 /// cannot be mistaken for a label slot by a consumer reading an index.
@@ -78,10 +85,10 @@ fn retained_bytes(patterns: usize, slots: usize, label_bytes: usize) -> Option<u
         .checked_add(128)
 }
 
-/// The retained result: exactly the three allocations `retained(P, S, B)`
-/// measures. No channel, no heap, no cursor.
+/// The exact section matrix and its independently bounded breakdowns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionTally {
+    chains: Option<ChainCounts>,
     slots: Box<[SectionSlot]>,
     /// Row-major `patterns × slots`: sentences in which the pattern matched.
     counts: Box<[u64]>,
@@ -98,6 +105,7 @@ impl SectionTally {
     #[must_use]
     pub fn unlabelled() -> Self {
         Self {
+            chains: None,
             slots: vec![SectionSlot::None].into_boxed_slice(),
             counts: Box::new([]),
             universe: vec![0].into_boxed_slice(),
@@ -125,6 +133,24 @@ impl SectionTally {
         self.universe.get(slot).copied().unwrap_or_default()
     }
 
+    pub(crate) fn chain_count(&self, pattern: PatternKey, slot: usize) -> Option<u64> {
+        if slot >= self.slots.len() {
+            return None;
+        }
+        self.chains
+            .as_ref()?
+            .cells
+            .as_ref()?
+            .get(pattern.index() * self.slots.len() + slot)
+            .copied()
+    }
+
+    pub(crate) fn chain_counts_refused(&self, pattern: PatternKey) -> bool {
+        self.chains
+            .as_ref()
+            .is_some_and(|table| table.cells.is_none() && pattern.index() < table.authored_rows)
+    }
+
     /// One pattern's counts split by matched surface, or why it has none.
     #[must_use]
     pub fn surfaces(&self, pattern: PatternKey) -> SurfaceSections<'_> {
@@ -132,10 +158,10 @@ impl SectionTally {
     }
 }
 
-/// Scan-time sweep state. Everything here except the three count arrays is
-/// transient, which is why `finish` consumes `self`.
+/// Counts section membership with an ordered sweep over the admitted sentences.
 #[derive(Debug)]
 pub struct SectionTallyBuilder {
+    chains: Option<ChainCounts>,
     slots: Box<[SectionSlot]>,
     counts: Vec<Vec<u64>>,
     universe: Box<[u64]>,
@@ -210,6 +236,7 @@ impl SectionTallyBuilder {
             .collect::<Vec<_>>();
         slot_list.push(SectionSlot::None);
         Self {
+            chains: None,
             slots: slot_list.into_boxed_slice(),
             counts: (0..patterns).map(|_| vec![0; slots]).collect(),
             universe: vec![0; slots].into_boxed_slice(),
@@ -225,6 +252,27 @@ impl SectionTallyBuilder {
     #[must_use]
     pub fn slots(&self) -> &[SectionSlot] {
         &self.slots
+    }
+
+    pub(crate) fn enable_chain_counts(&mut self) {
+        let rows = self.counts.len();
+        let slots = self.slots.len();
+        if slots > 1 {
+            let cells = rows
+                .checked_mul(slots)
+                .filter(|cells| *cells <= CHAIN_CEILING_BYTES / size_of::<u64>())
+                .map(|cells| vec![0; cells].into_boxed_slice());
+            self.chains = Some(ChainCounts {
+                authored_rows: rows,
+                cells,
+            });
+        }
+    }
+
+    pub(crate) fn counts_chains(&self) -> bool {
+        self.chains
+            .as_ref()
+            .is_some_and(|table| table.cells.is_some())
     }
 
     /// Adds rows for patterns discovered during the scan, or rejects the
@@ -288,6 +336,16 @@ impl SectionTallyBuilder {
         matched: &[PatternKey],
         surfaces: &[(PatternKey, String)],
     ) -> Result<(), SectionTallyError> {
+        self.observe_with_chains(ordinal, matched, surfaces, &[])
+    }
+
+    pub(crate) fn observe_with_chains(
+        &mut self,
+        ordinal: u64,
+        matched: &[PatternKey],
+        surfaces: &[(PatternKey, String)],
+        chained: &[PatternKey],
+    ) -> Result<(), SectionTallyError> {
         if let Some(previous) = self.previous_ordinal
             && ordinal <= previous
         {
@@ -307,11 +365,11 @@ impl SectionTallyBuilder {
         }
         if self.active_slots.is_empty() {
             let none_slot = self.slots.len() - 1;
-            self.record(none_slot, matched, surfaces);
+            self.record(none_slot, matched, surfaces, chained);
         } else {
             for index in 0..self.active_slots.len() {
                 let slot = self.active_slots[index] as usize;
-                self.record(slot, matched, surfaces);
+                self.record(slot, matched, surfaces, chained);
             }
         }
         Ok(())
@@ -341,6 +399,7 @@ impl SectionTallyBuilder {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Ok(SectionTally {
+            chains: self.chains,
             slots: self.slots,
             counts,
             universe: self.universe,
@@ -348,7 +407,20 @@ impl SectionTallyBuilder {
         })
     }
 
-    fn record(&mut self, slot: usize, matched: &[PatternKey], surfaces: &[(PatternKey, String)]) {
+    fn record(
+        &mut self,
+        slot: usize,
+        matched: &[PatternKey],
+        surfaces: &[(PatternKey, String)],
+        chained: &[PatternKey],
+    ) {
+        if let Some(cells) = self.chains.as_mut().and_then(|table| table.cells.as_mut()) {
+            for pattern in chained {
+                if let Some(cell) = cells.get_mut(pattern.index() * self.slots.len() + slot) {
+                    *cell += 1;
+                }
+            }
+        }
         self.universe[slot] += 1;
         for (pattern, surface) in surfaces {
             self.surfaces.record(*pattern, surface, slot);
@@ -725,13 +797,30 @@ mod tests {
     }
 
     #[test]
+    fn chain_table_refusal_preserves_the_exact_section_tally() {
+        let patterns = CHAIN_CEILING_BYTES / (size_of::<u64>() * 2) + 1;
+        let mut builder = tally(
+            &["methods"],
+            patterns,
+            vec![SpanEvent {
+                slot: 0,
+                first: 0,
+                end: 1,
+            }],
+        );
+        builder.enable_chain_counts();
+        builder
+            .observe_with_chains(0, &[key(0)], &[], &[key(0)])
+            .unwrap();
+        let retained = builder.finish().unwrap();
+        assert!(retained.chain_counts_refused(key(0)));
+        assert_eq!(retained.chain_count(key(0), 0), None);
+        assert_eq!(retained.count(key(0), 0), 1);
+        assert_eq!(retained.universe(0), 1);
+    }
+
+    #[test]
     fn the_retained_value_carries_no_inline_scan_state() {
-        // Narrow by construction: this proves the struct is three slice handles
-        // plus the surface table's own two fields, and no additional inline
-        // field — not that the heap matches `retained(P, S, B)`, which
-        // `retained_bytes_is_checked_at_its_boundary` covers. Together they
-        // are the memory claim. The surface table is bounded separately, by
-        // `SURFACE_CEILING_BYTES`.
         let mut builder = tally(
             &["methods"],
             1,
@@ -749,8 +838,8 @@ mod tests {
             std::mem::size_of_val(&retained),
             std::mem::size_of::<Box<[SectionSlot]>>()
                 + std::mem::size_of::<Box<[u64]>>() * 2
-                + std::mem::size_of::<SurfaceTally>(),
-            "no channel, heap or cursor survives finalization inline"
+                + std::mem::size_of::<SurfaceTally>()
+                + std::mem::size_of::<Option<ChainCounts>>(),
         );
         assert_eq!(
             std::mem::size_of::<SurfaceTally>(),

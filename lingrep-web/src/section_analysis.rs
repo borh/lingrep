@@ -456,6 +456,7 @@ mod tests {
         }
         let sections = SectionAvailability::Available(builder.finish().unwrap());
         CompletedSnapshot {
+            policy_drops: None,
             definition_coverage: None,
             named_groups: Default::default(),
             search_scope: Default::default(),

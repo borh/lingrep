@@ -98,6 +98,7 @@ fn reference_ordinal_is_scoped_to_its_pattern() {
     let first = PatternKey::new(0).unwrap();
     let second = PatternKey::new(1).unwrap();
     let snapshot = CompletedSnapshot {
+        policy_drops: None,
         definition_coverage: None,
         named_groups: Default::default(),
         search_scope: Default::default(),

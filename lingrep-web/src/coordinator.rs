@@ -1623,6 +1623,7 @@ mod tests {
         let request = RevisionRequest {
             run_options: RunOptions {
                 compounds: Compounds::Derive(CompoundCategory::SourceCategories),
+                policy_drops: false,
                 document_reach: true,
                 overlaps: Overlaps::Keep,
             },
@@ -2480,6 +2481,7 @@ mod tests {
     fn snapshot(workbench: &WorkbenchId, revision: RevisionId) -> Arc<CompletedSnapshot> {
         let pattern_key = PatternKey::new(0).unwrap();
         Arc::new(CompletedSnapshot {
+            policy_drops: None,
             definition_coverage: None,
             named_groups: Default::default(),
             run_options: Default::default(),

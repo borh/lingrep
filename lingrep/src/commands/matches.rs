@@ -935,6 +935,7 @@ pub(super) fn run_with_writers(
             publish_query_jsonl(
                 sink.writer,
                 &QueryEnvelope::new(QueryEvent::Complete(QueryComplete {
+                    policy_drops: None,
                     definition_coverage: None,
                     grouping_coverage: None,
                     retained_matches,

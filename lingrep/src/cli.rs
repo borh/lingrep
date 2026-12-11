@@ -1303,6 +1303,11 @@ pub struct SummarizeArgs {
     )]
     pub trace_policy: Option<usize>,
 
+    /// Include corpus-wide policy drop attribution in the JSON completion record.
+    #[arg(long, conflicts_with_all = ["match_set", "by_window"], help_heading = "Diagnostics", hide_short_help = true)]
+    #[cfg_attr(feature = "web", arg(conflicts_with_all = ["serve", "link"]))]
+    pub policy_drops: bool,
+
     /// Validate inputs and print the execution plan without reading corpus records.
     #[arg(long, help_heading = "Diagnostics", hide_short_help = true)]
     pub plan: bool,

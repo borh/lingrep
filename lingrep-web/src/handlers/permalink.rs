@@ -32,6 +32,8 @@ struct PermalinkForm {
     #[serde(default)]
     document_reach: Option<bool>,
     #[serde(default)]
+    policy_drops: Option<bool>,
+    #[serde(default)]
     overlaps: Option<String>,
 }
 
@@ -108,6 +110,9 @@ async fn create_permalink(
             }
             if form.document_reach == Some(false) {
                 path.push_str("&n=0");
+            }
+            if form.policy_drops == Some(true) {
+                path.push_str("&p=1");
             }
             permalink::push_run_options(
                 &mut path,

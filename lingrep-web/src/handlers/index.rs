@@ -93,6 +93,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
     let mut derive_compounds = None;
     let mut compound_category = None;
     let mut document_reach = None;
+    let mut policy_drops = None;
     let mut overlaps = None;
     for pair in raw.split('&') {
         let (key, value) = pair.split_once('=')?;
@@ -107,6 +108,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
             "d" => &mut derive_compounds,
             "g" => &mut compound_category,
             "n" => &mut document_reach,
+            "p" => &mut policy_drops,
             "o" => &mut overlaps,
             _ => return None,
         };
@@ -150,6 +152,7 @@ fn parse_wire(raw: &str) -> Option<WireParams<'_>> {
             CompoundCategory::Compound
         },
         document_reach: !changed(document_reach, "0")?,
+        policy_drops: changed(policy_drops, "1")?,
         overlaps: match overlaps {
             None => Overlaps::Catalog,
             Some(value) => {
@@ -361,7 +364,8 @@ async fn question_page(
             .search_scope
             .as_ref()
             .is_none_or(crate::search_scope::SearchScope::selects_every_section);
-        if !params.run_controls.document_reach
+        if params.run_controls.policy_drops
+            || !params.run_controls.document_reach
             || params.run_controls.compound_category != CompoundCategory::Compound
             || params.run_controls.overlaps != Overlaps::Catalog
             || !scope_supported
@@ -775,6 +779,7 @@ mod tests {
         assert_eq!(
             parse_wire("v=1&q=AAAA&k=sci").unwrap().run_controls,
             RunControls {
+                policy_drops: false,
                 derive_compounds: true,
                 compound_category: CompoundCategory::Compound,
                 document_reach: true,
@@ -786,6 +791,7 @@ mod tests {
                 .unwrap()
                 .run_controls,
             RunControls {
+                policy_drops: false,
                 derive_compounds: false,
                 compound_category: CompoundCategory::SourceCategories,
                 document_reach: false,

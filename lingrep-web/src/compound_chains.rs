@@ -298,6 +298,7 @@ mod tests {
 
     fn snapshot(derive_compounds: bool, patterns: Vec<PatternDescriptor>) -> CompletedSnapshot {
         CompletedSnapshot {
+            policy_drops: None,
             definition_coverage: None,
             named_groups: Default::default(),
             run_options: RunOptions {

@@ -102,6 +102,9 @@
                     </select>
                 </label>
             </span>
+            <label class="retained-control"><input type="checkbox" name="policy_drops" value="true"{% if run_controls.policy_drops %} checked{% endif %}>
+              <span data-i18n="editor.policy_drops">Attribute policy drops</span>
+            </label>
             <span class="compound-control-group" title="Counts, per pattern, how many documents it occurs in and how much its largest documents contribute." data-i18n-title="editor.document_reach_help">
                 <label class="retained-control"><input type="checkbox" name="document_reach" value="true"{% if run_controls.document_reach %} checked{% endif %}>
                     <span data-i18n="editor.document_reach">Count documents reached</span>

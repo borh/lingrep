@@ -211,6 +211,7 @@ fn render_completed_results(snapshot: Option<&CompletedSnapshot>, workbench_id: 
         )
     });
     ResultsExplorer {
+        policy_drops: snapshot.and_then(|snapshot| snapshot.policy_drops.as_ref()),
         definition_coverage: snapshot.and_then(|snapshot| snapshot.definition_coverage.as_ref()),
         search_scope: snapshot.map(|snapshot| &snapshot.search_scope),
         excluded_sentences: snapshot.map_or(0, |snapshot| snapshot.excluded_sentences),
@@ -252,6 +253,7 @@ mod tests {
         use crate::corpus_runtime::CorpusIdentity;
         use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey, PatternOrigin};
         let snapshot = CompletedSnapshot {
+            policy_drops: None,
             definition_coverage: None,
             named_groups: Default::default(),
             search_scope: Default::default(),
@@ -529,6 +531,7 @@ mod tests {
             Default::default()
         ));
         let snapshot = Arc::new(CompletedSnapshot {
+            policy_drops: None,
             definition_coverage: None,
             named_groups: Default::default(),
             search_scope: Default::default(),

@@ -381,7 +381,9 @@ impl<'src> PolicyLowerer<'_, 'src> {
             .utf8_text(self.source.text.as_bytes())
             .unwrap_or_default();
         let line = u32::try_from(node.start_position().row.saturating_add(1)).unwrap_or(u32::MAX);
-        StatementLabel::new(text, line)
+        let column =
+            u32::try_from(node.start_position().column.saturating_add(1)).unwrap_or(u32::MAX);
+        StatementLabel::new(text, line).with_source(Arc::clone(self.source_label), column)
     }
 
     fn lower_statement(&self, node: Node<'_>) -> Result<Op, Vec<Diagnostic>> {
