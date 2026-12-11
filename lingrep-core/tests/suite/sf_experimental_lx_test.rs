@@ -1,6 +1,6 @@
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 
-const RESEARCH_DEFINITION_COUNT: usize = 86;
+const RESEARCH_DEFINITION_COUNT: usize = 83;
 const APPROXIMATED_DEFINITIONS: &[&str] = &[];
 
 fn compile_fixture() -> lingrep_core::fsm::CompileOutput {
@@ -12,6 +12,133 @@ fn compile_fixture() -> lingrep_core::fsm::CompileOutput {
         CompileLimits::default(),
     )
     .expect("experimental SF lingrep patterns must compile strictly")
+}
+
+#[test]
+fn overlapping_sentence_final_forms_publish_one_record_per_occurrence() {
+    use lingrep_core::fsm::Match;
+    use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
+
+    let matcher = compile_fixture().matcher;
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str, &'static str)],
+        std::ops::Range<usize>,
+    );
+    let cases: &[Case] = &[
+        (
+            "よう",
+            &[
+                ("よう", "様", "NOUN"),
+                ("で", "だ", "AUX"),
+                ("ある", "有る", "VERB"),
+            ],
+            0..1,
+        ),
+        (
+            "ということ",
+            &[
+                ("と", "と", "ADP"),
+                ("いう", "言う", "VERB"),
+                ("こと", "事", "NOUN"),
+                ("で", "だ", "AUX"),
+                ("ある", "有る", "VERB"),
+            ],
+            0..3,
+        ),
+        (
+            "わけ",
+            &[
+                ("わけ", "訳", "NOUN"),
+                ("で", "だ", "AUX"),
+                ("ある", "有る", "VERB"),
+            ],
+            0..1,
+        ),
+        (
+            "のである",
+            &[
+                ("の", "の", "SCONJ"),
+                ("で", "だ", "AUX"),
+                ("ある", "有る", "VERB"),
+            ],
+            0..3,
+        ),
+        (
+            "であろう",
+            &[("で", "だ", "AUX"), ("あろう", "有る", "VERB")],
+            0..2,
+        ),
+        (
+            "と見られる",
+            &[
+                ("と", "と", "ADP"),
+                ("見", "見る", "VERB"),
+                ("られる", "られる", "AUX"),
+            ],
+            0..3,
+        ),
+        (
+            "とみられる",
+            &[
+                ("と", "と", "ADP"),
+                ("み", "見る", "VERB"),
+                ("られる", "られる", "AUX"),
+            ],
+            0..3,
+        ),
+        (
+            "たい",
+            &[
+                ("さ", "為る", "VERB"),
+                ("せ", "せる", "AUX"),
+                ("たい", "たい", "AUX"),
+            ],
+            0..3,
+        ),
+    ];
+    let alternatives = [
+        "よう",
+        "ということ",
+        "わけ",
+        "のだ",
+        "のである",
+        "だろう",
+        "であろう",
+        "と見られる",
+        "とみられる",
+        "たい",
+    ];
+    for (name, words, span) in cases {
+        let tokens = words
+            .iter()
+            .map(|&(text, lemma, pos)| {
+                let mut token = TokenInfo::default()
+                    .with_orth(text)
+                    .with_lemma(lemma)
+                    .with_pos(pos);
+                if text == "いう" {
+                    token.set(TokenAttributeIndex::OrthBase, "いう".into());
+                }
+                token
+            })
+            .collect::<Vec<_>>();
+        let matches = matcher.try_find_published_matches(&tokens).unwrap();
+        let relevant = matches
+            .into_iter()
+            .filter(|hit| alternatives.contains(&hit.pattern.as_str()))
+            .collect::<Vec<_>>();
+        let expected = Match {
+            pattern: (*name).into(),
+            start: span.start,
+            end: span.end,
+            captures: Box::default(),
+            graph_bindings: Box::default(),
+            interpretations: Box::default(),
+            lexical: None,
+        };
+        assert_eq!(relevant, [expected], "{words:?}");
+    }
 }
 
 #[test]

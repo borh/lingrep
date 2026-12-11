@@ -400,8 +400,6 @@ fn a_catalog_declaring_no_policy_is_untouched() {
 
 #[test]
 fn sf_experimental_declares_its_result_policy() {
-    // Pin the tracked catalog's complete declared publication policy: thirteen
-    // renames, thirteen subjects, and one hidden emitter.
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (_, text) = sources
         .iter()
@@ -420,46 +418,22 @@ fn sf_experimental_declares_its_result_policy() {
     };
     assert_eq!(
         count(|entry| entry.output_name.is_some()),
-        13,
+        10,
         "declared renames: {policy:#?}"
     );
-    // Every rename still trims the copula it renames away, but the catalog now
-    // says it once. Both halves are asserted: the membership that makes the
-    // thirteen selectable, and the single statement that acts on them. Pinning
-    // only the membership would stay green if the `detach` were deleted.
     assert_eq!(
         count(|entry| entry.groups.iter().any(|group| group == "trailing_copula")),
-        13,
-        "thirteen subjects are selectable as `%trailing_copula`: {policy:#?}"
-    );
-    assert_eq!(
-        policy
-            .group_index()
-            .members_of("trailing_copula")
-            .map(<[_]>::len),
-        Some(13),
-        "and the bound index agrees with the declarations: {policy:#?}"
+        10,
+        "subjects declared in `%trailing_copula`: {policy:#?}"
     );
 
-    // Subjects and operands are declared before any statement names them. A
-    // group is inert until a statement selects it, which is what
-    // lets the membership land as its own reviewable change — and what makes
-    // this assertion meaningful on its own rather than a restatement of the
-    // program below.
-    //
-    // `upper_layer` is every non-S0 pattern, derived by
-    // `group upper_layer := layer in {"S1", "S2", "S3"}.` rather than
-    // restated on 82 `groups:` lists, and
-    // `s0_conditional` is the three S0 patterns that are not `だ`. The
-    // asymmetry is semantic: `だ` survives a bare-S0 sentence by
-    // being *absent* from the group, which is a declaration a single boolean
-    // per definition could not make. The curated three stay literal lists:
-    // they are curated name lists, not functions of any metadata key.
+    // `だ` survives in sentences with only S0 matches because the
+    // `%s0_conditional` group excludes it from the `require` statement.
     for (group, expected) in [
-        ("upper_layer", 82),
+        ("upper_layer", 79),
         ("s0_conditional", 3),
         ("aspect", 2),
-        ("trailing_copula", 13),
+        ("trailing_copula", 10),
     ] {
         assert_eq!(
             policy.group_index().members_of(group).map(<[_]>::len),

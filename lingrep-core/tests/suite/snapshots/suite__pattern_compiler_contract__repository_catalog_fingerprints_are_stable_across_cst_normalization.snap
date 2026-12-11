@@ -3300,7 +3300,7 @@ expression: repository_catalog_fingerprints()
     },
     CatalogFingerprint {
         source: "patterns/sf-experimental.lx",
-        definitions: 104,
+        definitions: 103,
         catalog: [
             (
                 "としておく",
@@ -3688,7 +3688,7 @@ expression: repository_catalog_fingerprints()
                     ),
                     (
                         "examples",
-                        "- 適切のようだ\n",
+                        "- 適切のようだ\n- 確かなようである\n",
                     ),
                     (
                         "groups",
@@ -3742,43 +3742,6 @@ expression: repository_catalog_fingerprints()
                     (
                         "research_classes",
                         "- S2G\n",
-                    ),
-                    (
-                        "role",
-                        "research\n",
-                    ),
-                    (
-                        "status",
-                        "experimental\n",
-                    ),
-                ],
-            ),
-            (
-                "ようである",
-                [
-                    (
-                        "category",
-                        "S2d 外部根拠\n",
-                    ),
-                    (
-                        "examples",
-                        "- 確かなようである\n",
-                    ),
-                    (
-                        "groups",
-                        "- trailing_copula\n",
-                    ),
-                    (
-                        "layer",
-                        "S2\n",
-                    ),
-                    (
-                        "output_name",
-                        "よう\n",
-                    ),
-                    (
-                        "research_classes",
-                        "- S2C\n",
                     ),
                     (
                         "role",
@@ -4002,7 +3965,7 @@ expression: repository_catalog_fingerprints()
                     ),
                     (
                         "examples",
-                        "- 明日は雨だろう\n- 対比であろう\n",
+                        "- 明日は雨だろう\n",
                     ),
                     (
                         "layer",
@@ -4031,7 +3994,7 @@ expression: repository_catalog_fingerprints()
                     ),
                     (
                         "examples",
-                        "- そうであろう\n- 可能性が高いであろう\n",
+                        "- そうであろう\n- 可能性が高いであろう\n- 対比であろう\n",
                     ),
                     (
                         "layer",
@@ -4185,43 +4148,6 @@ expression: repository_catalog_fingerprints()
                     (
                         "examples",
                         "- 低い結果だということだ\n- 励起感覚の生起が自動性・非随意性を持つということである\n",
-                    ),
-                    (
-                        "groups",
-                        "- trailing_copula\n",
-                    ),
-                    (
-                        "layer",
-                        "S1\n",
-                    ),
-                    (
-                        "output_name",
-                        "ということ\n",
-                    ),
-                    (
-                        "research_classes",
-                        "- S3F\n",
-                    ),
-                    (
-                        "role",
-                        "research\n",
-                    ),
-                    (
-                        "status",
-                        "experimental\n",
-                    ),
-                ],
-            ),
-            (
-                "ということである",
-                [
-                    (
-                        "category",
-                        "S1f 判断再提示\n",
-                    ),
-                    (
-                        "examples",
-                        "- 励起感覚の生起が自動性・非随意性を持つということである\n",
                     ),
                     (
                         "groups",
@@ -4693,44 +4619,7 @@ expression: repository_catalog_fingerprints()
                     ),
                     (
                         "examples",
-                        "- 成功したわけだ\n",
-                    ),
-                    (
-                        "groups",
-                        "- trailing_copula\n",
-                    ),
-                    (
-                        "layer",
-                        "S1\n",
-                    ),
-                    (
-                        "output_name",
-                        "わけ\n",
-                    ),
-                    (
-                        "research_classes",
-                        "- S3D\n",
-                    ),
-                    (
-                        "role",
-                        "research\n",
-                    ),
-                    (
-                        "status",
-                        "experimental\n",
-                    ),
-                ],
-            ),
-            (
-                "わけである",
-                [
-                    (
-                        "category",
-                        "S1d 名詞形式\n",
-                    ),
-                    (
-                        "examples",
-                        "- 水戸の歴史は、この時期に最初の曲がり角に立ったわけである\n",
+                        "- 成功したわけだ\n- 水戸の歴史は、この時期に最初の曲がり角に立ったわけである\n",
                     ),
                     (
                         "groups",
@@ -5926,11 +5815,11 @@ expression: repository_catalog_fingerprints()
             ),
         ],
         policy: [
-            "Exclude Def(DefId(93)) with=Def(DefId(16)) relation=After evidence=Raw",
-            "Exclude Def(DefId(88)) with=Group(GroupId(0)) relation=After evidence=Current",
-            "Detach Group(GroupId(2)) with=Def(DefId(5)) relation=AtEnd evidence=Raw",
+            "Exclude Def(DefId(92)) with=Def(DefId(18)) relation=After evidence=Raw",
+            "Exclude Def(DefId(87)) with=Group(GroupId(0)) relation=After evidence=Current",
+            "Detach Group(GroupId(2)) with=Def(DefId(6)) relation=AtEnd evidence=Raw",
             "admit All terminal=Within(5) anchor=propositional_end",
-            "admit Def(DefId(34)) terminal=Exact anchor=propositional_end",
+            "admit Def(DefId(35)) terminal=Exact anchor=propositional_end",
             "Require Group(GroupId(1)) with=Group(GroupId(3)) relation=InSentence evidence=Current",
         ],
         required_attributes: [
@@ -5944,15 +5833,15 @@ expression: repository_catalog_fingerprints()
             "AttributeKey(\"upos\")",
         ],
         predicates: PredicateDigest(
-            "4562433051bde3eaad5c1196c186d2fa590c98df765caf95a68cd6fa6c9928e7",
+            "5a3147ecc0d394842d605fc338722303ac542e3b5d74fb6091ecd4fc8b19123e",
         ),
         compiler_stats: CompilerStatsFingerprint {
-            definitions: 104,
-            expression_nodes: 430,
+            definitions: 103,
+            expression_nodes: 441,
             max_depth: 5,
-            reference_edges: 87,
-            nfa_states: 596,
-            transitions: 634,
+            reference_edges: 89,
+            nfa_states: 583,
+            transitions: 619,
         },
     },
     CatalogFingerprint {

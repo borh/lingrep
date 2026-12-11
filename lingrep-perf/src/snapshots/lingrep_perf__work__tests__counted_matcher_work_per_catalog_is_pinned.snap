@@ -100,11 +100,11 @@ patterns/sentence-final.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=20 records_dropped=2 records_narrowed=0 captures_dropped=0
 patterns/sf-experimental.lx
-  work: sentences=133 predicate_calls=4417 predicate_evaluations=2803 row_queries=4 row_materializations=4 edge_inspections=0
-  publication: canonical_records=405 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=325 records_unkeyed=0
+  work: sentences=132 predicate_calls=4874 predicate_evaluations=3667 row_queries=400 row_materializations=134 edge_inspections=0
+  publication: canonical_records=380 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=302 records_unkeyed=0
   candidates: 0/0
-  assertion: state_visits=38 max_frontier_states=2
-  policy: candidate_visits=2043 records_dropped=22 records_narrowed=23 captures_dropped=0
+  assertion: state_visits=2536 max_frontier_states=2
+  policy: candidate_visits=1900 records_dropped=21 records_narrowed=17 captures_dropped=0
 patterns/sfe.lx
   work: sentences=19 predicate_calls=1089 predicate_evaluations=242 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=110 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=110 records_unkeyed=0

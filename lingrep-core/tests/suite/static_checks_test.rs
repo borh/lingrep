@@ -499,7 +499,7 @@ fn containment_verdict_matches_published_spans(tc: hegel::TestCase) {
 }
 
 #[test]
-fn sf_experimental_has_five_contained_definitions() {
+fn sf_experimental_has_two_contained_definitions() {
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (name, text) = sources
         .iter()
@@ -521,10 +521,7 @@ fn sf_experimental_has_five_contained_definitions() {
             .collect::<Vec<_>>(),
         vec![
             ("ことも", "こと", false),
-            ("であろう", "だろう", false),
             ("としておこう", "としておく", false),
-            ("と見られる", "とみられる", false),
-            ("のである", "のだ", false),
         ],
     );
 }

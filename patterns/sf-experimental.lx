@@ -43,7 +43,9 @@ fragment ARU := ([lemma in {ある, 有る} & text not in {あろう, 有ろう,
 role: "helper"
 fragment DEARU := で @ARU.
 role: "helper"
-fragment DA := ([text in {だ, です, でし, だっ} & lemma=だ] た? | @DEARU).
+fragment DA_SHORT := [text in {だ, です, でし, だっ} & lemma=だ] た?.
+role: "helper"
+fragment DA := (@DA_SHORT | @DEARU).
 role: "helper"
 fragment DEWA := (で は | じゃ).
 role: "helper"
@@ -53,7 +55,9 @@ fragment VERB_TEIRU := @VERB_TE [lemma=居る].
 role: "helper"
 fragment DEAROU := で あろう.
 role: "helper"
-fragment DAROU := ([text in {だろう, でしょう, だろ, たろう}] | @DEAROU).
+fragment DAROU_SHORT := [text in {だろう, でしょう, だろ, たろう}].
+role: "helper"
+fragment DAROU := (@DAROU_SHORT | @DEAROU).
 role: "helper"
 fragment KOTO := [lemma in {こと, 事}].
 role: "helper"
@@ -111,7 +115,7 @@ layer: "S2"
 category: "S2f 志向"
 examples: ["検討したい", "参照されたい"]
 research_classes: ["S2I"]
-たい := [upos in {VERB, AUX}]+ [text=たい & upos=AUX].
+たい := not_preceded_by([upos in {VERB, AUX}]) [upos in {VERB, AUX}]+ [text=たい & upos=AUX].
 
 role: "research"
 layer: "S2"
@@ -160,16 +164,16 @@ layer: "S2"
 category: "S2d 外部根拠"
 examples: ["このように変更がなされたと見られる", "宝珠を失ったと見られる"]
 research_classes: ["S2C"]
-と見られる := と [lemma=見る] @RARE.
+と見られる := と [text=見 & lemma=見る] @RARE.
 
 role: "research"
 layer: "S2"
 category: "S2d 外部根拠"
-examples: ["適切のようだ"]
+examples: ["適切のようだ", "確かなようである"]
 groups: ["trailing_copula"]
 research_classes: ["S2C"]
 output_name: "よう"
-ようだ := よう @DA.
+ようだ := よう (@DA | [text=で & lemma=だ] [lemma=有る]).
 
 role: "research"
 layer: "S2"
@@ -179,15 +183,6 @@ groups: ["trailing_copula"]
 research_classes: ["S2G"]
 output_name: "そう"
 そうだ := not_preceded_by([unidic.cform=連用形-一般]) そう @DA.
-
-role: "research"
-layer: "S2"
-category: "S2d 外部根拠"
-examples: ["確かなようである"]
-groups: ["trailing_copula"]
-research_classes: ["S2C"]
-output_name: "よう"
-ようである := よう [text=で & lemma=だ] [lemma=有る].
 
 role: "research"
 layer: "S2"
@@ -241,14 +236,14 @@ research_classes: ["S2D"]
 role: "research"
 layer: "S2"
 category: "S2a 推量"
-examples: ["明日は雨だろう", "対比であろう"]
+examples: ["明日は雨だろう"]
 research_classes: ["S2C"]
-だろう := @DAROU.
+だろう := @DAROU_SHORT.
 
 role: "research"
 layer: "S2"
 category: "S2a 推量"
-examples: ["そうであろう", "可能性が高いであろう"]
+examples: ["そうであろう", "可能性が高いであろう", "対比であろう"]
 research_classes: ["S2C"]
 であろう := @DEAROU.
 
@@ -280,7 +275,7 @@ layer: "S2"
 category: "S2d 外部根拠"
 examples: ["影響があるとみられる"]
 research_classes: ["S2C"]
-とみられる := と [lemma=見る] (@RERU | @RARE).
+とみられる := と ([lemma=見る] @RERU | [text!=見 & lemma=見る] @RARE).
 
 
 role: "research"
@@ -290,16 +285,7 @@ examples: ["低い結果だということだ", "励起感覚の生起が自動�
 groups: ["trailing_copula"]
 research_classes: ["S3F"]
 output_name: "ということ"
-ということだ := と [unidic.orthbase in @IU] @KOTO @DA.
-
-role: "research"
-layer: "S1"
-category: "S1f 判断再提示"
-examples: ["励起感覚の生起が自動性・非随意性を持つということである"]
-groups: ["trailing_copula"]
-research_classes: ["S3F"]
-output_name: "ということ"
-ということである := と [text=いう & lemma=言う] @KOTO [text=で & lemma=だ] [lemma=有る].
+ということだ := と ([unidic.orthbase in @IU] @KOTO @DA | [text=いう & lemma=言う] @KOTO [text=で & lemma=だ] [lemma=有る]).
 
 role: "research"
 layer: "S1"
@@ -348,7 +334,7 @@ layer: "S1"
 category: "S1e 説明"
 examples: ["私のペンなのだ", "彼の成功は努力の結果なのだ"]
 research_classes: ["S2F", "S3E"]
-のだ := [lemma=の] @DA.
+のだ := [lemma=の] @DA_SHORT.
 
 role: "research"
 layer: "S1"
@@ -409,20 +395,11 @@ research_classes: ["S3D"]
 role: "research"
 layer: "S1"
 category: "S1d 名詞形式"
-examples: ["成功したわけだ"]
+examples: ["成功したわけだ", "水戸の歴史は、この時期に最初の曲がり角に立ったわけである"]
 groups: ["trailing_copula"]
 research_classes: ["S3D"]
 output_name: "わけ"
-わけだ := [text in @WAKE] @DA.
-
-role: "research"
-layer: "S1"
-category: "S1d 名詞形式"
-examples: ["水戸の歴史は、この時期に最初の曲がり角に立ったわけである"]
-groups: ["trailing_copula"]
-research_classes: ["S3D"]
-output_name: "わけ"
-わけである := [text in @WAKE] [text=で & lemma=だ] [lemma=有る].
+わけだ := [text in @WAKE] (@DA | [text=で & lemma=だ] [lemma=有る]).
 
 role: "research"
 layer: "S1"
@@ -712,10 +689,7 @@ research_classes: ["S1A"]
 group upper_layer := layer in {"S1", "S2", "S3"}.
 
 policy
-  # No `resolve`: overlapping definitions are all counted, so a specific form
-  # and the general form that contains it (であろう and だろう, ことも and こと)
-  # each keep their records, as do the layers of one sentence final. Run with
-  # `--overlaps longest` for one record per overlapping set.
+  # Keep separate records for intended overlaps such as こと and ことも.
   exclude @ている with: @NEG, relation: after, evidence: raw.
   exclude @される with: %aspect, relation: after, evidence: current.
   detach %trailing_copula with: @DA, relation: at_end, evidence: raw.

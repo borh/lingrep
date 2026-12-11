@@ -452,22 +452,9 @@ fn decide_associate(
     decisions
 }
 
-/// Decides a detach.
-///
-/// `K`'s start bound is **strict**. An operand covering the subject's entire
-/// span is therefore not in `K`, the detach does not fire, and the record
-/// publishes whole. This is not a clamp: `detach` says *this trailing region
-/// belongs to another record*, and a region that is the entire record is not a
-/// trailing region.
-///
-/// It is also what makes a single-edge detach total and non-empty by
-/// construction. With `>=` the compiler would need a width proof, and that
-/// proof rejects 11 of the 13 detach sites in `patterns/sf-experimental.lx`.
-///
-/// The region is located against the **raw** span and then applied to the
-/// **public** one. Those differ once an earlier detach has narrowed the record,
-/// and taking the extremum of the two is what keeps a public span monotone: a
-/// later, shorter operand cannot give back what an earlier one removed.
+/// A detachable operand shares one edge with the raw subject and leaves at
+/// least one token in the raw subject. Apply that boundary to the current
+/// public span so a later `detach` cannot restore tokens an earlier one removed.
 fn decide_detach(
     relation: Relation,
     subject: &Match,

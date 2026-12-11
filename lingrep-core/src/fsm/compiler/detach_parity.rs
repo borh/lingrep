@@ -1,12 +1,10 @@
 //! Checks that `detach` never meets its strict bound in the tracked catalogs.
 //!
 //! `decide_detach` removes a trailing `DA` region only when
-//! `operand.start > subject.start`: a region that covers the entire record is
-//! not trailing, so the record is kept whole. The catalog's thirteen copula
-//! subjects each open on a non-copula head token (もの, 可能, はず, ため, わけ,
-//! よう, こと, と), so no `DA` record should start where its subject starts.
-//! This test makes that a checked fact over every example sentence and the
-//! committed campaign sentences.
+//! `operand.start > subject.start`. The engine keeps the subject whole when
+//! both start at the same token. The catalog's copula subjects open on a head
+//! token such as もの or わけ. The test checks their start positions against
+//! `DA` over the catalog examples and the committed campaign sentences.
 //!
 //! In `src` rather than `tests/` because it calls the private
 //! [`definition_of`](crate::fsm::policy_engine), so the evidence predicate is
@@ -26,7 +24,6 @@ use crate::testing::tokenize_japanese;
 /// The fragment whose trailing records `detach` removes.
 const COPULA: &str = "DA";
 
-/// The group holding the thirteen copula subjects.
 const SUBJECT_GROUP: &str = "trailing_copula";
 
 #[test]
@@ -103,10 +100,9 @@ fn no_copula_evidence_record_starts_where_its_subject_starts() {
         }
     }
 
-    // A selector that matched nothing would make this test pass vacuously.
     assert_eq!(
-        subjects_seen, 13,
-        "the shipped catalog declares thirteen copula subjects"
+        subjects_seen, 10,
+        "the selector should cover all ten copula subjects in the shipped catalog"
     );
     assert!(
         collisions.is_empty(),
