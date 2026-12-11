@@ -57,6 +57,8 @@ fn compound(index: usize, name: &str, components: &[usize], total: u64) -> Patte
 /// A B C adjacent derives A+B, B+C and A+B+C.
 fn snapshot(derive_compounds: bool) -> CompletedSnapshot {
     CompletedSnapshot {
+        definition_coverage: None,
+        named_groups: Default::default(),
         run_options: RunOptions {
             compounds: if derive_compounds {
                 Compounds::Derive(CompoundCategory::Compound)

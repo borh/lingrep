@@ -199,6 +199,13 @@ counted as unkeyed. Use `--grouping-coverage` to measure this before `--top`
 selects rows. The counters count records presented to grouping after
 publication policy.
 
+For a corpus scan, `ling summarize --json` reports `definition_coverage` in
+the complete record. It counts each authored emitting definition before output
+renaming and lists definitions with no published matches. Fragment and set
+coverage follows references in the matched definitions' bodies, including
+indirect references and unvisited branches. Row limits such as `--top` do not
+change these figures.
+
 ```bash
 ling --json summarize --corpus corpus.lingcorpus --patterns catalog.lx \
   --grouping-coverage

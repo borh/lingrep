@@ -1,0 +1,61 @@
+{% if let Some(correspondence) = correspondence %}
+<section class="detail-view section-dendrogram-band" data-detail-view="clusters"
+         data-section-correspondence aria-labelledby="correspondence-heading">
+  <h3 id="correspondence-heading" data-i18n="results.ca_title">Correspondence analysis</h3>
+  {% match correspondence %}
+  {% when Ok with (plot) %}
+    <p class="comparison-note" data-i18n="results.ca_basis">Positions summarize departures from independence in the section count table. The axes show shares of total inertia.</p>
+    <figure class="correspondence-figure">
+      <div class="correspondence-key">
+        {% if grouped %}<span class="correspondence-row" data-i18n="results.ca_groups">Groups</span>
+        {% else %}<span class="correspondence-row" data-i18n="results.ca_patterns">Patterns</span>{% endif %}
+        <span class="correspondence-section" data-i18n="results.ca_sections">Sections</span>
+      </div>
+      <div class="section-dendrogram-scroll" tabindex="0" aria-labelledby="correspondence-heading">
+        <svg class="correspondence-plot" viewBox="0 0 680 395" role="img" aria-labelledby="correspondence-heading correspondence-inertia">
+          <line x1="30" x2="650" y1="185" y2="185" class="correspondence-axis"/>
+          <line x1="340" x2="340" y1="15" y2="355" class="correspondence-axis"/>
+          {% for point in plot.points %}
+            {% if let Some(caption) = point.caption %}<line class="correspondence-leader" x1="{{ point.x }}" y1="{{ point.y }}" x2="{% if point.section %}510{% else %}170{% endif %}" y2="{{ caption.y }}"/>{% endif %}
+          {% endfor %}
+          {% for point in plot.points %}
+            <g class="{% if point.section %}correspondence-section{% else %}correspondence-row{% endif %}">
+              {% if point.section %}<rect x="{{ point.x }}" y="{{ point.y }}" width="8" height="8" transform="translate(-4 -4)"><title>{{ point.label }}</title></rect>
+              {% else %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="3.5"><title>{{ point.label }}</title></circle>{% endif %}
+              {% if let Some(caption) = point.caption %}<text y="{{ caption.y }}" dominant-baseline="central"{% if point.section %} x="516"{% else %} x="164" text-anchor="end"{% endif %}>{{ caption.text }}</text>{% endif %}
+            </g>
+          {% endfor %}
+          <text class="correspondence-axis-label" x="340" y="379" text-anchor="middle" data-i18n="results.ca_axis1" data-i18n-args='{"pct": "{{ plot.axis_x }}"}'>Axis 1 · {{ plot.axis_x }}%</text>
+          <text class="correspondence-axis-label" transform="translate(19 185) rotate(-90)" text-anchor="middle" data-i18n="results.ca_axis2" data-i18n-args='{"pct": "{{ plot.axis_y }}"}'>Axis 2 · {{ plot.axis_y }}%</text>
+        </svg>
+      </div>
+      <figcaption id="correspondence-inertia" class="visually-hidden" data-i18n="results.ca_inertia" data-i18n-args='{"x": "{{ plot.axis_x }}", "y": "{{ plot.axis_y }}"}'>Axis 1 explains {{ plot.axis_x }}% and axis 2 explains {{ plot.axis_y }}% of total inertia.</figcaption>
+    </figure>
+    {% if plot.empty_rows > 0 || plot.empty_columns > 0 %}<p class="comparison-note" data-i18n="results.ca_dropped" data-i18n-args='{"rows": {{ plot.empty_rows }}, "sections": {{ plot.empty_columns }}}'>Zero-count margins omitted · Rows {{ plot.empty_rows }} · Sections {{ plot.empty_columns }}</p>{% endif %}
+    <details class="correspondence-coordinates">
+      <summary data-i18n="results.ca_coordinates">Point coordinates</summary>
+      <div class="section-comparison-scroll">
+        <table class="section-comparison">
+          <thead><tr><th scope="col" data-i18n="results.ca_point">Point</th><th scope="col" data-i18n="results.ca_axis1" data-i18n-args='{"pct": "{{ plot.axis_x }}"}'>Axis 1 · {{ plot.axis_x }}%</th><th scope="col" data-i18n="results.ca_axis2" data-i18n-args='{"pct": "{{ plot.axis_y }}"}'>Axis 2 · {{ plot.axis_y }}%</th></tr></thead>
+          <tbody>
+          {% for point in plot.points %}
+            <tr class="{% if point.section %}correspondence-section{% else %}correspondence-row{% endif %}"><th scope="row">{{ point.label }}{% if point.section %} <small data-i18n="results.ca_section">Section</small>{% endif %}</th><td>{{ point.coordinate_x }}</td><td>{{ point.coordinate_y }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  {% when Err with (reason) %}
+    {% match reason %}
+    {% when crate::section_correspondence::NoPlot::RowLimit %}
+      <p class="comparison-note" data-correspondence-limit data-i18n="results.ca_row_limit" data-i18n-args='{"limit": {{ correspondence_row_limit }}}'>Correspondence analysis supports up to {{ correspondence_row_limit }} rows. Filter or group patterns, or increase Minimum occurrences.</p>
+    {% when crate::section_correspondence::NoPlot::EmptyMargins %}
+      <p class="comparison-note" data-i18n="results.ca_empty">A two-axis plot needs at least three rows and three sections with occurrences after zero-count margins are removed.</p>
+    {% when crate::section_correspondence::NoPlot::InsufficientRank %}
+      <p class="comparison-note" data-i18n="results.ca_rank">The selected counts have fewer than two independent axes of variation.</p>
+    {% when crate::section_correspondence::NoPlot::NonConvergent %}
+      <p class="comparison-note" data-i18n="results.ca_convergence">The axes could not be resolved at the required precision for these counts.</p>
+    {% endmatch %}
+  {% endmatch %}
+</section>
+{% endif %}

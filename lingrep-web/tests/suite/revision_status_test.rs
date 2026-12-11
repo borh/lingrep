@@ -31,6 +31,8 @@ fn snapshot_with_patterns(
     patterns: Box<[lingrep_web::snapshot::PatternDescriptor]>,
 ) -> Arc<CompletedSnapshot> {
     Arc::new(CompletedSnapshot {
+        definition_coverage: None,
+        named_groups: Default::default(),
         search_scope: Default::default(),
         excluded_sentences: 0,
         admission: Default::default(),

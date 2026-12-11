@@ -40,6 +40,8 @@ fn fixture(
     let reader = ready.reader().unwrap();
     let key = PatternKey::new(0).unwrap();
     let snapshot = Arc::new(CompletedSnapshot {
+        definition_coverage: None,
+        named_groups: Default::default(),
         search_scope: Default::default(),
         excluded_sentences: 0,
         admission: Default::default(),

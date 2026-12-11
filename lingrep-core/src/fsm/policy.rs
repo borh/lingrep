@@ -921,6 +921,22 @@ impl CatalogPolicy {
         &self.group_index
     }
 
+    /// Distinct published names in each named catalog group.
+    pub fn published_groups(&self) -> BTreeMap<&str, BTreeSet<&str>> {
+        self.group_index
+            .entries()
+            .filter_map(|(group, members)| {
+                let names = members
+                    .iter()
+                    .filter(|id| self.definitions.eligible().binary_search(id).is_ok())
+                    .map(|id| self.published_name(self.definitions.name(*id)))
+                    .filter(|name| self.selects_name(name))
+                    .collect::<BTreeSet<_>>();
+                (!names.is_empty()).then_some((group, names))
+            })
+            .collect()
+    }
+
     /// The catalog's definitions, for resolving an authored name.
     ///
     /// Empty for a catalog declaring no policy at all.

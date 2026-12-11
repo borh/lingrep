@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use compact_str::CompactString;
 use lingrep_core::execution::{ExecutionError, MatchSink, SentenceLocation, SinkControl};
-use lingrep_core::fsm::RecordView;
+use lingrep_core::fsm::{CompileOutput, DefinitionCoverage, DefinitionHits, RecordView};
 use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::AttributeKey;
 #[cfg(test)]
@@ -641,6 +641,9 @@ impl SentenceScratch {
 
 #[derive(Debug)]
 pub(crate) struct SnapshotSink {
+    definition_hits: DefinitionHits,
+    definition_coverage: Option<DefinitionCoverage>,
+    named_groups: BTreeMap<String, Vec<PatternKey>>,
     meta: SnapshotSinkMeta,
     catalog: PatternCatalog,
     reservoir: MatchReservoir,
@@ -674,6 +677,9 @@ impl SnapshotSink {
         };
         let document_tally = meta.run_options.document_reach.then(DocumentTally::default);
         Ok(Self {
+            definition_hits: DefinitionHits::default(),
+            definition_coverage: None,
+            named_groups: BTreeMap::new(),
             meta,
             catalog,
             reservoir: MatchReservoir::new(max_refs),
@@ -835,6 +841,23 @@ impl SnapshotSink {
     ///
     /// Returns `None` if `finish` never ran (or sections were discarded), which
     /// acts as the lifecycle guard preventing an unfinalized scan from publishing.
+    pub(crate) fn finish_catalog_summary(&mut self, compiled: &CompileOutput) {
+        self.definition_coverage = Some(compiled.definition_coverage(&self.definition_hits));
+        self.named_groups = compiled
+            .matcher
+            .catalog_policy()
+            .published_groups()
+            .into_iter()
+            .map(|(group, names)| {
+                let keys = names
+                    .into_iter()
+                    .filter_map(|name| self.catalog.pattern_ids.get(name).copied())
+                    .collect();
+                (group.to_owned(), keys)
+            })
+            .collect();
+    }
+
     pub(crate) fn into_completed_snapshot(
         self,
         revision: crate::revision::RevisionId,
@@ -845,6 +868,8 @@ impl SnapshotSink {
         let documents = self.document_summary();
         let sections = self.sections.into_finalized()?;
         Some(CompletedSnapshot {
+            definition_coverage: self.definition_coverage,
+            named_groups: self.named_groups,
             search_scope: self.meta.search_scope,
             admission: self.meta.admission,
             cli_arguments: self.meta.cli_arguments,
@@ -1200,6 +1225,10 @@ impl SnapshotSink {
         }
         self.scratch.reset();
         let counting_surfaces = self.sections.is_collecting();
+        let hits = &mut self.definition_hits;
+        for record in records.clone() {
+            hits.record(record.definition);
+        }
         if self.meta.run_options.compounds.derived() {
             let (compounds, in_chain) = self.derive_chains(records.clone())?;
             let mut published = records.zip(in_chain).collect::<Vec<_>>();

@@ -1,12 +1,16 @@
 use askama::Template;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::section_comparison::SectionComparison;
 use crate::section_contrast::{ContrastSelection, SectionContrast};
+use crate::section_correspondence::CorrespondencePlot;
 use crate::section_dendrogram::{ClusterOptions, DistanceMetric, SectionDendrogram};
 use crate::section_tally::{SectionAvailability, SectionSlot};
 use crate::snapshot::CompletedSnapshot;
 use crate::templates::{SectionAnalysis, SectionOption, SectionScopeControl, TrustedFragmentHtml};
+use lingrep_core::fsm::metadata_projection::{
+    MetadataProjection, MetadataRow, PatternMetadataError, PatternMetadataSelection,
+};
 
 pub(crate) const DEFAULT_SECTION_LABELS: [&str; 9] = [
     "background",
@@ -21,6 +25,7 @@ pub(crate) const DEFAULT_SECTION_LABELS: [&str; 9] = [
 ];
 
 const PATTERN_DENDROGRAM_ROW_LIMIT: usize = 256;
+const NAMED_GROUPS: &str = "@groups";
 
 fn default_labels(labels: &[String]) -> Vec<String> {
     let preferred = labels
@@ -196,6 +201,8 @@ fn render_metadata_scope_control(
         })
         .collect::<Vec<_>>();
     SectionScopeControl {
+        has_named_groups: !snapshot.named_groups.is_empty(),
+        named_groups_selected: metadata.group_by.as_deref() == Some(NAMED_GROUPS),
         metadata_filters: filters,
         metadata_groups: groups,
         workbench_id,
@@ -234,6 +241,46 @@ pub fn render(
     .flatten()
 }
 
+fn project_patterns(
+    snapshot: &CompletedSnapshot,
+    metadata: &PatternMetadataSelection,
+) -> Result<MetadataProjection, PatternMetadataError> {
+    let patterns = crate::section_comparison::metadata_patterns(&snapshot.patterns);
+    if metadata.group_by.as_deref() != Some(NAMED_GROUPS) {
+        return metadata.project(&patterns);
+    }
+
+    let filtered = PatternMetadataSelection {
+        filter: metadata.filter.clone(),
+        group_by: None,
+    }
+    .project(&patterns)?;
+    let rows = snapshot
+        .named_groups
+        .iter()
+        .filter_map(|(name, keys)| {
+            let members = keys
+                .iter()
+                .map(|key| key.index() as u64)
+                .filter(|key| filtered.selected.contains(key))
+                .collect::<Vec<_>>();
+            (!members.is_empty()).then(|| MetadataRow {
+                name: name.clone(),
+                members,
+            })
+        })
+        .collect::<Vec<_>>();
+    let selected = rows
+        .iter()
+        .flat_map(|row| row.members.iter().copied())
+        .collect::<BTreeSet<_>>();
+    Ok(MetadataProjection {
+        rows,
+        omitted: patterns.len() - selected.len(),
+        selected,
+    })
+}
+
 pub(crate) fn render_metadata(
     snapshot: &CompletedSnapshot,
     workbench_id: &str,
@@ -243,9 +290,7 @@ pub(crate) fn render_metadata(
     metadata: &lingrep_core::fsm::metadata_projection::PatternMetadataSelection,
 ) -> Result<Option<TrustedFragmentHtml>, lingrep_core::fsm::metadata_projection::PatternMetadataError>
 {
-    let projection = metadata.project(&crate::section_comparison::metadata_patterns(
-        &snapshot.patterns,
-    ))?;
+    let projection = project_patterns(snapshot, metadata)?;
     let labels = available_section_labels(snapshot);
     if labels.is_empty() {
         return Ok(None);
@@ -286,6 +331,13 @@ pub(crate) fn render_metadata(
     let section_dendrogram = clustered.as_ref().and_then(|(comparison, _)| {
         SectionDendrogram::by_pattern_profile_with_distance(comparison, distance)
     });
+    let correspondence = has_selection.then(|| {
+        let (table, omitted) = clustered
+            .as_ref()
+            .ok_or(crate::section_correspondence::NoPlot::EmptyMargins)?;
+        let empty_rows = projection.rows.len() - table.rows.len() - omitted;
+        CorrespondencePlot::new(table, empty_rows)
+    });
     let contrast = comparison
         .as_ref()
         .and_then(|comparison| SectionContrast::new(comparison, contrast_selection));
@@ -300,6 +352,9 @@ pub(crate) fn render_metadata(
             metadata,
         ),
         grouped: metadata.group_by.is_some(),
+        grouped_by_catalog: metadata.group_by.as_deref() == Some(NAMED_GROUPS),
+        correspondence: correspondence.as_ref(),
+        correspondence_row_limit: crate::section_correspondence::ROW_LIMIT,
         metadata_omitted: projection.omitted,
         pattern_filter: metadata
             .filter
@@ -401,6 +456,8 @@ mod tests {
         }
         let sections = SectionAvailability::Available(builder.finish().unwrap());
         CompletedSnapshot {
+            definition_coverage: None,
+            named_groups: Default::default(),
             search_scope: Default::default(),
             excluded_sentences: 0,
             admission: Default::default(),
@@ -540,6 +597,89 @@ mod tests {
         assert!(html.contains("data-pattern-metadata-omitted=\"2\""));
         assert!(html.contains("pattern-2"));
         assert!(!html.contains("data-select-pattern=\"0\""));
+    }
+
+    #[test]
+    fn overlapping_catalog_groups_share_exact_rows_across_the_analyses() {
+        use super::PatternMetadataSelection;
+        use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
+
+        let mut snapshot = snapshot_with_sections();
+        for (index, pattern) in snapshot.patterns.iter_mut().enumerate() {
+            pattern.name = format!("pattern_{index}");
+        }
+        let compiled = compile_catalog(
+            PatternSource::named(
+                "groups.lx",
+                r#"
+groups: ["first", "second"]
+pattern_0 := a.
+groups: ["first"]
+layer: "upper"
+pattern_1 := b.
+groups: ["second"]
+layer: "upper"
+pattern_2 := c.
+group derived := layer = "upper".
+"#,
+            ),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        snapshot.named_groups = compiled
+            .matcher
+            .catalog_policy()
+            .published_groups()
+            .into_iter()
+            .map(|(group, names)| {
+                let keys = names
+                    .into_iter()
+                    .map(|name| {
+                        snapshot
+                            .patterns
+                            .iter()
+                            .find(|pattern| pattern.name == name)
+                            .unwrap()
+                            .key
+                    })
+                    .collect();
+                (group.to_owned(), keys)
+            })
+            .collect();
+
+        let selection = PatternMetadataSelection::parse(None, Some(super::NAMED_GROUPS)).unwrap();
+        let projected = super::project_patterns(&snapshot, &selection).unwrap();
+        assert_eq!(
+            projected
+                .rows
+                .iter()
+                .map(|row| (row.name.as_str(), row.members.as_slice()))
+                .collect::<Vec<_>>(),
+            [
+                ("derived", &[1, 2][..]),
+                ("first", &[0, 1][..]),
+                ("second", &[0, 2][..])
+            ],
+        );
+
+        let labels = ["methods", "results", "data"].map(str::to_owned);
+        let html = super::render_metadata(
+            &snapshot,
+            "wb",
+            Some(&labels),
+            ClusterOptions::default(),
+            &no_contrast(),
+            &selection,
+        )
+        .unwrap()
+        .unwrap()
+        .to_string();
+        assert!(html.contains("value=\"@groups\" selected"));
+        assert!(html.contains("data-section-dendrogram-transposed"));
+        assert!(html.contains("class=\"correspondence-plot\""));
+        for group in ["derived", "first", "second"] {
+            assert_eq!(html.matches(&format!("<title>{group}</title>")).count(), 2);
+        }
     }
 
     #[test]
@@ -838,6 +978,7 @@ mod tests {
             .to_string()
         };
         let all = render_with(1);
+        assert!(all.contains("data-correspondence-limit"));
         assert!(all.contains(r#"data-i18n="results.cluster_pattern_limit""#));
         assert!(!all.contains("data-section-dendrogram aria-labelledby"));
         assert!(all.contains("data-section-dendrogram-transposed"));

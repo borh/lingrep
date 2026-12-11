@@ -298,6 +298,8 @@ mod tests {
 
     fn snapshot(derive_compounds: bool, patterns: Vec<PatternDescriptor>) -> CompletedSnapshot {
         CompletedSnapshot {
+            definition_coverage: None,
+            named_groups: Default::default(),
             run_options: RunOptions {
                 compounds: if derive_compounds {
                     Compounds::Derive(CompoundCategory::Compound)

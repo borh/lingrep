@@ -2480,6 +2480,8 @@ mod tests {
     fn snapshot(workbench: &WorkbenchId, revision: RevisionId) -> Arc<CompletedSnapshot> {
         let pattern_key = PatternKey::new(0).unwrap();
         Arc::new(CompletedSnapshot {
+            definition_coverage: None,
+            named_groups: Default::default(),
             run_options: Default::default(),
             search_scope: Default::default(),
             excluded_sentences: 0,

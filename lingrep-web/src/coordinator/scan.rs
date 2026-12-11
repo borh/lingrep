@@ -557,6 +557,7 @@ pub(super) fn run_scan_blocking_with_options(
     // worker. Either way the builder — and with it the channel receiver — is
     // dropped before the caller joins the producer.
     if matches!(outcome, RunOutcome::Completed(_)) {
+        sink.finish_catalog_summary(&output);
         sink.finish().map_err(|error| {
             tracing::warn!(%error, "span stream did not drain cleanly");
             integrity_failure()

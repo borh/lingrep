@@ -5,6 +5,19 @@
 
   <div class="pattern-rail">
   <h2 class="pattern-catalog-heading"><span data-selected-pattern data-i18n="results.patterns">Patterns</span></h2>
+  {% if let Some(definitions) = definition_coverage %}
+  <details class="definition-coverage" data-definition-coverage>
+    <summary data-i18n="results.definition_coverage" data-i18n-args='{"matched": {{ definitions.emitting.with_matches }}, "unmatched": {{ definitions.emitting.without_matches.len() }}}'>Definitions · {{ definitions.emitting.with_matches }} matched · {{ definitions.emitting.without_matches.len() }} without matches</summary>
+    <p data-i18n="results.definition_coverage_rule">Counts use each authored name before output renaming. Derived compounds are excluded.</p>
+    {% if !definitions.emitting.without_matches.is_empty() %}
+    <h3 data-i18n="results.definitions_unmatched">Without published matches</h3>
+    <ul>{% for name in definitions.emitting.without_matches %}<li>{{ name }}</li>{% endfor %}</ul>
+    {% endif %}
+    <p data-i18n="results.definition_helpers">Helper counts follow direct and indirect references from matching pattern bodies.</p>
+    <p data-i18n="results.definition_fragments" data-i18n-args='{"reachable": {{ definitions.fragments.reachable }}, "unreachable": {{ definitions.fragments.unreachable.len() }}}'>Fragments · {{ definitions.fragments.reachable }} reachable · {{ definitions.fragments.unreachable.len() }} unreachable</p>
+    <p data-i18n="results.definition_sets" data-i18n-args='{"reachable": {{ definitions.sets.reachable }}, "unreachable": {{ definitions.sets.unreachable.len() }}}'>Sets · {{ definitions.sets.reachable }} reachable · {{ definitions.sets.unreachable.len() }} unreachable</p>
+  </details>
+  {% endif %}
   <details class="pattern-catalog" open>
     <summary><span data-selected-pattern data-i18n="results.patterns">Patterns</span></summary>
     {% if !grouping_fields.is_empty() %}
@@ -61,7 +74,7 @@
       <button type="button" role="tab" data-detail-tab="sections" aria-selected="false"
               tabindex="-1" data-i18n="results.tab_sections">Sections</button>
       <button type="button" role="tab" data-detail-tab="clusters" aria-selected="false"
-              tabindex="-1" data-i18n="results.tab_clusters">Clusters</button>
+              tabindex="-1" data-i18n="results.tab_clusters">Clusters &amp; correspondence</button>
       <button type="button" role="tab" data-detail-tab="definition" aria-selected="false"
               tabindex="-1" data-i18n="results.tab_definition">Definition</button>
       <button type="button" role="tab" data-detail-tab="chains" aria-selected="false"

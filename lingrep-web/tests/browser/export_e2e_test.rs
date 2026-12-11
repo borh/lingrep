@@ -20,6 +20,7 @@ use thirtyfour::prelude::*;
 async fn page(Path(status): Path<u16>) -> Html<String> {
     let workbench = status.to_string();
     let explorer = lingrep_web::templates::ResultsExplorer {
+        definition_coverage: None,
         search_scope: None,
         excluded_sentences: 0,
         cli_arguments: "",

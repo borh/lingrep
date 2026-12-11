@@ -196,6 +196,7 @@ pub struct PatternResultData {
 #[derive(Template)]
 #[template(path = "fragments/results_explorer.html")]
 pub struct ResultsExplorer<'a> {
+    pub definition_coverage: Option<&'a lingrep_core::fsm::DefinitionCoverage>,
     pub search_scope: Option<&'a crate::search_scope::SearchScope>,
     pub excluded_sentences: u64,
     /// Empty when no run is displayed.
@@ -225,6 +226,8 @@ pub struct PatternMetadataOption {
 #[derive(Template)]
 #[template(path = "fragments/section_scope_control.html")]
 pub struct SectionScopeControl<'a> {
+    pub has_named_groups: bool,
+    pub named_groups_selected: bool,
     pub metadata_filters: Vec<PatternMetadataOption>,
     pub metadata_groups: Vec<PatternMetadataOption>,
     pub workbench_id: &'a str,
@@ -252,6 +255,14 @@ pub struct SectionMetadataError {
 #[derive(Template)]
 #[template(path = "fragments/section_analysis.html")]
 pub struct SectionAnalysis<'a> {
+    pub grouped_by_catalog: bool,
+    pub(crate) correspondence: Option<
+        &'a Result<
+            crate::section_correspondence::CorrespondencePlot,
+            crate::section_correspondence::NoPlot,
+        >,
+    >,
+    pub correspondence_row_limit: usize,
     pub grouped: bool,
     pub metadata_omitted: usize,
     pub pattern_filter: String,
@@ -519,6 +530,9 @@ mod tests {
         section_dendrogram: Option<&crate::section_dendrogram::SectionDendrogram>,
     ) -> TrustedFragmentHtml {
         let html = SectionAnalysis {
+            grouped_by_catalog: false,
+            correspondence: None,
+            correspondence_row_limit: crate::section_correspondence::ROW_LIMIT,
             grouped: false,
             metadata_omitted: 0,
             pattern_filter: String::new(),
@@ -1026,6 +1040,7 @@ message_args: None,
         };
         let section_analysis = section_fragment(Some(&comparison), None, None);
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1119,6 +1134,7 @@ message_args: None,
         let dendrogram = SectionDendrogram::new(&comparison).expect("three patterns cluster");
         let section_analysis = section_fragment(Some(&comparison), Some(&dendrogram), None);
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1220,6 +1236,7 @@ message_args: None,
             SectionDendrogram::by_pattern_profile(&comparison).expect("three sections cluster");
         let section_analysis = section_fragment(Some(&comparison), None, Some(&sections));
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1261,6 +1278,7 @@ message_args: None,
     #[test]
     fn a_run_with_nothing_to_compare_renders_no_comparison_band() {
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1292,6 +1310,7 @@ message_args: None,
             coincident: None,
         }];
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1346,6 +1365,7 @@ message_args: None,
     #[test]
     fn empty_explorer_is_current_and_idle() {
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1393,6 +1413,7 @@ message_args: None,
             },
         ];
         let html = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",
@@ -1420,6 +1441,7 @@ message_args: None,
     #[test]
     fn results_explorer_renders_export_download_link() {
         let explorer = ResultsExplorer {
+            definition_coverage: None,
             search_scope: None,
             excluded_sentences: 0,
             cli_arguments: "",

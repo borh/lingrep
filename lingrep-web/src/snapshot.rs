@@ -168,6 +168,8 @@ pub struct LexicalMatchRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedSnapshot {
+    pub definition_coverage: Option<lingrep_core::fsm::DefinitionCoverage>,
+    pub named_groups: std::collections::BTreeMap<String, Vec<PatternKey>>,
     pub search_scope: crate::search_scope::SearchScope,
     pub excluded_sentences: u64,
     /// The sentences `search_scope` admitted in this run's artifact.

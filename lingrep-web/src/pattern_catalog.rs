@@ -431,6 +431,8 @@ mod tests {
 
     fn coverage_snapshot(matched: u64, scanned: u64) -> CompletedSnapshot {
         CompletedSnapshot {
+            definition_coverage: None,
+            named_groups: Default::default(),
             search_scope: Default::default(),
             excluded_sentences: 0,
             admission: Default::default(),

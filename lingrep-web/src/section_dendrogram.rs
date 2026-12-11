@@ -706,7 +706,7 @@ fn text_width(text: &str) -> i64 {
 /// The longest prefix of `text` fitting `width`, with an ellipsis when it had
 /// to cut. The full name stays available as the leaf's tooltip, so truncation
 /// costs presentation and not information.
-fn truncate_to(text: &str, width: i64) -> String {
+pub(super) fn truncate_to(text: &str, width: i64) -> String {
     if text_width(text) <= width {
         return text.to_owned();
     }

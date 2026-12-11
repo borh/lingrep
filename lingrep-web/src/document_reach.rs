@@ -39,6 +39,8 @@ mod tests {
 
     fn snapshot(documents: Option<DocumentSummary>) -> CompletedSnapshot {
         CompletedSnapshot {
+            definition_coverage: None,
+            named_groups: Default::default(),
             search_scope: Default::default(),
             excluded_sentences: 0,
             admission: Default::default(),

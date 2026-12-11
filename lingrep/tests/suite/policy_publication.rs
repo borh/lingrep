@@ -92,6 +92,42 @@ impl PreparedPolicyFixture {
     }
 }
 
+#[test]
+fn summary_reports_authored_definition_coverage_before_display_limits() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(
+        &fixture.patterns,
+        r#"
+set NOUNS := {NOUN}.
+set UNUSED := {ADJ}.
+fragment NOMINAL := [upos in @NOUNS].
+fragment NESTED := @NOMINAL.
+fragment ALTERNATE := [text=other].
+fragment UNUSED_HELPER := [upos in @UNUSED].
+output_name: "shared"
+hit := (@NESTED | @ALTERNATE).
+output_name: "shared"
+miss := @UNUSED_HELPER.
+copula := [lemma=だ].
+"#,
+    )
+    .expect("write coverage catalog");
+    for args in [&["summarize"][..], &["summarize", "--top", "1"]] {
+        let output = fixture.run(args);
+        assert_success(&output, "summarize");
+        let records = parse_jsonl(&output.stdout);
+        let complete = records.iter().find(|record| record["type"] == "complete");
+        assert_eq!(
+            complete.expect("complete record")["data"]["definition_coverage"],
+            serde_json::json!({
+                "emitting": {"with_matches": 2, "without_matches": ["miss"]},
+                "fragments": {"reachable": 3, "unreachable": ["UNUSED_HELPER"]},
+                "sets": {"reachable": 1, "unreachable": ["UNUSED"]}
+            }),
+        );
+    }
+}
+
 fn assert_success(output: &Output, surface: &str) {
     assert!(
         output.status.success(),

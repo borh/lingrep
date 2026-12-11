@@ -526,6 +526,13 @@ impl GroupIndex {
         }
     }
 
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &[DefId])> {
+        self.names
+            .iter()
+            .zip(&self.members)
+            .map(|(name, members)| (name.as_str(), members.as_slice()))
+    }
+
     /// This group's identifier, if it is declared.
     #[must_use]
     pub fn id(&self, name: &str) -> Option<GroupId> {

@@ -264,6 +264,15 @@ button.export-download:disabled {
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
+.definition-coverage {
+  margin-block: var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.definition-coverage > summary { cursor: pointer; }
+.definition-coverage p { margin-block: var(--space-2); color: var(--text-muted); }
+.definition-coverage h3 { font-size: inherit; margin-block: var(--space-2) var(--space-1); }
+.definition-coverage ul { margin-block: 0; padding-inline-start: 1.5em; }
 #pattern-table th,
 #pattern-table td {
   border-inline: 0;
@@ -1253,6 +1262,23 @@ td.neighbors-similarity { display: flex; align-items: center; gap: var(--space-3
 .dendrogram-view:fullscreen .section-dendrogram-scroll { flex: 1; min-height: 0; }
 .section-dendrogram-scroll { overflow: auto; max-width: 100%; }
 .section-dendrogram { display: block; }
+.correspondence-figure { max-width: 44rem; margin: var(--space-2) 0; }
+.correspondence-key { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-sm); }
+.correspondence-key span::before { content: ""; display: inline-block; margin-inline-end: .45em; width: .55em; height: .55em; background: currentColor; }
+.correspondence-key .correspondence-row::before { border-radius: 50%; }
+.correspondence-plot { display: block; width: 100%; min-width: 32rem; font-size: .85rem; }
+.correspondence-plot .correspondence-leader { stroke: var(--border-light); }
+.correspondence-plot .correspondence-axis { stroke: var(--text-muted); stroke-dasharray: 3 4; }
+.correspondence-plot text { fill: currentColor; }
+.correspondence-plot circle, .correspondence-plot rect { fill: currentColor; }
+.correspondence-plot g:hover text { text-decoration: underline; }
+.correspondence-axis-label { color: var(--text-muted); }
+.correspondence-row { color: var(--text); }
+.correspondence-section { color: var(--link-color); }
+.correspondence-coordinates { font-size: var(--text-sm); }
+.correspondence-coordinates summary { cursor: pointer; }
+.correspondence-coordinates td { text-align: end; font-variant-numeric: tabular-nums; }
+
 .dendrogram-label {
   font-size: var(--text-sm);
   text-anchor: end;

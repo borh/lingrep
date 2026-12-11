@@ -5,6 +5,7 @@ mod analyze;
 mod assertion;
 mod bind;
 mod capture_key;
+mod definition_coverage;
 #[cfg(test)]
 mod detach_parity;
 mod diagnostic;
@@ -44,6 +45,9 @@ pub use sentence_filter::{SentenceFilter, SentenceFilterTerm};
 
 pub use analysis::{AttributeReferenceSite, CatalogAnalysis, ExclusionSite, LexiconProjectionSite};
 pub use capture_key::CaptureKeyEdit;
+pub use definition_coverage::{
+    DefinitionCoverage, DefinitionHits, EmittingCoverage, HelperCoverage,
+};
 pub use diagnostic::{
     CompileError, Diagnostic, DiagnosticCode, DiagnosticLocation, DiagnosticSeverity,
     FullWidthCharacter, RelatedDiagnosticLocation,
@@ -124,6 +128,7 @@ pub struct CompileOutput {
     pub analysis: CatalogAnalysis,
     /// Reports where a definition's best attempt on a sentence stopped.
     pub no_match: NoMatchExplainer,
+    deselected_emitters: BTreeSet<CompactString>,
 }
 
 /// Compiles one complete lingrep patterns document into an immutable NFA matcher.
@@ -203,6 +208,7 @@ pub fn compile_catalog_selection(
 ) -> Result<CompileOutput, CompileError> {
     let lowered = lower_document_with_stats(&source, &limits)?;
     let mut program = lowered.program;
+    let mut deselected_emitters = BTreeSet::new();
     if let Some(pattern) = pattern.filter(|_| program.policy.is_none()) {
         let mut found = false;
         for definition in &mut program.definitions {
@@ -219,6 +225,7 @@ pub fn compile_catalog_selection(
                     if publishes {
                         found = true;
                     } else {
+                        deselected_emitters.insert(definition.name.clone());
                         *visibility = DefinitionVisibility::Fragment;
                         definition.key = None;
                     }
@@ -234,7 +241,9 @@ pub fn compile_catalog_selection(
             ));
         }
     }
-    compile_program(program, &limits, lowered.stats, lowered.warnings, vectors)
+    let mut output = compile_program(program, &limits, lowered.stats, lowered.warnings, vectors)?;
+    output.deselected_emitters = deselected_emitters;
+    Ok(output)
 }
 
 /// Lowered documents accumulated by [`crate::fsm::FsmBuilder`].
@@ -632,6 +641,7 @@ fn compile_program(
         stats,
         analysis,
         no_match: NoMatchExplainer::new(bound, *limits),
+        deselected_emitters: BTreeSet::new(),
     })
 }
 

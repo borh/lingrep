@@ -15,8 +15,8 @@ use lingrep_core::execution::{
     cached_run_attributes, surface_group,
 };
 use lingrep_core::fsm::{
-    BoundExecutionError, CatalogPolicy, CompileOutput, GroupBy, Match, MatchResourceError,
-    PublishedRecord, RecordView,
+    BoundExecutionError, CatalogPolicy, CompileOutput, DefinitionHits, GroupBy, Match,
+    MatchResourceError, PublishedRecord, RecordView,
 };
 use lingrep_core::spill::{BudgetedWriter, TempBudget, TempReservation};
 use lingrep_core::token_match::TokenSequence as _;
@@ -1158,6 +1158,8 @@ pub fn run(
                 .then_some(&pattern_projection.selected),
             policy: compiled.matcher.catalog_policy(),
             records_unkeyed: 0,
+            definition_hits: (output == OutputMode::Jsonl).then(DefinitionHits::default),
+            longest_window_sentence: 0,
         };
         let presentation_progress = PresentationProgress::stderr(
             &config.stderr,
@@ -1195,8 +1197,22 @@ pub fn run(
             grouping_coverage,
             accumulator,
             records_unkeyed,
+            definition_hits,
+            longest_window_sentence,
             ..
         } = sink;
+        let definition_coverage = definition_hits.map(|mut hits| {
+            if longest_window_sentence > 0
+                && let Some(windows) = compiled.matcher.token_windows()
+            {
+                for window in windows {
+                    if window.width <= longest_window_sentence {
+                        hits.record(&window.name);
+                    }
+                }
+            }
+            compiled.definition_coverage(&hits)
+        });
 
         let pattern_names = descriptors
             .iter()
@@ -1278,6 +1294,7 @@ pub fn run(
             &run_id,
         )?;
         let complete = QueryComplete {
+            definition_coverage,
             grouping_coverage: complete_grouping_coverage,
             retained_matches: None,
             coverage: Coverage::Full,
@@ -1393,6 +1410,8 @@ pub(super) fn published_group<'r>(
 }
 
 struct SummarySink<'a> {
+    definition_hits: Option<DefinitionHits>,
+    longest_window_sentence: usize,
     span_grouping: SpanGrouping<'a>,
     by_token_width: bool,
     grouping_coverage: Option<GroupingTally>,
@@ -2186,6 +2205,9 @@ impl SummarySink<'_> {
         let mut records_emitted = 0usize;
         let mut matched = Vec::new();
         for record in records {
+            if let Some(hits) = &mut self.definition_hits {
+                hits.record(record.definition);
+            }
             let pattern_ordinal = self
                 .pattern_ordinals
                 .get(record.pattern)
@@ -2247,6 +2269,9 @@ impl MatchSink for SummarySink<'_> {
             if cancel.is_cancelled() {
                 return Ok((controls, true));
             }
+            if self.definition_hits.is_some() {
+                self.longest_window_sentence = self.longest_window_sentence.max(sentence.len());
+            }
             let records_emitted = windows
                 .push(pool, sentence)
                 .map_err(ExecutionError::SinkIo)?;
@@ -2271,6 +2296,11 @@ impl MatchSink for SummarySink<'_> {
         records: Vec<PublishedRecord>,
     ) -> Result<SinkControl, ExecutionError> {
         self.observe_sentence(location, sentence)?;
+        if let Some(hits) = &mut self.definition_hits {
+            for record in &records {
+                hits.record(&record.raw.pattern);
+            }
+        }
         let groups = self.group_owned_records(location, sentence, records)?;
         self.observe_slots(location, sentence.len(), &groups)?;
         let records_emitted = self.add_owned_groups(groups)?;
@@ -2297,14 +2327,24 @@ impl MatchSink for SummarySink<'_> {
                 .zip(sentences.par_chunks(chunk))
                 .zip(records.into_par_iter().chunks(chunk))
                 .map(|((locations, sentences), records)| {
-                    locations
+                    let mut hits = self
+                        .definition_hits
+                        .as_ref()
+                        .map(|_| DefinitionHits::default());
+                    let groups = locations
                         .iter()
                         .zip(sentences)
                         .zip(records)
                         .map(|((location, sentence), records)| {
+                            if let Some(hits) = &mut hits {
+                                for record in &records {
+                                    hits.record(&record.raw.pattern);
+                                }
+                            }
                             self.group_owned_records(location, sentence, records)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    (groups, hits)
                 })
                 .collect::<Vec<_>>()
         });
@@ -2312,9 +2352,14 @@ impl MatchSink for SummarySink<'_> {
         // Parallel preparation is speculative. Aggregation, errors, and
         // cancellation remain observable only in corpus order.
         let mut controls = Vec::with_capacity(locations.len());
-        for ((groups, location), sentence) in
-            grouped.into_iter().flatten().zip(locations).zip(sentences)
-        {
+        let (groups, hits): (Vec<_>, Vec<_>) = grouped.into_iter().unzip();
+        if let Some(total) = &mut self.definition_hits {
+            for hits in hits.into_iter().flatten() {
+                total.merge(hits);
+            }
+        }
+        let groups = groups.into_iter().flatten();
+        for ((groups, location), sentence) in groups.zip(locations).zip(sentences) {
             if cancel.is_cancelled() {
                 return Ok((controls, true));
             }
@@ -2332,6 +2377,7 @@ impl MatchSink for SummarySink<'_> {
 }
 
 struct PreparedSummaryBlock {
+    definition_hits: Option<DefinitionHits>,
     sentence_count: usize,
     summary: EvaluatedBlockSummary,
     observed_span_grouping: bool,
@@ -2396,6 +2442,10 @@ fn execute_summary_session<'a>(
                 .expect("checked prepared source above");
             match prepared.run_block_wave(&config.limits, max_batches, &pool, |block| {
                 let mut groups = Vec::new();
+                let mut definition_hits = sink_ref
+                    .definition_hits
+                    .as_ref()
+                    .map(|_| DefinitionHits::default());
                 let mut sentence_records = if needs_locations {
                     Vec::with_capacity(block.sentences.len())
                 } else {
@@ -2415,9 +2465,19 @@ fn execute_summary_session<'a>(
                         let location = &block.locations[idx];
                         let routed = match records {
                             BlockSentenceRecords::Published(records) => {
+                                if let Some(hits) = &mut definition_hits {
+                                    for record in &records {
+                                        hits.record(&record.raw.pattern);
+                                    }
+                                }
                                 sink_ref.group_owned_records(location, sentence, records)?
                             }
                             BlockSentenceRecords::Raw(matches) => {
+                                if let Some(hits) = &mut definition_hits {
+                                    for record in &matches {
+                                        hits.record(&record.pattern);
+                                    }
+                                }
                                 sink_ref.group_raw_matches(location, sentence, matches)?
                             }
                         };
@@ -2432,6 +2492,7 @@ fn execute_summary_session<'a>(
                     },
                 )?;
                 Ok(PreparedSummaryBlock {
+                    definition_hits,
                     sentence_count: block.sentences.len(),
                     summary,
                     observed_span_grouping,
@@ -2461,6 +2522,11 @@ fn execute_summary_session<'a>(
             for prepared_block in batch.blocks {
                 if cancel.is_cancelled() {
                     return Ok(MatchingRunOutcome::Cancelled);
+                }
+                if let (Some(total), Some(hits)) =
+                    (&mut sink.definition_hits, prepared_block.definition_hits)
+                {
+                    total.merge(hits);
                 }
                 if prepared_block.observed_span_grouping {
                     sink.span_grouping.mark_observed();
@@ -2734,6 +2800,7 @@ mod tests {
 
     fn complete_fixture() -> QueryComplete {
         QueryComplete {
+            definition_coverage: None,
             grouping_coverage: None,
             retained_matches: None,
             coverage: Coverage::Full,

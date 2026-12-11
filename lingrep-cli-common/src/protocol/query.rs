@@ -1156,6 +1156,8 @@ pub struct RetainedMatches {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QueryComplete {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_coverage: Option<lingrep_core::fsm::DefinitionCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grouping_coverage: Option<Vec<PatternGroupingCoverage>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_matches: Option<RetainedMatches>,

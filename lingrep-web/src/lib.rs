@@ -39,6 +39,7 @@ mod sample_view;
 pub mod section_analysis;
 pub mod section_comparison;
 pub mod section_contrast;
+mod section_correspondence;
 pub mod section_dendrogram;
 pub mod section_tally;
 pub mod security_headers;
