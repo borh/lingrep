@@ -225,23 +225,18 @@ fn the_panel_ships_the_surface_cross_tabulation_it_narrows_with() {
     );
 }
 
-/// The rate is the panel's measure, so it is drawn and stated; the count stays
-/// beside it as the evidence.
 #[test]
 fn every_section_row_publishes_its_rate_and_its_denominator() {
-    // `methods` covers 4 of 10 sentences and the pattern matched in 2 of them.
     let sections = corpus_tally(&["methods"], &[(0, 4)], 10);
     let html = render_with(vec![hit(0, "α", &["methods"])], &sections);
     assert!(html.contains("data-universe=\"4\""), "{html}");
     assert!(html.contains("data-rate-tenths="), "{html}");
     assert!(html.contains("ppm</span>"), "{html}");
     assert!(
-        html.contains("Ordered by occurrences per million sentences"),
-        "the panel says what it ranks on: {html}"
+        html.contains("data-i18n=\"detail.section_rate\""),
+        "missing section rate explanation: {html}"
     );
-    // Every sentence under `methods` matched, so the rate is the ceiling.
     assert!(html.contains("1000000.0 ppm"), "{html}");
-    // The unlabelled slot holds the other six sentences, all matching.
     assert!(html.contains("data-universe=\"6\""), "{html}");
 }
 
