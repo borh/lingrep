@@ -525,6 +525,18 @@ impl FrequencyViews {
                 .map_err(|error| named(error.to_string()))?
                 .with_pool(Arc::clone(&documents.ready.pool));
             table.verify().map_err(|error| named(error.to_string()))?;
+            let source = catalogs.get(&catalog).map_or("", |source| source);
+            let vectors = {
+                let compiled = crate::patterns::compile_web_pattern(source)
+                    .map_err(|error| named(format!("catalog {catalog}: {error}")))?;
+                table
+                    .verify_coverage(&documents.ready.artifact, &compiled.matcher)
+                    .map_err(|error| named(error.to_string()))?;
+                crate::patterns::question_vectors_digest(
+                    &compiled.matcher,
+                    crate::patterns::word_vectors(),
+                )
+            };
             tokio::task::yield_now().await;
             let mut reader = documents
                 .store
@@ -550,7 +562,6 @@ impl FrequencyViews {
             )
             .map_err(|error| named(error.to_string()))?;
             tokio::task::yield_now().await;
-            let source = catalogs.get(&catalog).map_or("", |source| source);
             let matcher = entry::EntryMatcher::new(
                 &catalog,
                 source,
@@ -578,8 +589,6 @@ impl FrequencyViews {
                         .iter()
                         .any(|pattern: &PatternSource| pattern.name == *name)
                 });
-            let vectors =
-                crate::patterns::resolved_vectors(source, crate::patterns::word_vectors());
             let workbench = crate::permalink::encode_query_only(source, name.as_str(), None, None)
                 .and_then(|query| crate::permalink::pin_vectors(format!("{query}&d=0"), vectors))
                 .ok()

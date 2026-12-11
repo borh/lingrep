@@ -21,6 +21,7 @@ use crate::export::workbook::{AboutMeta, WorkbookLocale, build_workbook};
 use crate::patterns::compile_web_pattern;
 use crate::provenance_view::section_labels;
 use crate::revision::{RevisionId, WorkbenchId};
+use crate::snapshot::RunOptions;
 use crate::state::RequestStore;
 
 use super::{BoundProvenance, read_provenance};
@@ -98,9 +99,9 @@ fn run_export_scan(
         artifact,
         pool,
         cancel,
+        RunOptions::default(),
         Default::default(),
-        Default::default(),
-        Default::default(),
+        export_rows_per_pattern(1),
     )
     .map(|(data, _omissions)| data)
 }
@@ -110,13 +111,13 @@ fn run_export_scan_with_compounds(
     artifact: &lingrep_corpus::CorpusArtifact,
     pool: &Arc<rayon::ThreadPool>,
     cancel: &CancellationFlag,
-    compounds: crate::snapshot::Compounds,
-    overlaps: lingrep_core::fsm::policy_program::Overlaps,
+    options: RunOptions,
     scope: crate::search_scope::BoundScope,
+    rows_per_pattern: usize,
 ) -> Result<(ExportScanData, Option<OversizedSentenceOmissions>), ExportScanError> {
     let mut output = compile_web_pattern(source)
         .map_err(|error| ExportScanError::Compile(format!("{error}")))?;
-    output.matcher = output.matcher.with_overlaps(overlaps);
+    output.matcher = output.matcher.with_overlaps(options.overlaps);
     // Seeded from PUBLISHED names, not from `patterns()`. A record relabeled by
     // `output_name` carries a name `patterns()` does not contain, and this sink
     // rejects an unknown name with a hard execution error — so seeding the
@@ -131,9 +132,9 @@ fn run_export_scan_with_compounds(
     let mut sink = ExportSink::new_with_compounds(
         &name_refs,
         MAX_EXPORT_ROWS,
-        export_rows_per_pattern(name_refs.len()),
+        rows_per_pattern,
         EXPORT_KWIC_CHAR_CAP,
-        compounds,
+        options.compounds,
     );
     let bound_scan =
         BoundScan::prepare(&output.matcher, artifact, pool, scope, cancel).map_err(|error| {
@@ -295,8 +296,8 @@ async fn export(
     };
 
     let source = Arc::clone(&snapshot.source);
-    let compounds = snapshot.run_options.compounds;
-    let overlaps = snapshot.run_options.overlaps;
+    let run_options = snapshot.run_options;
+    let rows_per_pattern = export_rows_per_pattern(snapshot.patterns.len());
     let artifact = Arc::clone(&ready.artifact);
     let pool = Arc::clone(&ready.pool);
     let scan_cancel = cancel.clone();
@@ -314,9 +315,9 @@ async fn export(
             &artifact,
             &pool,
             &scan_cancel,
-            compounds,
-            overlaps,
+            run_options,
             scope,
+            rows_per_pattern,
         )
     })
     .await;

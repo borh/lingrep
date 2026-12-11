@@ -7,12 +7,15 @@
 //! produced it. [`CountTable::open`] rejects a table whose key differs from the
 //! caller's.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use compact_str::CompactString;
 use lingrep_core::execution::CancellationFlag;
+use lingrep_core::fsm::{CompiledCatalog, CompiledLexiconDefinition};
 use lingrep_core::spill::{SortedDrain, SortedRunCounts, SpillPolicy, TempBudget};
 use memmap2::{Mmap, MmapMut, MmapOptions};
 use rayon::prelude::*;
@@ -193,6 +196,10 @@ pub enum CountTableError {
         expected: String,
         found: String,
     },
+    #[error(
+        "count table does not cover the whole {scope}. Run `ling summarize --write-table` with a new output path."
+    )]
+    IncompleteCoverage { scope: &'static str },
     #[error("count table is corrupt: {0}")]
     Corrupt(String),
     #[error("count table writer: {0}")]
@@ -1613,6 +1620,40 @@ impl CountTable {
             .patterns
             .iter()
             .map(|pattern| pattern.name.as_str())
+    }
+
+    /// Checks coverage after the caller has verified the table's binding and structure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CountTableError::IncompleteCoverage`] if the sentence total or
+    /// set of published pattern names differs from the bound inputs.
+    pub fn verify_coverage(
+        &self,
+        artifact: &crate::CorpusArtifact,
+        matcher: &CompiledCatalog,
+    ) -> Result<(), CountTableError> {
+        let sentences = self
+            .document_sentences
+            .iter()
+            .try_fold(0u64, |total, &count| {
+                checked_sum(total, count, "document sentences")
+            })?;
+        if sentences != artifact.sentence_count() {
+            return Err(CountTableError::IncompleteCoverage { scope: "corpus" });
+        }
+        let definitions = matcher.patterns().keys().map(CompactString::as_str).chain(
+            matcher
+                .lexicons()
+                .iter()
+                .map(CompiledLexiconDefinition::name),
+        );
+        let expected = matcher.catalog_policy().published_names(definitions);
+        let actual = self.pattern_names().collect::<BTreeSet<_>>();
+        if expected.len() != actual.len() || expected.iter().any(|name| !actual.contains(name)) {
+            return Err(CountTableError::IncompleteCoverage { scope: "catalog" });
+        }
+        Ok(())
     }
 
     /// Combined byte length of mapped sections and document indexes, excluding the header.

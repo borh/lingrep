@@ -633,6 +633,41 @@ fn a_question_with_several_patterns_answers_for_each() {
 }
 
 #[test]
+fn write_table_rejects_questions_with_a_document_or_pattern_selection() {
+    let fixture = crate::contrast::fixture();
+    let key = lingrep_corpus::CountTable::read_key(&fixture.table).unwrap();
+    let file = fixture.directory.path().join("question.json");
+    let table = fixture.directory.path().join("partial.lingtable");
+    for (pattern, document) in [(Some("cat"), None), (None, Some(0))] {
+        let mut question = serde_json::json!({
+            "format": "lingrep.question/v2",
+            "catalog": {"source": fs::read_to_string(&fixture.catalog).unwrap()},
+            "corpus": {"name": "works", "analysis": key.analysis_identity.to_string()},
+        });
+        if let Some(pattern) = pattern {
+            question["catalog"]["pattern"] = pattern.into();
+        }
+        if let Some(document) = document {
+            question["corpus"]["document"] = document.into();
+        }
+        fs::write(&file, question.to_string()).unwrap();
+        let output = lingrep()
+            .args(["question", "run"])
+            .arg(&file)
+            .arg("--corpus")
+            .arg(&fixture.artifact)
+            .args(["--summarize", "--", "--write-table"])
+            .arg(&table)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("whole corpus and catalog"), "{error}");
+        assert!(!table.exists());
+    }
+}
+
+#[test]
 fn a_contrast_question_answers_like_contrast_over_a_count_table() {
     let fixture = crate::contrast::fixture();
     let source = fs::read_to_string(&fixture.catalog).unwrap();
@@ -1006,6 +1041,46 @@ fn browser_question_document_selection_requires_a_pinned_analysis_and_no_scope()
                 "{diagnostic}"
             );
         }
+    }
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn question_link_rejects_unknown_published_names_in_policy_catalogs() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("question.json");
+    for (expression, vectors) in [
+        ("x", None),
+        ("[lemma near 猫 >= 0.9]", Some("b".repeat(64))),
+    ] {
+        let source = format!(
+            "short := {expression}.\nlong := x y.\npolicy\n  resolve patterns rank: [longest, start, end, pattern].\nend"
+        );
+        let question = |pattern| {
+            serde_json::json!({
+                "format": "lingrep.question/v2",
+                "catalog": {"source": source, "pattern": pattern},
+                "corpus": {"name": "works", "analysis": "a".repeat(64)},
+                "vectors_blake3": vectors,
+            })
+        };
+        let link = |pattern| {
+            fs::write(&file, question(pattern).to_string()).unwrap();
+            lingrep()
+                .env_remove("LINGREP_VECTORS_PATH")
+                .env("LINGREP_CORPUS_HOME", directory.path().join("registry"))
+                .args(["question", "run"])
+                .arg(&file)
+                .args(["--", "--link=research=https://example.test/"])
+                .output()
+                .unwrap()
+        };
+        let missing = link("missing");
+        assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+        assert!(missing.stdout.is_empty());
+        let error = String::from_utf8_lossy(&missing.stderr);
+        assert!(error.contains("no pattern named missing"), "{error}");
+        assert_success(&link("short"));
     }
 }
 

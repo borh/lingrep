@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use clap::ValueEnum as _;
 use lingrep_cli_common::SafeText;
 use lingrep_cli_common::protocol::diagnostic::{
     DiagnosticEnvelope, DiagnosticEvent, DiagnosticSeverity,
@@ -14,7 +15,7 @@ use lingrep_cli_common::protocol::question::{GroupBy, Question};
 use lingrep_cli_common::protocol::{QueryStreamValidator, parse_query_record};
 
 use super::CommandOutcome;
-use crate::cli::{ReportBuildArgs, ReportRenderArgs};
+use crate::cli::{OverlapsArg, ReportBuildArgs, ReportRenderArgs};
 use crate::error::CliError;
 use crate::presentation::OutputMode;
 use crate::protocol::query::{
@@ -79,9 +80,17 @@ pub(super) fn build(
             "use a corpus or per-document frequency summary",
         ));
     }
+    let overlaps = question
+        .overlaps
+        .as_deref()
+        .map(|value| OverlapsArg::from_str(value, false))
+        .transpose()
+        .map_err(|error| invalid(&args.question, error))?
+        .unwrap_or_default();
     if crate::catalog_input::question_uses_vectors(
         &question.catalog.normalized_source(),
         question.catalog.selected_pattern(),
+        overlaps.into(),
     )? && question.vectors_blake3.is_none()
     {
         return Err(invalid(

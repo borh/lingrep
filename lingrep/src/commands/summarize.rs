@@ -238,6 +238,14 @@ impl<'a> SummarizeMode<'a> {
                 "summarize --by-metadata accepts only @document.KEY, not {key}"
             )));
         }
+        if args.write_table.is_some()
+            && (args.selection.document.is_some() || args.catalog.question_pattern.is_some())
+        {
+            return Err(CliError::InvalidArgs(
+                "--write-table requires the whole corpus and catalog. Remove corpus.document and catalog.pattern from the question."
+                    .to_owned(),
+            ));
+        }
         if args.write_table.is_some() && (args.selection.clause.is_some() || sample.is_some()) {
             return Err(CliError::InvalidArgs(
                 "--write-table counts the whole corpus; it does not accept --where or --sample"

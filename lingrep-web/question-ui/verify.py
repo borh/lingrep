@@ -23,10 +23,26 @@ def match_records(stream, analysis):
     for line in stream:
         record = json.loads(line)
         if record["type"] == "match":
-            yield record["data"]
+            match = record["data"]
+            if record["schema"] == "lingrep.question-results/v2":
+                restore_context_tokens(match)
+            yield match
         elif record["type"] == "complete":
             return
     raise RuntimeError("Export ended without a completion record")
+
+
+def restore_context_tokens(match):
+    span = match["span"]
+    for tokens, start in (
+        (match["left_context"], span["start"] - len(match["left_context"])),
+        (match["right_context"], span["end"]),
+    ):
+        for index, token in enumerate(tokens, start):
+            token.setdefault("index", index)
+            attributes = token["attributes"]
+            if "surface" in attributes:
+                attributes.setdefault("text", attributes["surface"])
 
 
 def verify_parity(ling, corpus, run, run_url, http, output):
@@ -44,11 +60,9 @@ def verify_parity(ling, corpus, run, run_url, http, output):
         "24",
         "--publish-attribute",
         "surface",
-        "--source-metadata",
-        "@document.title",
-        "--source-metadata",
-        "@document.author",
     ]
+    for key in ("title", "author", "identifier", "release", "url", "doi"):
+        command.extend(["--source-metadata", f"@document.{key}"])
     if run["where"]:
         command.extend(["--where", run["where"]])
     if overlaps := run["contract_run"].get("overlaps"):

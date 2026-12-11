@@ -195,6 +195,7 @@ pub fn run_question(
         crate::catalog_input::question_uses_vectors(
             &question.catalog.source,
             request.catalog.question_pattern.as_deref(),
+            request.overlaps.into(),
         )?;
         question.vectors_blake3 = recorded_vectors.map(|digest| digest.to_hex().to_string());
     }

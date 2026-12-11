@@ -21,7 +21,7 @@ use super::query_scope::{
     document_values, parse_scope_flag, resolve_prepared_scope, warn_unavailable_metadata,
 };
 use super::query_support::{execution_output_error, execution_output_io};
-use crate::catalog_input::load_and_compile;
+use crate::catalog_input::{LoadedCatalog, load_and_compile};
 use crate::cli::{ExecutionCliConfig, TableArgs};
 use crate::direct_source::encode_digest;
 use crate::error::CliError;
@@ -57,11 +57,14 @@ pub(super) fn open_table(
     path: &Path,
     artifact: &CorpusArtifact,
     key: &CountTableKey,
+    catalog: &LoadedCatalog,
 ) -> Result<CountTable, CliError> {
-    let table = CountTable::open(path, key).map_err(|error| CliError::from(error).at_path(path))?;
+    let table_error = |error| CliError::from(error).at_path(path);
+    let table = CountTable::open(path, key).map_err(table_error)?;
+    table.verify().map_err(table_error)?;
     table
-        .verify()
-        .map_err(|error| CliError::from(error).at_path(path))?;
+        .verify_coverage(artifact, &catalog.output.matcher)
+        .map_err(table_error)?;
     artifact
         .check_document_ids(table.document_ids())
         .map_err(|error| CliError::from(error).at_path(path))?;
@@ -116,7 +119,7 @@ impl TableSource<'_> {
 pub(super) fn table_source<'a>(
     input: CountTableInput<'a>,
     corpus: &Path,
-    catalog: &crate::catalog_input::LoadedCatalog,
+    catalog: &LoadedCatalog,
     key: &CountTableKey,
     terminal: &TerminalArbiter,
     max_temp_bytes: u64,
@@ -321,7 +324,7 @@ pub fn run(
         Ok(source) => source,
         Err(outcome) => return Ok(outcome),
     };
-    let table = open_table(source.path(), &artifact, &key)?;
+    let table = open_table(source.path(), &artifact, &key, &catalog)?;
     let table_name = source.display_name();
 
     match mode {

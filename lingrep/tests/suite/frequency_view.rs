@@ -1320,6 +1320,67 @@ fn a_table_that_cannot_be_bound_stops_startup_naming_it() {
 }
 
 #[test]
+fn cli_and_server_reject_tables_with_partial_coverage() {
+    use lingrep_corpus::{CountTable, CountTableWriter};
+
+    let fixture = fixture();
+    let key = CountTable::read_key(&fixture.table).unwrap();
+    let table = CountTable::open(&fixture.table, &key).unwrap();
+    let names = table.pattern_names().map(str::to_owned).collect::<Vec<_>>();
+    let documents = table.documents().collect::<Vec<_>>();
+    assert!(names.len() > 1 && documents.len() > 1);
+
+    for (label, names, documents, expected) in [
+        ("document", &names[..], &documents[..1], "whole corpus"),
+        ("pattern", &names[..1], &documents[..], "whole catalog"),
+    ] {
+        let path = fixture.directory.path().join(format!("{label}.lingtable"));
+        CountTableWriter::create::<&str>(
+            &path,
+            key.clone(),
+            names.to_vec(),
+            Vec::new(),
+            &[],
+            documents,
+        )
+        .unwrap()
+        .finish(&lingrep_core::execution::CancellationFlag::new())
+        .unwrap()
+        .publish()
+        .unwrap();
+        let cli = crate::support::lingrep_without_dictionary()
+            .arg("table")
+            .arg(&path)
+            .arg("--corpus")
+            .arg(&fixture.artifact)
+            .arg("--patterns")
+            .arg(&fixture.catalog)
+            .output()
+            .unwrap();
+        assert!(cli.stdout.is_empty(), "{cli:?}");
+        assert_eq!(cli.status.code(), Some(1), "{cli:?}");
+        let cli_error = String::from_utf8_lossy(&cli.stderr);
+        assert!(cli_error.contains(expected), "{cli_error}");
+
+        let options = args(&[
+            &"--input",
+            &fixture.artifact,
+            &"--pattern-root",
+            &fixture.root,
+            &"--count-table",
+            &path,
+        ]);
+        match serve(&fixture, &options) {
+            Ok(_) => panic!("server accepted a partial {label} table"),
+            Err((status, error)) => {
+                assert_eq!(status, Some(1), "{error}");
+                assert!(error.contains(expected), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_invalid_label_file_stops_startup_naming_it() {
     let fixture = fixture();
     let labels = fixture.directory.path().join("labels.json");

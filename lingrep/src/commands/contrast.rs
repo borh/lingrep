@@ -137,7 +137,7 @@ pub fn run(
         Ok(source) => source,
         Err(outcome) => return Ok(outcome),
     };
-    let table = open_table(source.path(), &artifact, &key)?;
+    let table = open_table(source.path(), &artifact, &key, &catalog)?;
     let table_name = source.display_name();
     let reader = (where_clause.is_some() || versus_clause.is_some())
         .then(|| artifact.provenance_reader())

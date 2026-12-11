@@ -224,6 +224,51 @@ async fn export_exceeds_display_retention_but_counts_every_match() {
 }
 
 #[tokio::test]
+async fn export_includes_a_compound_after_the_authored_pattern_reaches_its_row_limit() {
+    use lingrep_web::coordinator::RevisionRequest;
+    use lingrep_web::snapshot::{CompoundCategory, Compounds, RunOptions};
+
+    let token = TokenInfo::default().with_orth("食べる").with_pos("VERB");
+    let mut sentences = vec![vec![token.clone()]; 100_000];
+    sentences.push(vec![token; 2]);
+    let (store, _dir) = store_with_sentences(sentences, 2).await;
+    let slot = store.corpora.resolve(None).unwrap();
+    let workbench = WorkbenchId::new("export-late-compound");
+    let revision = store
+        .coordinators
+        .accept_revision(
+            workbench.clone(),
+            slot,
+            RevisionRequest {
+                source: "verb := [upos=VERB].".into(),
+                run_options: RunOptions {
+                    compounds: Compounds::Derive(CompoundCategory::Compound),
+                    ..RunOptions::default()
+                },
+                ..RevisionRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    await_displayed(&store, &workbench, revision).await;
+    let snapshot = store
+        .coordinators
+        .displayed_snapshot(&workbench, revision)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.patterns.len(), 2);
+    assert_eq!(snapshot.patterns[1].exact_total, 1);
+
+    let response = get(&store, &export_uri(&workbench, revision)).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let mut workbook = open(body_bytes(response).await);
+    let names = workbook.sheet_names().to_vec();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!(workbook.worksheet_range("verb").unwrap().height(), 50_001);
+    assert_eq!(workbook.worksheet_range(&names[2]).unwrap().height(), 2);
+}
+
+#[tokio::test]
 async fn export_admits_the_sentences_the_displayed_run_admitted() {
     let small = TokenInfo::default()
         .with_orth("食べる")

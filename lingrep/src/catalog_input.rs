@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use compact_str::CompactString;
 
 pub(crate) use lingrep_core::fsm::catalog_fingerprint;
 use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{
-    CompileLimits, CompileOutput, CompiledCatalog, DiagnosticCode, DiagnosticSeverity,
-    PatternSource, WordVectors, catalog_fingerprint_with_vectors, compile_catalog_selection,
-    normalize_inline_pattern,
+    CompileLimits, CompileOutput, CompiledCatalog, NearQuery, PatternSource, WordVectors,
+    catalog_fingerprint_with_vectors, compile_catalog_selection, normalize_inline_pattern,
 };
 use lingrep_corpus::word_vectors::VectorTable;
 use tree_sitter::{Node, Parser};
@@ -100,36 +102,36 @@ pub(crate) fn load_and_compile_with_vectors(
     )
 }
 
-/// Compiles a question's catalog without a word-vector table and returns
-/// whether it contains `near` tests.
-///
-/// # Errors
-///
-/// A catalog that fails to compile for a reason other than its `near` tests
-/// having no table.
-pub(crate) fn question_uses_vectors(text: &str, pattern: Option<&str>) -> Result<bool, CliError> {
-    let Err(error) = compile_catalog_selection(
+pub(crate) fn question_uses_vectors(
+    text: &str,
+    pattern: Option<&str>,
+    overlaps: Overlaps,
+) -> Result<bool, CliError> {
+    let output = compile_publication(
         PatternSource::named("inline.lx", text),
-        CompileLimits::default(),
         pattern,
-        None,
-    ) else {
-        return Ok(false);
-    };
-    let mut errors = error
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity() == DiagnosticSeverity::Error)
-        .peekable();
-    if errors.peek().is_some()
-        && errors.all(|diagnostic| diagnostic.code() == DiagnosticCode::WordVectorUnavailable)
-    {
-        return Ok(true);
-    }
-    Err(CliError::CatalogCompile {
+        overlaps,
+        Some(&QuestionPreflightVectors),
+    )
+    .map_err(|error| CliError::CatalogCompile {
         error,
         source_text: text.to_owned(),
-    })
+    })?;
+    Ok(!output.matcher.near_tests().is_empty())
+}
+
+struct QuestionPreflightVectors;
+
+impl WordVectors for QuestionPreflightVectors {
+    fn similar_values(
+        &self,
+        queries: &[NearQuery],
+    ) -> Result<Vec<Option<Arc<[CompactString]>>>, String> {
+        Ok(queries
+            .iter()
+            .map(|query| Some(Arc::from([query.word.clone()])))
+            .collect())
+    }
 }
 
 /// Selects `flag` when supplied, otherwise the file named by [`VECTORS_PATH_ENV`].
@@ -156,18 +158,12 @@ fn compile_selected(
     selection: Option<&str>,
     overlaps: Overlaps,
 ) -> Result<LoadedCatalog, CliError> {
-    let output = compile_catalog_selection(
+    let output = compile_publication(
         PatternSource::named(&source.name, &source.text),
-        CompileLimits::default(),
-        selection.filter(|_| overlaps != Overlaps::Longest),
+        selection,
+        overlaps,
         table.map(|table| table as &dyn WordVectors),
     )
-    .and_then(|mut output| {
-        if let Some(name) = selection {
-            output.select_publication(name)?;
-        }
-        Ok(output)
-    })
     .map_err(|error| CliError::CatalogCompile {
         error,
         source_text: source.text.clone(),
@@ -190,6 +186,24 @@ fn compile_selected(
         vectors,
         authored_file,
     })
+}
+
+fn compile_publication(
+    source: PatternSource<'_>,
+    selection: Option<&str>,
+    overlaps: Overlaps,
+    vectors: Option<&dyn WordVectors>,
+) -> Result<CompileOutput, lingrep_core::fsm::CompileError> {
+    let mut output = compile_catalog_selection(
+        source,
+        CompileLimits::default(),
+        selection.filter(|_| overlaps != Overlaps::Longest),
+        vectors,
+    )?;
+    if let Some(name) = selection {
+        output.select_publication(name)?;
+    }
+    Ok(output)
 }
 
 pub(crate) fn load(input: &CatalogInput) -> Result<CatalogSource, CliError> {
