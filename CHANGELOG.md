@@ -28,7 +28,8 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
   `ling report render`, optionally with concordance examples from a matching
   `ling matches --evidence` run. `ling report build` runs a saved question
   that pins its corpus analysis and renders the result. Each report shows the
-  command that reproduces it.
+  command that reproduces it. Both commands warn when a report has more than
+  50,000 frequency rows; bound it with `--top`.
   [Static reports](docs/cli-usage-guide.md#static-reports)
 - Recompute counts without a saved count table with `ling table --recompute`
   and `ling contrast --recompute`. Both verify the corpus, catalog, and matcher
@@ -51,6 +52,10 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
   question that records its corpus analysis needs no local copy of the corpus
   for `--link`.
   [Saved questions](docs/cli-usage-guide.md#saved-questions)
+- The results workbook from the web workbench holds up to 100,000 rows,
+  shared equally among the patterns. Each pattern's sheet was limited to 20
+  rows.
+- Web Search compresses its results download for browsers that accept it.
 
 ### Fixed
 
