@@ -102,6 +102,8 @@ pub enum TableEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TableRun {
+    /// The count table, as the command named it; empty when `--recompute`
+    /// counted into a table deleted when the run ended.
     pub table: String,
     /// The key the table was checked against: the artifact's analysis
     /// identity, the catalog fingerprint and the matcher revision.

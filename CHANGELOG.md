@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
+See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview and upgrade steps.
+
 ### Upgrade notes
 
 - `ling question run --corpus` now verifies the analysis the question records.
@@ -47,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   question that records its corpus analysis needs no local copy of the corpus
   for `--link`.
   [Saved questions](docs/cli-usage-guide.md#saved-questions)
+
+### Fixed
+
+- `ling matches --ending-report` writes its report with the file mode the
+  process umask gives a new file. The report was readable only by its owner.
 
 ## [0.12.1] - 2026-12-08
 

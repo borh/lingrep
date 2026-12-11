@@ -46,6 +46,12 @@ fn ending_report_includes_unmatched_sentences_and_uses_published_boundaries() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode(&report), mode(&catalog));
+    }
     let original = std::fs::read(&report).unwrap();
     let data: serde_json::Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(data["sentences"], 4);

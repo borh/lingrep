@@ -695,6 +695,8 @@ mod served {
                     .unwrap();
                 assert_success(&output);
                 let events = parse_jsonl(&output.stdout);
+                let run = events.iter().find(|event| event["type"] == "run").unwrap();
+                assert_eq!(run["data"]["table"] == "", command == recompute);
                 let scopes = &events
                     .iter()
                     .find(|event| event["type"] == "scopes")
