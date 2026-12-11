@@ -578,7 +578,6 @@ fn missing_corpus_analyzer(settings: Option<&[&str]>) -> Response {
     )
 }
 
-/// Renders `report`, marking the sample's text as `lang`, the language its analyzer records.
 fn render_report(
     report: crate::sample::SampleReport,
     definition: Option<&str>,

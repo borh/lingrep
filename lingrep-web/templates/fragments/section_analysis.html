@@ -25,7 +25,7 @@
         </tbody>
       </table>
     </div>
-    {% if !grouped %}<p class="comparison-note" data-i18n="results.compare_scale">Cells count sentences with a match. Shading uses one scale across the table. A cell’s tooltip gives its share of that section.</p>{% endif %}
+    {% if !grouped %}<p class="comparison-note" data-i18n="results.compare_scale">Cells count sentences with a match. Shading uses one scale across the table. Each tooltip shows the count and its percentage of section sentences.</p>{% endif %}
     {% if comparison.hidden_sections > 0 %}<p class="comparison-note" data-i18n="results.compare_hidden" data-i18n-args='{"n": {{ comparison.hidden_sections }}}'>{{ comparison.hidden_sections }} smaller sections are not shown.</p>{% endif %}
     <section class="section-contrast-band" data-detail-view="sections" data-section-contrast aria-labelledby="contrast-heading">
       <h3 id="contrast-heading"><span data-i18n="results.contrast_heading">Rate contrast between two sections</span></h3>
@@ -111,7 +111,7 @@
     </label>
   </form>
   {% if let Some(limit) = pattern_dendrogram_limit %}
-  <p class="comparison-note" data-i18n="results.cluster_pattern_limit" data-i18n-args='{"limit": {{ limit }}}'>The pattern dendrogram supports up to {{ limit }} rows. Increase Minimum occurrences or filter patterns.</p>
+  <p class="comparison-note" data-i18n="results.cluster_pattern_limit" data-i18n-args='{"limit": {{ limit }}}'>The dendrogram supports up to {{ limit }} rows. Raise the minimum count or filter patterns.</p>
   {% endif %}
 </section>
 {% endif %}

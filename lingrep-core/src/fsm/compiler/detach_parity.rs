@@ -1,16 +1,6 @@
-//! Checks that `detach` never meets its strict bound in the tracked catalogs.
-//!
-//! `decide_detach` removes a trailing `DA` region only when
-//! `operand.start > subject.start`. The engine keeps the subject whole when
-//! both start at the same token. The catalog's copula subjects open on a head
-//! token such as もの or わけ. The test checks their start positions against
-//! `DA` over the catalog examples and the committed campaign sentences.
-//!
-//! In `src` rather than `tests/` because it calls the private
-//! [`definition_of`](crate::fsm::policy_engine), so the evidence predicate is
-//! the engine's own. [`published_baseline`](super::published_baseline) covers
-//! group selection, evidence mode, capture handling and statement order; this
-//! test names the definition when the bound is met.
+//! Checks for trailing copula candidates that start at the subject's first token
+//! in the catalog examples and campaign sentences. A trailing `detach` applies
+//! only when the operand starts after the subject's first token.
 
 #![cfg(test)]
 

@@ -137,7 +137,7 @@
     {% when crate::pattern_detail::ChainSectionComparison::Counted with (rows) %}
     <section class="detail-view section-distribution" data-detail-view="sections" data-chain-section-comparison aria-labelledby="chain-section-heading">
       <h3 id="chain-section-heading" data-i18n="detail.chain_section_heading">Section rates for in-chain matches</h3>
-      <p class="section-rate-note" data-i18n="detail.chain_section_rate">Rates count sentences per million in each section. Overall includes every sentence with this pattern. In-chain includes sentences with at least one match adjacent to another match. Both rates use the full search scope.</p>
+      <p class="section-rate-note" data-i18n="detail.chain_section_rate">Both rates are per million sentences in the section. Overall counts sentences with this pattern. In-chain counts sentences where at least one match of this pattern is adjacent to another match.</p>
       <div class="section-comparison-scroll">
         <table class="section-comparison">
           <thead><tr>

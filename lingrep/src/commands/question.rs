@@ -450,8 +450,8 @@ fn reject_answer_options(subcommand: &str, options: &[String]) -> Result<(), Cli
     Ok(())
 }
 
-/// Fails unless `artifact` has the analysis the question records. `ordinals` says the
-/// question counts sentences or documents of that analysis, so no other can answer it.
+/// Rejects an artifact with a different analysis. For an ordinal selection,
+/// the error explains why changing analyses would change the selected records.
 fn require_analysis(
     artifact: &Path,
     corpus: &str,

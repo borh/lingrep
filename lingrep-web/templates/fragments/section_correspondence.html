@@ -49,7 +49,7 @@
   {% when Err with (reason) %}
     {% match reason %}
     {% when crate::section_correspondence::NoPlot::RowLimit %}
-      <p class="comparison-note" data-correspondence-limit data-i18n="results.ca_row_limit" data-i18n-args='{"limit": {{ correspondence_row_limit }}}'>Correspondence analysis supports up to {{ correspondence_row_limit }} rows. Filter or group patterns, or increase Minimum occurrences.</p>
+      <p class="comparison-note" data-correspondence-limit data-i18n="results.ca_row_limit" data-i18n-args='{"limit": {{ correspondence_row_limit }}}'>Correspondence analysis supports up to {{ correspondence_row_limit }} rows. Raise the minimum count, filter patterns, or group patterns.</p>
     {% when crate::section_correspondence::NoPlot::EmptyMargins %}
       <p class="comparison-note" data-i18n="results.ca_empty">A two-axis plot needs at least three rows and three sections with occurrences after zero-count margins are removed.</p>
     {% when crate::section_correspondence::NoPlot::InsufficientRank %}

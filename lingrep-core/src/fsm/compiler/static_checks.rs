@@ -275,8 +275,8 @@ impl NoMatchExplainer {
         report
     }
 
-    /// Finds pairs of token patterns with the same published name and a common span
-    /// before result policy, within the static check's work limit.
+    /// Finds common spans before publication policy for definitions with the same
+    /// output name. Returns the findings collected within the static work limit.
     #[must_use]
     pub fn shared_output_spans(&self, policy: &CatalogPolicy) -> Vec<SharedOutputSpan> {
         let mut by_name: BTreeMap<&str, Vec<&BoundDefinition>> = BTreeMap::new();

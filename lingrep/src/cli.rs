@@ -1055,7 +1055,7 @@ pub struct MatchesArgs {
     )]
     pub serve: Option<String>,
 
-    /// Turn off compound derivation in the Search link from --serve or --link.
+    /// Turn off compound derivation when opening Analysis tools with --serve or --link.
     #[cfg(feature = "web")]
     #[arg(long, requires = "search_link", help_heading = "Output")]
     pub no_compounds: bool,
@@ -1275,7 +1275,7 @@ pub struct SummarizeArgs {
     )]
     pub serve: Option<String>,
 
-    /// Turn off compound derivation in the Search link from --serve or --link.
+    /// Turn off compound derivation when opening Analysis tools with --serve or --link.
     #[cfg(feature = "web")]
     #[arg(long, requires = "search_link", help_heading = "Output")]
     pub no_compounds: bool,

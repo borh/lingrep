@@ -13,10 +13,10 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
 
 ### Upgrade notes
 
-- `ling question run --corpus` now verifies the analysis the question records.
-  A script that used `--corpus OTHER` to ask a different corpus must add
-  `--any-analysis`. Questions with a document ordinal or sentence exclusions
-  still require their recorded analysis.
+- `ling question run --corpus` verifies the analysis recorded in the question.
+  Add `--any-analysis` to scripts that pass a corpus with a different analysis.
+  Questions with a document ordinal or sentence exclusions require the recorded
+  analysis.
   [Saved questions](docs/cli-usage-guide.md#saved-questions)
 - Upgrade the web server before sharing links from
   `ling question run -- --link`. An older server ignores the saved question
@@ -27,9 +27,9 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
 - Render a completed frequency summary as a standalone HTML page with
   `ling report render`, optionally with concordance examples from a matching
   `ling matches --evidence` run. `ling report build` runs a saved question
-  that pins its corpus analysis and renders the result. Each report shows the
-  command that reproduces it. Both commands warn when a report has more than
-  50,000 frequency rows; bound it with `--top`.
+  that pins its corpus analysis and renders the result. Each report includes a
+  reproduction command. Both commands warn above 50,000 frequency rows. Use
+  `--top` on the summary or report build to limit rows per partition.
   [Static reports](docs/cli-usage-guide.md#static-reports)
 - Recompute counts without a saved count table with `ling table --recompute`
   and `ling contrast --recompute`. Both verify the corpus, catalog, and matcher
@@ -37,6 +37,20 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
   interface copy these commands by default.
   [Count tables](docs/cli-usage-guide.md#saving-per-document-counts-count-tables)
 - Show one pattern with `ling contrast --select PATTERN`.
+- In Analysis tools, compare section profiles with clustering and correspondence
+  analysis. Choose individual patterns, named catalog groups, or groups based on
+  pattern metadata. The counts use matching sentences for individual patterns
+  and pattern–sentence pairs for groups.
+- Inspect definition coverage and policy drops in Analysis tools and in the
+  JSON completion record from `ling summarize`. Use `--policy-drops` or the
+  Analysis tools run option to collect counts by publication statement and
+  dropped definition. Compare overall and in-chain sentence rates by section.
+  [Policy drops and definition coverage](docs/cli-usage-guide.md#declared-result-policy-in-published-records)
+- `ling check` warns when definitions with the same `output_name` can match
+  the same span before publication policy. State-budget errors identify the
+  emitting definition and the first projected count that exceeds the limit.
+- Use `--no-compounds` with `ling matches` or `ling summarize` when opening
+  Analysis tools through `--serve` or `--link`.
 - The `run` record of `ling --json matches` and `ling --json summarize` has a
   `selection` object with the selected document, the selected pattern, and
   whether raw matches were requested.
@@ -52,26 +66,31 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
   question that records its corpus analysis needs no local copy of the corpus
   for `--link`.
   [Saved questions](docs/cli-usage-guide.md#saved-questions)
-- The results workbook from the web workbench holds up to 100,000 rows,
-  shared equally among the patterns. Each pattern's sheet was limited to 20
-  rows.
-- Web Search compresses its results download for browsers that accept it.
-  The download is now `lingrep.question-results/v2`: a context token has no
-  `index`, because the contexts are the tokens next to `span`, and no `text`
-  when it equals `surface`. Scripts that read either field from
-  `left_context` or `right_context` must derive it.
+- The Analysis tools workbook holds up to 100,000 concordance rows. Each
+  pattern can use an equal share of the row limit, or up to 20 rows when that
+  share is smaller, subject to the workbook limit.
+- Web Search compresses its results download for clients that accept compression.
+  For `lingrep.question-results/v2`, derive the context token indices from
+  `span` and the length of `left_context`. When a context token omits `text`,
+  use `surface`.
+- Analysis tools shows how many section labels the scope includes and lets you
+  clear all filters. Search and pattern examples appear above the editor. In
+  web Search, the applied scope stays beside the result count, and the result
+  list and document navigation have separate controls.
 
 ### Fixed
 
-- `ling matches --ending-report` writes its report with the file mode the
-  process umask gives a new file. The report was readable only by its owner.
-- The web interface marks corpus text with the language the corpus's analysis
-  records, as the static report does. It marked all corpus text `lang="ja"`,
-  so a browser chose Japanese fonts and line breaking, and a screen reader a
-  Japanese voice, for a corpus in another language. A Vibrato or Sudachi
-  corpus is still marked `ja`; a CoNLL-U corpus, whose analysis names no
-  language, is marked `und`. The sample debugger marks a sample with the
-  language of the analyzer that ran it.
+- `ling matches --ending-report` applies the process umask to the report.
+- Web results, static reports, and the sample debugger mark text with its
+  analyzer's language for fonts, line breaking, and screen readers. Text
+  without a recorded language, such as CoNLL-U, is marked `und`.
+- A catalog passed to `ling summarize --serve` seeds the editor without an
+  unrelated warning about the default catalog.
+- Overlapping forms in `sf-experimental.lx` publish one record per occurrence
+  for the corrected sentence-final pairs, including のだ and だろう.
+- Analysis tools keeps section counts under a larger catalog limit and aligns
+  labels with counts in the section table and popover. Large clustering inputs
+  display a row-limit message.
 
 ## [0.12.1] - 2026-12-08
 

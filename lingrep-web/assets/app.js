@@ -696,7 +696,6 @@ if (typeof document !== "undefined") {
             if (!submitted || !event.detail.successful) return;
             // For a search it rejects, the server returns an alert without `#search-stream`.
             if (!event.detail.xhr?.responseText.includes('id="search-stream"')) return;
-            // A rerun from the scope panel leaves the panel open for the next adjustment.
             const submitter = event.detail.requestConfig?.triggeringEvent?.submitter;
             if (submitter?.closest("[data-search-scope]")) return;
             setCollapsed(true, { persist: false });

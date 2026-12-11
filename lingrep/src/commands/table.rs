@@ -77,8 +77,7 @@ pub(super) enum CountTableInput<'a> {
 }
 
 impl<'a> CountTableInput<'a> {
-    /// The command line gives exactly one of the two; a contrast question gives neither and
-    /// counts again without a binding to compare.
+    /// With neither flag, recompute counts without verifying a recorded table key.
     pub(super) fn from_flags(
         table: Option<&'a Path>,
         recompute: Option<&'a CountTableKey>,

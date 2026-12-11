@@ -188,11 +188,11 @@ have uniform raw spans. Statement totals remain available if the attribution
 table exceeds its budget. In the Workbench, enable **Attribute policy drops**
 in Run options to see the same report.
 
-### Open Search without compound derivation
+### Open Analysis tools without compound derivation
 
-If Search reaches its compound limit, use `--no-compounds` with `--serve` or
-`--link` to turn off **Derive compounds** when the link opens. Both `summarize`
-and `matches` accept the flag.
+If an Analysis tools run reaches the compound limit, pass `--no-compounds` to
+`ling summarize` or `ling matches` when using `--serve` or `--link`. The page
+opens with **Derive compounds** turned off.
 
 ```bash
 ling summarize --serve --no-compounds --overlaps keep \
@@ -707,13 +707,13 @@ ling report render summary.jsonl --output report.html
 ```
 
 Open the file in a browser or publish it on a static host. `--by-document`
-includes admitted token counts, even for documents with zero matches. Bound
-the table with `--top`: `ling report` warns above 50,000 frequency rows,
-which browsers load slowly.
+includes admitted token counts, even for documents with zero matches. Use
+`--top` in the summary to limit rows per partition. `ling report` warns above
+50,000 frequency rows because large tables can load slowly in browsers.
 
 To publish example sentences, use the same prepared corpus, catalog, scope,
-and selection settings for both queries. If Lingrep asks you to rerun a query,
-regenerate both files before adding examples.
+and selection settings for both queries. If the two files record different
+inputs or selections, rerun both queries with matching settings.
 
 ```bash
 ling --json matches --corpus essays.lingcorpus --patterns catalog.lx \
@@ -772,7 +772,7 @@ If the question records a corpus analysis, `--link` can use that identity
 and let the server verify it. Use `-- --serve` to search a local corpus in
 the browser.
 
-Add `--any-analysis` to ask a corpus whose analysis differs from the
+Add `--any-analysis` to use a corpus whose analysis differs from the
 recorded one, such as `--corpus novels --any-analysis` or a rebuilt corpus.
 Questions with a document ordinal or sentence exclusions require their
 recorded analysis.

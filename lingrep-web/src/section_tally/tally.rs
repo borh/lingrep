@@ -85,7 +85,7 @@ fn retained_bytes(patterns: usize, slots: usize, label_bytes: usize) -> Option<u
         .checked_add(128)
 }
 
-/// The exact section matrix and its independently bounded breakdowns.
+/// Section counts remain available when a separate breakdown exceeds its budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionTally {
     chains: Option<ChainCounts>,

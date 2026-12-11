@@ -219,8 +219,6 @@ fn fit(counts: &[Vec<u64>]) -> Result<Fit, NoPlot> {
     })
 }
 
-// Cyclic Jacobi rotations diagonalize the symmetric Gram matrix and accumulate
-// its eigenvectors in columns. The sweep cap bounds work for every input.
 fn jacobi_axes(matrix: &mut [Vec<f64>], tolerance: f64) -> Option<Vec<Vec<f64>>> {
     let width = matrix.len();
     let mut axes = vec![vec![0.0; width]; width];

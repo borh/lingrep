@@ -1573,9 +1573,6 @@ impl QuestionResults {
     }
 }
 
-/// Removes from the context tokens of an exported match what the rest of the record states:
-/// `index`, because the contexts are the tokens adjacent to `span` in order, and a `text` equal
-/// to the token's `surface`.
 fn slim_exported_match(row: &mut Value) {
     for side in ["left_context", "right_context"] {
         for token in row[side].as_array_mut().into_iter().flatten() {

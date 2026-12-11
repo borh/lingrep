@@ -243,11 +243,11 @@ a time; a higher `with_scan_concurrency` bound relaxes this serialization.
 
 Memory for the export is bounded. Retained rows are capped by `MAX_EXPORT_ROWS`
 (100,000) × `EXPORT_KWIC_CHAR_CAP` (256 chars per field), plus the in-memory
-workbook buffer. Each pattern's sheet may hold an equal share of
-`MAX_EXPORT_ROWS`, and at least 20 rows until the total reaches it, so a
-frequent pattern does not take the rows of a rare one. The writer also enforces
-Excel's 32,767-character per-cell limit. The ignored `measure_peak_rss_full_export` harness in
-`lingrep-web/src/export/workbook.rs` measures peak RSS for a full export. The
+workbook buffer. Each sheet's row limit is the greater of 20 and its equal
+share of `MAX_EXPORT_ROWS`, subject to the workbook-wide limit. The writer
+also enforces Excel's 32,767-character per-cell limit. The ignored
+`measure_peak_rss_full_export` test in `lingrep-web/src/export/workbook.rs`
+measures peak RSS for a full export. The
 scan permit serializes the scan phase, so scans do not stack; an operator who
 requires a tighter bound can lower `MAX_EXPORT_ROWS`.
 

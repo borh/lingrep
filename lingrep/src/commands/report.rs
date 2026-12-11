@@ -597,8 +597,6 @@ fn render_summary(
     Ok(Some(summary))
 }
 
-/// Writes the group cell of a frequency row. `lang` marks the corpus text and nothing else
-/// in the cell.
 fn write_group_cell(
     html: &mut impl Write,
     group: &SummaryGroupData,

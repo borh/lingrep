@@ -26,15 +26,11 @@ use crate::state::RequestStore;
 
 use super::{BoundProvenance, read_provenance};
 
-/// Global row cap across every pattern sheet. Past it the scan keeps counting
-/// matches but stops appending rows, so the concordance is bounded while the
-/// About counts stay truthful.
+/// The workbook row cap applies to concordance rows across all sheets. The
+/// About sheet uses counts from the complete scan.
 const MAX_EXPORT_ROWS: usize = 100_000;
-/// The fewest rows a pattern's sheet may hold before [`MAX_EXPORT_ROWS`] ends the export.
 const MIN_EXPORT_ROWS_PER_PATTERN: usize = 20;
 
-/// An equal share of [`MAX_EXPORT_ROWS`], so that rows are filled in corpus order without a
-/// frequent pattern taking the rows of a rare one.
 fn export_rows_per_pattern(patterns: usize) -> usize {
     (MAX_EXPORT_ROWS / patterns.max(1)).max(MIN_EXPORT_ROWS_PER_PATTERN)
 }

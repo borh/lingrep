@@ -98,7 +98,7 @@ pub(crate) fn push_run_options(
 
 /// The Analysis tools link, relative to the server's base URL, that opens `pattern`
 /// over the served corpus named `corpus`. When `derive_compounds` is false,
-/// Search opens with compound derivation turned off.
+/// the page opens with compound derivation turned off.
 ///
 /// # Errors
 ///

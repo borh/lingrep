@@ -168,8 +168,8 @@ impl ProgramStats {
         self.drops.is_some()
     }
 
-    /// Reports complete attribution for this run, or only statement totals if
-    /// the attribution table exceeded its budget. Pass the effective run policy.
+    /// Pass the effective run policy. Only statement totals are available if the
+    /// attribution table exceeds its budget.
     pub fn policy_drops(&self, policy: &CatalogPolicy) -> Option<PolicyDropReport> {
         self.drops
             .as_ref()

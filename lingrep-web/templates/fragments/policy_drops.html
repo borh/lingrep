@@ -4,7 +4,7 @@
   {% if report.statements.is_empty() %}
   <p class="comparison-note" data-i18n="results.policy_drops_no_statements">This search ran without policy statements.</p>
   {% else %}
-  <p class="comparison-note" data-i18n="results.policy_drops_basis">Each removal is counted at the first statement that drops it. Resolve names the first blocking cohort in rank order when its definition and the spans are unambiguous. A later statement can drop that witness.</p>
+  <p class="comparison-note" data-i18n="results.policy_drops_basis">Each record counts toward the first statement that removes it. Resolve identifies the first blocking cohort by rank when that cohort has one definition and both cohorts have uniform spans. A later statement can remove the blocking match.</p>
   <div class="section-comparison-scroll">
     <table class="section-comparison">
       <thead><tr>
