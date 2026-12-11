@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.13.0] - 2026-12-11
+## [0.13.1] - 2026-12-11
 
-See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview and upgrade steps.
+See the [0.13.1 release notes](docs/release-notes/v0.13.1.md) for an overview and upgrade steps.
 
 ### Upgrade notes
 
