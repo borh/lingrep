@@ -185,10 +185,10 @@ async fn export_returns_a_well_formed_xlsx_with_headers() {
 
 #[tokio::test]
 async fn export_exceeds_display_retention_but_counts_every_match() {
-    // Display retention (max_kwic) is 2, yet five sentences match: the export scan
-    // is independent of display retention, so the sheet carries all five rows and
+    // Display retention (max_kwic) is 2, yet 25 sentences match: the export scan
+    // is independent of display retention, so the sheet carries all 25 rows and
     // the About count is the true total.
-    let (store, _dir) = store_with_verbs(5, 2).await;
+    let (store, _dir) = store_with_verbs(25, 2).await;
     let workbench = WorkbenchId::new("export-retention");
     let revision = complete(&store, &workbench, "verb := [upos=VERB].").await;
 
@@ -211,15 +211,15 @@ async fn export_exceeds_display_retention_but_counts_every_match() {
     let verb = workbook.worksheet_range("verb").unwrap();
     let data_rows = verb.rows().count() - 1; // minus the header row
     assert_eq!(
-        data_rows, 5,
+        data_rows, 25,
         "the export carries every matching sentence, not just the retained two"
     );
 
     // About exact_matches is the true corpus total, not the retention cap.
     let about = workbook.worksheet_range("About").unwrap();
     assert!(
-        about.rows().any(|row| row.contains(&Data::Float(5.0))),
-        "About records the true match count of 5"
+        about.rows().any(|row| row.contains(&Data::Float(25.0))),
+        "About records the true match count of 25"
     );
 }
 
