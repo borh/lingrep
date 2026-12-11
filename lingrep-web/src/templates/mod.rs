@@ -1511,10 +1511,7 @@ message_args: None,
         assert!(html.contains("class=\"corpus-analysis-scope\""));
         assert!(html.contains("<span class=\"scope-count\">10</span>"));
         assert_eq!(html.matches(r#"class="corpus-section""#).count(), 10);
-        assert!(html.contains("s9 <small>1k</small></span>"));
-        assert!(!html.contains("corpus-section-row"));
-        assert!(!html.contains("corpus-section-more"));
-        assert!(!html.contains("corpus-section-overflow"));
+        assert!(html.contains("<span>s9</span> <small>1k</small></li>"));
         assert!(!html.contains("hx-get")); // terminal state: no polling
     }
 

@@ -29,11 +29,11 @@
       <summary><span data-i18n="corpus.sections">Sections:</span>
         <span class="scope-count">{{ corpus_context.sections().len() }}</span>
       </summary>
-      <div class="section-scope-form">
-        <div class="scope-options">
-          {% for section in corpus_context.sections() %}<span class="corpus-section" data-corpus-section-label="{{ section.label }}">{{ section.label }} <small>{{ section.count_label }}</small></span>{% endfor %}
-        </div>
-      </div>
+      <ul class="corpus-section-list" role="list" tabindex="0">
+        {% for section in corpus_context.sections() %}
+        <li class="corpus-section" data-corpus-section-label="{{ section.label }}"><span>{{ section.label }}</span> <small>{{ section.count_label }}</small></li>
+        {% endfor %}
+      </ul>
     </details>
     {% endif %}
   </div>

@@ -2088,8 +2088,6 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .corpus-context-counts { margin: 0 0 var(--space-1); color: var(--text-muted); }
 .band-head .corpus-context-name,
 .band-head .corpus-context-counts { margin: 0; }
-.corpus-section { color: var(--text-muted); white-space: nowrap; }
-.corpus-section + .corpus-section::before { content: " · "; color: var(--text-muted); }
 .corpus-context-sections { position: relative; display: flex; flex-wrap: nowrap; align-items: baseline; margin: 0; flex: 0 0 auto; }
 .band-head .corpus-context-sections { position: static; }
 .corpus-analysis-scope > summary {
@@ -2104,17 +2102,47 @@ html { scroll-padding-block-start: calc(var(--sticky-top) + var(--space-2)); }
 .corpus-analysis-scope > summary:hover {
   background: var(--selected-bg);
 }
+.corpus-section-list {
+  --corpus-section-list-width: min(28rem, calc(100vw - var(--space-6)));
+  position: absolute;
+  z-index: 30;
+  inset-block-start: calc(100% + var(--space-1));
+  inset-inline-start: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-1) var(--space-4);
+  inline-size: var(--corpus-section-list-width);
+  max-block-size: min(45vh, 22rem);
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  list-style: none;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 14%);
+}
+.band-head .corpus-section-list { max-inline-size: 100%; }
+@supports (inset-inline-start: anchor(start)) {
+  .band-head .corpus-context-sections summary { anchor-name: --corpus-sections; }
+  .band-head .corpus-section-list {
+    inset-inline-start: clamp(0px, anchor(--corpus-sections start), 100% - var(--corpus-section-list-width));
+  }
+}
 .corpus-section {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-1);
-  color: var(--text-muted);
+  gap: var(--space-2);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 .corpus-section small {
+  color: var(--text-muted);
+  font-size: inherit;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .corpus-context-note { margin: var(--space-1) 0 0; }
 /* The selector sits on the panel's own line, and only exists when the server

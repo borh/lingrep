@@ -375,7 +375,7 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
             .click()
             .await?;
         let popover_clickable: bool = driver.execute(r#"
-const panel=document.querySelector('.section-scope-form'), rect=panel.getBoundingClientRect();
+const panel=document.querySelector('.corpus-section-list'), rect=panel.getBoundingClientRect();
 const x=rect.left+rect.width/2;
 return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.top+rect.bottom)/2,rect.bottom-4].every(y=>y>=0&&y<innerHeight&&panel.contains(document.elementFromPoint(x,y)));
 "#, vec![]).await?.convert()?;

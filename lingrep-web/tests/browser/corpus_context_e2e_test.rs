@@ -152,6 +152,86 @@ fn render_section(view: lingrep_web::corpus_context::CorpusContextView, active: 
     .unwrap()
 }
 
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn section_counts_align_in_an_open_popover_at_wide_and_narrow_widths() -> WebDriverResult<()>
+{
+    use lingrep_web::corpus_context::{CorpusContextView, SectionCoverage};
+
+    let sections = [
+        ("results", 150_200),
+        ("methods", 59_600),
+        ("introduction", 37_800),
+        ("background", 27_800),
+        ("conclusion", 26_000),
+        ("discussion", 18_500),
+        ("literature_review", 17_800),
+        ("abstract", 9_500),
+        ("data", 3_400),
+        ("unclassified_interdisciplinary_background_material", 1_600),
+        ("appendix", 963),
+        ("future_work", 552),
+        ("hypotheses", 431),
+        ("quote", 31),
+        ("subtitle", 7),
+        ("title", 1),
+    ]
+    .into_iter()
+    .map(|(label, coverage)| SectionCoverage {
+        label: label.into(),
+        coverage,
+    })
+    .collect();
+    let partial = render_section(
+        CorpusContextView::ready(
+            "research".into(),
+            "abcdef012345".into(),
+            358_486,
+            1_551,
+            sections,
+        ),
+        "default",
+    );
+    let app = Router::new()
+        .route("/", get(move || async move {
+            let site_css = include_str!("../../question-ui/site.css");
+            Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>{site_css}</style><link rel="stylesheet" href="/assets/app.css"><body><main><div class="query-band"><div class="band-head">{partial}</div></div></main></body></html>"#))
+        }))
+        .nest("/assets", lingrep_web::handlers::results_assets::routes())
+        .with_state(lingrep_web::RequestStore::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut caps = DesiredCapabilities::chrome();
+    caps.add_arg("--headless=new")?;
+    let driver = crate::session(crate::chromedriver_url().await, caps).await?;
+    for (width, columns) in [(1440, 2), (320, 1)] {
+        crate::resize(&driver, width, 800).await?;
+        driver.goto(&address).await?;
+        driver
+            .find(By::Css(".corpus-analysis-scope > summary"))
+            .await?
+            .send_keys(Key::Enter)
+            .await?;
+        let metrics: (usize, usize, bool, bool) = driver.execute(r#"
+            const entries = [...document.querySelectorAll('.corpus-section')];
+            const counts = entries.map(entry => entry.querySelector('small').getBoundingClientRect());
+            return [entries.length,
+                new Set(counts.filter(rect => rect.top === counts[0].top).map(rect => rect.right)).size,
+                entries.every(entry => getComputedStyle(entry, '::before').content === 'none'),
+                entries.every(entry => entry.scrollWidth <= entry.clientWidth)
+                    && counts.every(rect => rect.right <= innerWidth)];
+        "#, vec![]).await?.convert()?;
+        assert_eq!(
+            metrics,
+            (16, columns, true, true),
+            "open Sections at {width}px"
+        );
+    }
+    driver.quit().await
+}
+
 /// A ready corpus: terminal, so the section carries no polling trigger.
 fn context_section(active: &str) -> String {
     use lingrep_web::corpus_context::CorpusContextView;
