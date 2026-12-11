@@ -575,3 +575,46 @@ fn report_pairs_only_runs_with_recorded_matching_selections() {
         &dir.path().join("legacy.html"),
     ));
 }
+
+#[test]
+fn report_warns_above_fifty_thousand_frequency_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("words.conllu");
+    let mut conllu = String::new();
+    for word in 0..50_001 {
+        conllu.push_str(&format!(
+            "1\tw{word}\tw{word}\tNOUN\t_\t_\t0\troot\t_\t_\n\n"
+        ));
+    }
+    fs::write(&input, conllu).unwrap();
+    let corpus = dir.path().join("words.lingcorpus");
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--output"])
+            .arg(&corpus)
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let render = |name: &str, flags: &[&str]| {
+        let summary = dir.path().join(format!("{name}.jsonl"));
+        let output = lingrep_without_dictionary()
+            .args(["--json", "summarize", "--corpus"])
+            .arg(&corpus)
+            .args(["--pattern", "word := [upos=NOUN]."])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        fs::write(&summary, output.stdout).unwrap();
+        let rendered = render_report(&summary, None, &dir.path().join(format!("{name}.html")));
+        assert_success(&rendered);
+        String::from_utf8(rendered.stderr).unwrap()
+    };
+    assert_eq!(render("bounded", &["--top", "50000"]), "");
+    assert_eq!(
+        render("unbounded", &[]),
+        "warning[large_report]: the report has 50001 frequency rows; browsers load a report over \
+         50000 rows slowly. Lower --top to shorten it.\n"
+    );
+}

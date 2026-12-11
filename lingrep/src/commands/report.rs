@@ -23,6 +23,8 @@ use crate::protocol::query::{
 };
 use crate::terminal::TerminalArbiter;
 
+const LARGE_REPORT_ROWS: u64 = 50_000;
+
 struct QueryStream {
     run: Box<QueryRun>,
     complete: QueryComplete,
@@ -252,7 +254,7 @@ fn render(
     let mut staged = staged
         .tempfile_in(parent.unwrap_or(Path::new(".")))
         .map_err(on_output)?;
-    {
+    let rows = {
         let mut html = BufWriter::new(staged.as_file_mut());
         html.write_all(include_bytes!("../../templates/report.html"))
             .map_err(on_output)?;
@@ -268,11 +270,19 @@ fn render(
         html.write_all(b"</main>\n</body>\n</html>\n")
             .map_err(on_output)?;
         html.flush().map_err(on_output)?;
-    }
+        summary.complete.counters.records_emitted
+    };
     if !terminal.try_claim_completion() {
         return Ok(CommandOutcome::Cancelled);
     }
     lingrep_corpus::fs_capability::persist_noclobber(staged, &args.output).map_err(on_output)?;
+    if rows > LARGE_REPORT_ROWS {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "warning[large_report]: the report has {rows} frequency rows; browsers load a report \
+             over {LARGE_REPORT_ROWS} rows slowly. Lower --top to shorten it."
+        );
+    }
     Ok(CommandOutcome::Success)
 }
 
