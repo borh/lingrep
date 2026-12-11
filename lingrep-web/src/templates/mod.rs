@@ -318,6 +318,8 @@ pub struct NearTestView {
 #[derive(Template)]
 #[template(path = "fragments/pattern_detail.html")]
 pub struct PatternDetailFragment<'a> {
+    /// The language tag of the corpus text.
+    pub lang: &'a str,
     pub pattern_name: &'a str,
     /// Absent when the run's catalog no longer parses or holds no definition
     /// of this name. The band is then omitted rather than reported: results
@@ -356,6 +358,8 @@ impl PatternDetailFragment<'_> {
 #[derive(Template)]
 #[template(path = "fragments/hit_detail.html")]
 pub struct HitDetailFragment<'a> {
+    /// The language tag of the corpus text.
+    pub lang: &'a str,
     pub overlaps: Vec<crate::inspection::OverlapCandidate>,
     pub reference_ordinal: usize,
     pub workbench_id: &'a str,
@@ -461,6 +465,8 @@ impl TokenInspectionFragment {
 pub struct SampleResults {
     pub analysis: crate::sample::SampleAnalysis,
     pub run: Option<crate::sample::SampleRun>,
+    /// The language tag the analyzer of the sample records for its text.
+    pub lang: String,
 }
 
 impl SampleResults {
@@ -473,6 +479,7 @@ impl SampleResults {
         example_definition: Option<&str>,
     ) -> Result<String, askama::Error> {
         SampleResultsFragment {
+            lang: &self.lang,
             run: self.run.as_ref(),
             view: SampleView::new(&self.analysis),
             example_definition,
@@ -484,6 +491,7 @@ impl SampleResults {
 #[derive(Template)]
 #[template(path = "sample_results.html")]
 struct SampleResultsFragment<'a> {
+    lang: &'a str,
     run: Option<&'a crate::sample::SampleRun>,
     view: SampleView<'a>,
     example_definition: Option<&'a str>,
@@ -570,6 +578,7 @@ mod tests {
         ];
         let projection = project(hits);
         let html = PatternDetailFragment {
+            lang: "ja",
             definition: None,
             chains: None,
             chained: None,
@@ -621,6 +630,7 @@ mod tests {
             .collect();
         let projection = project(hits);
         let html = PatternDetailFragment {
+            lang: "ja",
             definition: None,
             chains: None,
             chained: None,

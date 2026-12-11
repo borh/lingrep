@@ -41,7 +41,7 @@
         <input type="hidden" name="revision" value="{{ revision }}">
         {% endif %}
         <p class="sample-opened muted" data-corpus-sentence-note><span data-i18n="sample.opened_stored" data-i18n-args='{"ordinal": {{ sentence.ordinal }}}'>Corpus sentence {{ sentence.ordinal }}. Automatic uses its stored analysis until you edit the text.</span> <code>{{ sentence.corpus }}</code></p>
-        <textarea id="sample-text" class="sample-input" name="sample" rows="5" lang="ja"
+        <textarea id="sample-text" class="sample-input" name="sample" rows="5" lang="{{ sentence.lang }}"
                   placeholder="猫が走る。">{{ sentence.text }}</textarea>
         {% when None %}
         {% if opened_unavailable %}<p class="alert" data-i18n="sample.stored_unavailable">This corpus sentence could not be read. Refresh the page or choose a live analyzer.</p>{% endif %}

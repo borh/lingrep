@@ -154,6 +154,7 @@ async fn published_overlaps(
 #[derive(Template)]
 #[template(path = "fragments/indexed_overlap_hit.html")]
 struct IndexedOverlapHit<'a> {
+    lang: &'a str,
     pattern_name: &'a str,
     sequence: u64,
     tokens: Vec<KwicTokenData>,
@@ -204,6 +205,7 @@ async fn indexed_hit(
         return super::inspection_response(error.into());
     }
     super::render_or_500(IndexedOverlapHit {
+        lang: ready.language(),
         pattern_name: &pattern.name,
         sequence,
         tokens: view

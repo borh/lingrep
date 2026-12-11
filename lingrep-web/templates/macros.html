@@ -45,13 +45,13 @@
 
 {% macro corpus_line(name, key, hidden) %}<section class="corpus-context" aria-label="Corpus context" data-i18n-aria-label="corpus.section_label" data-corpus-line{% if hidden %} hidden{% endif %}>{% call corpus_name(name, "", key) %}{% endcall %}</section>{% endmacro %}
 
-{% macro why_not(item) %}
+{% macro why_not(item, lang) %}
 <div class="why-not" data-why-not="{% match item.outcome %}{% when WhyNotOutcome::Stopped with (stop) %}stopped{% when WhyNotOutcome::NotPublished with { spans } %}not-published{% when WhyNotOutcome::WhereRejected with { spans } %}where-rejected{% when WhyNotOutcome::Unexplained with { reason } %}unexplained{% endmatch %}">
 {% match item.outcome %}
 {% when WhyNotOutcome::Stopped with (stop) %}
   <p><span data-i18n="sample.why_furthest" data-i18n-args='{"start": {{ stop.start + 1 }}, "consumed": {{ stop.consumed }}}'>The attempt that matched the most tokens started at token {{ stop.start + 1 }}. Tokens matched ({{ stop.consumed }}).</span>
   {% match stop.kind %}
-  {% when WhyNotStopKind::Token %}<span data-i18n="sample.why_token" data-i18n-args='{"position": {{ stop.position + 1 }}}'>Token {{ stop.position + 1 }}</span>{% match stop.token %}{% when Some with (token) %} <span lang="ja" data-why-not-token>「{{ token }}」</span>{% when None %}{% endmatch %} <span data-i18n="sample.why_fails">fails this element:</span>
+  {% when WhyNotStopKind::Token %}<span data-i18n="sample.why_token" data-i18n-args='{"position": {{ stop.position + 1 }}}'>Token {{ stop.position + 1 }}</span>{% match stop.token %}{% when Some with (token) %} <span lang="{{ lang }}" data-why-not-token>「{{ token }}」</span>{% when None %}{% endmatch %} <span data-i18n="sample.why_fails">fails this element:</span>
   {% when WhyNotStopKind::SentenceEnded %}<span data-i18n="sample.why_sentence_ended">The sentence ended before this element:</span>
   {% when WhyNotStopKind::Lookaround %}<span data-i18n="sample.why_lookaround" data-i18n-args='{"position": {{ stop.position + 1 }}}'>Before token {{ stop.position + 1 }}, this lookaround does not hold:</span>
   {% when WhyNotStopKind::NotSentenceStart %}<span data-i18n="sample.why_not_start" data-i18n-args='{"position": {{ stop.position + 1 }}}'>Token {{ stop.position + 1 }} is not at the sentence start, which the pattern requires here.</span>
@@ -61,7 +61,7 @@
   {% if stop.tests.len() > 0 %}
   <ul class="why-not-tests">
   {% for test in stop.tests %}
-    <li data-held="{{ test.held }}">{% if test.held %}<span class="why-not-verdict" data-i18n="sample.why_holds">holds</span>{% else %}<span class="why-not-verdict" data-i18n="sample.why_test_fails">fails</span>{% endif %} <code>{{ test.attribute }}{% if test.test.starts_with("in ") || test.test.starts_with("not in ") %} {% endif %}{{ test.test }}</code> <span data-i18n="sample.why_token_has">token has</span> {% match test.actual %}{% when Some with (actual) %}<code lang="ja">{{ actual }}</code>{% when None %}<span data-i18n="sample.why_no_value">no value</span>{% endmatch %}</li>
+    <li data-held="{{ test.held }}">{% if test.held %}<span class="why-not-verdict" data-i18n="sample.why_holds">holds</span>{% else %}<span class="why-not-verdict" data-i18n="sample.why_test_fails">fails</span>{% endif %} <code>{{ test.attribute }}{% if test.test.starts_with("in ") || test.test.starts_with("not in ") %} {% endif %}{{ test.test }}</code> <span data-i18n="sample.why_token_has">token has</span> {% match test.actual %}{% when Some with (actual) %}<code lang="{{ lang }}">{{ actual }}</code>{% when None %}<span data-i18n="sample.why_no_value">no value</span>{% endmatch %}</li>
   {% endfor %}
   </ul>
   {% endif %}

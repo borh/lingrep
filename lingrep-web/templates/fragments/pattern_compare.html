@@ -1,7 +1,7 @@
 {% match outcome %}
 {% when Outcome::Failed with (key, text) %}
 <p class="alert alert-error" role="status" data-compare-error data-i18n="{{ key }}">{{ text }}</p>
-{% when Outcome::Compared with (comparison) %}
+{% when Outcome::Compared with (comparison, lang) %}
 <div class="pattern-compare-result" data-compare-result data-compare-level="{{ comparison.level }}">
   <p class="pattern-compare-basis">
     {% if comparison.level == "span" %}<span data-i18n="diff.by_span">Occurrences compared by token span.</span>{% else if comparison.level == "roles" %}<span data-i18n="diff.by_roles">Compared token positions for shared captures, graph nodes, and edge endpoints.</span>{% else %}<span data-i18n="diff.by_record">Compared published spans, captures, graph bindings, interpretations, lexical identities, units, and keys.</span>{% endif %}
@@ -22,7 +22,7 @@
       {% for occurrence in pair.occurrences %}
       <li data-compare-side="{% if occurrence.a_only %}a_only{% else %}b_only{% endif %}">
         {% if occurrence.a_only %}<span class="pattern-compare-side" data-i18n="diff.side_a">only last run</span>{% else %}<span class="pattern-compare-side" data-i18n="diff.side_b">only editor</span>{% endif %}
-        {% match occurrence.read %}{% when Some with (read) %}<a href="#read={{ read }}&amp;scope=document" data-compare-read="{{ read }}" lang="ja">{{ occurrence.surface }}</a>{% when None %}<span lang="ja">{{ occurrence.surface }}</span>{% endmatch %}
+        {% match occurrence.read %}{% when Some with (read) %}<a href="#read={{ read }}&amp;scope=document" data-compare-read="{{ read }}" lang="{{ lang }}">{{ occurrence.surface }}</a>{% when None %}<span lang="{{ lang }}">{{ occurrence.surface }}</span>{% endmatch %}
         <span class="muted">{{ occurrence.source_name }} · <code>{{ occurrence.unit }}</code></span>
       </li>
       {% endfor %}

@@ -37,7 +37,7 @@
     <p class="sample-claims-summary" data-i18n="sample.claims_violated" data-i18n-args='{"failed": {{ report.failures.len() }}, "checked": {{ report.checked }}}'>Examples and counterexamples checked ({{ report.checked }}). Failed checks or invalid entries ({{ report.failures.len() }}).</p>
     <ul class="sample-claim-failures">
     {% for failure in report.failures %}
-      <li><code>{{ failure.definition }}</code> <span class="sample-claim-kind">{% match failure.kind %}{% when ClaimFailureKind::ExpectedMatch %}<span data-i18n="sample.claim_expected_match">does not match its example</span>{% when ClaimFailureKind::UnexpectedMatch %}<span data-i18n="sample.claim_unexpected_match">matches its counterexample</span>{% when ClaimFailureKind::Malformed %}<span data-i18n="sample.claim_malformed">has invalid example or counterexample metadata. Expected a list of strings.</span>{% when ClaimFailureKind::ExpectedPublication %}<span data-i18n="sample.claim_expected_publication">matches its example. The result policy omits it.</span>{% when ClaimFailureKind::UnexpectedPublication %}<span data-i18n="sample.claim_unexpected_publication">is published for its counterexample by the result policy</span>{% endmatch %}</span> <button type="button" class="sample-claim-text" lang="ja" data-sample-claim-text title="Add to sample text" data-i18n-title="sample.claim_use">{{ failure.example }}</button>{% match failure.why_not %}{% when Some with (why) %}{% call macros::why_not(why) %}{% endcall %}{% when None %}{% endmatch %}</li>
+      <li><code>{{ failure.definition }}</code> <span class="sample-claim-kind">{% match failure.kind %}{% when ClaimFailureKind::ExpectedMatch %}<span data-i18n="sample.claim_expected_match">does not match its example</span>{% when ClaimFailureKind::UnexpectedMatch %}<span data-i18n="sample.claim_unexpected_match">matches its counterexample</span>{% when ClaimFailureKind::Malformed %}<span data-i18n="sample.claim_malformed">has invalid example or counterexample metadata. Expected a list of strings.</span>{% when ClaimFailureKind::ExpectedPublication %}<span data-i18n="sample.claim_expected_publication">matches its example. The result policy omits it.</span>{% when ClaimFailureKind::UnexpectedPublication %}<span data-i18n="sample.claim_unexpected_publication">is published for its counterexample by the result policy</span>{% endmatch %}</span> <button type="button" class="sample-claim-text" lang="{{ lang }}" data-sample-claim-text title="Add to sample text" data-i18n-title="sample.claim_use">{{ failure.example }}</button>{% match failure.why_not %}{% when Some with (why) %}{% call macros::why_not(why, lang) %}{% endcall %}{% when None %}{% endmatch %}</li>
     {% endfor %}
     </ul>
     {% else %}
@@ -51,7 +51,7 @@
       <p data-i18n="sample.claims_vacuous" data-i18n-args='{"count": {{ report.vacuous.len() }}}'>Counterexamples that do not test a constraint ({{ report.vacuous.len() }}). The definition does not match them with any one attribute test, token element or lookaround removed.</p>
       <ul>
       {% for claim in report.vacuous %}
-        <li><code>{{ claim.definition }}</code> <span lang="ja">{{ claim.example }}</span> <span class="muted" data-i18n="sample.claims_vacuous_tried" data-i18n-args='{"tried": {{ claim.tried }}}'>({{ claim.tried }} relaxations tried)</span></li>
+        <li><code>{{ claim.definition }}</code> <span lang="{{ lang }}">{{ claim.example }}</span> <span class="muted" data-i18n="sample.claims_vacuous_tried" data-i18n-args='{"tried": {{ claim.tried }}}'>({{ claim.tried }} relaxations tried)</span></li>
       {% endfor %}
       </ul>
     </div>
@@ -93,7 +93,7 @@
       <span class="sample-sentence-number" aria-hidden="true">{{ sentence.number }}</span>
       <div class="sample-sentence-body">
       <div class="kwic-token-ribbon sample-ribbon" role="group" aria-label="Sentence {{ sentence.number }} tokens" data-i18n-aria-label="sample.ribbon_label" data-i18n-args='{"n": {{ sentence.number }}}'>
-        {% for cell in sentence.tokens %}<span class="sample-cell"><button type="button" class="kwic-token{% if cell.matched %} kwic-token-match{% endif %}" lang="ja" data-sample-token="{{ cell.token.index }}"{% if !cell.source_ranges.is_empty() %} data-source-ranges="{{ cell.source_ranges }}"{% endif %} aria-pressed="false"{% if !loop.first %} tabindex="-1"{% endif %}{% if !cell.token.pos.is_empty() || !cell.token.lemma.is_empty() %} title="{{ cell.token.pos }}{% if !cell.token.pos.is_empty() && !cell.token.lemma.is_empty() %} · {% endif %}{{ cell.token.lemma }}{% if !cell.token.cform.is_empty() %} · {{ cell.token.cform }}{% endif %}"{% endif %}>{{ cell.token.orth }}</button>{% for lane in cell.lanes %}{% match lane %}{% when LaneCell::Empty %}<span class="sample-bar-gap"></span>{% when LaneCell::Start with { bar, last } %}<button type="button" class="sample-bar sample-bar-start{% if *last %} sample-bar-end{% endif %}{% if bar.capture.is_some() %} sample-bar-capture{% endif %}" data-sample-bar="{{ bar.id() }}" data-sample-match="{{ bar.match_index }}"{% match bar.capture %}{% when Some with (ordinal) %} data-sample-capture="{{ ordinal }}"{% when None %}{% endmatch %} aria-pressed="false" title="{{ bar.label }}"><span class="sample-bar-label">{{ bar.label }}</span><span class="visually-hidden">{% if bar.first == bar.last %}<span data-i18n="sample.token_at" data-i18n-args='{"n": {{ bar.first }}}'>, token {{ bar.first }}</span>{% else %}<span data-i18n="sample.tokens_span" data-i18n-args='{"start": {{ bar.first }}, "end": {{ bar.last }}}'>, tokens {{ bar.first }}–{{ bar.last }}</span>{% endif %}</span></button>{% when LaneCell::Continue with { id, capture, last } %}<span class="sample-bar{% if *last %} sample-bar-end{% endif %}{% if *capture %} sample-bar-capture{% endif %}" data-sample-bar="{{ id }}"></span>{% endmatch %}{% endfor %}</span>{% endfor %}
+        {% for cell in sentence.tokens %}<span class="sample-cell"><button type="button" class="kwic-token{% if cell.matched %} kwic-token-match{% endif %}" lang="{{ lang }}" data-sample-token="{{ cell.token.index }}"{% if !cell.source_ranges.is_empty() %} data-source-ranges="{{ cell.source_ranges }}"{% endif %} aria-pressed="false"{% if !loop.first %} tabindex="-1"{% endif %}{% if !cell.token.pos.is_empty() || !cell.token.lemma.is_empty() %} title="{{ cell.token.pos }}{% if !cell.token.pos.is_empty() && !cell.token.lemma.is_empty() %} · {% endif %}{{ cell.token.lemma }}{% if !cell.token.cform.is_empty() %} · {{ cell.token.cform }}{% endif %}"{% endif %}>{{ cell.token.orth }}</button>{% for lane in cell.lanes %}{% match lane %}{% when LaneCell::Empty %}<span class="sample-bar-gap"></span>{% when LaneCell::Start with { bar, last } %}<button type="button" class="sample-bar sample-bar-start{% if *last %} sample-bar-end{% endif %}{% if bar.capture.is_some() %} sample-bar-capture{% endif %}" data-sample-bar="{{ bar.id() }}" data-sample-match="{{ bar.match_index }}"{% match bar.capture %}{% when Some with (ordinal) %} data-sample-capture="{{ ordinal }}"{% when None %}{% endmatch %} aria-pressed="false" title="{{ bar.label }}"><span class="sample-bar-label">{{ bar.label }}</span><span class="visually-hidden">{% if bar.first == bar.last %}<span data-i18n="sample.token_at" data-i18n-args='{"n": {{ bar.first }}}'>, token {{ bar.first }}</span>{% else %}<span data-i18n="sample.tokens_span" data-i18n-args='{"start": {{ bar.first }}, "end": {{ bar.last }}}'>, tokens {{ bar.first }}–{{ bar.last }}</span>{% endif %}</span></button>{% when LaneCell::Continue with { id, capture, last } %}<span class="sample-bar{% if *last %} sample-bar-end{% endif %}{% if *capture %} sample-bar-capture{% endif %}" data-sample-bar="{{ id }}"></span>{% endmatch %}{% endfor %}</span>{% endfor %}
       </div>
       {% match sentence.policy %}{% when Some with (policy) %}
       <details class="sample-policy" data-sample-policy{% if sentence.matches.len() == 0 %} open{% endif %}>
@@ -111,7 +111,7 @@
           <li data-gap-tokens="{{ gap.tokens.len() }}">
             <span class="sample-policy-state" data-i18n="sample.unmatched_stretch">Unmatched stretch</span>
             <span class="sample-span">{% if gap.span.start + 1 == gap.span.end %}<span data-i18n="sample.token_n" data-i18n-args='{"n": {{ gap.span.end }}}'>token {{ gap.span.end }}</span>{% else %}<span data-i18n="sample.tokens_n" data-i18n-args='{"start": {{ gap.span.start + 1 }}, "end": {{ gap.span.end }}}'>tokens {{ gap.span.start + 1 }}–{{ gap.span.end }}</span>{% endif %}</span>
-            <span lang="ja">{% for token in gap.tokens %}{% match token.orth %}{% when Some with (orth) %}{{ orth }}{% when None %}{% endmatch %}{% endfor %}</span>
+            <span lang="{{ lang }}">{% for token in gap.tokens %}{% match token.orth %}{% when Some with (orth) %}{{ orth }}{% when None %}{% endmatch %}{% endfor %}</span>
           </li>
         {% endif %}{% when CompositionItem::Region with (region) %}{% endmatch %}{% endfor %}
         </ul>
@@ -122,7 +122,7 @@
         {% for why in sentence.why_not %}
         <details class="sample-unmatched-definition"{% if sentence.why_not.len() == 1 %} open{% endif %}>
           <summary><span data-i18n="sample.why_summary">Why not</span> <code>{{ why.definition }}</code>?</summary>
-          {% call macros::why_not(why) %}{% endcall %}
+          {% call macros::why_not(why, lang) %}{% endcall %}
         </details>
         {% endfor %}
       </div>
@@ -132,10 +132,10 @@
   {% endfor %}
   </ol>
   {% for sentence in view.sentences %}
-  {% for cell in sentence.tokens %}<template id="sample-token-{{ cell.token.index }}"><p class="sample-detail-head"><span class="sample-match-key" lang="ja">{{ cell.token.orth }}</span> <span class="muted" data-i18n="sample.token_of_sentence" data-i18n-args='{"n": {{ loop.index }}, "sentence": {{ sentence.number }}}'>token {{ loop.index }} of sentence {{ sentence.number }}</span></p>{{ cell.token.inspection_html|safe }}</template>{% endfor %}
+  {% for cell in sentence.tokens %}<template id="sample-token-{{ cell.token.index }}"><p class="sample-detail-head"><span class="sample-match-key" lang="{{ lang }}">{{ cell.token.orth }}</span> <span class="muted" data-i18n="sample.token_of_sentence" data-i18n-args='{"n": {{ loop.index }}, "sentence": {{ sentence.number }}}'>token {{ loop.index }} of sentence {{ sentence.number }}</span></p>{{ cell.token.inspection_html|safe }}</template>{% endfor %}
   {% for m in sentence.matches %}
   <template id="sample-match-{{ m.render_index }}">
-    <p class="sample-detail-head"><span class="sample-match-key" lang="ja">{{ m.matched_text }}</span> <code>{{ m.pattern_name }}</code>{% for class in m.classes %} <span class="sample-policy-class">{{ class }}</span>{% endfor %} <span class="muted">{% if m.start + 1 == m.end %}<span data-i18n="sample.token_of_sentence" data-i18n-args='{"n": {{ m.end }}, "sentence": {{ sentence.number }}}'>token {{ m.end }} of sentence {{ sentence.number }}</span>{% else %}<span data-i18n="sample.tokens_of_sentence" data-i18n-args='{"start": {{ m.start + 1 }}, "end": {{ m.end }}, "sentence": {{ sentence.number }}}'>tokens {{ m.start + 1 }}–{{ m.end }} of sentence {{ sentence.number }}</span>{% endif %}</span></p>
+    <p class="sample-detail-head"><span class="sample-match-key" lang="{{ lang }}">{{ m.matched_text }}</span> <code>{{ m.pattern_name }}</code>{% for class in m.classes %} <span class="sample-policy-class">{{ class }}</span>{% endfor %} <span class="muted">{% if m.start + 1 == m.end %}<span data-i18n="sample.token_of_sentence" data-i18n-args='{"n": {{ m.end }}, "sentence": {{ sentence.number }}}'>token {{ m.end }} of sentence {{ sentence.number }}</span>{% else %}<span data-i18n="sample.tokens_of_sentence" data-i18n-args='{"start": {{ m.start + 1 }}, "end": {{ m.end }}, "sentence": {{ sentence.number }}}'>tokens {{ m.start + 1 }}–{{ m.end }} of sentence {{ sentence.number }}</span>{% endif %}</span></p>
     {% match m.consumed %}{% when Some with (rows) %}
     <table class="sample-consumed" data-sample-consumed>
       <caption class="visually-hidden" data-i18n="sample.consumed_caption">The pattern element that consumed each token</caption>
@@ -143,9 +143,9 @@
       <tbody>
       {% for row in rows %}
         <tr>
-          <th scope="row"><span class="sample-position">{{ row.token + 1 }}</span> <span lang="ja">{{ row.orth }}</span></th>
+          <th scope="row"><span class="sample-position">{{ row.token + 1 }}</span> <span lang="{{ lang }}">{{ row.orth }}</span></th>
           <td><code>{{ row.element }}</code>{% for reference in row.via %} <span class="sample-via"><span data-i18n="sample.consumed_via">in</span> <code>{{ reference }}</code></span>{% endfor %}
-            {% if row.tests.len() > 0 %}<ul class="sample-tests">{% for test in row.tests %}<li><code>{{ test.attribute }}{% if test.test.starts_with("in ") || test.test.starts_with("not in ") %} {% endif %}{{ test.test }}</code> {% match test.actual %}{% when Some with (actual) %}<span data-i18n="sample.why_token_has">token has</span> <code lang="ja">{{ actual }}</code>{% when None %}<span data-i18n="sample.why_no_value">no value</span>{% endmatch %}</li>{% endfor %}</ul>{% else %}<p class="sample-tests muted" data-i18n="sample.consumed_any">any token</p>{% endif %}</td>
+            {% if row.tests.len() > 0 %}<ul class="sample-tests">{% for test in row.tests %}<li><code>{{ test.attribute }}{% if test.test.starts_with("in ") || test.test.starts_with("not in ") %} {% endif %}{{ test.test }}</code> {% match test.actual %}{% when Some with (actual) %}<span data-i18n="sample.why_token_has">token has</span> <code lang="{{ lang }}">{{ actual }}</code>{% when None %}<span data-i18n="sample.why_no_value">no value</span>{% endmatch %}</li>{% endfor %}</ul>{% else %}<p class="sample-tests muted" data-i18n="sample.consumed_any">any token</p>{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -159,7 +159,7 @@
       <caption data-i18n="sample.captures">Captures</caption>
       <tbody>
       {% for capture in m.captures %}
-        <tr data-sample-capture-row="{{ capture.ordinal }}"><th scope="row"><code>{{ capture.name }}</code></th><td lang="ja">{{ capture.text }}</td><td class="muted">{% if capture.start + 1 == capture.end %}<span data-i18n="sample.token_n" data-i18n-args='{"n": {{ capture.end }}}'>token {{ capture.end }}</span>{% else %}<span data-i18n="sample.tokens_n" data-i18n-args='{"start": {{ capture.start + 1 }}, "end": {{ capture.end }}}'>tokens {{ capture.start + 1 }}–{{ capture.end }}</span>{% endif %}</td></tr>
+        <tr data-sample-capture-row="{{ capture.ordinal }}"><th scope="row"><code>{{ capture.name }}</code></th><td lang="{{ lang }}">{{ capture.text }}</td><td class="muted">{% if capture.start + 1 == capture.end %}<span data-i18n="sample.token_n" data-i18n-args='{"n": {{ capture.end }}}'>token {{ capture.end }}</span>{% else %}<span data-i18n="sample.tokens_n" data-i18n-args='{"start": {{ capture.start + 1 }}, "end": {{ capture.end }}}'>tokens {{ capture.start + 1 }}–{{ capture.end }}</span>{% endif %}</td></tr>
       {% endfor %}
       </tbody>
     </table>

@@ -99,6 +99,7 @@ async fn hit_detail(
         .find(|(_, slot)| std::sync::Arc::ptr_eq(&slot.runtime, &runtime))
         .map(|(name, _)| name.as_str());
     render_hit_detail(
+        ready.language(),
         &workbench_id,
         revision,
         pattern_key,
@@ -122,6 +123,7 @@ fn debug_href(corpus: Option<&str>, workbench_id: &str, revision: u64, sentence:
 }
 
 fn render_hit_detail(
+    lang: &str,
     workbench_id: &str,
     revision: u64,
     pattern_key: usize,
@@ -172,6 +174,7 @@ fn render_hit_detail(
         })
         .collect();
     let fragment = HitDetailFragment {
+        lang,
         overlaps,
         reference_ordinal,
         workbench_id,
@@ -308,6 +311,7 @@ async fn pattern_detail(
         Err(error) => return super::pattern_task_error(error),
     };
     let fragment = PatternDetailFragment {
+        lang: ready.language(),
         pattern_name: &pattern.name,
         definition,
         chains: crate::compound_chains::chain_panel(&snapshot, key),

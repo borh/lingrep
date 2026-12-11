@@ -40,6 +40,8 @@ struct Dataset {
     sentences: Option<u64>,
     tokens: Option<u64>,
     analysis_identity: Option<String>,
+    /// The language tag of the corpus text.
+    language: Option<String>,
     readiness: &'static str,
 }
 
@@ -61,15 +63,18 @@ async fn config(State(store): State<RequestStore>) -> Response {
     for (name, slot) in store.corpora.iter() {
         let state = slot.runtime.readiness().borrow().clone();
         let ready = slot.runtime.ready().await;
-        let (documents, sentences, tokens, analysis_identity) =
-            ready.as_ref().map_or((None, None, None, None), |ready| {
-                (
-                    Some(ready.artifact.document_count()),
-                    Some(ready.artifact.sentence_count()),
-                    Some(ready.artifact.token_count()),
-                    Some(ready.identity.as_str().to_owned()),
-                )
-            });
+        let (documents, sentences, tokens, analysis_identity, language) =
+            ready
+                .as_ref()
+                .map_or((None, None, None, None, None), |ready| {
+                    (
+                        Some(ready.artifact.document_count()),
+                        Some(ready.artifact.sentence_count()),
+                        Some(ready.artifact.token_count()),
+                        Some(ready.identity.as_str().to_owned()),
+                        Some(ready.language().to_owned()),
+                    )
+                });
         let readiness = if ready.is_some() {
             "ready"
         } else {
@@ -92,6 +97,7 @@ async fn config(State(store): State<RequestStore>) -> Response {
                 sentences,
                 tokens,
                 analysis_identity,
+                language,
                 readiness,
             },
         );
@@ -853,6 +859,7 @@ mod tests {
             if path == "/config" {
                 assert_eq!(body["datasets"]["default"]["readiness"], "ready");
                 assert_eq!(body["datasets"]["default"]["analysis_identity"], identity);
+                assert_eq!(body["datasets"]["default"]["language"], "ja");
                 assert!(body["datasets"]["default"]["documents"].as_u64().unwrap() > 0);
             } else if path.contains("metadata") {
                 assert!(

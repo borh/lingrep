@@ -137,7 +137,14 @@ async fn store_with_three_distinct_verbs(max_kwic: usize) -> (RequestStore, temp
             vec![TokenInfo::default().with_orth("歩く").with_pos("VERB")],
         ],
     );
-    let store = RequestStore::with_runtime(
+    (store_over(runtime, max_kwic), fixture.directory)
+}
+
+fn store_over(
+    runtime: std::sync::Arc<lingrep_web::corpus_runtime::CorpusRuntime>,
+    max_kwic: usize,
+) -> RequestStore {
+    RequestStore::with_runtime(
         Config {
             dict_path: None,
             corpora: Vec::new(),
@@ -149,8 +156,47 @@ async fn store_with_three_distinct_verbs(max_kwic: usize) -> (RequestStore, temp
             detail_limits: DetailLimits { max_kwic },
         },
         runtime,
+    )
+}
+
+async fn get(app: &Router, uri: String) -> String {
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    body_string(response).await
+}
+
+#[tokio::test]
+async fn corpus_text_is_marked_with_the_language_its_analysis_records() {
+    let japanese = store_with_three_distinct_verbs(1000).await;
+    let (fixture, runtime) = crate::v6_support::runtime_fixture_in_language(
+        "english",
+        "en",
+        vec![vec![
+            TokenInfo::default().with_orth("walks").with_pos("VERB"),
+        ]],
     );
-    (store, fixture.directory)
+    let english = (store_over(runtime, 1000), fixture.directory);
+    for ((store, _directory), lang) in [(japanese, "ja"), (english, "en")] {
+        let workbench = WorkbenchId::new("corpus-language");
+        let revision = complete(&store, &workbench, "v := [upos=VERB].").await;
+        let app = Router::new()
+            .nest("/api", lingrep_web::handlers::pattern_detail::routes())
+            .with_state(store);
+        let address = format!("{}/{}/0", workbench.as_str(), revision.0);
+        let detail = get(&app, format!("/api/pattern-detail/{address}")).await;
+        let hit = get(&app, format!("/api/hit-detail/{address}/0")).await;
+        assert!(detail.contains(&format!(r#"data-expandable-text lang="{lang}""#)));
+        assert!(detail.contains(&format!(r#"aria-pressed="false"><span lang="{lang}">"#)));
+        assert!(hit.contains(&format!(r#"kwic-token-match" lang="{lang}""#)));
+        let other = if lang == "ja" { "en" } else { "ja" };
+        for html in [detail, hit] {
+            assert!(!html.contains(&format!(r#"lang="{other}""#)), "{html}");
+        }
+    }
 }
 
 #[tokio::test]

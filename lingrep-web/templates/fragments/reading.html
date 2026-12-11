@@ -19,7 +19,7 @@
   <nav class="reading-pager" aria-label="Context pages" data-i18n-aria-label="reading.pages">
     <button type="button" class="btn btn-secondary" data-reading-selected hx-get="{{ root_url }}/document" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.selected">Back to match</button>
   </nav>
-  <div class="doc-reader-text" lang="ja" data-doc-reader data-highlight="{{ rendered.highlight }}">{{ rendered.pages_html()|safe }}</div>
+  <div class="doc-reader-text" lang="{{ lang }}" data-doc-reader data-highlight="{{ rendered.highlight }}">{{ rendered.pages_html()|safe }}</div>
   {% when None %}
   {% if paragraph_missing %}<p class="doc-reader-note" data-reading-unavailable data-i18n="reading.no_paragraph">This corpus stores no paragraphs, so only the sentence is shown.</p>{% endif %}
   {% if sentences.is_empty() && !paragraph_missing && paragraph_choices.is_empty() %}<p class="alert" data-i18n="reading.limit">Context exceeds the reading limits.</p>{% endif %}
@@ -31,7 +31,7 @@
     <button type="button" class="btn btn-secondary" data-reading-selected hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" data-i18n="reading.selected">Back to match</button>
     {% match next %}{% when Some with (start) %}<button type="button" class="btn btn-secondary" data-reading-next hx-get="{{ root_url }}/{{ self.scope() }}?{{ self.page_query() }}start={{ start }}" hx-target="#{{ target_id }}" hx-swap="innerHTML" hx-sync="#{{ target_id }}:replace" aria-label="Next sentences" data-i18n-aria-label="reading.later"><span aria-hidden="true">→</span></button>{% when None %}{% endmatch %}
   </nav>
-  <div class="reading-text" lang="ja">
+  <div class="reading-text" lang="{{ lang }}">
     {% for sentence in self.rows() %}
     {% if !sentence.sections.is_empty() %}<p class="reading-section" data-reading-section aria-label="Section" data-i18n-aria-label="reading.section">{% for label in sentence.sections %}{% if !loop.first %}<span class="reading-section-separator" aria-hidden="true"> › </span>{% endif %}<span>{{ label }}</span>{% endfor %}</p>{% endif %}
     {% if sentence.excluded && !show_excluded %}<p class="reading-excluded-gap" data-reading-excluded data-i18n="reading.excluded_gap">Text excluded from search</p>{% else %}

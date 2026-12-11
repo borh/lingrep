@@ -512,7 +512,7 @@ async fn submitted_runs_stream_bounded_previews_and_page_export_every_complete_m
     assert!(
         records
             .iter()
-            .all(|record| record["schema"] == "lingrep.question-results/v1")
+            .all(|record| record["schema"] == "lingrep.question-results/v2")
     );
     assert_eq!(records.first().unwrap()["type"], "run");
     assert_eq!(records.last().unwrap()["type"], "complete");
@@ -555,7 +555,13 @@ async fn submitted_runs_stream_bounded_previews_and_page_export_every_complete_m
         .collect::<Vec<_>>();
     assert_eq!(exported.len(), 84);
     for (sequence, record) in exported.into_iter().enumerate() {
-        assert_eq!(record["data"], expected_match(sequence as u64));
+        let mut expected = expected_match(sequence as u64);
+        for side in ["left_context", "right_context"] {
+            for token in expected[side].as_array_mut().unwrap() {
+                token.as_object_mut().unwrap().remove("index");
+            }
+        }
+        assert_eq!(record["data"], expected);
     }
 }
 

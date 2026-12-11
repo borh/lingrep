@@ -26,12 +26,12 @@ extra.analysisChanged = 'The corpus has changed since this question was saved. Y
 extra.searchCurrentCorpus = 'Search the current corpus';
 extra.previous = 'Previous results';
 let config;
+const corpusLang = (dataset) => config?.datasets[dataset]?.language ?? 'und';
 const named = (attribute, value) => valueName(config?.value_names, attribute, value, locale);
 let controls;
 const tokenLab = $('#token-lab');
 const focusedSentence = document.createElement('p');
 focusedSentence.id = 'focused-sentence';
-focusedSentence.lang = 'ja';
 focusedSentence.tabIndex = -1;
 const exampleSteps = document.createElement('nav');
 exampleSteps.className = 'example-steps';
@@ -1519,14 +1519,14 @@ function renderWorkLines(panel, run, list, pattern, work) {
             for (const { row, before, text } of hits) {
                 const sequence = row.sequence;
                 const context = node(`work-before:${sequence}`, 'span', 'work-context');
-                context.lang = 'ja';
+                context.lang = corpusLang(run.dataset);
                 setConcordanceText(context, before);
                 excerpts.push(context);
                 const link = node(`work-hit:${sequence}`, 'a', 'kwic-row');
                 const mark = node(`work-mark:${sequence}`, 'mark', '');
                 const omitted = row.preview_omitted === true;
                 const omittedText = locale === 'ja' ? '用例の全文は JSONL で確認できます' : 'Full match in JSONL download';
-                mark.lang = omitted ? locale : 'ja';
+                mark.lang = omitted ? locale : corpusLang(run.dataset);
                 setConcordanceText(mark, omitted ? omittedText : text || '+');
                 mountResultNodes(link, [mark]);
                 link.dataset.sequence = String(sequence);
@@ -1555,7 +1555,7 @@ function renderWorkLines(panel, run, list, pattern, work) {
                 visible.push(row);
             }
             const tail = node(`work-after:${first.sequence}`, 'span', 'work-context');
-            tail.lang = 'ja';
+            tail.lang = corpusLang(run.dataset);
             setConcordanceText(tail, after);
             excerpts.push(tail);
             if (index === passages.length - 1 && cutAfter) {
@@ -1758,7 +1758,7 @@ function renderLines(panel, run, _force = false) {
             link.setAttribute('aria-expanded', expanded);
         let content = concordanceContent.get(link);
         if (!content) {
-            link.innerHTML = '<span class="line-number"></span><span class="context-left" lang="ja"><span></span></span><mark lang="ja"></mark><span class="context-right" lang="ja"></span>';
+            link.innerHTML = '<span class="line-number"></span><span class="context-left"><span></span></span><mark></mark><span class="context-right"></span>';
             content = { row: null, ordinal: -1, context: -1, hrefScope: '', number: link.children[0], left: link.children[1].firstElementChild, hit: link.children[2], right: link.children[3] };
             concordanceContent.set(link, content);
         }
@@ -1777,6 +1777,10 @@ function renderLines(panel, run, _force = false) {
         }
         if (rowChanged || content.context !== context || omitted) {
             const bound = boundOutside(row, row.span.end + (row.right_context?.length ?? 0));
+            const lang = corpusLang(run.dataset);
+            content.left.parentElement.lang = lang;
+            content.hit.lang = omitted ? locale : lang;
+            content.right.lang = lang;
             setConcordanceText(content.hit, matchText);
             const left = context ? (row.left_context ?? []).slice(-context) : [], right = (row.right_context ?? []).slice(0, context);
             setContext(content.left, left, bound);
@@ -1910,8 +1914,12 @@ function renderEntryList(panel, run) {
             row.setAttribute('aria-expanded', expanded);
         const failure = texts && 'error' in texts ? texts.error : null, read = texts && !('error' in texts) ? entryContext(texts, line, context) : null, signature = JSON.stringify([locale, context, read ? 0 : failure ?? null, title]);
         if (renderSignatures.get(row) !== signature) {
-            row.innerHTML = '<span class="line-number"></span><span class="context-left" lang="ja"><span></span></span><mark lang="ja"></mark><span class="context-right" lang="ja"></span>';
+            row.innerHTML = '<span class="line-number"></span><span class="context-left"><span></span></span><mark></mark><span class="context-right"></span>';
             const [number, left, hit, right] = [row.children[0], row.children[1].firstElementChild, row.children[2], row.children[3]];
+            const lang = corpusLang(run.dataset);
+            left.parentElement.lang = lang;
+            hit.lang = lang;
+            right.lang = read ? lang : locale;
             number.textContent = String(index + 1);
             if (read) {
                 setContext(left, read.left, read.bound);
@@ -2014,6 +2022,8 @@ async function inspect(run, row, button) {
         tokenData = data;
         tokenIndex = row.span.start;
         const [before, hit, after] = textAround(data.tokens, row.span.start, row.span.end);
+        for (const corpusText of [focusedSentence, $('#token-ribbon'), $('#dependency-diagram'), $('#dependency-evidence')])
+            corpusText.lang = corpusLang(run.dataset);
         focusedSentence.innerHTML = escape(before) + '<mark>' + escape(hit) + '</mark>' + escape(after);
         renderSourceLinks(tokenSourceLinks, row);
         const roles = new Map(evidenceWords(row, data.tokens.length).filter(word => word.roles.length).map(word => [word.index, word.roles.join(' ')]));

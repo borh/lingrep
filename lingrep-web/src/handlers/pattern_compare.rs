@@ -55,7 +55,8 @@ struct CompareFragment {
 enum Outcome {
     /// An i18n key and its English text.
     Failed(&'static str, &'static str),
-    Compared(Box<Comparison>),
+    /// A comparison and the language tag of the corpus text it quotes.
+    Compared(Box<Comparison>, String),
 }
 
 struct Comparison {
@@ -196,7 +197,10 @@ async fn compare(State(store): State<RequestStore>, Form(request): Form<Request>
         comparison(&bytes, &expected).ok_or(LingRunError::Protocol)
     };
     match compared.await {
-        Ok(comparison) => render(Outcome::Compared(Box::new(comparison))),
+        Ok(comparison) => render(Outcome::Compared(
+            Box::new(comparison),
+            ready.language().to_owned(),
+        )),
         Err(error) => {
             tracing::warn!(%error, "pattern comparison failed");
             match error {

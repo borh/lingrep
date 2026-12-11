@@ -1548,7 +1548,7 @@ async fn project_work_groups(
         .collect())
 }
 
-/// One record of a `lingrep.question-results/v1` export.
+/// One record of a `lingrep.question-results/v2` export.
 #[derive(Serialize)]
 struct QuestionResults {
     schema: &'static str,
@@ -1567,8 +1567,28 @@ enum QuestionResultsEvent {
 impl QuestionResults {
     const fn new(event: QuestionResultsEvent) -> Self {
         Self {
-            schema: "lingrep.question-results/v1",
+            schema: "lingrep.question-results/v2",
             event,
+        }
+    }
+}
+
+/// Removes from the context tokens of an exported match what the rest of the record states:
+/// `index`, because the contexts are the tokens adjacent to `span` in order, and a `text` equal
+/// to the token's `surface`.
+fn slim_exported_match(row: &mut Value) {
+    for side in ["left_context", "right_context"] {
+        for token in row[side].as_array_mut().into_iter().flatten() {
+            let Some(token) = token.as_object_mut() else {
+                continue;
+            };
+            token.remove("index");
+            if let Some(attributes) = token.get_mut("attributes").and_then(Value::as_object_mut)
+                && attributes.contains_key("surface")
+                && attributes.get("surface") == attributes.get("text")
+            {
+                attributes.remove("text");
+            }
         }
     }
 }
@@ -1639,7 +1659,10 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
                     (
                         values
                             .into_iter()
-                            .map(|row| QuestionResults::new(QuestionResultsEvent::Match(row)))
+                            .map(|mut row| {
+                                slim_exported_match(&mut row);
+                                QuestionResults::new(QuestionResultsEvent::Match(row))
+                            })
                             .collect(),
                         next,
                         false,
@@ -1698,6 +1721,32 @@ fn catalog_definitions(source: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_exported_match_keeps_only_what_its_span_and_surface_do_not_already_say() {
+        let mut row = serde_json::json!({
+            "span": {"start": 2, "end": 3},
+            "tokens": [{"index": 2, "attributes": {"surface": "猫", "text": "猫"}}],
+            "left_context": [
+                {"index": 0, "attributes": {"surface": "ＡＢ", "text": "ab", "upos": "NOUN"}},
+                {"index": 1, "space_before": true, "attributes": {"surface": "の", "text": "の"}},
+            ],
+            "right_context": [{"index": 3, "attributes": {"text": "。"}}],
+        });
+        super::slim_exported_match(&mut row);
+        assert_eq!(
+            row,
+            serde_json::json!({
+                "span": {"start": 2, "end": 3},
+                "tokens": [{"index": 2, "attributes": {"surface": "猫", "text": "猫"}}],
+                "left_context": [
+                    {"attributes": {"surface": "ＡＢ", "text": "ab", "upos": "NOUN"}},
+                    {"space_before": true, "attributes": {"surface": "の"}},
+                ],
+                "right_context": [{"attributes": {"text": "。"}}],
+            })
+        );
+    }
+
     #[test]
     fn compile_diagnostics_serialize_as_diagnostic_v1_records() {
         let lines = |source: &str| {

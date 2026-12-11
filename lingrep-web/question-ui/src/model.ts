@@ -114,7 +114,7 @@ export interface SearchState {
   readonly completed: CompletedSnapshot | null;
   readonly previous: CompletedSnapshot | null;
 }
-export interface Dataset { label:string; documents:number|null; sentences:number|null; analysis_identity:string|null; readiness:'ready'|'checking'|'building'|'failed'; }
+export interface Dataset { label:string; documents:number|null; sentences:number|null; analysis_identity:string|null; /** The language tag of the corpus text, from servers that publish it. */ language?:string|null; readiness:'ready'|'checking'|'building'|'failed'; }
 export interface CatalogDefinition { readonly name: string; readonly count_only: boolean; }
 export interface Configuration { vectors_blake3?:string; datasets: Record<string, Dataset>; source: string; /** The fingerprint of `source`, from servers that publish it. */ catalog_fingerprint?: string; definitions?: readonly CatalogDefinition[]; question: string; labels: Record<string, { labels?: Partial<Record<Locale, string>>; values?: Record<string, { labels: Partial<Record<Locale, string>> }> }>; value_names?: Readonly<Record<string,Readonly<Record<string,Readonly<Record<string,Readonly<Partial<Record<Locale,string>>>>>>>>>; }
 export type MetadataValue = string | number | boolean;
