@@ -225,6 +225,12 @@ impl ReadyCorpus {
         })
     }
 
+    /// The language tag the corpus's analyzer records for its text: `ja` for a Japanese
+    /// analyzer, `und` when the analysis does not state one.
+    pub fn language(&self) -> &str {
+        &self.artifact.analyzer().language_policy
+    }
+
     pub(crate) fn metadata_summary_cache(&self) -> &MetadataSummaryMemo {
         &self.metadata_summary
     }

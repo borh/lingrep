@@ -4,11 +4,33 @@ use lingrep_web::sample::{SampleAnalysis, analyze_tokens};
 use lingrep_web::templates::SampleResults;
 
 #[test]
+fn sample_text_is_marked_with_the_language_of_its_analyzer() {
+    let lines = vec![vec![tok("cats", "NOUN"), tok("run", "VERB")]];
+    let html = SampleResults {
+        lang: "en".into(),
+        analysis: analyze_tokens("pattern v := (?<verb> [upos=VERB]).", &lines),
+        run: None,
+    }
+    .render()
+    .expect("renders");
+    assert!(
+        html.contains(r#"lang="en" data-sample-token="1""#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<td lang="en">run</td>"#), "{html}");
+    assert!(
+        html.contains(r#"<span class="sample-match-key" lang="en">run</span>"#),
+        "{html}"
+    );
+}
+
+#[test]
 fn matched_renders_inline_tokens_and_captures_without_fetch_urls() {
     let lines = vec![vec![tok("猫", "名詞"), tok("走る", "動詞")]];
     let analysis = analyze_tokens("pattern v := (?<verb> [upos=動詞]).", &lines);
     assert!(matches!(analysis, SampleAnalysis::Matched { .. }));
     let html = SampleResults {
+        lang: "ja".into(),
         analysis,
         run: None,
     }
@@ -50,6 +72,7 @@ fn matched_renders_inline_tokens_and_captures_without_fetch_urls() {
 fn fragments_only_shows_its_distinct_message() {
     let lines = vec![vec![tok("走る", "動詞")]];
     let html = SampleResults {
+        lang: "ja".into(),
         analysis: analyze_tokens("fragment F := [upos=動詞].", &lines),
         run: None,
     }
@@ -69,6 +92,7 @@ fn fragments_only_shows_its_distinct_message() {
 fn failed_shows_the_compile_error_message() {
     let lines = vec![vec![tok("猫", "名詞")]];
     let html = SampleResults {
+        lang: "ja".into(),
         analysis: analyze_tokens("pattern broken := [upos=", &lines),
         run: None,
     }
@@ -100,6 +124,7 @@ fn a_sentence_whose_policy_hid_a_candidate_lists_reported_and_hidden_candidates(
         ],
     );
     let html = SampleResults {
+        lang: "ja".into(),
         analysis,
         run: None,
     }
@@ -138,6 +163,7 @@ fn a_sentence_whose_policy_hid_nothing_paints_its_matches_and_has_no_policy_list
     );
 
     let html = SampleResults {
+        lang: "ja".into(),
         analysis,
         run: None,
     }
@@ -222,6 +248,7 @@ fn a_run_names_its_tokenizer_its_missing_attributes_and_each_failed_claim() {
             spans: "0..2".into(),
         })];
         SampleResults {
+            lang: "ja".into(),
             analysis,
             run: Some(SampleRun {
                 analyzer: "vibrato morphology · unidic.dic".into(),

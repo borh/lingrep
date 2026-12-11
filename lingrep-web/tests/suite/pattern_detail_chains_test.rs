@@ -126,6 +126,7 @@ fn render(snapshot: &CompletedSnapshot, pattern: usize) -> String {
     let projection = PatternDetailProjection::new(hits, &sections, key(pattern));
     let descriptor = snapshot.pattern(key(pattern)).unwrap();
     PatternDetailFragment {
+        lang: "ja",
         definition: None,
         chains: chain_panel(snapshot, key(pattern)),
         chained: chain_share(snapshot, key(pattern)),

@@ -27,10 +27,11 @@ const t = (key: string) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extr
 Object.assign(ja,{catalogChanged:'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。',catalogSearch:'今のパターンで検索',catalogDefault:'既定の問いを開く',skipQuestion:'問いへ移動',skip:'検索結果へ移動',noMatches:'このパターンに一致する用例はありません。',partialCount:'途中までの件数',chooseDefinition:'検索する定義を 1 つ選んでください。',occurrenceNotFound:'この検索には、その文で同じ語が同じ役割に入る用例がありません。',occurrenceChanged:'頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。',analysisChanged:'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。',searchCurrentCorpus:'現在のコーパスで検索',resultLimit:'結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。',current:'用例',previous:'前回の完了した用例',boundaryBody:'検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。',return:'検索結果に戻る',during:'新しい検索の実行中は',keep:'前回の検索結果を表示'});
 Object.assign(extra,{root:'heads the sentence',noMatches:'This pattern has no matches.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This run has no match in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.'});extra.current='Results';extra.resultLimit='Too many results to retain. Narrow the pattern or document conditions and search again.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
 let config: Configuration;
+const corpusLang=(dataset:string)=>config?.datasets[dataset]?.language??'und';
 const named=(attribute:string,value:string)=>valueName(config?.value_names,attribute,value,locale);
 let controls: QuestionControls;
 const tokenLab=$('#token-lab');
-const focusedSentence=document.createElement('p');focusedSentence.id='focused-sentence';focusedSentence.lang='ja';focusedSentence.tabIndex=-1;
+const focusedSentence=document.createElement('p');focusedSentence.id='focused-sentence';focusedSentence.tabIndex=-1;
 const exampleSteps=document.createElement('nav');exampleSteps.className='example-steps';
 exampleSteps.innerHTML='<button type="button" data-example-step="-1"></button><button type="button" data-example-step="1"></button>';
 const tokenDetails=document.createElement('details');tokenDetails.id='token-details';tokenDetails.open=!matchMedia('(max-width:480px)').matches;
@@ -1153,14 +1154,14 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
       for(const {row,before,text} of hits){
         const sequence=row.sequence;
         const context=node(`work-before:${sequence}`,'span','work-context');
-        context.lang='ja';
+        context.lang=corpusLang(run.dataset);
         setConcordanceText(context,before);
         excerpts.push(context);
         const link=node(`work-hit:${sequence}`,'a','kwic-row');
         const mark=node(`work-mark:${sequence}`,'mark','');
         const omitted=row.preview_omitted===true;
         const omittedText=locale==='ja'?'用例の全文は JSONL で確認できます':'Full match in JSONL download';
-        mark.lang=omitted?locale:'ja';
+        mark.lang=omitted?locale:corpusLang(run.dataset);
         setConcordanceText(mark,omitted?omittedText:text||'+');
         mountResultNodes(link,[mark]);
         link.dataset.sequence=String(sequence);
@@ -1183,7 +1184,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         visible.push(row);
       }
       const tail=node(`work-after:${first.sequence}`,'span','work-context');
-      tail.lang='ja';
+      tail.lang=corpusLang(run.dataset);
       setConcordanceText(tail,after);
       excerpts.push(tail);
       if(index===passages.length-1&&cutAfter){
@@ -1348,7 +1349,7 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
     const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden);if(link.getAttribute('aria-expanded')!==expanded)link.setAttribute('aria-expanded',expanded);
     let content=concordanceContent.get(link);
     if(!content){
-      link.innerHTML='<span class="line-number"></span><span class="context-left" lang="ja"><span></span></span><mark lang="ja"></mark><span class="context-right" lang="ja"></span>';
+      link.innerHTML='<span class="line-number"></span><span class="context-left"><span></span></span><mark></mark><span class="context-right"></span>';
       content={row:null,ordinal:-1,context:-1,hrefScope:'',number:link.children[0] as HTMLElement,left:link.children[1].firstElementChild as HTMLElement,hit:link.children[2] as HTMLElement,right:link.children[3] as HTMLElement};
       concordanceContent.set(link,content);
     }
@@ -1364,6 +1365,8 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
     }
     if(rowChanged||content.context!==context||omitted){
       const bound=boundOutside(row,row.span.end+(row.right_context?.length??0));
+      const lang=corpusLang(run.dataset);
+      content.left.parentElement!.lang=lang;content.hit.lang=omitted?locale:lang;content.right.lang=lang;
       setConcordanceText(content.hit,matchText);
       const left=context?(row.left_context??[]).slice(-context):[],right=(row.right_context??[]).slice(0,context);
       setContext(content.left,left,bound);setContext(content.right,right,bound);
@@ -1442,8 +1445,10 @@ function renderEntryList(panel:HTMLElement,run:RunSnapshot){
     if(row.getAttribute('aria-expanded')!==expanded)row.setAttribute('aria-expanded',expanded);
     const failure=texts&&'error' in texts?texts.error:null,read=texts&&!('error' in texts)?entryContext(texts,line,context):null,signature=JSON.stringify([locale,context,read?0:failure??null,title]);
     if(renderSignatures.get(row)!==signature){
-      row.innerHTML='<span class="line-number"></span><span class="context-left" lang="ja"><span></span></span><mark lang="ja"></mark><span class="context-right" lang="ja"></span>';
+      row.innerHTML='<span class="line-number"></span><span class="context-left"><span></span></span><mark></mark><span class="context-right"></span>';
       const [number,left,hit,right]=[row.children[0] as HTMLElement,row.children[1].firstElementChild as HTMLElement,row.children[2] as HTMLElement,row.children[3] as HTMLElement];
+      const lang=corpusLang(run.dataset);
+      left.parentElement!.lang=lang;hit.lang=lang;right.lang=read?lang:locale;
       number.textContent=String(index+1);
       if(read){setContext(left,read.left,read.bound);hit.textContent=read.hit;setContext(right,read.right,read.bound);row.setAttribute('aria-label',`${title}, ${index+1}: ${read.text}`);}
       else{right.textContent=failure!=null?(locale==='ja'?`文を読み込めませんでした。${failure}`:`Could not load the sentence. ${failure}`):(locale==='ja'?'読み込んでいます…':'Loading…');row.setAttribute('aria-label',`${title}, ${index+1}`);}
@@ -1496,6 +1501,7 @@ async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement) {
     if(!inspecting)tokenDetails.open=!compactLayout.matches;
     inspecting={run,row};tokenData=data;tokenIndex=row.span.start;
     const [before,hit,after]=textAround(data.tokens,row.span.start,row.span.end);
+    for(const corpusText of [focusedSentence,$('#token-ribbon'),$('#dependency-diagram'),$('#dependency-evidence')])corpusText.lang=corpusLang(run.dataset);
     focusedSentence.innerHTML=escape(before)+'<mark>'+escape(hit)+'</mark>'+escape(after);
     renderSourceLinks(tokenSourceLinks,row);
     const roles=new Map(evidenceWords(row,data.tokens.length).filter(word=>word.roles.length).map(word=>[word.index,word.roles.join(' ')]));

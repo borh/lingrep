@@ -477,6 +477,7 @@ async fn header(
         });
     }
     let mut page = ReadingPage {
+        lang: provenance.artifact.analyzer().language_policy.clone(),
         debug_corpus: opening.corpus.clone(),
         debug_search: opening.search.clone(),
         show_excluded: opening.query.show_excluded,

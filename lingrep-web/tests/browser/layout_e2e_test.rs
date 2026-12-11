@@ -614,6 +614,7 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
     .await
     .unwrap();
     let hit = HitDetailFragment {
+        lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
         reference_ordinal: 0,
@@ -4189,6 +4190,7 @@ fn provenance_fixture_html() -> String {
     );
     for ordinal in 0..2 {
         html.push_str(&HitDetailFragment {
+        lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
             reference_ordinal: ordinal, workbench_id: "wb", revision: 1, pattern_key: 0,

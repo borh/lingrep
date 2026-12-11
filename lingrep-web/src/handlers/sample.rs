@@ -175,6 +175,8 @@ struct OpenedSentence {
     corpus: String,
     ordinal: u64,
     text: String,
+    /// The language tag of the corpus the sentence is from.
+    lang: String,
 }
 
 #[derive(Template)]
@@ -220,6 +222,7 @@ async fn sample_page(
             corpus: slot.name.as_str().to_owned(),
             ordinal,
             text,
+            lang: ready.language().to_owned(),
         });
         identity = Some(ready.identity);
     }
@@ -349,6 +352,7 @@ pub async fn run_sample(
             admission = snapshot.admission.clone();
             overlaps = Some(snapshot.run_options.overlaps);
         }
+        let lang = ready.language().to_owned();
         let report = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let schema = ready.artifact.token_schema().ok()?;
@@ -372,7 +376,7 @@ pub async fn run_sample(
         })
         .await;
         return match report {
-            Ok(Some(report)) => render_report(report, None),
+            Ok(Some(report)) => render_report(report, None, lang),
             Ok(None) => stored_unavailable(),
             Err(_) => fragment(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -439,6 +443,7 @@ pub async fn run_sample(
     };
     if let Some(analyzer) = live {
         let semantic_identity = analyzer.record.semantic_identity.clone();
+        let lang = analyzer.record.language_policy.clone();
         let result = analyzer
             .analyze(pattern, sample, definition.clone(), permit)
             .await;
@@ -447,7 +452,7 @@ pub async fn run_sample(
                 if let Some(run) = &mut report.run {
                     run.compare_with_corpus(&semantic_identity, corpus_record.as_ref());
                 }
-                render_report(report, definition.as_deref())
+                render_report(report, definition.as_deref(), lang)
             }
             Err(crate::sample_analyzer::LiveSampleError::TimedOut) => fragment(
                 StatusCode::GATEWAY_TIMEOUT,
@@ -518,11 +523,11 @@ pub async fn run_sample(
         if let Some(run) = &mut report.run {
             run.compare_with_corpus(&analyzer.semantic_identity, corpus_record.as_ref());
         }
-        Ok::<_, TokenizerUnavailable>(Ok(report))
+        Ok::<_, TokenizerUnavailable>(Ok((report, analyzer.language_policy)))
     })
     .await;
     match outcome {
-        Ok(Ok(Ok(report))) => render_report(report, definition.as_deref()),
+        Ok(Ok(Ok((report, lang)))) => render_report(report, definition.as_deref(), lang),
         Ok(Ok(Err(settings))) => missing_corpus_analyzer(Some(&settings)),
         Ok(Err(TokenizerUnavailable::NoDictionary)) => fragment(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -573,10 +578,16 @@ fn missing_corpus_analyzer(settings: Option<&[&str]>) -> Response {
     )
 }
 
-fn render_report(report: crate::sample::SampleReport, definition: Option<&str>) -> Response {
+/// Renders `report`, marking the sample's text as `lang`, the language its analyzer records.
+fn render_report(
+    report: crate::sample::SampleReport,
+    definition: Option<&str>,
+    lang: String,
+) -> Response {
     SampleResults {
         analysis: report.analysis,
         run: report.run,
+        lang,
     }
     .render_for(definition)
     .map(Html)

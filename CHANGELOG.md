@@ -65,6 +65,13 @@ See the [0.13.0 release notes](docs/release-notes/v0.13.0.md) for an overview an
 
 - `ling matches --ending-report` writes its report with the file mode the
   process umask gives a new file. The report was readable only by its owner.
+- The web interface marks corpus text with the language the corpus's analysis
+  records, as the static report does. It marked all corpus text `lang="ja"`,
+  so a browser chose Japanese fonts and line breaking, and a screen reader a
+  Japanese voice, for a corpus in another language. A Vibrato or Sudachi
+  corpus is still marked `ja`; a CoNLL-U corpus, whose analysis names no
+  language, is marked `und`. The sample debugger marks a sample with the
+  language of the analyzer that ran it.
 
 ## [0.12.1] - 2026-12-08
 

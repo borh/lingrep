@@ -666,7 +666,7 @@ const hitControllers = new WeakMap();
 const FILTER_GROUPS = {
   surface: {
     source: ".surface-filter", controls: ".surface-filter, [data-quick-variation]",
-    value: "variation", quickValue: "quickVariation", label: "[lang=ja]",
+    value: "variation", quickValue: "quickVariation", label: "[lang]",
   },
   section: {
     source: ".section-filter", controls: ".section-filter, [data-quick-section]",
@@ -1356,7 +1356,7 @@ function applyRowFilters(detail) {
   }
   const surfaceLabel = surfaceSelected === "all"
     ? null
-    : surfaceButton?.querySelector("[lang=ja]")?.textContent ?? "";
+    : surfaceButton?.querySelector("[lang]")?.textContent ?? "";
   const sectionLabel = !hasSectionDimension
     ? undefined
     : sectionSelected === "all"
@@ -2278,8 +2278,9 @@ if (typeof document !== "undefined") {
             chip.dataset[group.quickValue] = button.dataset[group.value];
             chip.setAttribute("aria-pressed", String(button.dataset[group.value] === selected));
             const label = document.createElement("span");
-            if (kind === "surface") label.lang = "ja";
-            label.textContent = button.querySelector(group.label)?.textContent ?? "";
+            const source = button.querySelector(group.label);
+            if (kind === "surface") label.lang = source?.lang ?? "";
+            label.textContent = source?.textContent ?? "";
             const count = document.createElement("small");
             count.textContent = button.querySelector(".ranked-count")?.textContent ?? "";
             chip.append(label, " ", count);

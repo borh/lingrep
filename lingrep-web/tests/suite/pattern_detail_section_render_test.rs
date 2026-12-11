@@ -48,6 +48,7 @@ fn render_with(hits: Vec<RetainedHitText>, sections: &SectionAvailability) -> St
         lingrep_web::snapshot::PatternKey::new(0).unwrap(),
     );
     PatternDetailFragment {
+        lang: "ja",
         definition: None,
         chains: None,
         chained: None,

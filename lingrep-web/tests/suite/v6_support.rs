@@ -72,6 +72,22 @@ pub fn build_artifact_with_spans(
     metadata: Vec<lingrep_core::corpus::Metadata>,
     spans: Vec<Vec<lingrep_core::token_match::SentenceSpan>>,
 ) -> ArtifactFixture {
+    build_artifact_analyzed_by(
+        &lingrep_corpus::vibrato_fixture_descriptor(),
+        documents,
+        sections,
+        metadata,
+        spans,
+    )
+}
+
+fn build_artifact_analyzed_by(
+    descriptor: &lingrep_core::analysis::AnalyzerDescriptor,
+    documents: Vec<(&str, u64, bool, Vec<Vec<TokenInfo>>)>,
+    sections: Vec<Vec<String>>,
+    metadata: Vec<lingrep_core::corpus::Metadata>,
+    spans: Vec<Vec<lingrep_core::token_match::SentenceSpan>>,
+) -> ArtifactFixture {
     let documents = documents
         .into_iter()
         .map(|(name, group, external, sentences)| (name.to_owned(), group, external, sentences))
@@ -96,9 +112,9 @@ pub fn build_artifact_with_spans(
             analysis: AnalysisInputs::new(
                 ReaderIdentity::from_bytes([1; 32]),
                 AdmissionIdentity::from_bytes([2; 32]),
-                &lingrep_corpus::vibrato_fixture_descriptor(),
+                descriptor,
             ),
-            analyzer: lingrep_corpus::AnalyzerRecord::vibrato_fixture(),
+            analyzer: lingrep_corpus::AnalyzerRecord::from_descriptor(descriptor),
             dictionary: DictionaryFingerprint::from_bytes([3; 32]),
             trust: lingrep_corpus::TrustClass::LocallyExecuted,
             temp_budget: Arc::new(TempBudget::new(16 * 1024 * 1024)),
@@ -213,6 +229,10 @@ fn ready_fixture_with_spans(
         Vec::new(),
         spans,
     );
+    ready(identity, fixture)
+}
+
+fn ready(identity: &str, fixture: ArtifactFixture) -> (ArtifactFixture, ReadyCorpus) {
     let ready = ReadyCorpus::from_artifact(
         CorpusIdentity::new(identity),
         open_artifact(&fixture),
@@ -239,7 +259,46 @@ pub fn runtime_fixture_with_spans(
     sentences: Vec<Vec<TokenInfo>>,
     spans: Vec<Vec<lingrep_core::token_match::SentenceSpan>>,
 ) -> (ArtifactFixture, Arc<CorpusRuntime>) {
-    let (fixture, ready) = ready_fixture_with_spans(identity, sentences, spans);
+    runtime(ready_fixture_with_spans(identity, sentences, spans))
+}
+
+/// A runtime over a corpus whose analysis records `language` and otherwise matches
+/// [`runtime_fixture`]'s.
+pub fn runtime_fixture_in_language(
+    identity: &str,
+    language: &str,
+    sentences: Vec<Vec<TokenInfo>>,
+) -> (ArtifactFixture, Arc<CorpusRuntime>) {
+    let base = lingrep_corpus::vibrato_fixture_descriptor();
+    let descriptor = lingrep_core::analysis::AnalyzerDescriptor::new(
+        base.family(),
+        base.profile(),
+        base.segmentation(),
+        base.normalization(),
+        language,
+        base.boundary_policy(),
+        *base.implementation_digest(),
+        *base.resource_manifest_digest(),
+        *base.projection_policy_digest(),
+        *base.alignment_policy_digest(),
+        *base.component_closure_digest(),
+        *base.output_config_digest(),
+        base.schema_digest(),
+    )
+    .unwrap();
+    let fixture = build_artifact_analyzed_by(
+        &descriptor,
+        vec![("fixture.md", 0, false, sentences)],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    runtime(ready(identity, fixture))
+}
+
+fn runtime(
+    (fixture, ready): (ArtifactFixture, ReadyCorpus),
+) -> (ArtifactFixture, Arc<CorpusRuntime>) {
     let context = Arc::new(lingrep_web::server_context::ServerContext::new("/tmp/dict").unwrap());
     let runtime = Arc::new(CorpusRuntime::from_ready(
         ready.identity,

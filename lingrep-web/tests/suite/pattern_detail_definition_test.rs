@@ -70,6 +70,7 @@ fn render(definition: Option<PatternDefinitionView>) -> String {
         lingrep_web::snapshot::PatternKey::new(0).unwrap(),
     );
     PatternDetailFragment {
+        lang: "ja",
         definition,
         chains: None,
         chained: None,

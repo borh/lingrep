@@ -24,6 +24,7 @@ fn large_concordance_renders_every_row_with_lazy_inspection() {
         lingrep_web::snapshot::PatternKey::new(0).unwrap(),
     );
     let html = PatternDetailFragment {
+        lang: "ja",
         definition: None,
         chains: None,
         chained: None,

@@ -126,6 +126,8 @@ pub(crate) struct ReadingParagraphChoice {
 #[derive(Template)]
 #[template(path = "fragments/reading.html")]
 pub(crate) struct ReadingPage {
+    /// The language tag of the corpus text.
+    pub lang: String,
     pub debug_corpus: Option<String>,
     pub debug_search: Option<(String, u64)>,
     pub show_excluded: bool,
@@ -278,6 +280,7 @@ mod tests {
 
     fn empty_page() -> ReadingPage {
         ReadingPage {
+            lang: "ja".into(),
             debug_corpus: None,
             debug_search: None,
             show_excluded: false,

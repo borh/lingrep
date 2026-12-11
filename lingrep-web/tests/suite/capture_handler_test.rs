@@ -357,6 +357,7 @@ fn outer_capture_fragment(site: OuterCaptureSite, payload: &str) -> String {
         OuterCaptureSite::Text => capture.text = payload.into(),
     }
     HitDetailFragment {
+        lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
         reference_ordinal: 0,
@@ -410,6 +411,7 @@ fn hit_detail_renders_typed_graph_bindings() {
         },
     ];
     let html = HitDetailFragment {
+        lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
         reference_ordinal: 0,
