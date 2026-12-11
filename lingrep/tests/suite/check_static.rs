@@ -40,6 +40,45 @@ fn check(source: &str, flags: &[&str]) -> Value {
 }
 
 #[test]
+fn check_points_nfa_state_budget_errors_at_the_emitting_definition() {
+    let directory = TempDir::new().unwrap();
+    let catalog = directory.path().join("limit.lx");
+    std::fs::write(
+        &catalog,
+        "fragment pair := (a | b).\n\nexpensive := @pair{17}.\n",
+    )
+    .unwrap();
+    for flags in [&[][..], &["--json"][..]] {
+        let output = lingrep_without_dictionary()
+            .args(flags)
+            .args(["check", "--patterns"])
+            .arg(&catalog)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for expected in [
+            "LimitExceeded",
+            "NFA states",
+            "expensive",
+            "262143",
+            "131072",
+        ] {
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+        }
+        if flags.is_empty() {
+            assert!(diagnostic.contains("limit.lx:3:1"), "{diagnostic}");
+        } else {
+            assert!(diagnostic.contains("\"line\":3"), "{diagnostic}");
+        }
+    }
+}
+
+#[test]
 fn check_warns_about_a_test_no_token_satisfies() {
     let source = "a := [text=x] [upos=VERB & upos=NOUN].\n";
     let report = check(source, &[]);

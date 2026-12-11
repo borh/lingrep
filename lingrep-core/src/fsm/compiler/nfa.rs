@@ -13,7 +13,8 @@ use std::sync::Arc;
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
 use super::limits::CompileLimits;
 use super::model::{
-    BoundExpr, BoundProgram, DefinitionId, ExecutionDefinition, ExecutionRoute, Metadata,
+    BoundDefinition, BoundExpr, BoundProgram, DefinitionId, ExecutionDefinition, ExecutionRoute,
+    Metadata,
 };
 
 pub(super) struct NfaOutput {
@@ -93,7 +94,7 @@ impl<'a> CompatibilityLowerer<'a> {
                     definition
                         .expr()
                         .expect("ordinary patterns have expressions"),
-                    definition.id,
+                    definition,
                     &source_label,
                 )?;
 
@@ -106,6 +107,7 @@ impl<'a> CompatibilityLowerer<'a> {
                         finals: lowered.cost.finals,
                         ..NfaCost::default()
                     },
+                    definition,
                     &source_label,
                 )?;
 
@@ -156,12 +158,12 @@ impl<'a> CompatibilityLowerer<'a> {
     fn lower_expr(
         &mut self,
         expr: &BoundExpr,
-        root_definition: DefinitionId,
+        root_definition: &BoundDefinition,
         source_label: &Arc<str>,
     ) -> Result<LoweredExpr, CompileError> {
         let mut work = vec![WorkItem::Enter(expr)];
         let mut values = Vec::new();
-        let mut active_definitions = HashSet::from([root_definition]);
+        let mut active_definitions = HashSet::from([root_definition.id]);
 
         while let Some(item) = work.pop() {
             match item {
@@ -172,7 +174,7 @@ impl<'a> CompatibilityLowerer<'a> {
                             let predicate_owned_bytes =
                                 predicate_owned_bytes(predicate, source_label)?;
                             let cost = token_cost(predicate_owned_bytes);
-                            self.ensure_cost(cost, source_label)?;
+                            self.ensure_cost(cost, root_definition, source_label)?;
                             self.charge_generated_owned_bytes(predicate_owned_bytes, source_label)?;
                             values.push(LoweredExpr {
                                 element: PatternElement::TokenSpec(TokenSpec {
@@ -197,7 +199,7 @@ impl<'a> CompatibilityLowerer<'a> {
                                 transition_owned_bytes: owned_bytes,
                                 ..NfaCost::default()
                             };
-                            self.ensure_cost(cost, source_label)?;
+                            self.ensure_cost(cost, root_definition, source_label)?;
                             self.charge_generated_owned_bytes(owned_bytes, source_label)?;
                             values.push(LoweredExpr {
                                 element: PatternElement::Assertion(assertion.clone()),
@@ -228,7 +230,7 @@ impl<'a> CompatibilityLowerer<'a> {
                                 transition_owned_bytes: owned_bytes,
                                 ..NfaCost::default()
                             };
-                            self.ensure_cost(cost, source_label)?;
+                            self.ensure_cost(cost, root_definition, source_label)?;
                             self.charge_generated_owned_bytes(owned_bytes, source_label)?;
                             values.push(LoweredExpr {
                                 element: PatternElement::Assertion(assertion),
@@ -327,7 +329,7 @@ impl<'a> CompatibilityLowerer<'a> {
                     };
                     for child in children {
                         cost = sequence_cost(cost, child.cost, source_label)?;
-                        self.ensure_cost(cost, source_label)?;
+                        self.ensure_cost(cost, root_definition, source_label)?;
                         elements.push(child.element);
                     }
                     cost.element_owned_bytes = checked_owned_add(
@@ -349,7 +351,7 @@ impl<'a> CompatibilityLowerer<'a> {
                     let mut cost = NfaCost::default();
                     for child in children {
                         cost = alternation_cost(cost, child.cost, source_label)?;
-                        self.ensure_cost(cost, source_label)?;
+                        self.ensure_cost(cost, root_definition, source_label)?;
                         elements.push(child.element);
                     }
                     cost.element_owned_bytes = checked_owned_add(
@@ -371,7 +373,7 @@ impl<'a> CompatibilityLowerer<'a> {
                         )
                     })?;
                     let cost = repeat_cost(child.cost, min, max, source_label)?;
-                    self.ensure_cost(cost, source_label)?;
+                    self.ensure_cost(cost, root_definition, source_label)?;
                     values.push(LoweredExpr {
                         element: PatternElement::Repeat {
                             element: Box::new(child.element),
@@ -408,13 +410,15 @@ impl<'a> CompatibilityLowerer<'a> {
         Ok(())
     }
 
-    fn charge(&mut self, cost: NfaCost, source_label: &Arc<str>) -> Result<(), CompileError> {
+    fn charge(
+        &mut self,
+        cost: NfaCost,
+        definition: &BoundDefinition,
+        source_label: &Arc<str>,
+    ) -> Result<(), CompileError> {
         self.states = checked_add(self.states, cost.states, source_label)?;
         if self.states > self.limits.max_nfa_states() {
-            return Err(limit_error(
-                source_label,
-                "lingrep patterns program exceeds the NFA states budget",
-            ));
+            return Err(self.state_limit_error(definition, self.states));
         }
 
         self.transitions = checked_add(self.transitions, cost.transitions, source_label)?;
@@ -443,17 +447,33 @@ impl<'a> CompatibilityLowerer<'a> {
         Ok(())
     }
 
-    fn ensure_cost(&self, cost: NfaCost, source_label: &Arc<str>) -> Result<(), CompileError> {
+    fn state_limit_error(&self, definition: &BoundDefinition, states: usize) -> CompileError {
+        diagnostic_at(
+            &self.program.sources,
+            definition.span,
+            DiagnosticCode::LimitExceeded,
+            &format!(
+                "`{}` exceeds the NFA states budget ({} states, limit {})",
+                definition.name,
+                states,
+                self.limits.max_nfa_states(),
+            ),
+        )
+    }
+
+    fn ensure_cost(
+        &self,
+        cost: NfaCost,
+        definition: &BoundDefinition,
+        source_label: &Arc<str>,
+    ) -> Result<(), CompileError> {
         let states = checked_add(
             self.states,
             checked_add(cost.states, 1, source_label)?,
             source_label,
         )?;
         if states > self.limits.max_nfa_states() {
-            return Err(limit_error(
-                source_label,
-                "lingrep patterns program exceeds the NFA states budget",
-            ));
+            return Err(self.state_limit_error(definition, states));
         }
 
         let transitions = checked_add(

@@ -87,6 +87,14 @@ includes compatibility predicates, payloads duplicated across consuming
 transitions, catalog names, and deep-cloned catalog metadata. These are charged
 before each allocation; this counter is not RSS.
 
+When a sequence joins two expressions, the compiler copies the suffix NFA at
+each accepting endpoint of the prefix. Alternation and bounded repetition can
+create many such endpoints, so a short sequence of fragment references can
+exceed the state budget. The diagnostic names the emitting definition and
+reports the first projected count that exceeds the limit. A trailing
+`followed_by(@END)` checks for `@END` without including it in the match span
+and without copying it at each accepting endpoint.
+
 Boolean token tests have two independent budgets with separate diagnostics.
 `TokenTestTooComplex` bounds the number of branches produced by distributing a
 `[…]` into disjunctive normal form. `TokenTestExpansionTooLarge` bounds the node
