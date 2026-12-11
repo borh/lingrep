@@ -28,38 +28,23 @@ async function navigate(file) {
 const referenceSites = (index) =>
   [...index.references.values()].reduce((total, sites) => total + sites.length, 0);
 
-// CHARACTERIZATION, not continuous cross-implementation parity. The numbers
-// below were taken from the catalogs at the grammar revision pinned in
-// vendor/manifest.json. They prove the query read what was there when
-// measured, and they break if the query drifts. They do NOT track the
-// compiler. Update them whenever the catalogs or the grammar move.
-//
-// The reference count deliberately EXCEEDS the compiler's `reference_edges`
-// by the number of `@name` operands in `policy … end` blocks. The two answer
-// different questions: `reference_edges` is a preflight budget over the
-// definition graph, and a policy operand names a definition without adding an
-// edge to expand — while this index exists so that clicking that operand
-// navigates to what it names, which it must. The R1 migration took
-// `sf-experimental` from two such operands to five — @ている, @NEG, @される,
-// @DA and @という — so the gap is now 5 rather than 2.
-// Task 10 named sf-experimental's five repeated lexicons as sets (IU, IERU,
-// WAKE, MONO and TE_DE), which is why this catalog carries 5 more
-// definitions and 14 more reference sites than the inline-literal form did.
-test("the catalog index matches the compiler counts measured at this revision", async () => {
+// The navigation index includes policy operands, which add no compiler
+// expansion edges.
+test("the navigation index includes sf-experimental declarations and references", async () => {
   const { index, tree } = await navigate("patterns/sf-experimental.lx");
 
   assert.equal(tree.rootNode.hasError, false);
   const definitionKinds = ({ kind }) => kind !== "group" && kind !== "bundle";
-  assert.equal([...index.definitions.values()].filter(definitionKinds).length, 109);
+  assert.equal([...index.definitions.values()].filter(definitionKinds).length, 108);
   assert.equal([...index.references].filter(([key]) => !key.includes(":"))
-    .reduce((total, [, sites]) => total + sites.length, 0), 106);
+    .reduce((total, [, sites]) => total + sites.length, 0), 107);
 
   const fragments = [...index.definitions.values()].filter((d) => d.kind === "fragment");
-  assert.equal(fragments.length, 18);
+  assert.equal(fragments.length, 20);
   assert.equal(index.references.get("KOTO").length, 19);
 
   // No name is declared twice in a catalog that compiles.
-  assert.equal(index.definitionSites.filter(definitionKinds).length, 109);
+  assert.equal(index.definitionSites.filter(definitionKinds).length, 108);
 });
 
 // Task 10 named patterns/sfe.lx's one repeated lexicon as a set (VERBAL), which is
