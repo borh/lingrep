@@ -3257,6 +3257,46 @@ async fn select_question_kwic(driver: &WebDriver) -> WebDriverResult<()> {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn result_scope_stays_with_the_count_when_excluding_a_value() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        select_question_kwic(&driver).await?;
+        driver.find(By::Id("scope-toggle")).await?.click().await?;
+        wait_for(&driver, "return !document.querySelector('#metadata-picker').hidden", "the scope picker").await?;
+        driver.execute(
+            "const field = document.querySelector('#metadata-field'); field.value = 'genre'; field.dispatchEvent(new Event('change'));",
+            Vec::new(),
+        ).await?;
+        let value = "[...document.querySelectorAll('.metadata-value')].find(label => label.children[1].textContent === 'novel')";
+        wait_for(&driver, &format!("return !!({value}) && !document.querySelector('#metadata-values').inert"), "the genre values").await?;
+        driver.execute(&format!("({value}).querySelector('input').click()"), Vec::new()).await?;
+        let scope = "const scope = document.querySelector('.result-scope'); return scope && !scope.hidden && scope.textContent";
+        wait_for(&driver, &format!("return /include.*novel/i.test((() => {{ {scope} }})())"), "the result scope includes novels").await?;
+        driver.execute(
+            "const fetchRun = window.fetch; window.fetch = async (url, options) => { \
+             if (options?.method === 'POST' && String(url).endsWith('/runs')) { \
+               await new Promise(release => { window.releaseScopeSearch = release; }); \
+             } return fetchRun(url, options); };",
+            Vec::new(),
+        ).await?;
+        driver.find(By::Id("metadata-exclude")).await?.click().await?;
+        wait_for(&driver, "return !!window.releaseScopeSearch", "the exclusion search is waiting").await?;
+        observed(&driver,
+            &format!("return [/exclude.*novel/i.test(document.querySelector('#scope-chips').textContent), /include.*novel/i.test((() => {{ {scope} }})())]"),
+            json!([true, true]), "the pending exclusion and the previous result retain their own scopes").await?;
+        driver.execute("window.releaseScopeSearch()", Vec::new()).await?;
+        wait_for(&driver, &format!("return /exclude.*novel/i.test((() => {{ {scope} }})())"), "the result scope excludes novels").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn escape_closes_the_condition_picker_and_the_phone_question_actions() -> WebDriverResult<()>
 {
     let driver = driver().await?;
@@ -4750,7 +4790,7 @@ async fn a_repeated_search_does_not_shift_the_page() -> WebDriverResult<()> {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn the_result_list_is_one_tab_stop_crossed_with_arrow_keys() -> WebDriverResult<()> {
+async fn tab_enters_the_result_list_on_a_match_with_arrow_key_guidance() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
     let result: WebDriverResult<()> = async {
@@ -4778,8 +4818,15 @@ async fn the_result_list_is_one_tab_stop_crossed_with_arrow_keys() -> WebDriverR
         observed(&driver, before, json!(true), "focus on the control before the list").await?;
         driver.action_chain().send_keys(Key::Tab).perform().await?;
         let entered = at(&driver).await?;
-        assert_eq!(entered["at"], 0, "{entered}");
+        assert_eq!(entered["at"], 1, "{entered}");
+        assert_eq!(entered["row"], true, "{entered}");
         assert_eq!(entered["stops"], 1, "{entered}");
+        observed(&driver,
+            "const note = document.getElementById(document.activeElement.getAttribute('aria-describedby')); \
+             return !!note && note.getBoundingClientRect().width > 1 && note.textContent.includes('arrow keys');",
+            json!(true), "keyboard focus reveals the navigation instructions").await?;
+        driver.action_chain().send_keys(Key::Home).perform().await?;
+        assert_eq!(at(&driver).await?["at"], 0);
         driver.action_chain().send_keys(Key::Down).perform().await?;
         assert_eq!(at(&driver).await?["at"], 1);
         driver.action_chain().send_keys(Key::Down).send_keys(Key::Down).perform().await?;

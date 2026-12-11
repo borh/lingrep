@@ -110,17 +110,35 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
       ['metadata-validation','Use whole numbers within this field’s bounds, with the minimum no greater than the maximum.','項目の範囲内の整数で、下限が上限を超えない値を入力してください。'],
     ]){const node=$('#'+id),message=text(en,ja);if(node.textContent!==message)node.textContent=message;}
   }
-  const label=(field: string)=>config.labels?.[`@document.${field}`]?.labels?.[getLocale()]??(getLocale()==='en'?field.replaceAll('_',' '):field);
+  const label=(field: string,locale=getLocale())=>config.labels?.[`@document.${field}`]?.labels?.[locale]??(locale==='en'?field.replaceAll('_',' '):field);
   const api=async (path: string): Promise<MetadataResult>=>{const response=await fetch(serviceURL(path));const data=await response.json();if(!response.ok)throw new Error(data.error??`HTTP ${response.status}`);return data;};
   function changedScope(runSearch=true) {
     state.raw=$<HTMLInputElement>('#where').value;
     renderChips();changed(runSearch);
     clearTimeout(searchTimer);if(runSearch)searchTimer=setTimeout(search,300);
   }
+  function conditions(locale: Locale): [string,string][] {
+    const labels: [string,string][]=[];
+    for(const [key,condition] of Object.entries(state.metadata)) {
+      const field=label(key,locale);
+      if(condition.numeric) {
+        if(condition.min||condition.max)labels.push([key,`${field}: ${condition.min||'…'}–${condition.max||'…'}`]);
+      } else if(condition.values.length) {
+        const mode=locale==='ja'?(condition.exclude?'除外':'含める'):(condition.exclude?'exclude':'include');
+        const values=condition.values.map(value=>{
+          const literal=String(value);
+          const fallback=condition.labels&&Object.hasOwn(condition.labels,literal)?condition.labels[literal]:literal;
+          return metadataValueLabel(config,key,value,locale,fallback);
+        });
+        labels.push([key,`${field} (${mode}): ${values.join(', ')}`]);
+      }
+    }
+    return labels;
+  }
   function renderChips() {
-    const active=Object.entries(state.metadata).filter(([,c])=>c.numeric?(c.min!==''&&c.min!=null)||(c.max!==''&&c.max!=null):c.values?.length);
+    const active=conditions(getLocale());
     $('#scope-label').textContent=active.length||state.raw?text('selected documents','条件に合う文書'):text('all documents','すべての文書');
-    $('#scope-chips').innerHTML=active.map(([key,c])=>`<button type="button" class="scope-chip" data-field="${esc(key)}">${esc(label(key))}: ${c.numeric?`${esc(c.min??'…')}–${esc(c.max??'…')}`:esc(c.values.map(v=>metadataValueLabel(config,key,v,getLocale(),c.labels&&Object.hasOwn(c.labels,String(v))?c.labels[String(v)]:String(v))).join(', '))}<span aria-hidden="true"> ×</span></button>`).join('');
+    $('#scope-chips').innerHTML=active.map(([key,description])=>`<button type="button" class="scope-chip" data-field="${esc(key)}">${esc(description)}<span aria-hidden="true"> ×</span></button>`).join('');
     for(const button of $('#scope-chips').querySelectorAll<HTMLButtonElement>('button'))button.addEventListener('click',()=>{delete state.metadata[button.dataset.field??''];changedScope();if(button.dataset.field===key)loadValues();});
     $('#clause-preview').textContent=scopeClause(state.metadata,state.raw)||text('All documents','すべての文書');
   }
@@ -138,7 +156,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
       $<HTMLSelectElement>('#metadata-field').innerHTML=fields.map(f=>`<option value="${esc(f.key)}">${esc(label(f.key))} (${f.present.toLocaleString()})</option>`).join('');
       key=initialKey;$<HTMLInputElement>('#metadata-query').value='';
       $<HTMLSelectElement>('#metadata-field').value=key;
-      $('#metadata-state').textContent=text(`${fields.length} metadata fields · counts are documents in this corpus.`,`${fields.length} 個のメタデータ項目 · 件数はコーパス内の文書数です。`);
+      $('#metadata-state').textContent='';
       after='';previous=[];await loadValues(initialValues);
     }catch(error){if(epoch===requestId)$('#metadata-state').textContent=errorMessage(error);}
   }
@@ -253,7 +271,12 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
     label.hidden=!visible;
     input.disabled=disabled;
     validateReadingNumbers();
-  },where:()=>scopeClause(state.metadata,$<HTMLInputElement>('#where').value),entries:()=>({metadata:JSON.stringify(state.metadata),raw:$<HTMLInputElement>('#where').value,context:state.context,lines:state.lines}),restore(params:URLSearchParams){
+  },where:()=>scopeClause(state.metadata,$<HTMLInputElement>('#where').value),scopeSummary(locale:Locale){
+    const labels=conditions(locale).map(([,description])=>description);
+    const raw=$<HTMLInputElement>('#where').value.trim();
+    if(raw)labels.push(raw);
+    return labels.join(' · ');
+  },entries:()=>({metadata:JSON.stringify(state.metadata),raw:$<HTMLInputElement>('#where').value,context:state.context,lines:state.lines}),restore(params:URLSearchParams){
     clearTimeout(searchTimer);clearTimeout(valueTimer);++requestId;Object.assign(state,questionSettings(params));
     $<HTMLInputElement>('#where').value=state.raw;$<HTMLInputElement>('#context-size').value=String(state.context);$<HTMLInputElement>('#line-limit').value=String(state.lines);
     for(const input of document.querySelectorAll('.number-span'))input.removeAttribute('aria-invalid');

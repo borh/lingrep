@@ -156,7 +156,7 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
                 node.textContent = message;
         }
     }
-    const label = (field) => config.labels?.[`@document.${field}`]?.labels?.[getLocale()] ?? (getLocale() === 'en' ? field.replaceAll('_', ' ') : field);
+    const label = (field, locale = getLocale()) => config.labels?.[`@document.${field}`]?.labels?.[locale] ?? (locale === 'en' ? field.replaceAll('_', ' ') : field);
     const api = async (path) => { const response = await fetch(serviceURL(path)); const data = await response.json(); if (!response.ok)
         throw new Error(data.error ?? `HTTP ${response.status}`); return data; };
     function changedScope(runSearch = true) {
@@ -167,10 +167,30 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
         if (runSearch)
             searchTimer = setTimeout(search, 300);
     }
+    function conditions(locale) {
+        const labels = [];
+        for (const [key, condition] of Object.entries(state.metadata)) {
+            const field = label(key, locale);
+            if (condition.numeric) {
+                if (condition.min || condition.max)
+                    labels.push([key, `${field}: ${condition.min || '…'}–${condition.max || '…'}`]);
+            }
+            else if (condition.values.length) {
+                const mode = locale === 'ja' ? (condition.exclude ? '除外' : '含める') : (condition.exclude ? 'exclude' : 'include');
+                const values = condition.values.map(value => {
+                    const literal = String(value);
+                    const fallback = condition.labels && Object.hasOwn(condition.labels, literal) ? condition.labels[literal] : literal;
+                    return metadataValueLabel(config, key, value, locale, fallback);
+                });
+                labels.push([key, `${field} (${mode}): ${values.join(', ')}`]);
+            }
+        }
+        return labels;
+    }
     function renderChips() {
-        const active = Object.entries(state.metadata).filter(([, c]) => c.numeric ? (c.min !== '' && c.min != null) || (c.max !== '' && c.max != null) : c.values?.length);
+        const active = conditions(getLocale());
         $('#scope-label').textContent = active.length || state.raw ? text('selected documents', '条件に合う文書') : text('all documents', 'すべての文書');
-        $('#scope-chips').innerHTML = active.map(([key, c]) => `<button type="button" class="scope-chip" data-field="${esc(key)}">${esc(label(key))}: ${c.numeric ? `${esc(c.min ?? '…')}–${esc(c.max ?? '…')}` : esc(c.values.map(v => metadataValueLabel(config, key, v, getLocale(), c.labels && Object.hasOwn(c.labels, String(v)) ? c.labels[String(v)] : String(v))).join(', '))}<span aria-hidden="true"> ×</span></button>`).join('');
+        $('#scope-chips').innerHTML = active.map(([key, description]) => `<button type="button" class="scope-chip" data-field="${esc(key)}">${esc(description)}<span aria-hidden="true"> ×</span></button>`).join('');
         for (const button of $('#scope-chips').querySelectorAll('button'))
             button.addEventListener('click', () => { delete state.metadata[button.dataset.field ?? '']; changedScope(); if (button.dataset.field === key)
                 loadValues(); });
@@ -193,7 +213,7 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
             key = initialKey;
             $('#metadata-query').value = '';
             $('#metadata-field').value = key;
-            $('#metadata-state').textContent = text(`${fields.length} metadata fields · counts are documents in this corpus.`, `${fields.length} 個のメタデータ項目 · 件数はコーパス内の文書数です。`);
+            $('#metadata-state').textContent = '';
             after = '';
             previous = [];
             await loadValues(initialValues);
@@ -388,7 +408,13 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
             label.hidden = !visible;
             input.disabled = disabled;
             validateReadingNumbers();
-        }, where: () => scopeClause(state.metadata, $('#where').value), entries: () => ({ metadata: JSON.stringify(state.metadata), raw: $('#where').value, context: state.context, lines: state.lines }), restore(params) {
+        }, where: () => scopeClause(state.metadata, $('#where').value), scopeSummary(locale) {
+            const labels = conditions(locale).map(([, description]) => description);
+            const raw = $('#where').value.trim();
+            if (raw)
+                labels.push(raw);
+            return labels.join(' · ');
+        }, entries: () => ({ metadata: JSON.stringify(state.metadata), raw: $('#where').value, context: state.context, lines: state.lines }), restore(params) {
             clearTimeout(searchTimer);
             clearTimeout(valueTimer);
             ++requestId;

@@ -13,12 +13,12 @@ const count = (value) => Number(value ?? 0).toLocaleString(locale === 'ja' ? 'ja
 let locale = storedLocale(globalThis.localStorage, navigator.language);
 const en = Object.fromEntries([...document.querySelectorAll('[data-t]')].map(element => [element.dataset.t, element.textContent]));
 const ja = {
-    readingOptions: '表示の設定', questionActions: '問いの操作', questionNav: '問い', sampleNav: 'サンプルデバッガー', neighborsNav: '類似語', remix: '問いを複製', saveQuestion: '問いを保存', openQuestion: '開く', searchFor: '', among: 'の', update: '検索する', done: '完了', exclude: '選んだ値を除外', previousValues: '前の値', nextValues: '次の値', clearConditions: '条件を消去', textClause: '条件式を直接編集', kwicLines: 'KWIC の表示行数', contextLabel: '前後の文脈', contextTokens: 'トークンずつ', closeAnalysis: '用例を閉じる', tokenHelp: 'トークンを選ぶと、属性を確認できます。', remixTest: '条件を追加', showLatest: '新しい結果を表示', prototypeOptions: '検索の設定', searchNav: '検索', incumbentNav: '分析ツール', frequencyNav: '頻度', compareNav: '比較', helpNav: 'ヘルプ', stopReplay: '再生を停止', find: '', in: '', patternSource: 'パターンのソース', toSearch: 'で検索', draft: 'Ctrl+Enter または「検索する」で検索します。', formatSource: 'パターンを整形', run: '検索する', where: '文書の条件', edited: '編集済み · 検索して適用', ready: '検索できます。', stop: '検索を停止', retry: 'もう一度検索', live: '途中の結果を表示', compare: '前回と今回を並べる', replay: '検索の経過を再生', replayNote: '検索の経過を再生しています。', boundary: '検索結果について', paragraph: '段落を読む', document: '文書を読む',
+    readingOptions: '表示の設定', questionActions: '問いの操作', questionNav: '問い', sampleNav: 'サンプルデバッガー', neighborsNav: '類似語', remix: '問いを複製', saveQuestion: '問いを保存', openQuestion: '開く', searchFor: '', among: 'の', update: '検索する', exclude: '選んだ値を除外', previousValues: '前の値', nextValues: '次の値', clearConditions: '条件を消去', textClause: '条件式を直接編集', kwicLines: 'KWIC の表示行数', contextLabel: '前後の文脈', contextTokens: 'トークンずつ', closeAnalysis: '用例を閉じる', tokenHelp: 'トークンを選ぶと、属性を確認できます。', remixTest: '条件を追加', showLatest: '新しい結果を表示', prototypeOptions: '検索の設定', searchNav: '検索', incumbentNav: '分析ツール', frequencyNav: '頻度', compareNav: '比較', helpNav: 'ヘルプ', stopReplay: '再生を停止', find: '', in: '', patternSource: 'パターンのソース', toSearch: 'で検索', draft: 'Ctrl+Enter または「検索する」で検索します。', formatSource: 'パターンを整形', run: '検索する', where: '文書の条件', edited: '編集済み · 検索して適用', ready: '検索できます。', stop: '検索を停止', retry: 'もう一度検索', live: '途中の結果を表示', compare: '前回と今回を並べる', replay: '検索の経過を再生', replayNote: '検索の経過を再生しています。', boundary: '検索結果について', paragraph: '段落を読む', document: '文書を読む',
     current: '今回の結果', previous: '前回の完了した結果', completed: '検索完了', partial: '検索中 · 件数は途中経過', cancelled: '停止済み · 件数は途中経過', failed: '検索に失敗', retained: '表示中の用例', noLines: 'このパターンの用例はまだありません。', download: 'JSONL で保存', source: '検索条件と CLI コマンド', copy: 'CLI コマンドをコピー', copyFull: '検索全体のコマンドをコピー', copied: 'コピーしました', savedQuery: 'question.json をダウンロード', cliCorpus: 'CLI では question.json に記録されたコーパスを使います。', cliVectors: 'LINGREP_VECTORS_PATH に検索時と同じ単語ベクトルを指定します。', runNumber: '検索', scope: '文書の条件', all: 'すべての文書', soFar: '件が見つかりました', running: '検索しています', notTotal: '検索中の件数は途中経過です。', stopped: '検索を停止しました。途中の件数はコーパス全体の件数ではありません。', failedKeep: '検索に失敗しました。前回の検索結果を表示しています。', errorRetry: 'パターンや条件を確認して、もう一度検索してください。', draftRunning: '新しいパターンを編集中です。実行中の検索には影響しません。', keeping: '新しい検索の間、前回の完了した結果を表示しています。', loadingRead: '原文を読み込んでいます…', readError: '原文を読み込めませんでした。もう一度開いてください。', tokenContext: 'トークンによる前後の文脈', real: '検索', replayed: '記録した検索の再生', unknownProgress: '進捗の割合は不明', dependencies: '係り受け', viewBunsetsu: '文節', viewWords: '語', viewVertical: '全文（縦）', evidenceCaption: 'この用例が結び付ける語', evidenceWord: '語番号', evidenceRoles: '役割', evidenceText: '表層形', evidenceLemma: '辞書形', evidencePos: '品詞', evidenceHead: '係り先', evidenceRel: '関係', root: '文の中心', frequencyReturn: '頻度に戻る', occurrenceMissing: '頻度表の出現をこの検索で開けませんでした。',
 };
 const extra = { readingOptions: 'Reading options', questionActions: 'Question actions', stopReplay: 'Stop replay', current: 'Current results', previous: 'Previous results', completed: 'Complete', partial: 'Searching · counts are partial', cancelled: 'Stopped · counts are partial', failed: 'Run failed', retained: 'Displayed matches', noLines: 'No lines for this pattern yet.', download: 'Download JSONL', source: 'Query and CLI command', copy: 'Copy CLI command', copyFull: 'Copy full query command', copied: 'Copied', savedQuery: 'Download question.json', cliCorpus: 'Use the local corpus named in question.json.', cliVectors: 'Set LINGREP_VECTORS_PATH to the matching word vectors.', runNumber: 'Run', scope: 'Document condition', all: 'All documents', soFar: 'matches found', running: 'Searching', notTotal: 'Counts are partial until the run finishes.', stopped: 'Run stopped. Counts are partial.', failedKeep: 'Run failed. Previous results are retained.', errorRetry: 'Check the pattern or condition and search again.', draftRunning: 'Editing the next pattern. The current run is unchanged.', keeping: 'Showing previous results while searching.', loadingRead: 'Loading the original text…', readError: 'Could not load the original text. Open it again to retry.', tokenContext: 'Token context', real: 'Live run', replayed: 'Recorded run replay', unknownProgress: 'Scan percentage unavailable', occurrenceMissing: 'Could not open the frequency table occurrence in this run.' };
 const t = (key) => (locale === 'ja' ? ja[key] : null) ?? en[key] ?? extra[key] ?? key;
-Object.assign(ja, { catalogChanged: 'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。', catalogSearch: '今のパターンで検索', catalogDefault: '既定の問いを開く', skipQuestion: '問いへ移動', skip: '検索結果へ移動', noMatches: 'このパターンに一致する用例はありません。', partialCount: '途中までの件数', chooseDefinition: '検索する定義を 1 つ選んでください。', occurrenceNotFound: 'この検索には、その文で同じ語が同じ役割に入る用例がありません。', occurrenceChanged: '頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。', analysisChanged: 'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。', searchCurrentCorpus: '現在のコーパスで検索', resultLimit: '結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。', current: '用例', previous: '前回の完了した用例', boundaryBody: '検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。', return: '検索結果に戻る', during: '新しい検索の実行中は', keep: '前回の検索結果を表示' });
+Object.assign(ja, { closeConditions: '閉じる', metadataSummary: '条件を変更すると検索します。件数はコーパス内の文書数です。', catalogChanged: 'このリンクを作ったときから、サーバーのパターンが変わっています。今のパターンで検索すると、リンクを作ったときと結果が異なることがあります。', catalogSearch: '今のパターンで検索', catalogDefault: '既定の問いを開く', skipQuestion: '問いへ移動', skip: '検索結果へ移動', noMatches: 'このパターンに一致する用例はありません。', partialCount: '途中までの件数', chooseDefinition: '検索する定義を 1 つ選んでください。', occurrenceNotFound: 'この検索には、その文で同じ語が同じ役割に入る用例がありません。', occurrenceChanged: '頻度表を作ったときとコーパスまたはパターンが異なるため、用例を特定できません。', analysisChanged: 'この問いを保存したときから、コーパスの内容が変わっています。現在のコーパスで検索し直せます。', searchCurrentCorpus: '現在のコーパスで検索', resultLimit: '結果が多すぎて保持できません。パターンや文書の条件を絞り込んで、もう一度検索してください。', current: '用例', previous: '前回の完了した用例', boundaryBody: '検索中の件数は途中経過です。ダウンロードには全件を含みます。原文は文書の条件で絞り込まずに表示します。', return: '検索結果に戻る', during: '新しい検索の実行中は', keep: '前回の検索結果を表示' });
 Object.assign(extra, { root: 'heads the sentence', noMatches: 'This pattern has no matches.', partialCount: 'Count so far', chooseDefinition: 'Choose one definition to search.', occurrenceNotFound: 'This run has no match in that sentence with the same words in the same roles.', occurrenceChanged: 'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.' });
 extra.current = 'Results';
 extra.resultLimit = 'Too many results to retain. Narrow the pattern or document conditions and search again.';
@@ -153,6 +153,7 @@ let restoreController = null;
 const unavailableSearches = new Map();
 let loadingSaved = false;
 const submittedRecipes = new Map();
+const submittedScopes = new Map();
 function savedRecipe(id) {
     return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
 }
@@ -730,6 +731,7 @@ async function search(event, derivedFrom, occurrence) {
     if (occurrence)
         searchLimit = { source, pattern: occurrence.pattern, document: occurrence.document };
     const where = controls?.where() ?? $('#where').value;
+    const labels = controls && where ? { en: controls.scopeSummary('en'), ja: controls.scopeSummary('ja') } : null;
     if (where && searchLimit?.document != null)
         searchLimit = { ...searchLimit, document: null };
     const limit = activeLimit();
@@ -763,6 +765,8 @@ async function search(event, derivedFrom, occurrence) {
             return;
         }
         submittedRecipes.set(result.id, recipe);
+        if (labels)
+            submittedScopes.set(result.id, { where, labels });
         activeId = result.id;
         if (occurrence)
             entryRuns.add(result.id);
@@ -934,7 +938,9 @@ function render(force = false) {
             panel = document.createElement('article');
             panel.className = 'result-panel';
             panel.dataset.run = run.id;
-            panel.innerHTML = '<p class="result-scope"></p><ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><div class="result-reading"><details class="pattern-picker"><summary></summary><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><div class="query-tools"><button type="button" data-copy></button><button type="button" data-question></button></div><p class="cli-inputs"></p><pre></pre></details>';
+            panel.innerHTML = '<ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><p class="result-scope"></p><div class="result-reading"><details class="pattern-picker"><summary></summary><p class="pattern-reach"></p><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><p class="match-navigation"></p><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><div class="query-tools"><button type="button" data-copy></button><button type="button" data-question></button></div><p class="cli-inputs"></p><pre></pre></details>';
+            $('.result-scope', panel).id = `result-scope-${run.id}`;
+            $('.match-navigation', panel).id = `match-navigation-${run.id}`;
             $('.document-nav', panel).open = false;
             bindResultModes(panel, run.id);
             $('.kwic-list', panel).addEventListener('click', event => { const row = event.target.closest('[data-entry-line]'); if (row)
@@ -982,9 +988,11 @@ function render(force = false) {
         const prior = run.id !== current?.id || (run === state.previous && current?.phase === 'running');
         const title = prior ? t('previous') : t('current');
         const phase = run.phase === 'complete' ? t('completed') : run.phase === 'running' ? t('partial') : run.phase === 'cancelled' ? t('cancelled') : t('failed');
-        const scope = `${config.datasets[run.dataset]?.label ?? ''} · ${run.where || t('all')}`;
+        const submitted = submittedScopes.get(run.id);
+        const conditions = submitted?.where === run.where ? submitted.labels[locale] : run.where;
+        const scope = `${config.datasets[run.dataset]?.label ?? run.dataset} · ${limited != null ? documentName(run.dataset, limited) : conditions || t('all')}`;
         const identity = `${t('runNumber')} ${run.id} · ${phase} · ${scope}`;
-        const headerHTML = `${compared || prior && current?.phase !== 'running' && current?.phase !== 'complete' ? `<span class="evidence-context">${title}</span>` : ''}${run.phase === 'complete' && Object.values(run.counts).some(total => total > 0) ? `<a href="api/questions/runs/${run.id}/export" aria-label="${locale === 'ja' ? '全結果を JSONL で保存' : 'Download all results as JSONL'}" title="${escape(identity)}">${t('download')}</a>` : ''}`;
+        const headerHTML = `${compared || prior && current?.phase !== 'running' && current?.phase !== 'complete' ? `<span class="evidence-context">${title}</span>` : ''}${run.phase === 'complete' && Object.values(run.counts).some(total => total > 0) ? `<a href="api/questions/runs/${run.id}/export" aria-label="${locale === 'ja' ? '全結果を JSONL で保存' : 'Download all results as JSONL'}" aria-describedby="result-scope-${run.id}" title="${escape(identity)}">${t('download')}</a>` : ''}`;
         const header = $('.result-header', panel);
         header.hidden = !headerHTML;
         header.title = identity;
@@ -993,8 +1001,8 @@ function render(force = false) {
             renderSignatures.set(header, headerHTML);
         }
         const scopeRow = $('.result-scope', panel);
-        scopeRow.textContent = '';
-        scopeRow.hidden = true;
+        setConcordanceText(scopeRow, prior ? `${title} · ${scope}` : scope);
+        setConcordanceText($('.match-navigation', panel), locale === 'ja' ? '上下の矢印キーで移動します。' : 'Use the up and down arrow keys to move between results.');
         const notices = $('.result-notices', panel), noticeSignature = JSON.stringify(run.notices ?? []);
         notices.hidden = !run.notices?.length;
         if (renderSignatures.get(notices) !== noticeSignature) {
@@ -1018,9 +1026,12 @@ function render(force = false) {
         const rail = $('.pattern-list', panel);
         const picker = $('.pattern-picker', panel);
         picker.hidden = definitionNames.length < 2;
-        const summary = $('summary', picker), total = run.counts[chosen];
-        const reach = run.phase === 'complete' ? (locale === 'ja' ? `（${definitionNames.length} 定義中 ${matched.length} 定義に用例）` : ` (${matched.length} of ${definitionNames.length} definitions have matches)`) : '';
-        setConcordanceText(summary, chosen + (total == null ? '' : ` · ${count(total)}${run.phase === 'complete' ? '' : '+'}`) + reach);
+        const summary = $('summary', picker);
+        const reach = run.phase === 'complete' ? (locale === 'ja' ? `${count(definitionNames.length)} 定義中 ${count(matched.length)} 定義に用例` : `${count(matched.length)} of ${count(definitionNames.length)} definitions have matches`) : '';
+        setConcordanceText(summary, chosen);
+        const coverage = $('.pattern-reach', picker);
+        setConcordanceText(coverage, reach);
+        coverage.hidden = !reach;
         // Once the counts are final, definitions with matches come first.
         const ordered = run.phase === 'complete' ? [...definitionNames].sort((a, b) => (run.counts[b] ?? 0) - (run.counts[a] ?? 0)) : definitionNames;
         if (renderSignatures.get(rail) !== JSON.stringify(ordered)) {
@@ -1267,7 +1278,8 @@ function renderDocumentNavigation(panel, run, pattern, view) {
     $('[data-titles="-1"]', finder).disabled = view.documentsOffset === 0 || view.loading;
     $('[data-titles="1"]', finder).disabled = view.documentsOffset + 100 >= view.documentsTotal || view.loading;
     $('span', finder).textContent = `${count(view.documentsTotal ? view.documentsOffset + 1 : 0)}–${count(Math.min(view.documentsOffset + 100, view.documentsTotal))} / ${count(view.documentsTotal)}`;
-    $('.document-jump', wrapper).textContent = locale === 'ja' ? `文書へ移動 · ${count(view.documentsTotal)} 文書` : `Jump to document · ${count(view.documentsTotal)} documents`;
+    const jump = locale === 'ja' ? '文書へ移動' : 'Jump to document';
+    $('.document-jump', wrapper).textContent = view.documents === null ? jump : `${jump} · ${count(view.documentsTotal)} ${locale === 'ja' ? '文書' : 'documents'}`;
     const documents = view.documents ?? [];
     const options = view.selectedDoc && !documents.some(d => d.ordinal === view.selectedDoc.ordinal) ? [view.selectedDoc, ...documents] : documents;
     if (!nav.children.length) {
@@ -1814,14 +1826,18 @@ function renderLines(panel, run, _force = false) {
             nodes.delete(key);
 }
 const listStops = new WeakMap();
-const listItems = (list) => [...list.querySelectorAll(':scope>.kwic-row,:scope>.work-excerpts>.kwic-row,:scope>.document-heading>a')];
+const listItems = (list) => [...list.querySelectorAll(':scope>.kwic-row[href],:scope>button.kwic-row,:scope>.work-excerpts>.kwic-row[href],:scope>.document-heading>a[href]')];
 function roveList(list) {
     const items = listItems(list), remembered = listStops.get(list);
-    const stop = remembered && items.includes(remembered) ? remembered : items.find(item => item.matches('.kwic-row[aria-expanded=true]')) ?? items[0];
+    const stop = remembered && items.includes(remembered) ? remembered :
+        items.find(item => item.matches('.kwic-row[aria-expanded=true]')) ?? items.find(item => item.matches('.kwic-row')) ?? items[0];
+    const instruction = list.previousElementSibling?.id;
     for (const item of items) {
         const index = item === stop ? '0' : '-1';
         if (item.getAttribute('tabindex') !== index)
             item.setAttribute('tabindex', index);
+        if (instruction && item.getAttribute('aria-describedby') !== instruction)
+            item.setAttribute('aria-describedby', instruction);
     }
 }
 $('#result-panels').addEventListener('focusin', event => { const list = event.target.closest('.kwic-list'); if (list && listItems(list).includes(event.target)) {
@@ -2547,8 +2563,14 @@ $('#use-pattern').addEventListener('click', () => {
 });
 $('#timeline').addEventListener('input', () => { if (activeId || !recorded.length)
     return; ++replayEpoch; isReplay = true; state = { ...state, previous: state.completed, current: recorded[Number($('#timeline').value)] }; $('#replay-note').hidden = false; render(); });
-$('#reading-options').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey)
-    event.preventDefault(); });
+const readingOptions = $('#reading-options');
+function fitReadingOptions() { readingOptions.open = !compactLayout.matches; }
+compactLayout.addEventListener('change', fitReadingOptions);
+fitReadingOptions();
+readingOptions.addEventListener('keydown', event => {
+    if (event.target instanceof HTMLInputElement && event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey)
+        event.preventDefault();
+});
 $('#query-form').addEventListener('submit', search);
 $('#source').addEventListener('input', updateDraft);
 $('#corpus').addEventListener('change', () => { analysisExpectation = null; updateCorpus(); updateDraft(); void patternEditor?.then(editor => editor?.recheck($('#source'))); });
@@ -2635,15 +2657,28 @@ function renderDefinitionMenu() {
             return `<li><a href="frequencies#${escape(new URLSearchParams({ corpus, catalog: pair.catalog, pattern: definition.name }).toString())}">${escape(definition.name)}</a> <span class="definition-note">${ja ? '頻度表で開く' : 'opens in Frequencies'}</span></li>`;
         return `<li><button type="button" data-definition="${escape(definition.name)}" aria-pressed="${definition.name === chosen}">${escape(definition.name)}</button>${definition.count_only ? ` <span class="definition-note">${ja ? '用例が多く、検索が途中で止まることがあります' : 'may stop: too many matches to keep'}</span>` : ''}</li>`;
     };
-    const markup = `<h2 id="definition-menu-title">${ja ? '検索する定義' : 'Definition to search'}</h2>${definitions.length > 12 ? `<input type="search" class="definition-filter" aria-label="${ja ? '定義を絞り込む' : 'Filter definitions'}" placeholder="${ja ? '定義を絞り込む' : 'Filter definitions'}">` : ''}<ul>${definitions.filter(definition => !definition.count_only).map(item).join('')}</ul>${counted.length ? `<h3>${ja ? '頻度表のみ' : 'Counts only (see Frequencies)'}</h3><p>${ja ? '語ごとの件数を数える定義です。用例を一覧するには数が多すぎます。' : 'These definitions count words; they have too many matches to list.'}</p><ul>${counted.map(item).join('')}</ul>` : ''}<p class="definition-actions">${counted.length ? '' : `<button type="button" data-definition="" aria-pressed="${chosen === null}">${ja ? 'すべての定義を検索' : 'Search every definition'}</button>`}<button type="button" data-edit-source>${ja ? 'パターンのソースを編集' : 'Edit the pattern source'}</button></p>`;
+    const filterLabel = ja ? '定義を絞り込む' : 'Filter definitions';
+    const filter = definitions.length > 12 ? `<input type="search" class="definition-filter" aria-label="${filterLabel}" placeholder="${filterLabel}">` : '';
+    const actions = `<p class="definition-actions">${counted.length ? '' : `<button type="button" data-definition="" aria-pressed="${chosen === null}">${ja ? 'すべての定義を検索' : 'Search every definition'}</button>`}<button type="button" data-edit-source>${ja ? 'パターンのソースを編集' : 'Edit the pattern source'}</button></p>`;
+    const markup = `<h2 id="definition-menu-title">${ja ? '検索する定義を選択' : 'Choose a definition to search'} (${count(definitions.length)})</h2>${filter}${actions}<ul>${definitions.filter(definition => !definition.count_only).map(item).join('')}</ul>${counted.length ? `<h3>${ja ? '頻度表のみ' : 'Counts only (see Frequencies)'}</h3><p>${ja ? '語ごとの件数を数える定義です。用例を一覧するには数が多すぎます。' : 'These definitions count words; they have too many matches to list.'}</p><ul>${counted.map(item).join('')}</ul>` : ''}`;
     definitionMenu.setAttribute('aria-labelledby', 'definition-menu-title');
     if (renderSignatures.get(definitionMenu) === markup)
         return;
-    const focused = definitionMenu.contains(document.activeElement) ? document.activeElement.textContent : null;
+    const previousFilter = definitionMenu.querySelector('.definition-filter');
+    const focused = definitionMenu.contains(document.activeElement) ? document.activeElement : null;
     definitionMenu.innerHTML = markup;
     renderSignatures.set(definitionMenu, markup);
-    if (focused != null)
-        [...definitionMenu.querySelectorAll('button,a')].find(control => control.textContent === focused)?.focus();
+    const currentFilter = definitionMenu.querySelector('.definition-filter');
+    if (previousFilter && currentFilter) {
+        currentFilter.value = previousFilter.value;
+        currentFilter.dispatchEvent(new Event('input', { bubbles: true }));
+        if (focused === previousFilter) {
+            currentFilter.focus({ preventScroll: true });
+            return;
+        }
+    }
+    if (focused)
+        [...definitionMenu.querySelectorAll('button,a')].find(control => control.textContent === focused.textContent)?.focus({ preventScroll: true });
 }
 function openDefinitionMenu() {
     $('#source-editor').hidden = true;
@@ -2653,7 +2688,7 @@ function openDefinitionMenu() {
     if (frequencyPairs === undefined)
         void loadFrequencyPairs().then(() => { if (!definitionMenu.hidden)
             renderDefinitionMenu(); });
-    (definitionMenu.querySelector('[aria-pressed=true]') ?? definitionMenu.querySelector('button,a'))?.focus();
+    (definitionMenu.querySelector('.definition-filter') ?? definitionMenu.querySelector('[aria-pressed=true]') ?? definitionMenu.querySelector('button,a'))?.focus({ preventScroll: true });
 }
 function closeDefinitionMenu(focus = true) { definitionMenu.hidden = true; $('#edit-source').setAttribute('aria-expanded', 'false'); if (focus)
     $('#edit-source').focus(); }
