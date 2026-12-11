@@ -193,16 +193,16 @@ fn relay_diagnostics(stderr: impl Read, shown: &mut BTreeSet<String>) {
         let text = match serde_json::from_str::<DiagnosticEnvelope>(&line) {
             Ok(envelope) => {
                 let DiagnosticEvent::Diagnostic(diagnostic) = envelope.event;
-                let severity = match diagnostic.severity {
-                    DiagnosticSeverity::Error => "error",
-                    DiagnosticSeverity::Warning => "warning",
+                let (severity, suggestions) = match diagnostic.severity {
+                    DiagnosticSeverity::Error => ("error", diagnostic.suggestions.as_slice()),
+                    DiagnosticSeverity::Warning => ("warning", &[][..]),
                 };
                 let mut text = format!(
                     "{severity}[{}]: {}",
                     SafeText::from_untrusted(&diagnostic.code),
                     SafeText::from_untrusted(&diagnostic.message)
                 );
-                for suggestion in &diagnostic.suggestions {
+                for suggestion in suggestions {
                     text.push_str(&format!("\nhelp: {}", SafeText::from_untrusted(suggestion)));
                 }
                 if !shown.insert(text.clone()) {

@@ -423,6 +423,17 @@ fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
         "{diagnostics}"
     );
     assert!(!diagnostics.contains("lingrep.diagnostic"), "{diagnostics}");
+    let direct = run(&[
+        "summarize",
+        "--corpus",
+        "private.lingcorpus",
+        "--pattern",
+        "cat := [].",
+        "--where",
+        "@document.year = 2001",
+    ]);
+    assert_success(&direct);
+    assert_eq!(diagnostics, String::from_utf8(direct.stderr).unwrap());
 
     fs::write(dir.path().join("question.json"), question.to_string()).unwrap();
     fs::rename(
