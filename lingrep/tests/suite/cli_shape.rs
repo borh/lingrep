@@ -285,7 +285,8 @@ fn serve_flag_serves_the_commands_corpus_and_prints_the_link_for_its_query() {
         "cat := [text=猫].\n",
         "default",
         Some("@document.year >= 2010"),
-        lingrep_core::fsm::policy_program::Overlaps::Catalog,
+        lingrep_core::fsm::policy_program::Overlaps::Keep,
+        true,
     )
     .unwrap();
     let serve = |arguments: &[&str], inline: bool| {
@@ -345,27 +346,42 @@ fn serve_flag_serves_the_commands_corpus_and_prints_the_link_for_its_query() {
         (lines, address, response, link, code)
     };
 
-    for (subcommand, inline) in [
-        ("matches", false),
-        ("summarize", false),
-        ("summarize", true),
+    for (subcommand, inline, no_compounds) in [
+        ("matches", false, false),
+        ("summarize", false, false),
+        ("summarize", true, true),
     ] {
-        let (lines, address, response, link, code) = serve(
-            &[subcommand, "--serve", "--where", "@document.year >= 2010"],
-            inline,
-        );
+        let mut arguments = vec![
+            subcommand,
+            "--serve",
+            "--overlaps",
+            "keep",
+            "--where",
+            "@document.year >= 2010",
+        ];
+        if no_compounds {
+            arguments.push("--no-compounds");
+        }
+        let (lines, address, response, link, code) = serve(&arguments, inline);
         assert_eq!(format!("{link}\n"), lines[1], "{subcommand}");
+        let compound_option = if no_compounds { "&d=0" } else { "" };
         assert_eq!(
             lines,
             [
                 format!("lingrep-web listening on http://{address}\n"),
-                format!("http://{address}/{query}\n")
+                format!("http://{address}/{query}{compound_option}\n")
             ],
             "{subcommand}"
         );
         assert!(address.starts_with("127.0.0.1:"), "{address}");
         assert!(response.starts_with("HTTP/1.1 200"), "{response:.200}");
         assert!(response.contains("cat := [text=猫]."), "{subcommand}");
+        assert!(response.contains("name=\"derive_compounds\" value=\"true\""));
+        assert_eq!(
+            response.contains("name=\"derive_compounds\" value=\"true\" checked"),
+            !no_compounds,
+            "{subcommand} {link}"
+        );
         assert_eq!(code, Some(0), "{subcommand}");
     }
 

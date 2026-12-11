@@ -97,8 +97,8 @@ pub(crate) fn push_run_options(
 }
 
 /// The Analysis tools link, relative to the server's base URL, that opens `pattern`
-/// over the served corpus named `corpus` under a `--where` clause and an
-/// overlaps mode.
+/// over the served corpus named `corpus`. When `derive_compounds` is false,
+/// Search opens with compound derivation turned off.
 ///
 /// # Errors
 ///
@@ -110,6 +110,7 @@ pub fn workbench_link(
     corpus: &str,
     clause: Option<&str>,
     overlaps: Overlaps,
+    derive_compounds: bool,
 ) -> Result<String, PermalinkError> {
     let corpus =
         crate::corpus_set::CorpusName::parse(corpus).map_err(|_| PermalinkError::Malformed)?;
@@ -123,6 +124,9 @@ pub fn workbench_link(
         .transpose()?;
     let mut link = encode_query_only(pattern, corpus.as_str(), None, None)?;
     push_run_options(&mut link, overlaps, scope.as_ref());
+    if !derive_compounds {
+        link.push_str("&d=0");
+    }
     if link.len().saturating_add(1) > MAX_REQUEST_TARGET_LEN {
         return Err(PermalinkError::TooLarge);
     }

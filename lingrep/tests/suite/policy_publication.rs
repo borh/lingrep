@@ -831,11 +831,17 @@ fn link_prints_the_browser_link_for_the_query_and_reads_no_corpus() {
         "science",
         Some("@document.year >= 2010"),
         lingrep_core::fsm::policy_program::Overlaps::Keep,
+        true,
     )
     .expect("a link");
-    for subcommand in ["matches", "summarize"] {
+    for (subcommand, no_compounds) in [
+        ("matches", false),
+        ("matches", true),
+        ("summarize", false),
+        ("summarize", true),
+    ] {
         let mut command = lingrep_without_dictionary();
-        let output = command
+        command
             .args([
                 subcommand,
                 "--overlaps",
@@ -846,13 +852,16 @@ fn link_prints_the_browser_link_for_the_query_and_reads_no_corpus() {
             .args(["--link", "science=http://host.example/ling"])
             .arg("--patterns")
             .arg(&fixture.patterns)
-            .args(["--corpus", "/nonexistent.lingcorpus"])
-            .output()
-            .expect("ling runs");
+            .args(["--corpus", "/nonexistent.lingcorpus"]);
+        if no_compounds {
+            command.arg("--no-compounds");
+        }
+        let output = command.output().expect("ling runs");
         assert_success(&output, subcommand);
+        let compound_option = if no_compounds { "&d=0" } else { "" };
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            format!("http://host.example/ling/{expected}\n")
+            format!("http://host.example/ling/{expected}{compound_option}\n")
         );
     }
 

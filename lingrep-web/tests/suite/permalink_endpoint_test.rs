@@ -480,11 +480,13 @@ async fn a_link_built_outside_the_browser_lands_with_its_clause_and_overlaps() {
         "default",
         Some("@document.year >= 2010"),
         lingrep_core::fsm::policy_program::Overlaps::Longest,
+        false,
     )
     .unwrap();
 
     let (status, html) = get_index(store, &format!("/{link}")).await;
     assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(DERIVE_UNCHECKED), "{html}");
     assert!(
         html.contains(r#"<option value="longest" selected"#),
         "{html}"
@@ -501,6 +503,7 @@ async fn a_link_built_outside_the_browser_lands_with_its_clause_and_overlaps() {
             "default",
             Some("@document.year >="),
             Default::default(),
+            true,
         ),
         Err(lingrep_web::permalink::PermalinkError::Malformed)
     );

@@ -1028,7 +1028,12 @@ pub struct MatchesArgs {
     /// `--link science=http://127.0.0.1:3000/`. The link includes the catalog,
     /// --where and --overlaps.
     #[cfg(feature = "web")]
-    #[arg(long, value_name = "NAME=URL", help_heading = "Output")]
+    #[arg(
+        long,
+        value_name = "NAME=URL",
+        group = "search_link",
+        help_heading = "Output"
+    )]
     pub link: Option<String>,
 
     /// Start Analysis tools for this corpus, print and open its link,
@@ -1045,9 +1050,15 @@ pub struct MatchesArgs {
         require_equals = true,
         default_missing_value = "127.0.0.1:0",
         conflicts_with = "link",
+        group = "search_link",
         help_heading = "Output"
     )]
     pub serve: Option<String>,
+
+    /// Turn off compound derivation in the Search link from --serve or --link.
+    #[cfg(feature = "web")]
+    #[arg(long, requires = "search_link", help_heading = "Output")]
+    pub no_compounds: bool,
 
     /// Choose which of several overlapping records of different patterns are
     /// published.
@@ -1237,7 +1248,12 @@ pub struct SummarizeArgs {
     /// `--link science=http://127.0.0.1:3000/`. The link includes the catalog,
     /// --where and --overlaps.
     #[cfg(feature = "web")]
-    #[arg(long, value_name = "NAME=URL", help_heading = "Output")]
+    #[arg(
+        long,
+        value_name = "NAME=URL",
+        group = "search_link",
+        help_heading = "Output"
+    )]
     pub link: Option<String>,
 
     /// Start Analysis tools for this corpus, print and open its link,
@@ -1254,9 +1270,15 @@ pub struct SummarizeArgs {
         require_equals = true,
         default_missing_value = "127.0.0.1:0",
         conflicts_with = "link",
+        group = "search_link",
         help_heading = "Output"
     )]
     pub serve: Option<String>,
+
+    /// Turn off compound derivation in the Search link from --serve or --link.
+    #[cfg(feature = "web")]
+    #[arg(long, requires = "search_link", help_heading = "Output")]
+    pub no_compounds: bool,
 
     /// Choose which of several overlapping records of different patterns are
     /// counted.

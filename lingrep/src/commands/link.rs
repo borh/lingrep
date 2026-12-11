@@ -32,33 +32,36 @@ struct Request<'a> {
     clause: Option<&'a str>,
     overlaps: crate::cli::OverlapsArg,
     vectors: Option<&'a std::path::Path>,
+    no_compounds: bool,
 }
 
 fn request(cli: &Cli) -> Option<Request<'_>> {
-    let (link, serve, input, resources, catalog, selection, overlaps, vectors) = match &cli.command
-    {
-        Command::Matches(args) => (
-            &args.link,
-            &args.serve,
-            &args.input,
-            &args.resources,
-            &args.catalog,
-            &args.selection,
-            args.overlaps,
-            &args.vectors,
-        ),
-        Command::Summarize(args) => (
-            &args.link,
-            &args.serve,
-            &args.input,
-            &args.resources,
-            &args.catalog,
-            &args.selection,
-            args.overlaps,
-            &args.vectors,
-        ),
-        _ => return None,
-    };
+    let (link, serve, input, resources, catalog, selection, overlaps, vectors, no_compounds) =
+        match &cli.command {
+            Command::Matches(args) => (
+                &args.link,
+                &args.serve,
+                &args.input,
+                &args.resources,
+                &args.catalog,
+                &args.selection,
+                args.overlaps,
+                &args.vectors,
+                args.no_compounds,
+            ),
+            Command::Summarize(args) => (
+                &args.link,
+                &args.serve,
+                &args.input,
+                &args.resources,
+                &args.catalog,
+                &args.selection,
+                args.overlaps,
+                &args.vectors,
+                args.no_compounds,
+            ),
+            _ => return None,
+        };
     let target = match (link.as_deref(), serve.as_deref()) {
         (Some(link), _) => link
             .split_once('=')
@@ -82,6 +85,7 @@ fn request(cli: &Cli) -> Option<Request<'_>> {
         clause: selection.clause.as_deref(),
         overlaps,
         vectors: vectors.as_deref(),
+        no_compounds,
     })
 }
 
@@ -112,6 +116,7 @@ pub fn run(cli: &Cli, terminal: &TerminalArbiter) -> Result<CommandOutcome, CliE
         name,
         request.clause,
         request.overlaps.into(),
+        !request.no_compounds,
     )
     .and_then(|query| {
         lingrep_web::permalink::pin_vectors(query, catalog.vectors.as_ref().map(|v| v.blake3))

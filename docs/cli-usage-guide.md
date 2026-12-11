@@ -180,6 +180,17 @@ policy and `--trace-policy N` to inspect publication decisions. See the
 [pattern reference](pattern-language-reference.md#policy-block) for each
 statement and `ling contracts lingrep.query/v2 --json` for output fields.
 
+### Open Search without compound derivation
+
+If Search reaches its compound limit, use `--no-compounds` with `--serve` or
+`--link` to turn off **Derive compounds** when the link opens. Both `summarize`
+and `matches` accept the flag.
+
+```bash
+ling summarize --serve --no-compounds --overlaps keep \
+  --corpus corpus.lingcorpus --patterns catalog.lx
+```
+
 ### What `summarize` groups by
 
 The grouping precedence is declared key, rendered unit, authored lexical
