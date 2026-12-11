@@ -1,6 +1,4 @@
-//! Checks that hold for every token sequence, computed from the bound program
-//! without a corpus: token tests no token satisfies, and whether one
-//! definition publishes only spans another also publishes.
+//! Static checks over the bound program, independent of any corpus.
 
 use super::model::ExprTree as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -12,7 +10,7 @@ use super::model::{
     BoundDefinition, BoundExpr, BoundProgram, DefinitionId, DefinitionVisibility, LookPolarity,
 };
 use super::no_match::{ElementLocation, NoMatchExplainer, render_test, value_test};
-use crate::fsm::{AttrValueType, SymbolicAttrValue};
+use crate::fsm::{AttrValueType, CatalogPolicy, SymbolicAttrValue};
 use crate::token_match::{AttributeKey, AttributeValueRef};
 
 /// Substring needles or set members per attribute above which candidate values
@@ -25,6 +23,7 @@ const MAX_AUTOMATON_STATES: usize = 20_000;
 /// Product states per pair above which containment is not decided.
 const MAX_PRODUCT_STATES: usize = 50_000;
 const MAX_REFERENCE_DEPTH: usize = 64;
+const MAX_SHARED_SPAN_WORK: usize = 50_000;
 
 /// A token test, or a whole definition, that no token sequence satisfies.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +129,14 @@ pub struct ContainmentReport {
     /// Emitting definitions left out because their body uses a form the check
     /// does not model, with that form.
     pub not_decided: Vec<(String, &'static str)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedOutputSpan {
+    pub first: String,
+    pub second: String,
+    pub output_name: String,
+    pub location: ElementLocation,
 }
 
 impl NoMatchExplainer {
@@ -266,6 +273,54 @@ impl NoMatchExplainer {
             .sort_by(|a, b| (&a.contained, &a.containing).cmp(&(&b.contained, &b.containing)));
         report.not_decided.sort();
         report
+    }
+
+    /// Finds pairs of token patterns with the same published name and a common span
+    /// before result policy, within the static check's work limit.
+    #[must_use]
+    pub fn shared_output_spans(&self, policy: &CatalogPolicy) -> Vec<SharedOutputSpan> {
+        let mut by_name: BTreeMap<&str, Vec<&BoundDefinition>> = BTreeMap::new();
+        for definition in &self.program().definitions {
+            if definition.is_ordinary_pattern() && !crate::fsm::policy::is_hidden(&definition.name)
+            {
+                by_name
+                    .entry(policy.published_name(&definition.name))
+                    .or_default()
+                    .push(definition);
+            }
+        }
+
+        let mut findings = Vec::new();
+        let mut work = MAX_SHARED_SPAN_WORK;
+        for (output_name, definitions) in by_name {
+            if definitions.len() < 2 {
+                continue;
+            }
+            let mut previous: Vec<(&BoundDefinition, Automaton<'_>)> = Vec::new();
+            for definition in definitions {
+                let Ok(automaton) = self.automaton(definition) else {
+                    continue;
+                };
+                let Some(remaining) = work.checked_sub(automaton.epsilon.len()) else {
+                    return findings;
+                };
+                work = remaining;
+                for (first, left) in &previous {
+                    match left.accepts_common_span(&automaton, &mut work) {
+                        Some(true) => findings.push(SharedOutputSpan {
+                            first: first.name.to_string(),
+                            second: definition.name.to_string(),
+                            output_name: output_name.to_owned(),
+                            location: self.location(definition.span),
+                        }),
+                        Some(false) => {}
+                        None => return findings,
+                    }
+                }
+                previous.push((definition, automaton));
+            }
+        }
+        findings
     }
 
     fn automaton<'p>(
@@ -518,6 +573,29 @@ fn predicate_unsatisfiable(predicate: &[SymbolicAttrValue]) -> bool {
     })
 }
 
+fn predicates_share_token(
+    left: &Predicate<'_>,
+    right: &Predicate<'_>,
+    work: &mut usize,
+) -> Option<bool> {
+    let mut by_attribute: BTreeMap<&AttributeKey, Vec<&SymbolicAttrValue>> = BTreeMap::new();
+    for &atom in left.iter().chain(right) {
+        by_attribute.entry(&atom.attr).or_default().push(atom);
+    }
+    for atoms in by_attribute.values() {
+        let values = candidates(atoms).values;
+        *work = work.checked_sub(values.len().saturating_mul(atoms.len()))?;
+        if !values.iter().any(|value| {
+            atoms
+                .iter()
+                .all(|atom| atom_holds(atom, value) == Some(true))
+        }) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 type Predicate<'p> = Vec<&'p SymbolicAttrValue>;
 
 /// An ε-NFA over token predicates for one definition body.
@@ -552,6 +630,31 @@ impl<'p> Automaton<'p> {
             start,
             accept,
         })
+    }
+
+    fn accepts_common_span(&self, other: &Self, work: &mut usize) -> Option<bool> {
+        let mut pending = vec![(self.start, other.start)];
+        let mut seen = BTreeSet::new();
+        while let Some((left, right)) = pending.pop() {
+            if !seen.insert((left, right)) {
+                continue;
+            }
+            *work = work.checked_sub(1)?;
+            if left == self.accept && right == other.accept {
+                return Some(true);
+            }
+            pending.extend(self.epsilon[left].iter().map(|&next| (next, right)));
+            pending.extend(other.epsilon[right].iter().map(|&next| (left, next)));
+            for (left_test, left_next) in &self.steps[left] {
+                for (right_test, right_next) in &other.steps[right] {
+                    *work = work.checked_sub(1)?;
+                    if predicates_share_token(left_test, right_test, work)? {
+                        pending.push((*left_next, *right_next));
+                    }
+                }
+            }
+        }
+        Some(false)
     }
 
     fn matches(&self, tokens: &[WitnessToken]) -> bool {

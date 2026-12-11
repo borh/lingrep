@@ -40,6 +40,10 @@ exit status unchanged. Use the reported stopping element to revise a
 failed claim.
 [Pattern language reference](pattern-language-reference.md)
 
+The `shared_output_span` warning names definitions with the same `output_name`
+when `ling check` finds a common token span. The bounded search checks matches
+before result policy can suppress or rewrite them.
+
 Open a match from the Analysis tools page in the Sample debugger to use its
 stored tokens and inspect which catalog element matched each token. A link
 from the current run carries its scope. Edit the sample text to switch to

@@ -10,7 +10,7 @@
     clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
-//! `ling check` findings that hold for every token sequence.
+//! Static catalog findings from `ling check`.
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -66,6 +66,29 @@ fn check_warns_about_a_test_no_token_satisfies() {
         ])
     );
     assert_eq!(report.get("containment"), None);
+}
+
+#[test]
+fn check_warns_when_patterns_with_one_output_name_match_the_same_span() {
+    let source = concat!(
+        "output_name: \"shared\"\nfirst := [text in {x, y}].\n",
+        "output_name: \"shared\"\nsecond := [text in {y, z}].\n",
+        "output_name: \"shared\"\ndisjoint := w.\n",
+        "different := y.\n",
+        "output_name: \"shared\"\nimpossible := [text=x & text=z].\n",
+    );
+    let report = check(source, &[]);
+    let warnings = report["warnings"].as_array().unwrap();
+    let duplicates = warnings
+        .iter()
+        .filter(|warning| warning["code"] == "shared_output_span")
+        .collect::<Vec<_>>();
+    assert_eq!(duplicates.len(), 1, "{warnings:?}");
+    let message = duplicates[0]["message"].as_str().unwrap();
+    for name in ["`first`", "`second`", "`shared`"] {
+        assert!(message.contains(name), "{message}");
+    }
+    assert!(duplicates[0]["location"]["source_span"]["start"].is_number());
 }
 
 #[test]

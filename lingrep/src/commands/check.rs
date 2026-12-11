@@ -113,6 +113,27 @@ pub fn run(
             .into_iter()
             .map(unsatisfiable_warning),
     );
+    warnings.extend(
+        catalog
+            .output
+            .no_match
+            .shared_output_spans(catalog.output.matcher.catalog_policy())
+            .into_iter()
+            .map(|finding| CompileWarning {
+                code: "shared_output_span".into(),
+                message: format!(
+                    "`{}` and `{}` can match the same span before result policy under the shared output name `{}`",
+                    finding.first, finding.second, finding.output_name
+                ),
+                location: Some(SourceLocation {
+                    source_file: finding.location.source.to_string(),
+                    source_span: SourceSpan {
+                        start: finding.location.byte_range.start as u64,
+                        end: finding.location.byte_range.end as u64,
+                    },
+                }),
+            }),
+    );
     let containment = args.containment.then(|| {
         let report = catalog.output.no_match.containments();
         ContainmentData {

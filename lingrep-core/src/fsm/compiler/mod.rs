@@ -67,8 +67,8 @@ pub use no_match::{
 };
 pub use render::{render_diagnostics, render_pattern_error};
 pub use static_checks::{
-    ContainedPair, Containment, ContainmentReport, Unsatisfiable, UnsatisfiableKind,
-    WitnessAttribute, WitnessToken, WitnessValue,
+    ContainedPair, Containment, ContainmentReport, SharedOutputSpan, Unsatisfiable,
+    UnsatisfiableKind, WitnessAttribute, WitnessToken, WitnessValue,
 };
 
 use compact_str::CompactString;
