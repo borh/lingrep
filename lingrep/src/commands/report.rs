@@ -527,18 +527,15 @@ fn render_summary(
                     }
                     .start(&mut active, html)
                     .map_err(on_output)?;
-                    write!(
+                    write!(html, "<tr><th scope=\"row\">{}</th>", Html(&row.pattern))
+                        .map_err(on_output)?;
+                    write_group_cell(
                         html,
-                        "<tr><th scope=\"row\">{}</th><td>",
-                        Html(&row.pattern)
+                        &row.group,
+                        row.token_width,
+                        &run.analyzer.language_policy,
                     )
                     .map_err(on_output)?;
-                    write_group(html, &row.group, &run.analyzer.language_policy)
-                        .map_err(on_output)?;
-                    if let Some(width) = row.token_width {
-                        write!(html, " ({width} tokens)").map_err(on_output)?;
-                    }
-                    html.write_all(b"</td>").map_err(on_output)?;
                     if let Some(document) = row.document {
                         write!(html, "<td>{document}</td>").map_err(on_output)?;
                     }
@@ -594,15 +591,30 @@ fn render_summary(
     Ok(Some(summary))
 }
 
-fn write_group(html: &mut impl Write, group: &SummaryGroupData, lang: &str) -> io::Result<()> {
+/// Writes the group cell of a frequency row. `lang` marks the corpus text and nothing else
+/// in the cell.
+fn write_group_cell(
+    html: &mut impl Write,
+    group: &SummaryGroupData,
+    token_width: Option<impl fmt::Display>,
+    lang: &str,
+) -> io::Result<()> {
     let lang = Html(lang);
-    match group {
-        SummaryGroupData::Surface { value }
-        | SummaryGroupData::Unit { value }
-        | SummaryGroupData::Term { value } => {
-            write!(html, "<span lang=\"{lang}\">{}</span>", Html(value))
-        }
-        SummaryGroupData::Key { fields } => {
+    match (group, &token_width) {
+        (
+            SummaryGroupData::Surface { value }
+            | SummaryGroupData::Unit { value }
+            | SummaryGroupData::Term { value },
+            None,
+        ) => return write!(html, "<td lang=\"{lang}\">{}</td>", Html(value)),
+        (
+            SummaryGroupData::Surface { value }
+            | SummaryGroupData::Unit { value }
+            | SummaryGroupData::Term { value },
+            Some(_),
+        ) => write!(html, "<td><span lang=\"{lang}\">{}</span>", Html(value))?,
+        (SummaryGroupData::Key { fields }, _) => {
+            html.write_all(b"<td>")?;
             for (index, field) in fields.iter().enumerate() {
                 if index != 0 {
                     html.write_all(b"<br>")?;
@@ -628,9 +640,12 @@ fn write_group(html: &mut impl Write, group: &SummaryGroupData, lang: &str) -> i
                     }
                 }
             }
-            Ok(())
         }
     }
+    if let Some(width) = token_width {
+        write!(html, " ({width} tokens)")?;
+    }
+    html.write_all(b"</td>")
 }
 
 fn scope(stream: &QueryStream) -> Option<&str> {

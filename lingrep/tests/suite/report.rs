@@ -127,6 +127,16 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
         html.contains("<td lang=\"ja\">猫</td><td lang=\"ja\">猫&lt;script&gt;。</td>"),
         "{html}"
     );
+    assert!(!html.contains("<span lang"), "{html}");
+    let widths = dir.path().join("widths.jsonl");
+    fs::write(&widths, query("summarize", &["--by-token-width"])).unwrap();
+    let by_width = dir.path().join("widths.html");
+    assert_success(&render_report(&widths, None, &by_width));
+    let by_width = fs::read_to_string(by_width).unwrap();
+    assert!(
+        by_width.contains("<td><span lang=\"ja\">猫</span> (1 tokens)</td>"),
+        "{by_width}"
+    );
     for excluded in ["<script>", "private-source.jsonl", "private-marker"] {
         assert!(!html.contains(excluded), "{excluded}");
     }
@@ -383,7 +393,7 @@ fn copied_report_build_command_recomputes_pinned_rows_and_examples() {
     ]));
     let html = fs::read_to_string(dir.path().join("study.html")).unwrap();
     assert!(html.contains("<dt>Selected pattern</dt><dd>cat</dd>"));
-    assert!(html.contains("<td><span lang=\"und\">猫</span></td><td>0</td><td>1</td><td>1</td>"));
+    assert!(html.contains("<td lang=\"und\">猫</td><td>0</td><td>1</td><td>1</td>"));
     assert!(html.contains("Concordance examples"));
     assert!(!html.contains("private-question.json"));
     assert!(!html.contains("private.lingcorpus"));
