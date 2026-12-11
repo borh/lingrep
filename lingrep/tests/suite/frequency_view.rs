@@ -867,7 +867,22 @@ fn the_shown_command_reproduces_the_rows() {
     let changed = recompute();
     assert!(!changed.status.success());
     assert!(changed.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&changed.stderr).contains("catalog fingerprint"));
+    let mismatch = parse_jsonl(&changed.stderr);
+    let message = mismatch[0]["data"]["message"].as_str().unwrap();
+    let saved = serde_json::from_str::<serde_json::Value>(
+        command.split('\'').nth(1).expect("a quoted binding"),
+    )
+    .unwrap();
+    let saved = saved["catalog_fingerprint"].as_str().unwrap();
+    let local = message
+        .strip_prefix(&format!(
+            "Invalid arguments: Cannot recompute counts with a different catalog fingerprint. \
+             The command records {saved} but the local inputs give "
+        ))
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{message}"));
+    assert_ne!(local, saved);
+    assert_eq!(local.len(), saved.len());
     assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
     assert_eq!(
         reply["rows"]

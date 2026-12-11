@@ -127,30 +127,12 @@ pub(super) fn table_source<'a>(
         CountTableInput::Existing(path) => return Ok(Ok(TableSource::Existing(path))),
         CountTableInput::Recompute { expected } => expected,
     };
-    if let Some(expected) = expected {
-        for (field, saved, actual) in [
-            (
-                "analysis identity",
-                expected.analysis_identity.to_string(),
-                key.analysis_identity.to_string(),
-            ),
-            (
-                "catalog fingerprint",
-                expected.catalog_fingerprint.clone(),
-                key.catalog_fingerprint.clone(),
-            ),
-            (
-                "matcher revision",
-                expected.matcher_revision.clone(),
-                key.matcher_revision.clone(),
-            ),
-        ] {
-            if saved != actual {
-                return Err(CliError::InvalidArgs(format!(
-                    "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
-                )));
-            }
-        }
+    if let Some((field, saved, actual)) =
+        expected.and_then(|expected| expected.first_difference(key))
+    {
+        return Err(CliError::InvalidArgs(format!(
+            "Cannot recompute counts with a different {field}. The command records {saved} but the local inputs give {actual}."
+        )));
     }
 
     if terminal.cancellation().is_cancelled() {

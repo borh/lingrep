@@ -113,6 +113,12 @@ pub struct CountTableKey {
 }
 
 impl CountTableKey {
+    /// The first field in which `other` differs, as `(name, this key's
+    /// value, the other's value)`.
+    pub fn first_difference(&self, other: &Self) -> Option<(&'static str, String, String)> {
+        sidecar::first_difference(self.fields(), other.fields())
+    }
+
     fn fields(&self) -> KeyFields<3> {
         [
             ("analysis identity", self.analysis_identity.to_string()),

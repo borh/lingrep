@@ -57,18 +57,26 @@ pub(crate) fn read_header<H: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(EnvelopeError::Header)
 }
 
+/// The first field whose values differ, as `(name, expected, found)`.
+pub(crate) fn first_difference<const N: usize>(
+    expected: KeyFields<N>,
+    found: KeyFields<N>,
+) -> Option<(&'static str, String, String)> {
+    expected
+        .into_iter()
+        .zip(found)
+        .find(|((_, expected), (_, found))| expected != found)
+        .map(|((field, expected), (_, found))| (field, expected, found))
+}
+
 /// Fails with the first field of `found` that differs from `expected`.
 pub(crate) fn check_key<const N: usize>(
     path: &Path,
     expected: KeyFields<N>,
     found: KeyFields<N>,
 ) -> Result<(), EnvelopeError> {
-    match expected
-        .into_iter()
-        .zip(found)
-        .find(|((_, expected), (_, found))| expected != found)
-    {
-        Some(((field, expected), (_, found))) => Err(EnvelopeError::KeyMismatch {
+    match first_difference(expected, found) {
+        Some((field, expected, found)) => Err(EnvelopeError::KeyMismatch {
             path: path.to_path_buf(),
             field,
             expected,
