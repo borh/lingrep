@@ -74,18 +74,17 @@ pub(super) enum CountTableInput<'a> {
 }
 
 impl<'a> CountTableInput<'a> {
+    /// The command line gives exactly one of the two; a contrast question gives neither and
+    /// counts again without a binding to compare.
     pub(super) fn from_flags(
         table: Option<&'a Path>,
         recompute: Option<&'a CountTableKey>,
-    ) -> Result<Self, CliError> {
-        match (table, recompute) {
-            (Some(path), None) => Ok(Self::Existing(path)),
-            (None, Some(expected)) => Ok(Self::Recompute {
-                expected: Some(expected),
-            }),
-            _ => Err(CliError::InvalidArgs(
-                "Provide either a count table or --recompute.".into(),
-            )),
+    ) -> Self {
+        match table {
+            Some(path) => Self::Existing(path),
+            None => Self::Recompute {
+                expected: recompute,
+            },
         }
     }
 }
@@ -305,7 +304,7 @@ pub fn run(
     let input = CountTableInput::from_flags(
         args.table.as_deref().or(args.table_option.as_deref()),
         args.recompute.as_ref(),
-    )?;
+    );
     let catalog = load_and_compile(&args.catalog.catalog_input()?)?;
     let clause = document_clause("table --where", args.clause.as_deref())?;
     let artifact = CorpusArtifact::open(&args.corpus)?;

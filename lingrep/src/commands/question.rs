@@ -548,11 +548,5 @@ fn contrast_answer(
         ));
     };
 
-    super::contrast::answer(
-        contrast,
-        super::table::CountTableInput::Recompute { expected: None },
-        config,
-        terminal,
-        lowered.output,
-    )
+    super::contrast::run(contrast, config, terminal, lowered.output)
 }
