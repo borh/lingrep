@@ -8,7 +8,7 @@ use crate::section_tally::surface::{SurfaceSections, SurfaceTally, SurfaceTallyB
 use crate::snapshot::PatternKey;
 
 /// Maximum retained matrix bytes per workbench; registry size bounds the aggregate.
-pub const RETAINED_CEILING_BYTES: usize = 256 * 1024;
+pub const RETAINED_CEILING_BYTES: usize = 640 * 1024;
 
 /// A column of the count table. Explicit rather than positional, so `None`
 /// cannot be mistaken for a label slot by a consumer reading an index.
@@ -675,7 +675,7 @@ mod tests {
             .map(|index| format!("s{index:03}"))
             .collect::<Vec<_>>();
         let refs = labels.iter().map(String::as_str).collect::<Vec<_>>();
-        assert!(!SectionTallyBuilder::fits(&coverage(&refs), 100));
+        assert!(!SectionTallyBuilder::fits(&coverage(&refs), 210));
     }
 
     #[test]
@@ -787,10 +787,17 @@ mod tests {
 
     #[test]
     fn retained_bytes_is_checked_at_its_boundary() {
-        let at = retained_bytes(100, 300, 32 * 299).expect("no overflow");
-        let past = retained_bytes(100, 301, 32 * 300).expect("no overflow");
+        let slots = 17;
+        let label_bytes = 256;
+        let overhead = retained_bytes(0, slots, label_bytes).unwrap();
+        let max_patterns = (RETAINED_CEILING_BYTES - overhead) / (slots * size_of::<u64>());
+        let at = retained_bytes(max_patterns, slots, label_bytes).unwrap();
+        let past = retained_bytes(max_patterns + 1, slots, label_bytes).unwrap();
         assert!(at <= RETAINED_CEILING_BYTES, "{at} must fit");
-        assert!(past > RETAINED_CEILING_BYTES, "{past} must not");
+        assert!(
+            past > RETAINED_CEILING_BYTES,
+            "{past} must exceed the ceiling"
+        );
         assert_eq!(retained_bytes(usize::MAX, 2, 0), None);
         assert_eq!(retained_bytes(1, 1, usize::MAX), None);
     }

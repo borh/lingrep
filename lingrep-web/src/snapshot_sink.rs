@@ -2275,6 +2275,71 @@ mod tests {
     }
 
     #[test]
+    fn section_counts_remain_exact_as_compounds_add_rows() {
+        let names = (0..131)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>();
+        let sentence = vec![TokenInfo::default().with_orth("語"); 2];
+        for (labels, total_patterns) in [(9u32, 3_272usize), (16, 4_227)] {
+            let compounds = total_patterns - names.len();
+            let per_section = (compounds as u64).div_ceil(u64::from(labels));
+            let vocabulary = (0..labels)
+                .map(|slot| lingrep_corpus::SectionCoverage {
+                    label: format!("section_{slot}"),
+                    coverage: per_section,
+                })
+                .collect::<Vec<_>>();
+            let events = (0..labels)
+                .map(|slot| SpanEvent {
+                    slot,
+                    first: u64::from(slot) * per_section,
+                    end: (u64::from(slot) + 1) * per_section,
+                })
+                .collect();
+            let sections = crate::section_tally::build(
+                &vocabulary,
+                names.len(),
+                SpanEvents::from_events(events),
+            )
+            .unwrap();
+            let mut sink = SnapshotSink::new_with_compounds(
+                1,
+                names
+                    .iter()
+                    .map(|name| (name.clone(), Box::default()))
+                    .collect(),
+                SectionScanState::Building(Box::new(sections)),
+                RunOptions {
+                    compounds: Compounds::Derive(CompoundCategory::Compound),
+                    ..RunOptions::default()
+                },
+            )
+            .unwrap();
+            for ordinal in 0..compounds {
+                let matches = [
+                    a_span_match(&names[ordinal / 64], 0..1),
+                    a_span_match(&names[ordinal % 64], 1..2),
+                ];
+                sink.push(&location(ordinal as u64), &sentence, &matches)
+                    .unwrap();
+            }
+            sink.finish().unwrap();
+            assert_eq!(sink.patterns().len(), total_patterns);
+            let Some(SectionAvailability::Available(tally)) = sink.finalized_sections() else {
+                panic!(
+                    "section counts unavailable for {labels} labels and {total_patterns} patterns"
+                );
+            };
+            let first = PatternKey::new(names.len()).unwrap();
+            let last = PatternKey::new(total_patterns - 1).unwrap();
+            assert_eq!(tally.count(first, 0), 1);
+            assert_eq!(tally.count(first, 1), 0);
+            assert_eq!(tally.count(last, labels as usize - 1), 1);
+            assert_eq!(tally.count(last, labels as usize), 0);
+        }
+    }
+
+    #[test]
     fn snapshot_sink_caps_refs_but_counts_every_match() {
         let mut sink = sink_with_sections(2, &["p"], vec![]);
         for sentence in 0..3 {
