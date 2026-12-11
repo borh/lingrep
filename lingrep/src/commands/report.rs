@@ -79,14 +79,9 @@ pub(super) fn build(
             "use a corpus or per-document frequency summary",
         ));
     }
-    let pattern = question
-        .catalog
-        .pattern
-        .as_deref()
-        .filter(|name| !name.is_empty());
     if crate::catalog_input::question_uses_vectors(
-        &lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source),
-        pattern,
+        &question.catalog.normalized_source(),
+        question.catalog.selected_pattern(),
     )? && question.vectors_blake3.is_none()
     {
         return Err(invalid(

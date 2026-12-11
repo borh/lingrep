@@ -102,6 +102,21 @@ pub enum GroupBy {
     },
 }
 
+impl Catalog {
+    /// The source with a missing final `.` supplied, as inline pattern text is read.
+    #[must_use]
+    pub fn normalized_source(&self) -> String {
+        lingrep_core::fsm::normalize_inline_pattern(&self.source)
+    }
+
+    /// The published pattern the question selects. An empty name selects every
+    /// published pattern, as an omitted one does.
+    #[must_use]
+    pub fn selected_pattern(&self) -> Option<&str> {
+        self.pattern.as_deref().filter(|name| !name.is_empty())
+    }
+}
+
 impl Question {
     /// Reads a v2 question, or a v1 document as the question UI saves it.
     ///

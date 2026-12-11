@@ -190,8 +190,7 @@ pub fn run_question(
             question.vectors_blake3 = Some(table.blake3.to_hex().to_string());
         }
     } else {
-        question.catalog.source =
-            lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+        question.catalog.source = question.catalog.normalized_source();
         crate::catalog_input::question_uses_vectors(
             &question.catalog.source,
             request.catalog.question_pattern.as_deref(),

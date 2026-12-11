@@ -250,7 +250,7 @@ pub fn run(
 
     if let Some(contrast) = question.contrast {
         return contrast_answer(
-            &lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source),
+            &question.catalog.normalized_source(),
             &artifact,
             question.scope.as_deref(),
             contrast.versus.as_deref(),
@@ -304,7 +304,7 @@ fn matching_command(
     exclusions: Option<&Path>,
     json: bool,
 ) -> Result<Cli, CliError> {
-    let source = lingrep_core::fsm::normalize_inline_pattern(&question.catalog.source);
+    let source = question.catalog.normalized_source();
     let mut command: Vec<OsString> = vec![
         "ling".into(),
         color.into(),
@@ -358,12 +358,7 @@ fn matching_command(
         Command::Summarize(args) => (&mut args.catalog, &mut args.selection),
         _ => return Err(CliError::InvalidArgs("expected a matching command".into())),
     };
-    catalog.question_pattern = question
-        .catalog
-        .pattern
-        .as_ref()
-        .filter(|name| !name.is_empty())
-        .cloned();
+    catalog.question_pattern = question.catalog.selected_pattern().map(str::to_owned);
     catalog.question_vectors = vector_digest(question)?;
     selection.document = question.corpus.as_ref().and_then(|corpus| corpus.document);
     Ok(lowered)
