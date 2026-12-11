@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::{
     Router,
     body::Body,
-    http::{Method, Request, StatusCode},
+    http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use lingrep_cli_common::protocol::diagnostic::{
@@ -524,6 +524,30 @@ async fn submitted_runs_stream_bounded_previews_and_page_export_every_complete_m
     assert_eq!(
         records.iter().filter(|r| r["type"] == "complete").count(),
         1
+    );
+    let compressed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/questions/runs/{id}/export"))
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(compressed.status(), StatusCode::OK);
+    assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+    let compressed = tokio::time::timeout(Duration::from_secs(5), compressed.into_body().collect())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+    assert!(
+        compressed.len() < bytes.len() / 4,
+        "{} compressed bytes of {}",
+        compressed.len(),
+        bytes.len()
     );
     let exported = records
         .iter()
