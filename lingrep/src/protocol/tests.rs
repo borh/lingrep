@@ -1015,6 +1015,8 @@ fn check_drift_round_trips_and_keeps_the_v2_schema_string() {
         }],
         binding: None,
         containment: None,
+        equivalence: None,
+        duplicates: None,
     }));
 
     let bytes = jsonl(&envelope);
@@ -1118,6 +1120,8 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
                 drift: Vec::new(),
                 binding: None,
                 containment: None,
+                equivalence: None,
+                duplicates: None,
             }))),
         ),
         (
@@ -1465,6 +1469,8 @@ fn query_pattern() -> QueryEnvelope {
 }
 fn query_match() -> QueryEnvelope {
     QueryEnvelope::new(QueryEvent::Match(MatchData {
+        definition: None,
+        witnesses: Vec::new(),
         source_metadata: None,
         sequence: 4,
         span_ids: Vec::new(),
@@ -1558,6 +1564,7 @@ fn query_v7_round_trips_tagged_graph_assignments() {
 
 fn query_complete() -> QueryEnvelope {
     QueryEnvelope::new(QueryEvent::Complete(QueryComplete {
+        opportunities: None,
         policy_drops: None,
         definition_coverage: None,
         grouping_coverage: None,

@@ -1441,15 +1441,54 @@ fn check_descriptors_preserve_each_authored_expression_and_span() {
 }
 
 #[test]
-fn inline_catalog_rejects_zero_multiple_and_fragment_declarations() {
+fn multiple_definitions_work_inline_and_on_stdin() {
+    let source = "t:=か も しれ ない . x:=か.";
+    for output in [
+        lingrep()
+            .args(["check", "--pattern", source])
+            .output()
+            .unwrap(),
+        lingrep()
+            .args(["check", "--patterns", "-"])
+            .write_stdin(source)
+            .output()
+            .unwrap(),
+    ] {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            b"catalog checked: 2 definition(s), 0 warning(s)\n"
+        );
+    }
+}
+
+#[test]
+fn catalog_and_corpus_cannot_both_read_stdin() {
+    let output = lingrep()
+        .args(["matches", "--patterns", "-", "-"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stdin"));
+}
+
+#[test]
+fn inline_catalog_can_use_a_fragment() {
+    lingrep()
+        .args(["check", "--pattern", "fragment helper := か. a := @helper."])
+        .assert()
+        .success();
+}
+
+#[test]
+fn inline_catalog_requires_a_public_definition() {
     for (inline, case) in [
         ("", "zero definitions"),
         ("fragment helper := [].", "fragment only"),
-        ("a := [].\nb := [].", "multiple public definitions"),
-        (
-            "a := [].\nfragment helper := [].",
-            "public definition plus fragment",
-        ),
     ] {
         let output = lingrep()
             .args(["check", "--pattern", inline])

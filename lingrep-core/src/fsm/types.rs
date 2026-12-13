@@ -68,8 +68,34 @@ impl Display for AnalyticalValue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WitnessKind {
+    Branch,
+    Inclusion,
+    Assertion,
+    Variable,
+    Path,
+    Iteration,
+    Capture,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Witness {
+    pub source_span: std::ops::Range<u32>,
+    pub context_before: usize,
+    pub context_after: usize,
+    pub kind: WitnessKind,
+    pub name: CompactString,
+    pub site: CompactString,
+    pub start: usize,
+    pub end: usize,
+    pub value: Option<CompactString>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Match {
+    pub witnesses: Box<[Witness]>,
     /// Name of the pattern that matched
     pub pattern: CompactString,
     /// Start position of match (inclusive, first token index)

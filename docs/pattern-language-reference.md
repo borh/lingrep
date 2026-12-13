@@ -165,8 +165,14 @@ alternative starts with the incoming binding. Missing values fail the test,
 and binding a string-set attribute is an error. Project a capture to publish
 the value as evidence.
 
-An emitting definition may use one variable name, and a bracket may use one
-variable equality in a conjunction. Reserve variable tests for the emitting
+Each name binds independently. For example, the following pattern accepts
+an A B A B sequence and rejects A B B A when the lemmas differ.
+
+```lingrep
+pair := [lemma=${?x}] [lemma=${?y}] [lemma=${?x}] [lemma=${?y}].
+```
+
+A bracket may use one variable equality in a conjunction. Reserve variable tests for the emitting
 definition itself, outside reusable tests, fragments, negation, disjunction
 within a bracket, lookaround, intersection, `any_order`, and unbounded
 repetition. A definition with a variable cannot be included by reference.
@@ -306,9 +312,20 @@ bounded by the expansion-work compile budget, not by a fixed token distance.
 ### Intersection (`&`)
 
 Between expressions, `&` is intersection: `E1 & E2` matches where every operand
-matches the same span. Inside `[…]` the same glyph is attribute conjunction. It
-is commutative, associative and idempotent, and `A & B`'s matches are a subset
-of `A`'s.
+accepts the same span. Inside `[…]` the same glyph is attribute conjunction.
+Intersection is commutative, associative and idempotent on candidate spans.
+It runs before [span selection](#which-matches-a-definition-publishes).
+
+For example, on the tokens 猫 の 手, `a` selects `[0, 3)` and `b` selects
+`[0, 1)`. The intersection selects `[0, 1)` because both expressions accept
+that candidate. Joining the two definitions' output on equal spans would
+return no rows with `--raw-matches` alone. Add [`--candidates`](cli-usage-guide.md#inspect-candidate-spans-and-successful-matches) to export both spans of `a`.
+
+```pattern
+a := 猫 | 猫 の 手.
+b := 猫.
+both := @a & @b.
+```
 
 Express a length bound over a variable-length shape with `&` rather than
 enumerating branches by hand: `( @nbgap* @bnd @gap* ) & []{1,8}` states one bound
@@ -758,6 +775,7 @@ pattern wo_object := (?<w> [text=を & upos=ADP])
 
 A positive path may bind a named word at an endpoint. Intermediate words
 are traversed without testing their token attributes or publishing bindings.
+Use `ling --json matches --raw-matches --witnesses` to inspect their positions.
 Each qualifying endpoint assignment is considered once. At least one word
 in the connected component must be bound by a one-token surface capture. `not $h -[+ *]-> $d` accepts two bound
 words when the first is absent from the second's proper ancestors.
@@ -959,6 +977,27 @@ A `pattern` or `fragment` prefix scopes `required` to that kind.
 Schema declarations validate annotations. They leave matching unchanged.
 [Count by authored metadata](cli-usage-guide.md#counting-per-section)
 
+### Checking exact example spans
+
+A string in `examples` asserts at least one match. To check every occurrence,
+give the sentence and its expected token intervals.
+
+```pattern
+examples: [{text: "猫と猫", spans: [[0, 1], [2, 3]]}]
+cat := 猫.
+```
+
+Each pair counts tokens from zero and excludes the end. In this example the
+analyzer produces three tokens, 猫, と and 猫. List each distinct interval
+once, in any order. The list must contain at least one interval, and each
+start must be smaller than its end. Use a string in `counterexamples` to
+assert no match.
+
+`ling check --verify-examples` checks the complete set of intervals, including
+extra matches. It repeats the check under the published name when a result
+policy applies. Fragment examples check only the fragment body. Captures or
+graph bindings that differ at the same interval count as one span.
+
 ### Reusing annotations
 
 A named bundle supplies descriptive metadata to the next definition that
@@ -977,10 +1016,15 @@ pattern lv_wo_suru := (?<noun> [upos=NOUN]) を する.
 
 Declare a bundle before its first use in the same file. Bundle names have
 their own namespace and must be unique in the file. Start an annotation run
-with one `use @name`. File defaults apply first, followed by bundle values
+with one or more `use @name` lines. For example, place `use @epistemic`
+and `use @you` on successive lines to inherit a layer and a family.
+Select each bundle only once. Bundles can share a key if their values agree.
+A conflict is an error at the later use, even with a local override.
+
+File defaults apply first, followed by bundle values
 and then local annotations. A local entry can repeat the same value. To change
 or remove a bundle value, write `override slot: "other"` or
-`override slot: none`. An override must reference a key that the selected bundle
+`override slot: none`. An override must reference a key that a selected bundle
 supplies. Removal also suppresses any file default for that key. The schema
 checks the effective metadata of each definition, including required keys after
 removal.

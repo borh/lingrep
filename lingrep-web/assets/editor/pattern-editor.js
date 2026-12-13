@@ -426,6 +426,7 @@ export const PATTERN_NAVIGATION_QUERY = `
 (named_pattern_reference name: (identifier) @reference) @reference.site
 (set_reference (identifier) @reference) @reference.site
 (test_reference (identifier) @reference) @reference.site
+(value_variable) @local
 `;
 
 // Build the index from query captures. Takes captures rather than a tree so it
@@ -457,6 +458,13 @@ export function patternNavigationIndex(captures) {
       // what definitionSites is for.
       const key = symbolKey(node.text, kind);
       if (!definitions.has(key)) definitions.set(key, { ...span, kind });
+    } else if (name === "local") {
+      let owner = node.parent;
+      while (owner && owner.type !== "pattern_definition") owner = owner.parent;
+      if (!owner) continue;
+      const key = `local:${owner.startIndex}:${node.text}`;
+      if (!references.has(key)) references.set(key, []);
+      references.get(key).push({ ...span, hitFrom: span.from });
     } else if (name === "literal_group") {
       let group;
       try { group = JSON.parse(node.text); } catch { continue; }
@@ -539,6 +547,9 @@ export function navigationTarget(index, pos, action) {
   const { name, key = name } = symbol;
   const sites = index.references.get(key) ?? [];
 
+  if (action === "definition" && key.startsWith("local:")) {
+    return { from: sites[0].from, to: sites[0].to, message: t("editor.nav_reference", { n: 1, total: sites.length }) };
+  }
   if (action === "definition") {
     const definition = index.definitions.get(key);
     if (!definition) return { message: t("editor.nav_undefined", { name }) };
@@ -1972,8 +1983,10 @@ function serverDiagnosticMapping(state, source, diagnostics) {
 }
 
 /** The `api/pattern/check` request for `source`, naming `corpus` when there is one. */
-export function checkRequest(source, corpus) {
-  return corpus ? { source, corpus } : { source };
+export function checkRequest(source, corpus, lint = false) {
+  const request = corpus ? { source, corpus } : { source };
+  if (lint) request.lint = true;
+  return request;
 }
 
 async function checkSource(state, source, reason = "input") {
@@ -1985,11 +1998,11 @@ async function checkSource(state, source, reason = "input") {
     const response = await fetch("api/pattern/check", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(checkRequest(source, state.corpus())),
+      body: JSON.stringify(checkRequest(source, state.corpus(), state.lint)),
       signal: controller.signal,
     });
     const result = await response.json();
-    if (!shouldPublish(source, state.source())) return [];
+    if (controller.signal.aborted || !shouldPublish(source, state.source())) return [];
     if (result.status === "valid") {
       state.tokenKeys = result.token_keys ?? null;
       state.keyEdits = result.capture_key_edits ?? [];
@@ -2232,26 +2245,33 @@ function patternTheme(cm) {
   });
 }
 
-export async function formatCurrent(textarea) {
+export async function formatCurrent(textarea, mode = "format") {
   const state = states.get(textarea);
   if (!state) return { status: "unavailable" };
   const source = state.source();
-  if (state.formatKey === source && state.formatPromise) return state.formatPromise;
-  state.formatKey = source;
+  if (state.formatKey?.source === source && state.formatKey.mode === mode) return state.formatPromise;
+  const request = { source, mode };
+  state.formatKey = request;
   state.formatPromise = fetch("api/pattern/format", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ source }),
+    body: JSON.stringify(request),
   })
     .then((response) => response.json())
+    .catch(() => ({ status: "server_error" }))
     .then((result) => {
-      if (result.status !== "formatted" || !shouldPublish(source, state.source())) return result;
+      if (state.formatKey !== request || !shouldPublish(source, state.source())) return result;
+      if (result.status !== "formatted") {
+        if (result.status !== "invalid") status(state, () => t("editor.format_failed"), true);
+        return result;
+      }
       if (result.source !== source) {
         const selection = state.view.state.selection.main;
         const anchor = mapSelection(source, result.source, selection.anchor);
         const head = mapSelection(source, result.source, selection.head);
         state.view.dispatch({
           changes: { from: 0, to: state.view.state.doc.length, insert: result.source },
+          userEvent: "format",
           selection: { anchor, head },
         });
         textarea.dispatchEvent(new CustomEvent("pattern:formatted", { bubbles: true }));
@@ -2259,14 +2279,51 @@ export async function formatCurrent(textarea) {
       }
       return result;
     })
-    .catch(() => ({ status: "server_error" }))
     .finally(() => {
-      if (state.formatKey === source) {
+      if (state.formatKey === request) {
         state.formatKey = undefined;
         state.formatPromise = undefined;
       }
     });
   return state.formatPromise;
+}
+
+function editorTools(state) {
+  const { textarea } = state;
+  const tools = document.createElement("div");
+  tools.className = "pattern-editor-tools";
+  const existing = textarea.id === "source" && document.getElementById("format-source");
+  const buttons = [];
+  if (existing) tools.append(existing);
+  const labels = { format: "editor.format", simplify: "editor.simplify", normalize: "editor.normalize" };
+  for (const [mode, key] of Object.entries(labels)) {
+    if (mode === "format" && existing) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.mode = mode;
+    button.addEventListener("click", () => formatCurrent(textarea, mode));
+    buttons.push([button, key]);
+    tools.append(button);
+  }
+  const label = document.createElement("label");
+  const lint = document.createElement("input");
+  lint.type = "checkbox";
+  lint.addEventListener("change", () => {
+    state.lint = lint.checked;
+    state.checkController?.abort();
+    recheck(textarea);
+  });
+  const caption = document.createElement("span");
+  label.append(lint, caption);
+  tools.append(label);
+  const translate = () => {
+    for (const [button, key] of buttons) button.textContent = t(key);
+    caption.textContent = t("editor.lint");
+  };
+  translate();
+  onLocaleChange(translate);
+  state.status.before(tools);
+  return tools;
 }
 
 async function enhance(textarea, grammar, cm, options = {}) {
@@ -2311,7 +2368,10 @@ async function enhance(textarea, grammar, cm, options = {}) {
     source: () => state.view.state.doc.toString(),
     corpus: options.corpus ?? (() => (textarea.dataset.patternCorpus ? document.querySelector(textarea.dataset.patternCorpus)?.value || null : null)),
   };
-  if (textarea.id !== "corpus-pattern") onLocaleChange(() => renderStatus(state));
+  if (textarea.id !== "corpus-pattern") onLocaleChange(() => {
+    renderStatus(state);
+    if (state.lint) recheck(textarea);
+  });
   if (textarea.id === "corpus-pattern") {
     const picker = document.createElement("details");
     picker.className = "pattern-key-picker";
@@ -2407,7 +2467,8 @@ async function enhance(textarea, grammar, cm, options = {}) {
       cm.placeholder(textarea.getAttribute("placeholder") ?? ""),
       cm.keymap.of([
         { key: "Shift-F8", run: cm.previousDiagnostic, preventDefault: true },
-        ...(options.formatOnBlur === false ? [{ key: "Mod-Enter", run: () => true }, { key: "Shift-Alt-f", run: () => { void formatCurrent(textarea); return true; } }] : []),
+        ...(options.formatOnBlur === false ? [{ key: "Mod-Enter", run: () => true }] : []),
+        { key: "Shift-Alt-f", run: () => { void formatCurrent(textarea); return true; } },
         // `run` returns true on every path, including the failures: a
         // "nowhere to go" message is a handled key, not a fall-through.
         { key: "F12", run: () => runNavigation(state, "definition"), preventDefault: true },
@@ -2464,7 +2525,9 @@ async function enhance(textarea, grammar, cm, options = {}) {
   };
   textarea.addEventListener("input", sync);
   textarea.addEventListener("pattern:sync", sync);
-  view.contentDOM.addEventListener("blur", () => {
+  const tools = editorTools(state);
+  view.contentDOM.addEventListener("blur", (event) => {
+    if (tools.contains(event.relatedTarget)) return;
     if (options.formatOnBlur !== false) void formatCurrent(textarea);
     void checkSource(state, state.source(), "blur").then(() => cm.forceLinting(view));
   });

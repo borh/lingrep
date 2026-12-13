@@ -5,13 +5,44 @@ from pathlib import Path
 from ._native import CompiledQuery, Schema, Sentence, Token
 from ._native import Engine as _Engine
 from .documents import from_spacy, from_stanza
+from .export_contract import require_complete
 from .ling import Ling, SearchError, SearchResults
+from .observations import (
+    Address,
+    Alignment,
+    Annotation,
+    Identity,
+    join_annotations,
+    record_batches,
+)
+from .observations import observations as observation_rows
 from .query import Query, as_query
-from .tabular import prepared_token_batches, token_batches
 from .records import RawMatch
+from .tabular import prepared_token_batches, token_batches
 
-__all__ = ["CompiledQuery", "Ling", "Query", "Schema", "SearchError", "SearchResults", "Sentence",
-           "Token", "Tokenizer", "from_spacy", "from_stanza", "prepared_token_batches", "token_batches"]
+__all__ = [
+    "Address",
+    "Alignment",
+    "Annotation",
+    "CompiledQuery",
+    "Identity",
+    "Ling",
+    "Query",
+    "Schema",
+    "SearchError",
+    "SearchResults",
+    "Sentence",
+    "Token",
+    "Tokenizer",
+    "from_spacy",
+    "from_stanza",
+    "join_annotations",
+    "observation_rows",
+    "prepared_token_batches",
+    "record_batches",
+    "require_complete",
+    "token_batches",
+]
 
 
 class Tokenizer:
@@ -51,15 +82,18 @@ class Tokenizer:
         """Keep one sentence's analysis; `attributes` narrows it from every schema attribute."""
         return next(self.analyze_pipe([text], attributes=attributes))
 
-    def analyze_pipe(self, sentences: Iterable[str], *,
-                     attributes: Sequence[str] | None = None) -> Iterator[Sentence]:
+    def analyze_pipe(
+        self, sentences: Iterable[str], *, attributes: Sequence[str] | None = None
+    ) -> Iterator[Sentence]:
         _reject_single_string(sentences)
         keys = None if attributes is None else attribute_names(attributes)
-        return (sentence for batch in _batches(sentences)
-                for sentence in self._engine.sentences(batch, keys))
+        return (
+            sentence for batch in _batches(sentences) for sentence in self._engine.sentences(batch, keys)
+        )
 
-    def match_pipe(self, sentences: Iterable[str],
-                   query: str | Query | CompiledQuery) -> Iterator[list[RawMatch]]:
+    def match_pipe(
+        self, sentences: Iterable[str], query: str | Query | CompiledQuery
+    ) -> Iterator[list[RawMatch]]:
         """Yield one list of raw matches per sentence, analyzing only the attributes the query reads."""
         _reject_single_string(sentences)
         compiled = self._compile_query(query)

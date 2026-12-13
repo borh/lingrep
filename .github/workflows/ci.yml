@@ -1,10 +1,5 @@
 name: CI
 
-# The lane `.githooks/pre-push` already runs, on a public runner, in the shell
-# the repository documents. A green run here and a green push therefore mean the
-# same thing, which is the property the previous workflows did not have: the one
-# named "Tests" ran no tests at all.
-#
 # The workflow requires no secrets. The dictionary is downloaded from the public
 # `unidic-202512` release, and nothing here reaches the maintainer's network.
 
@@ -69,9 +64,6 @@ jobs:
           cmp python/spacy-adapter/requirements-ginza.txt "$source/python/spacy-adapter/requirements-ginza.txt"
           cmp python/stanza-adapter/requirements-cpu.txt "$source/python/stanza-adapter/requirements-cpu.txt"
 
-      # The lane `.githooks/pre-push` already runs, in the shell the repository
-      # documents. A green run here and a green push therefore mean the same
-      # thing.
       - name: Fast lane
         run: nix develop .#ci --command ./ci.sh --fast
 
@@ -115,7 +107,7 @@ jobs:
         run: |
           brew install util-linux elvish fish
           PATH="$(brew --prefix util-linux)/bin:$PATH"
-          cargo test --config .cargo/test.toml --workspace --lib --bins --tests --locked
+          ./ci.sh --workspace-tests
 
       - name: Build the release binary
         run: cargo build --release -p lingrep

@@ -1,0 +1,1 @@
+../python/lingrep/python/lingrep/export_contract.py

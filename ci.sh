@@ -4,7 +4,8 @@
 #   ./ci.sh               comprehensive correctness
 #   ./ci.sh --full        comprehensive correctness
 #   ./ci.sh --fast        routine local/pre-push correctness
-#   ./ci.sh --release TAG dependency audit and fast checks for a release
+#   ./ci.sh --release TAG local release checks, including workspace integration tests
+#   ./ci.sh --workspace-tests locked Rust unit and integration tests only
 #   ./ci.sh --fuzz        bounded fuzz smoke only
 #   ./ci.sh --performance retained benchmarks and real-corpus measurement only
 
@@ -14,7 +15,7 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$repo_root"
 
 usage() {
-    echo "usage: $0 [--fast|--full|--fuzz|--performance] | $0 --release TAG" >&2
+    echo "usage: $0 [--fast|--full|--workspace-tests|--fuzz|--performance] | $0 --release TAG" >&2
 }
 
 if [[ $# -gt 1 && $1 != --release ]]; then
@@ -33,6 +34,7 @@ case "${1:-}" in
         mode=release
         release_tag=$2
         ;;
+    --workspace-tests) mode=workspace-tests ;;
     --fuzz) mode=fuzz ;;
     --performance) mode=performance ;;
     *)
@@ -142,6 +144,12 @@ run_fast_tests() {
     echo "Running workspace library and binary unit tests"
     cargo test --config .cargo/test.toml --workspace --lib --bins --example measure_spacy_process --quiet 2>&1 |
         tee "${TMPDIR:-/tmp}/cargo-test-fast.log"
+}
+
+run_workspace_tests() {
+    echo "Running workspace Rust unit and integration tests"
+    cargo test --config .cargo/test.toml --workspace --lib --bins --tests --example measure_spacy_process --locked --quiet 2>&1 |
+        tee "${TMPDIR:-/tmp}/cargo-test-workspace.log"
 }
 
 stop_adapter_checks() {
@@ -318,10 +326,11 @@ case "$mode" in
         if [[ $mode == release ]]; then
             run_release_checks
             run_common_checks --tag "$release_tag"
+            run_workspace_tests
         else
             run_common_checks
+            run_fast_tests
         fi
-        run_fast_tests
         run_shared_tests
         run_screen_lane
         run_doc_lane
@@ -332,6 +341,7 @@ case "$mode" in
         run_screen_lane
         run_doc_lane
         ;;
+    workspace-tests) run_workspace_tests ;;
     fuzz) run_fuzz ;;
     performance) run_performance ;;
 esac

@@ -212,6 +212,7 @@ pub(crate) fn unanchored_matcher() -> CompiledCatalog {
 /// ordering rather than about recognition.
 pub(crate) fn record(pattern: &str, start: usize, end: usize) -> Match {
     Match {
+        witnesses: Box::default(),
         pattern: CompactString::new(pattern),
         start,
         end,

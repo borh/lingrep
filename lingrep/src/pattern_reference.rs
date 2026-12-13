@@ -68,8 +68,8 @@ Use `${name}` with `=`, `!=`, `~`, or `!~` within the declaring body.
 MATCH-LOCAL VALUE VARIABLES
 
 `[lemma=${?form}]` binds a scalar on the first successful test along a match path.
-Later tests compare with the same value. Use one variable name per emitting
-definition and one positive variable equality per bracket.
+Each name binds independently in the emitting definition. Later tests compare
+with its bound value. Use one positive variable equality per bracket.
 
 DEPENDENCY CONSTRAINTS
 
@@ -402,6 +402,11 @@ value. There is no `null` value.
     examples: list
   end
 
+With --verify-examples, a string requires a match anywhere. To require
+exactly the listed token spans (zero-based, exclusive end), write:
+
+  examples: [{text: "猫と猫", spans: [[0, 1], [2, 3]]}]
+
 One `defaults` block and one `schema` block may appear before the first
 definition. Schema types are `string`, `number`, `boolean`, `list`, and `map`.
 
@@ -411,7 +416,9 @@ definition. Schema types are `string`, `number`, `boolean`, `list`, and `map`.
   end
 
 Start a definition's annotations with `use @light_verb` to apply its
-descriptive metadata. Declare the bundle earlier in the same file. Use
+descriptive metadata. Declare bundles earlier in the same file. Put each
+`use @name` on its own line before local annotations. Bundles must agree
+on shared keys. Use
 `override slot: "other"` or `override slot: none` for a local exception.
 
 ANALYTICAL INTERPRETATIONS

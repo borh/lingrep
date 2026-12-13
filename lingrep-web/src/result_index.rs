@@ -69,6 +69,8 @@ fn integer(value: u64) -> Result<i64, ResultIndexError> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultOccurrence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
     pub sequence: u64,
     pub document_ordinal: u64,
     pub reference: MatchRef,
@@ -85,6 +87,7 @@ pub struct ResultOccurrence {
 impl ResultOccurrence {
     pub(crate) fn from_reference(document: u64, reference: MatchRef) -> Self {
         Self {
+            definition: None,
             sequence: 0,
             document_ordinal: document,
             reference,

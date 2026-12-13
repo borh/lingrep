@@ -84,6 +84,7 @@ fn any_order_matches_every_surface_order_with_minimal_span_and_surface_captures(
         assert_eq!(
             matcher.find_matches(&tokens(&surface)),
             vec![Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 0,
                 end: 3,
@@ -104,6 +105,7 @@ fn any_order_matches_every_surface_order_with_minimal_span_and_surface_captures(
     assert_eq!(
         matcher.find_matches(&tokens(&["x", "l", "gap", "h", "gap", "m", "x"])),
         vec![Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 1,
             end: 6,
@@ -152,6 +154,7 @@ fn any_order_binds_distinct_tokens_and_keeps_preexisting_capture_references() {
     assert_eq!(
         outer.find_matches(&tokens(&["x", "y", "x"])),
         vec![Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 0,
             end: 3,
@@ -177,6 +180,7 @@ fn any_order_preserves_one_longest_candidate_per_surface_permutation() {
         matcher.find_matches(&tokens(&["h", "m", "l", "m"])),
         vec![
             Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 0,
                 end: 3,
@@ -187,6 +191,7 @@ fn any_order_preserves_one_longest_candidate_per_surface_permutation() {
                 lexical: None,
             },
             Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 0,
                 end: 4,
@@ -243,6 +248,7 @@ fn any_order_filters_relations_before_each_permutation_selects_longest() {
     assert_eq!(
         match_conllu(source, sentence),
         vec![Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 0,
             end: 3,

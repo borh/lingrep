@@ -137,6 +137,7 @@ assert_lacks_prefix() {
 
 screen_test_command='cargo:test -p lingrep-core -p lingrep-perf --features lingrep-perf/screen --lib --bins --test archived_campaigns --test additional_perf_suite --config target."cfg(all())".runner=["scripts/cargo-test-selected.py","--screen"] --quiet'
 screen_doctest_command='cargo:test -p lingrep-core -p lingrep-perf --features lingrep-perf/screen --doc --quiet'
+workspace_test_command='cargo:test --config .cargo/test.toml --workspace --lib --bins --tests --example measure_spacy_process --locked --quiet'
 
 assert_instrumentation_contract() {
     assert_has "$screen_test_command"
@@ -208,6 +209,7 @@ assert_has "python3:lingrep-web/question-ui/build.py --check"
 assert_has "python3:lingrep-web/question-ui/build_test.py"
 assert_has "node:--test lingrep-web/js-tests/*.test.mjs lingrep-web/question-ui/*.test.mjs"
 assert_has "cargo:test --workspace --doc"
+assert_lacks_prefix "$workspace_test_command"
 assert_lacks_prefix "cargo:test --config .cargo/test.toml --workspace --tests"
 assert_lacks_prefix "script:run_lingrep_web_layout_e2e.sh"
 assert_lacks_prefix "script:run_fuzz_smoke.sh"
@@ -232,7 +234,19 @@ run_mode --release v1.2.3
 [[ $(head -n 1 "$LINGREP_CI_TEST_LOG") == 'nix:run .#dependency-audit' ]]
 assert_has "python:scripts/check-adapter-wheels.py --tag v1.2.3"
 assert_has "script-args:check-stanza-adapter.sh static"
+assert_has "$workspace_test_command"
 assert_instrumentation_contract
+
+if LINGREP_CI_FAIL_STEP="$workspace_test_command" run_mode --release v1.2.3; then
+    echo "a failed workspace test must stop release checks" >&2
+    exit 1
+else
+    [[ $? -eq 42 ]]
+fi
+assert_lacks_prefix "cargo:test --workspace --doc"
+
+run_mode --workspace-tests
+[[ $(cat "$LINGREP_CI_TEST_LOG") == "$workspace_test_command" ]]
 
 if LINGREP_CI_FAIL_STEP='nix:run .#dependency-audit' run_mode --release v1.2.3; then
     echo "a failed dependency audit must stop release checks" >&2

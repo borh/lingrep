@@ -16,7 +16,7 @@ ling dictionary install
 ling explore --patterns patterns/sfe.lx corpus.txt
 ```
 
-Use `--pattern` for one inline definition:
+Use `--pattern` for an inline expression or catalog.
 
 ```bash
 ling explore --pattern '[upos=VERB].' corpus.txt
@@ -111,7 +111,7 @@ fragment verb := [upos=VERB].
 pattern final_verb := @verb $.
 ```
 
-When started with `--patterns FILE`, `ling explore` also watches that file and
+When given a file with `--patterns FILE`, `ling explore` also watches that file and
 reloads it after an external edit.
 
 ## Test a pattern in the Playground

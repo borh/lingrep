@@ -8,6 +8,7 @@ expression: results
         "graph",
         [
             Match {
+                witnesses: [],
                 pattern: "after_pron",
                 start: 1,
                 end: 2,
@@ -24,6 +25,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "repeat",
                 start: 1,
                 end: 3,
@@ -40,6 +42,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "object",
                 start: 2,
                 end: 3,
@@ -105,6 +108,7 @@ expression: results
         "unavailable",
         [
             Match {
+                witnesses: [],
                 pattern: "after_pron",
                 start: 1,
                 end: 2,
@@ -121,6 +125,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "repeat",
                 start: 1,
                 end: 3,
@@ -143,6 +148,7 @@ expression: results
         "graph",
         [
             Match {
+                witnesses: [],
                 pattern: "verb",
                 start: 1,
                 end: 2,
@@ -159,6 +165,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "repeat",
                 start: 1,
                 end: 3,
@@ -175,6 +182,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "object",
                 start: 2,
                 end: 3,
@@ -234,6 +242,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "verb",
                 start: 2,
                 end: 3,
@@ -256,6 +265,7 @@ expression: results
         "unavailable",
         [
             Match {
+                witnesses: [],
                 pattern: "verb",
                 start: 1,
                 end: 2,
@@ -272,6 +282,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "repeat",
                 start: 1,
                 end: 3,
@@ -288,6 +299,7 @@ expression: results
                 lexical: None,
             },
             Match {
+                witnesses: [],
                 pattern: "verb",
                 start: 2,
                 end: 3,

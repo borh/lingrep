@@ -20,6 +20,7 @@ use crate::fsm::compiler::model::{
 };
 use crate::fsm::compiler::model::{DependentRequirement, NodeComparison, NodeConstraint};
 use crate::fsm::{AttrValueType, Capture, GraphBinding, GraphNodeAttribute, PositionAssertion};
+use crate::fsm::{Witness, WitnessKind, compiler::model::WitnessSite};
 use crate::token_match::{
     AttributeKey, AttributeLocator, AttributeValueRef, BoundProjection, TokenSequence,
 };
@@ -31,7 +32,8 @@ pub(crate) struct Program {
     measures: Box<[measure::RuntimeMeasure]>,
     runtime: RuntimeExpr,
     captures: Box<[CaptureDescriptor]>,
-    variable_attributes: Box<[AttributeLocator]>,
+    value_slots: usize,
+    variable_attributes: Box<[(AttributeLocator, usize)]>,
     relations: Box<[RuntimeRelation]>,
     enhanced_relations: Box<[RuntimeEnhancedRelation]>,
     requires_empty_node: bool,
@@ -184,6 +186,8 @@ enum RuntimeExpr {
 
 #[derive(Clone)]
 struct CaptureDescriptor {
+    source_span: std::ops::Range<u32>,
+    witness: Option<Box<WitnessSite>>,
     id: CaptureId,
     name: compact_str::CompactString,
     path: compact_str::CompactString,
@@ -191,6 +195,7 @@ struct CaptureDescriptor {
 
 #[derive(Clone)]
 struct Candidate {
+    history: Vec<(CaptureId, usize, usize)>,
     position: usize,
     slots: Vec<Option<(usize, usize)>>,
     /// Authored operand indices in selected surface order for every completed
@@ -201,6 +206,7 @@ struct Candidate {
 
 #[derive(Clone)]
 pub(crate) struct ProgramMatch {
+    pub(crate) witnesses: Box<[Witness]>,
     pub(crate) interpretations: Box<[crate::fsm::Interpretation]>,
     pub(crate) start: usize,
     pub(crate) end: usize,
@@ -470,10 +476,16 @@ impl Program {
                 .iter()
                 .map(|m| measure::compile(m, predicates))
                 .collect(),
-            drops_nested: !definition.publishes_nested_matches(),
+            drops_nested: !definition.inspection.candidates
+                && !definition.publishes_nested_matches(),
             definition,
             runtime,
             captures: captures.into_boxed_slice(),
+            value_slots: variable_attributes
+                .iter()
+                .map(|(_, slot)| slot + 1)
+                .max()
+                .unwrap_or_default(),
             variable_attributes: variable_attributes.into_boxed_slice(),
             relations,
             enhanced_relations,
@@ -512,7 +524,7 @@ impl Program {
 
     pub(crate) fn bind_attributes(&mut self, projection: &BoundProjection) {
         bind_runtime_attributes(&mut self.runtime, projection);
-        for attribute in &mut self.variable_attributes {
+        for (attribute, _) in &mut self.variable_attributes {
             if let Some(ordinal) = projection.ordinal_for_key(attribute.key()) {
                 attribute.bind(ordinal);
             }
@@ -664,7 +676,10 @@ impl Program {
         assertions: &mut A,
         enhanced_graph: Option<&EnhancedGraph>,
     ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
-        if self.variable_attributes.is_empty() {
+        if self.variable_attributes.is_empty()
+            && !self.definition.inspection.candidates
+            && !self.definition.inspection.witnesses
+        {
             self.matches_in_mode::<false, _, _>(
                 budget,
                 predicates,
@@ -805,6 +820,7 @@ impl Program {
                     )
             } else {
                 let mut variable = ValueEvaluation {
+                    trace: self.definition.inspection.witnesses,
                     attributes: &self.variable_attributes,
                     pattern: &self.definition.name,
                     budget,
@@ -892,6 +908,12 @@ impl Program {
             // an interpreted pattern its other readings of that span join it
             // when they have the same measures, and are separate records of
             // the span when they differ.
+            let selection_key = |candidate: &Candidate| {
+                self.definition
+                    .inspection
+                    .candidates
+                    .then_some(candidate.position)
+            };
             let mut longest = BTreeMap::new();
             let mut measured: Vec<Option<Vec<GraphBinding>>> = Vec::new();
             if !self.measures.is_empty() {
@@ -899,10 +921,11 @@ impl Program {
                 for (index, hit) in accepted.iter().enumerate() {
                     let candidate = &hit.candidate;
                     let (position, first) = *longest
-                        .entry(&candidate.any_order_branches)
+                        .entry((&candidate.any_order_branches, selection_key(candidate)))
                         .or_insert((candidate.position, index));
-                    let reading =
-                        self.definition.interpretation.is_some() && position == candidate.position;
+                    let reading = (self.definition.interpretation.is_some()
+                        || self.definition.inspection.derivations)
+                        && position == candidate.position;
                     measured.push(if reading || first == index {
                         Some(self.measure(
                             candidate,
@@ -917,6 +940,7 @@ impl Program {
                     });
                 }
             }
+            let mut selected = BTreeMap::new();
             let mut seen = BTreeSet::new();
             for (index, hit) in accepted.iter().enumerate() {
                 let AcceptedCandidate {
@@ -925,11 +949,20 @@ impl Program {
                     counts,
                 } = hit;
                 let measures = measured.get(index).and_then(Option::as_ref);
-                let branch_seen = seen
-                    .iter()
-                    .any(|(branches, _)| *branches == &candidate.any_order_branches);
-                if (branch_seen && measures.is_none())
-                    || !seen.insert((&candidate.any_order_branches, measures))
+                let key = (&candidate.any_order_branches, selection_key(candidate));
+                // With measures, the earlier pass marks discarded spans with None.
+                let history = self
+                    .definition
+                    .inspection
+                    .derivations
+                    .then_some(&candidate.history);
+                if history.is_some()
+                    && *selected.entry(key).or_insert(candidate.position) != candidate.position
+                {
+                    continue;
+                }
+                if (!measured.is_empty() && measures.is_none())
+                    || !seen.insert((key, measures, history))
                 {
                     continue;
                 }
@@ -1006,6 +1039,18 @@ impl Program {
                             Box::default(),
                         )
                     };
+                    let witnesses = if self.definition.inspection.witnesses {
+                        self.public_witnesses(
+                            assertions,
+                            candidate,
+                            assignment,
+                            tokens,
+                            enhanced_graph,
+                            budget,
+                        )?
+                    } else {
+                        Box::default()
+                    };
                     let mut graph_bindings =
                         self.public_graph_bindings(assignment, tokens, enhanced_graph);
                     if !counts.is_empty() {
@@ -1032,6 +1077,7 @@ impl Program {
                         graph_bindings = bindings.into_boxed_slice();
                     }
                     matches.push(ProgramMatch {
+                        witnesses,
                         interpretations,
                         start,
                         end: candidate.position,
@@ -1066,6 +1112,7 @@ impl Program {
         let mut candidate = Candidate {
             position: 0,
             slots: vec![None; 1],
+            history: Vec::new(),
             any_order_branches: Vec::new(),
         };
         let mut counts = Vec::new();
@@ -1207,6 +1254,7 @@ impl Program {
                     graph_bindings = bindings.into_boxed_slice();
                 }
                 matches.push(ProgramMatch {
+                    witnesses: Box::default(),
                     interpretations: Box::default(),
                     start,
                     end,
@@ -1587,7 +1635,7 @@ impl Program {
             .chain(
                 self.variable_attributes
                     .iter()
-                    .map(|attribute| attribute.key().clone()),
+                    .map(|(attribute, _)| attribute.key().clone()),
             )
     }
 
@@ -1690,7 +1738,8 @@ impl Program {
     ) -> Vec<Candidate> {
         let initial = Candidate {
             position: start,
-            slots: vec![None; self.captures.len() + usize::from(V::HAS_VALUES)],
+            slots: vec![None; self.captures.len() + self.value_slots],
+            history: Vec::new(),
             any_order_branches: Vec::new(),
         };
         evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
@@ -1703,6 +1752,148 @@ impl Program {
         )
     }
 
+    fn public_witnesses<S: TokenSequence + ?Sized>(
+        &self,
+        assertions: &mut impl AssertionLookup,
+        candidate: &Candidate,
+        assignment: &GraphAssignment,
+        tokens: &S,
+        graph: Option<&EnhancedGraph>,
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<Box<[Witness]>, MatchResourceError> {
+        let mut events = Vec::new();
+        budget
+            .output
+            .reserve_buffer::<Witness>(candidate.history.len().saturating_mul(2))?;
+        for &(id, mut start, mut end) in &candidate.history {
+            let desc = &self.captures[id.index()];
+            let mut value = None;
+            let (mut context_before, mut context_after) = (0, 0);
+            let kind = match desc.witness.as_deref() {
+                Some(WitnessSite::Assertion {
+                    reverse,
+                    occurrence,
+                    previous,
+                }) => {
+                    let distance = if let Some(id) = occurrence {
+                        assertions.distance(*id, start, &mut |steps| {
+                            budget.value_search(&self.definition.name, steps, 0)
+                        })?
+                    } else {
+                        usize::from(*previous)
+                    };
+                    if *reverse {
+                        context_before = distance.saturating_sub(start);
+                        start = start.saturating_sub(distance);
+                    } else {
+                        let far = end.saturating_add(distance);
+                        context_after = far.saturating_sub(tokens.len());
+                        end = far.min(tokens.len());
+                    }
+                    WitnessKind::Assertion
+                }
+                Some(WitnessSite::Variable(key)) => {
+                    if let Some(AttributeValueRef::Scalar(v)) = tokens.value_key(start, key) {
+                        budget.output.reserve(v.len())?;
+                        value = Some(v.into());
+                    }
+                    WitnessKind::Variable
+                }
+                Some(WitnessSite::Inclusion) => WitnessKind::Inclusion,
+                Some(WitnessSite::Iteration) => WitnessKind::Iteration,
+                Some(WitnessSite::Branch) => WitnessKind::Branch,
+                None => WitnessKind::Capture,
+            };
+            budget.output.reserve(desc.name.len() + desc.path.len())?;
+            events.push(Witness {
+                source_span: desc.source_span.clone(),
+                context_before,
+                context_after,
+                kind,
+                name: desc.name.clone(),
+                site: desc.path.clone(),
+                start,
+                end,
+                value,
+            });
+        }
+        for (index, relation) in self.enhanced_relations.iter().enumerate() {
+            if relation.polarity != RelationPolarity::Positive
+                || relation.extent == RelationExtent::Edge
+            {
+                continue;
+            }
+            let endpoint = |node| enhanced_endpoint_assignment(node, candidate, tokens, assignment);
+            let (Some(head), Some(mut node)) =
+                (endpoint(&relation.head), endpoint(&relation.dependent))
+            else {
+                continue;
+            };
+            let basic = relation.basic_path();
+            let mut parents = BTreeMap::new();
+            if basic.is_none() {
+                let Some(graph) = graph else { continue };
+                enhanced_path_pairs(
+                    budget,
+                    &self.definition.name,
+                    graph,
+                    &relation.labels,
+                    Some(head),
+                    Some(node),
+                    Some(&mut parents),
+                    |_, _, _| Ok(()),
+                )?;
+            }
+            for step in 0..=tokens.len().max(parents.len()) {
+                budget.step(&self.definition.name)?;
+                let mut name = format!("path.{}.{}", index + 1, step);
+                let (start, end) = match node {
+                    EnhancedNodeId::Word { token_index } => (token_index, token_index + 1),
+                    EnhancedNodeId::Empty { boundary, subindex } => {
+                        name.push_str(&format!(".empty.{subindex}"));
+                        (boundary, boundary)
+                    }
+                };
+                budget
+                    .output
+                    .reserve(size_of::<Witness>() * 2 + name.len() + self.definition.name.len())?;
+                events.push(Witness {
+                    source_span: self.definition.span.byte_range(),
+                    context_before: 0,
+                    context_after: 0,
+                    kind: WitnessKind::Path,
+                    value: None,
+                    name: name.into(),
+                    site: self.definition.name.clone(),
+                    start,
+                    end,
+                });
+                if node == head && step > 0 {
+                    break;
+                }
+                node = if let Some(path) = &basic {
+                    let Some(AttributeValueRef::Scalar(id)) =
+                        tokens.value_locator(start, path.head_attribute)
+                    else {
+                        break;
+                    };
+                    let Some(token_index) =
+                        id.parse::<usize>().ok().and_then(|id| id.checked_sub(1))
+                    else {
+                        break;
+                    };
+                    EnhancedNodeId::Word { token_index }
+                } else {
+                    let Some(parent) = parents.get(&node) else {
+                        break;
+                    };
+                    *parent
+                };
+            }
+        }
+        Ok(events.into_boxed_slice())
+    }
+
     fn public_captures(
         &self,
         candidate: &Candidate,
@@ -1711,13 +1902,17 @@ impl Program {
         let count = self
             .captures
             .iter()
-            .filter(|descriptor| candidate.slots[descriptor.id.index()].is_some())
+            .filter(|descriptor| {
+                descriptor.witness.is_none() && candidate.slots[descriptor.id.index()].is_some()
+            })
             .count();
         output.reserve_buffer::<Capture>(count.saturating_mul(2))?;
         let heap_bytes = self
             .captures
             .iter()
-            .filter(|descriptor| candidate.slots[descriptor.id.index()].is_some())
+            .filter(|descriptor| {
+                descriptor.witness.is_none() && candidate.slots[descriptor.id.index()].is_some()
+            })
             .fold(0usize, |bytes, descriptor| {
                 bytes
                     .saturating_add(compact_string_heap_bytes(&descriptor.name))
@@ -1726,6 +1921,9 @@ impl Program {
         output.reserve(heap_bytes)?;
         let mut captures = Vec::with_capacity(count);
         for descriptor in &self.captures {
+            if descriptor.witness.is_some() {
+                continue;
+            }
             if let Some((start, end)) = candidate.slots[descriptor.id.index()] {
                 captures.push(Capture {
                     name: descriptor.name.clone(),
@@ -2086,6 +2284,7 @@ impl SpanSearch {
                         found.push(Candidate {
                             position: end,
                             slots: Vec::new(),
+                            history: Vec::new(),
                             any_order_branches: Vec::new(),
                         });
                     }
@@ -2120,6 +2319,7 @@ impl SpanSearch {
                         found.push(Candidate {
                             position: second + 1,
                             slots,
+                            history: Vec::new(),
                             any_order_branches: Vec::new(),
                         });
                     }
@@ -2680,6 +2880,7 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
                 &relation.labels,
                 head,
                 dependent,
+                None,
                 |budget, head, dependent| {
                     visit_edge(
                         budget,
@@ -2935,6 +3136,7 @@ fn enhanced_path_pairs(
     labels: &RelationLabels<RelationLabel>,
     head: Option<EnhancedNodeId>,
     dependent: Option<EnhancedNodeId>,
+    mut parents: Option<&mut BTreeMap<EnhancedNodeId, EnhancedNodeId>>,
     mut visit: impl FnMut(
         &mut MatchBudget<'_>,
         EnhancedNodeId,
@@ -2991,6 +3193,15 @@ fn enhanced_path_pairs(
                 let after = btree_storage_bytes::<EnhancedNodeId, ()>(visited.len() + 1);
                 budget.allocate(pattern, after.saturating_sub(before))?;
                 visited.insert(to);
+                if let Some(parents) = parents.as_deref_mut() {
+                    let bytes =
+                        btree_storage_bytes::<EnhancedNodeId, EnhancedNodeId>(parents.len() + 1)
+                            .saturating_sub(btree_storage_bytes::<EnhancedNodeId, EnhancedNodeId>(
+                                parents.len(),
+                            ));
+                    budget.allocate(pattern, bytes)?;
+                    parents.insert(to, node);
+                }
                 if target.is_none_or(|target| target == to) {
                     let (head, dependent) = if reverse { (to, origin) } else { (origin, to) };
                     visit(budget, head, dependent)?;
@@ -3138,6 +3349,7 @@ fn enhanced_negative_relations_hold<S: TokenSequence + ?Sized>(
                 &relation.labels,
                 Some(head),
                 Some(dependent),
+                None,
                 |_, _, _| Ok(()),
             )? {
                 return Ok(false);
@@ -3498,21 +3710,23 @@ fn compile_runtime(
     predicates: &mut PredicateCatalog,
     relations: &[RuntimeRelation],
     assignments: &BTreeMap<CaptureId, usize>,
-    variable_attributes: &mut Vec<AttributeLocator>,
+    variable_attributes: &mut Vec<(AttributeLocator, usize)>,
 ) -> RuntimeExpr {
     match expr {
         ExecutionExpr::Token(predicate) => RuntimeExpr::Token(predicates.intern(predicate)),
         ExecutionExpr::ValueTest {
+            slot,
             predicate,
             attribute,
             ..
         } => {
             let index = variable_attributes
                 .iter()
-                .position(|locator| locator.key() == attribute)
+                .position(|(locator, index)| index == slot && locator.key() == attribute)
                 .unwrap_or_else(|| {
                     let index = variable_attributes.len();
-                    variable_attributes.push(AttributeLocator::symbolic(attribute.clone()));
+                    variable_attributes
+                        .push((AttributeLocator::symbolic(attribute.clone()), *slot));
                     index
                 });
             RuntimeExpr::ValueTest {
@@ -3628,7 +3842,8 @@ fn compile_runtime(
 }
 
 struct ValueEvaluation<'a, 'output> {
-    attributes: &'a [AttributeLocator],
+    trace: bool,
+    attributes: &'a [(AttributeLocator, usize)],
     pattern: &'a str,
     budget: &'a mut MatchBudget<'output>,
     error: Option<MatchResourceError>,
@@ -3637,18 +3852,19 @@ struct ValueEvaluation<'a, 'output> {
 fn match_value_test<S: TokenSequence + ?Sized>(
     tokens: &S,
     slots: &mut [Option<(usize, usize)>],
-    attributes: &[AttributeLocator],
+    attributes: &[(AttributeLocator, usize)],
     position: usize,
     attribute: usize,
 ) -> bool {
     let Some(AttributeValueRef::Scalar(value)) =
-        tokens.value_locator(position, &attributes[attribute])
+        tokens.value_locator(position, &attributes[attribute].0)
     else {
         return false;
     };
-    let bound = slots.last_mut().expect("the candidate has a value slot");
+    let index = slots.len() - 1 - attributes[attribute].1;
+    let bound = &mut slots[index];
     if let Some((bound_position, bound_attribute)) = *bound {
-        tokens.value_locator(bound_position, &attributes[bound_attribute])
+        tokens.value_locator(bound_position, &attributes[bound_attribute].0)
             == Some(AttributeValueRef::Scalar(value))
     } else {
         *bound = Some((position, attribute));
@@ -3657,6 +3873,9 @@ fn match_value_test<S: TokenSequence + ?Sized>(
 }
 
 trait ValueSearch {
+    fn trace(&self) -> bool {
+        false
+    }
     const HAS_VALUES: bool;
     type Reborrow<'a>: ValueSearch
     where
@@ -3696,6 +3915,9 @@ impl ValueSearch for () {
 
 impl<'context, 'output> ValueSearch for &mut ValueEvaluation<'context, 'output> {
     const HAS_VALUES: bool = true;
+    fn trace(&self) -> bool {
+        self.trace
+    }
     type Reborrow<'a>
         = &'a mut ValueEvaluation<'context, 'output>
     where
@@ -3711,6 +3933,7 @@ impl<'context, 'output> ValueSearch for &mut ValueEvaluation<'context, 'output> 
         }
         let bytes = size_of::<Candidate>()
             .saturating_add(std::mem::size_of_val(candidate.slots.as_slice()))
+            .saturating_add(std::mem::size_of_val(candidate.history.as_slice()))
             .saturating_mul(count);
         let outcome = self.budget.value_search(self.pattern, count, bytes);
         self.error = outcome.err();
@@ -3873,11 +4096,30 @@ fn evaluate<
                     candidate.clone(),
                     assertions,
                     variable.reborrow(),
-                )
-                .into_iter()
-                .map(|other| other.position)
-                .collect::<BTreeSet<_>>();
-                held.retain(|next| reachable.contains(&next.position));
+                );
+                if variable.trace() {
+                    let mut joined = Vec::new();
+                    for next in held {
+                        for other in &reachable {
+                            if !variable.charge(&next, 1) {
+                                return Vec::new();
+                            }
+                            if next.position == other.position {
+                                let mut path = next.clone();
+                                path.history
+                                    .extend_from_slice(&other.history[candidate.history.len()..]);
+                                joined.push(path);
+                            }
+                        }
+                    }
+                    held = joined;
+                } else {
+                    let ends = reachable
+                        .into_iter()
+                        .map(|other| other.position)
+                        .collect::<BTreeSet<_>>();
+                    held.retain(|next| ends.contains(&next.position));
+                }
             }
             held
         }
@@ -3938,6 +4180,9 @@ fn evaluate<
             );
             captured.retain_mut(|candidate| {
                 candidate.slots[id.index()] = Some((start, candidate.position));
+                if variable.trace() {
+                    candidate.history.push((*id, start, candidate.position));
+                }
                 relations.iter().all(|relation| {
                     let RuntimeRelationTarget::Captured {
                         capture: dependent,
@@ -4035,6 +4280,7 @@ fn evaluate_any_order_tail<
             let placed = Candidate {
                 position,
                 slots: candidate.slots.clone(),
+                history: candidate.history.clone(),
                 any_order_branches: candidate.any_order_branches.clone(),
             };
             for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
@@ -4154,7 +4400,13 @@ fn deduplicate(candidates: Vec<Candidate>) -> Vec<Candidate> {
     let mut seen = BTreeSet::new();
     candidates
         .into_iter()
-        .filter(|candidate| seen.insert((candidate.position, candidate.slots.clone())))
+        .filter(|candidate| {
+            seen.insert((
+                candidate.position,
+                candidate.slots.clone(),
+                candidate.history.clone(),
+            ))
+        })
         .collect()
 }
 
@@ -4241,7 +4493,16 @@ fn bind_runtime_attributes(expr: &mut RuntimeExpr, projection: &BoundProjection)
 
 fn collect_captures(expr: &ExecutionExpr, captures: &mut Vec<CaptureDescriptor>) {
     captures.extend(expr.descendants().filter_map(|node| match node {
-        ExecutionExpr::Capture { id, name, path, .. } => Some(CaptureDescriptor {
+        ExecutionExpr::Capture {
+            id,
+            name,
+            path,
+            witness,
+            span,
+            ..
+        } => Some(CaptureDescriptor {
+            source_span: span.byte_range(),
+            witness: witness.clone(),
             id: *id,
             name: name.clone(),
             path: path.clone(),

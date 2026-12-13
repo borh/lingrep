@@ -17,9 +17,26 @@ pub(crate) fn materialize_program(
     limits: &CompileLimits,
     assertion_occurrences: &super::assertion::OccurrenceSites,
 ) -> Result<Box<[ExecutionDefinition]>, CompileError> {
+    materialize_for_inspection(
+        bound,
+        limits,
+        assertion_occurrences,
+        super::Inspection::default(),
+    )
+}
+
+pub(crate) fn materialize_for_inspection(
+    bound: &BoundProgram,
+    limits: &CompileLimits,
+    assertion_occurrences: &super::assertion::OccurrenceSites,
+    inspection: super::Inspection,
+) -> Result<Box<[ExecutionDefinition]>, CompileError> {
     let mut output = Vec::new();
     for definition in &bound.definitions {
         let mut state = Materializer {
+            witnesses: inspection.witnesses,
+            origin: definition.span,
+            branch: 0,
             bound,
             limits,
             visits: 0,
@@ -168,6 +185,7 @@ pub(crate) fn materialize_program(
             });
         }
         output.push(ExecutionDefinition {
+            inspection,
             measures: measures.into_boxed_slice(),
             interpretation: state.interpretation(definition.interpretation.as_ref(), &expr)?,
             annotation_constraints: state.annotation_constraints(
@@ -348,6 +366,9 @@ enum CaptureScope<'a> {
 }
 
 struct Materializer<'a> {
+    witnesses: bool,
+    origin: SourceSpan,
+    branch: usize,
     bound: &'a BoundProgram,
     limits: &'a CompileLimits,
     visits: usize,
@@ -420,7 +441,39 @@ struct InclusionBindings {
     captures: BTreeMap<CaptureDeclId, CaptureId>,
 }
 
+use super::model::WitnessSite;
 impl Materializer<'_> {
+    fn witness(
+        &mut self,
+        expr: ExecutionExpr,
+        path: &str,
+        label: String,
+        witness: WitnessSite,
+        span: SourceSpan,
+    ) -> Result<ExecutionExpr, CompileError> {
+        let id = CaptureId::new(self.next_capture);
+        self.next_capture = self
+            .next_capture
+            .checked_add(1)
+            .ok_or_else(|| self.limit("capture identity overflowed"))?;
+        let name = CompactString::from(label);
+        let path = CompactString::from(format!("{path}/{name}:{}", id.index()));
+        self.owned_bytes = self.owned_bytes.saturating_add(
+            path.len() + name.len() + size_of::<ExecutionExpr>() + size_of::<WitnessSite>(),
+        );
+        if self.owned_bytes > self.limits.max_generated_owned_bytes() {
+            return Err(self.limit("witnesses exceed the generated-owned-byte limit"));
+        }
+        Ok(ExecutionExpr::Capture {
+            witness: Some(Box::new(witness)),
+            id,
+            name,
+            path,
+            lookup: None,
+            span,
+            expr: Box::new(expr),
+        })
+    }
     fn expand(
         &mut self,
         expr: &BoundExpr,
@@ -435,13 +488,16 @@ impl Materializer<'_> {
         if self.visits > self.limits.max_expansion_work() {
             return Err(self.limit("lingrep patterns program exceeds the expansion work limit"));
         }
-        Ok(match expr {
+        let expanded = match expr {
             BoundExpr::Token(predicate) => ExecutionExpr::Token(predicate.clone()),
             BoundExpr::ValueTest {
+                name: _,
+                slot,
                 predicate,
                 attribute,
                 span,
             } => ExecutionExpr::ValueTest {
+                slot: *slot,
                 predicate: predicate.clone(),
                 attribute: attribute.clone(),
                 span: *span,
@@ -467,13 +523,31 @@ impl Materializer<'_> {
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
             ),
-            BoundExpr::Alternation(expressions) => ExecutionExpr::Alternation(
-                expressions
-                    .iter()
-                    .map(|expr| self.expand(expr, path, scope, bindings))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-            ),
+            BoundExpr::Alternation(expressions) => {
+                self.branch += 1;
+                let site = self.branch;
+                ExecutionExpr::Alternation(
+                    expressions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, expr)| {
+                            let arm = self.expand(expr, path, scope, bindings)?;
+                            if self.witnesses {
+                                self.witness(
+                                    arm,
+                                    path,
+                                    format!("|{site}.{}", index + 1),
+                                    WitnessSite::Branch,
+                                    self.origin,
+                                )
+                            } else {
+                                Ok(arm)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_boxed_slice(),
+                )
+            }
             BoundExpr::Intersection { operands, span } => ExecutionExpr::Intersection {
                 operands: operands
                     .iter()
@@ -491,7 +565,20 @@ impl Materializer<'_> {
                 span: *span,
             },
             BoundExpr::Repeat { expr, min, max } => ExecutionExpr::Repeat {
-                expr: Box::new(self.expand(expr, path, scope, bindings)?),
+                expr: Box::new({
+                    let body = self.expand(expr, path, scope, bindings)?;
+                    if self.witnesses {
+                        self.witness(
+                            body,
+                            path,
+                            "iteration".into(),
+                            WitnessSite::Iteration,
+                            self.origin,
+                        )?
+                    } else {
+                        body
+                    }
+                }),
                 min: *min,
                 max: *max,
             },
@@ -528,6 +615,7 @@ impl Materializer<'_> {
                     ));
                 }
                 ExecutionExpr::Capture {
+                    witness: None,
                     id,
                     name: name.clone(),
                     lookup: match scope {
@@ -589,19 +677,93 @@ impl Materializer<'_> {
                     (CaptureScope::Local, Some(instance)) => CaptureScope::Instance(instance),
                     _ => CaptureScope::Private,
                 };
+                let owner = std::mem::replace(&mut self.origin, definition.span);
                 let expanded = self.expand(
                     definition.expr().expect("lexicon references are refused"),
                     &nested_path,
                     nested_scope,
                     &mut nested_bindings,
                 )?;
+                self.origin = owner;
                 for export in exports {
                     let capture = nested_bindings.captures[&export.source];
                     bindings.captures.insert(export.destination, capture);
                 }
+                if self.witnesses {
+                    return self.witness(
+                        expanded,
+                        &nested_path,
+                        format!("@{name}"),
+                        WitnessSite::Inclusion,
+                        *span,
+                    );
+                }
                 expanded
             }
-        })
+        };
+        if !self.witnesses {
+            return Ok(expanded);
+        }
+        let (label, site) = match expr {
+            BoundExpr::ValueTest {
+                name, attribute, ..
+            } => (
+                format!("?{name}:{}", attribute.as_str()),
+                WitnessSite::Variable(attribute.clone()),
+            ),
+            BoundExpr::Lookaround(test) => {
+                use super::model::{LookDirection, LookPolarity};
+                let direction = match test.direction {
+                    LookDirection::PrecededBy => "preceded_by",
+                    LookDirection::FollowedBy => "followed_by",
+                };
+                let negative = test.polarity == LookPolarity::Negative;
+                let occurrence = match &expanded {
+                    ExecutionExpr::Assertion(crate::fsm::PositionAssertion::Lookaround(id))
+                        if !negative =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                };
+                let previous = matches!(
+                    expanded,
+                    ExecutionExpr::Assertion(crate::fsm::PositionAssertion::PreviousToken(_))
+                );
+                let reverse = test.direction == LookDirection::PrecededBy;
+                (
+                    format!("{}{direction}", if negative { "!" } else { "" }),
+                    WitnessSite::Assertion {
+                        reverse,
+                        occurrence,
+                        previous,
+                    },
+                )
+            }
+            BoundExpr::Assertion(crate::fsm::PositionAssertion::SentenceStart) => (
+                "sentence_start".into(),
+                WitnessSite::Assertion {
+                    reverse: false,
+                    occurrence: None,
+                    previous: false,
+                },
+            ),
+            BoundExpr::Assertion(crate::fsm::PositionAssertion::SentenceEnd) => (
+                "sentence_end".into(),
+                WitnessSite::Assertion {
+                    reverse: false,
+                    occurrence: None,
+                    previous: false,
+                },
+            ),
+            _ => return Ok(expanded),
+        };
+        let span = match expr {
+            BoundExpr::ValueTest { span, .. } => *span,
+            BoundExpr::Lookaround(test) => test.span,
+            _ => self.origin,
+        };
+        self.witness(expanded, path, label, site, span)
     }
 
     fn interpretation(

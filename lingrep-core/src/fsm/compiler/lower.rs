@@ -304,8 +304,9 @@ struct DocumentDraft {
     run: Vec<(CompactString, LoweredEntry)>,
     interpretation: Option<super::model::ParsedInterpretation>,
     defaults: Option<HashMap<CompactString, LoweredEntry>>,
-    bundles: HashMap<CompactString, Arc<AnnotationBundle>>,
-    active_bundle: Option<(Arc<AnnotationBundle>, SourceSpan)>,
+    bundles: HashMap<CompactString, AnnotationBundle>,
+    active_bundles: IndexMap<CompactString, SourceSpan>,
+    bundle_entries: HashMap<CompactString, LoweredEntry>,
     schema: Option<CatalogSchema>,
     policy: Option<crate::fsm::policy_program::Program>,
     analyzers: Vec<ParsedAnalyzerConstraint>,
@@ -334,7 +335,7 @@ impl DocumentDraft {
     fn headers_allowed(&self) -> bool {
         !self.saw_definition
             && self.run.is_empty()
-            && self.active_bundle.is_none()
+            && self.active_bundles.is_empty()
             && self.interpretation.is_none()
     }
 
@@ -355,15 +356,12 @@ impl DocumentDraft {
                 message: "duplicate metadata key".to_owned(),
             });
         }
-        let inherited = self
-            .active_bundle
-            .as_ref()
-            .and_then(|(bundle, _)| bundle.entries.get(&key));
+        let inherited = self.bundle_entries.get(&key);
         if explicit_override && inherited.is_none() {
             return Err(DraftRefusal {
                 code: DiagnosticCode::Syntax,
                 span: entry.span(),
-                message: format!("the selected annotation bundle does not supply `{key}`"),
+                message: format!("the bundle selection does not supply `{key}`"),
             });
         }
         if let Some(LoweredEntry::MetadataSet(shared)) = inherited
@@ -416,8 +414,8 @@ impl DocumentDraft {
             });
         }
         let span = self
-            .active_bundle
-            .as_ref()
+            .active_bundles
+            .first()
             .map(|(_, span)| *span)
             .or_else(|| self.run.first().map(|(_, entry)| entry.span()))?;
         Some(DraftRefusal {
@@ -454,14 +452,8 @@ impl DocumentDraft {
         if let Some(LoweredEntry::SkipSet(skip)) = effective.get_mut("skip") {
             skip.inherited = true;
         }
-        if let Some((bundle, _)) = self.active_bundle.take() {
-            effective.extend(
-                bundle
-                    .entries
-                    .iter()
-                    .map(|(key, entry)| (key.clone(), entry.clone())),
-            );
-        }
+        self.active_bundles.clear();
+        effective.extend(self.bundle_entries.drain());
         for entry in effective.values_mut() {
             if let LoweredEntry::MetadataSet(entry) = entry {
                 entry.inherited = true;
@@ -589,19 +581,20 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     }
                     draft.bundles.insert(
                         bundle_name,
-                        Arc::new(AnnotationBundle {
+                        AnnotationBundle {
                             entries,
                             copy_bytes,
-                        }),
+                        },
                     );
                 }
                 "bundle_use" => {
                     self.check_recovery_node(child)?;
-                    if !draft.run.is_empty()
-                        || draft.active_bundle.is_some()
-                        || draft.interpretation.is_some()
-                    {
-                        return Err(self.error(child, DiagnosticCode::Syntax, "`use @name` starts an annotation run; select one bundle before local entries"));
+                    if !draft.run.is_empty() || draft.interpretation.is_some() {
+                        return Err(self.error(
+                            child,
+                            DiagnosticCode::Syntax,
+                            "`use @name` starts an annotation run before local entries",
+                        ));
                     }
                     let name = required_field(
                         self.source,
@@ -615,6 +608,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         name, DiagnosticCode::Syntax,
                         format!("unknown annotation bundle `{bundle_name}`; declare it before use in this file")
                     ))?;
+                    if draft.active_bundles.contains_key(bundle_name) {
+                        return Err(self.error(
+                            name,
+                            DiagnosticCode::Syntax,
+                            format!("duplicate use of annotation bundle `{bundle_name}`"),
+                        ));
+                    }
                     self.bundle_copy_bytes =
                         self.bundle_copy_bytes.saturating_add(bundle.copy_bytes);
                     if self.bundle_copy_bytes > self.limits.max_generated_owned_bytes() {
@@ -624,7 +624,33 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                             "expanding this bundle exceeds the generated owned bytes budget",
                         ));
                     }
-                    draft.active_bundle = Some((Arc::clone(bundle), self.span_of(name)?));
+                    let conflict = bundle
+                        .entries
+                        .iter()
+                        .filter_map(|(key, entry)| {
+                            let LoweredEntry::MetadataSet(previous) =
+                                draft.bundle_entries.get(key)?
+                            else {
+                                return None;
+                            };
+                            let LoweredEntry::MetadataSet(next) = entry else {
+                                return None;
+                            };
+                            (previous.value != next.value).then_some((next.span, key))
+                        })
+                        .min();
+                    if let Some((_, key)) = conflict {
+                        return Err(self.error(name, DiagnosticCode::Syntax, format!("annotation bundles supply conflicting values for `{key}` at `use @{bundle_name}`")));
+                    }
+                    draft
+                        .active_bundles
+                        .insert(bundle_name.into(), self.span_of(name)?);
+                    for (key, entry) in &bundle.entries {
+                        draft
+                            .bundle_entries
+                            .entry(key.clone())
+                            .or_insert_with(|| entry.clone());
+                    }
                 }
                 "metadata_entry" | "key_entry" | "skip_entry" | "override_entry" => {
                     let explicit_override = child.kind() == "override_entry";

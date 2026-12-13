@@ -468,7 +468,7 @@ async fn project_run_with_cache(
                 "selection": QuerySelection {
                     document: attempt.search_scope.document(),
                     pattern: attempt.pattern.clone(),
-                    raw_matches: false,
+                    raw_matches: false,..Default::default()
                 },
             });
             if let Some(overlaps) = crate::snapshot::overlaps_value(attempt.overlaps) {

@@ -358,3 +358,40 @@ async fn a_corpus_sentence_is_shown_with_its_stored_tokens_until_the_form_omits_
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn editor_rewrites_are_opt_in_and_lint_uses_original_byte_ranges() {
+    let source = "猫 := [text=猫] [upos=VERB & lemma=する].";
+    for (mode, expected) in [
+        ("format", source),
+        ("simplify", "猫 := 猫 [upos=VERB & lemma=する]."),
+        ("normalize", "猫 := 猫 [lemma=する & upos=VERB]."),
+    ] {
+        let (status, body) = post("/format", json!({"source":source,"mode":mode})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["source"], format!("{expected}\n"));
+    }
+    assert_eq!(
+        post("/format", json!({"source":source,"mode":"other"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, plain) = post("/check", json!({"source":source})).await;
+    assert_eq!(plain["diagnostics"], json!([]));
+    let source = format!("{source}\n犬 := 犬{{1}}.");
+    let (_, lint) = post("/check", json!({"source":source,"lint":true})).await;
+    assert_eq!(lint["status"], "valid");
+    let warning = &lint["diagnostics"][0];
+    assert_eq!(warning["code"], "simplify_pattern");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(
+        warning["location"]["byte_range"],
+        json!({"start":7,"end":17})
+    );
+    assert_eq!(warning["args"]["replacement"], "猫");
+    let removal = &lint["diagnostics"][1];
+    assert_eq!(removal["message_key"], "editor.diag_remove_repeat");
+    assert_eq!(removal["location"]["line"], 2);
+    assert_eq!(removal["location"]["column"], 7);
+}

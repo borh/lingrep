@@ -16,9 +16,7 @@ use crate::patterns::compile_web_pattern;
 use crate::patterns::format_pattern_compile_error;
 use crate::templates::{TokenInspectionFragment, TrustedFragmentHtml};
 use lingrep_core::analysis::{AnalyzerPlan, VibratoPlan};
-use lingrep_core::fsm::{
-    CompileOutput, ExampleFailure, ExampleFailureKind, ExampleReport, ExampleVerifier,
-};
+use lingrep_core::fsm::{CompileOutput, ExampleFailureKind, ExampleReport, ExampleVerifier};
 use lingrep_core::token_match::{
     AttributeKey, BoundTokenSentence, TokenInfo, TokenSchema, TokenSequence,
 };
@@ -557,7 +555,10 @@ fn claim_insert(
                 .metadata
                 .get(key)?;
             let claims = declared.as_array()?;
-            if claims.iter().any(|claim| claim.as_str() == Some(sentence)) {
+            if claims.iter().any(|claim| {
+                claim.as_str() == Some(sentence)
+                    || claim.get("text").and_then(|text| text.as_str()) == Some(sentence)
+            }) {
                 return None;
             }
             let close = list_close(pattern_source, written.end)?;
@@ -826,8 +827,13 @@ pub struct ClaimFailure {
     pub why_not: Option<WhyNot>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimFailureKind {
+    SpanMismatch {
+        expected: String,
+        actual: String,
+        published: bool,
+    },
     ExpectedMatch,
     UnexpectedMatch,
     Malformed,
@@ -1079,40 +1085,40 @@ fn sample_run_bound<S: TokenSequence>(
     }
 }
 
-// Skip publication failures whose definition and text already have a raw-match failure.
 fn claims_report(report: ExampleReport) -> ClaimsReport {
-    let raw = |failure: ExampleFailure| ClaimFailure {
-        kind: match failure.kind {
-            ExampleFailureKind::ExpectedMatch => ClaimFailureKind::ExpectedMatch,
-            ExampleFailureKind::UnexpectedMatch => ClaimFailureKind::UnexpectedMatch,
-            ExampleFailureKind::Malformed => ClaimFailureKind::Malformed,
-        },
-        definition: failure.definition,
-        example: failure.example,
-        why_not: None,
-    };
-    let mut failures: Vec<ClaimFailure> = report.failures.into_iter().map(raw).collect();
-    let published: Vec<ClaimFailure> = report
+    let published = report
         .post_policy_failures
-        .into_iter()
-        .filter(|failure| {
-            !failures.iter().any(|seen| {
-                seen.definition == failure.definition && seen.example == failure.example
-            })
-        })
-        .map(|failure| ClaimFailure {
-            kind: match failure.kind {
-                ExampleFailureKind::UnexpectedMatch => ClaimFailureKind::UnexpectedPublication,
-                ExampleFailureKind::ExpectedMatch | ExampleFailureKind::Malformed => {
+        .iter()
+        .filter(|failure| !report.failures.contains(failure));
+    let failures = report
+        .failures
+        .iter()
+        .map(|f| (f, false))
+        .chain(published.map(|f| (f, true)))
+        .map(|(failure, published)| ClaimFailure {
+            kind: match &failure.kind {
+                ExampleFailureKind::ExpectedMatch if published => {
                     ClaimFailureKind::ExpectedPublication
                 }
+                ExampleFailureKind::UnexpectedMatch if published => {
+                    ClaimFailureKind::UnexpectedPublication
+                }
+                ExampleFailureKind::ExpectedMatch => ClaimFailureKind::ExpectedMatch,
+                ExampleFailureKind::UnexpectedMatch => ClaimFailureKind::UnexpectedMatch,
+                ExampleFailureKind::Malformed => ClaimFailureKind::Malformed,
+                ExampleFailureKind::SpanMismatch { expected, actual } => {
+                    ClaimFailureKind::SpanMismatch {
+                        expected: format!("{expected:?}"),
+                        actual: format!("{actual:?}"),
+                        published,
+                    }
+                }
             },
-            definition: failure.definition,
-            example: failure.example,
+            definition: failure.definition.clone(),
+            example: failure.example.clone(),
             why_not: None,
         })
         .collect();
-    failures.extend(published);
     ClaimsReport {
         checked: report.checked,
         unchecked: report.unchecked,

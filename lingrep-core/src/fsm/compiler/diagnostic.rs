@@ -111,10 +111,7 @@ pub enum DiagnosticCode {
     /// error for the same reason: the alternative is materializing an
     /// exponentially large resolved tree.
     TokenTestExpansionTooLarge,
-    /// A documented claim (`examples:`, `counterexamples:`) that can never be
-    /// executed — attached to a definition that never emits, or holding a
-    /// value that is not a list of strings. Non-fatal: the catalog compiles and
-    /// matches correctly; what is broken is the annotation.
+    /// An example or counterexample has invalid metadata. Matching can proceed.
     UnverifiableExamples,
     /// A recognized result-policy declaration whose value the engine cannot use
     /// — an `admit`'s `terminal:` that is not a well-formed mapping, or a

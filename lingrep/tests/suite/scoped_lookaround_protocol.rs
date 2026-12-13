@@ -169,3 +169,37 @@ fn a_division_kind_the_corpus_does_not_observe_warns_on_both_paths() {
         assert!(warnings[0].1.contains("`within=paragraph`"), "{warnings:?}");
     }
 }
+
+#[test]
+fn scoped_witness_marks_the_number_of_context_tokens() {
+    let corpus = Corpus::new(
+        "jsonl",
+        "input",
+        r#"{"sentences":["猫","犬"]}"#,
+        "p := [] $ followed_by([], within=document).",
+    );
+    let out = lingrep()
+        .args(["--json", "matches", "--raw-matches", "--witnesses"])
+        .args(corpus.options)
+        .arg("--patterns")
+        .arg(&corpus.catalog)
+        .arg("--dict-path")
+        .arg(corpus.dictionary.path())
+        .arg(&corpus.root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = parse_jsonl(&out.stdout);
+    let hit = events.iter().find(|e| e["type"] == "match").unwrap();
+    let test = hit["data"]["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == "followed_by")
+        .unwrap();
+    assert_eq!(test["context_after"], 1);
+}

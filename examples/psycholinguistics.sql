@@ -9,7 +9,10 @@ SELECT CASE WHEN count(*) FILTER (schema_id IS DISTINCT FROM 'lingrep.query/v2')
              AND count(*) FILTER (event = 'run' AND (d->>'mode') = 'matches') = 1
              AND count(*) FILTER (event = 'run') = 1
              AND count(*) FILTER (event = 'match' AND json_type(d->'evidence') IS DISTINCT FROM 'OBJECT') = 0
-             AND count(*) FILTER (event = 'complete' AND (d->>'coverage') = 'full') = 1
+             AND count(*) FILTER (event = 'complete' AND (d->>'coverage') = 'full' AND (d->>'termination') = 'eof'
+                                        AND (d->>'retained_matches') IS NULL) = 1
+             AND count(*) FILTER (event = 'run' AND (d->>'sample') IS NOT NULL) = 0
+             AND count(*) FILTER (event = 'match') = max((d->'counters'->>'records_emitted')::BIGINT)
              AND count(*) FILTER (event = 'complete') = 1
             THEN 'complete' ELSE error('expected a complete ling --json matches --evidence run') END AS input
 FROM events;

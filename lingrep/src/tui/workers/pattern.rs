@@ -252,6 +252,7 @@ mod tests {
         };
         let matches = [
             Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 0,
                 end: 1,
@@ -261,6 +262,7 @@ mod tests {
                 lexical: None,
             },
             Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 1,
                 end: 2,

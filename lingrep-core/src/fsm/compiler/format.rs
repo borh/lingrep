@@ -1,3 +1,7 @@
+mod rewrite;
+
+pub use rewrite::{PatternEdit, RewriteMode, rewrite_pattern_source};
+
 use tree_sitter::{Node, Parser, Point};
 use tree_sitter_lingrep::LANGUAGE;
 
@@ -26,6 +30,19 @@ pub fn format_pattern_source(
     source: PatternSource<'_>,
     limits: CompileLimits,
 ) -> Result<FormatOutcome, FormatError> {
+    let tree = validated_tree(source, limits)?;
+    let parser_source = parser_text(source.text);
+    let formatted = render(tree.root_node(), parser_source.as_ref(), source.text);
+    Ok(FormatOutcome {
+        changed: formatted != source.text,
+        source: formatted,
+    })
+}
+
+fn validated_tree(
+    source: PatternSource<'_>,
+    limits: CompileLimits,
+) -> Result<tree_sitter::Tree, FormatError> {
     let actual =
         source
             .text
@@ -67,11 +84,7 @@ pub fn format_pattern_source(
         });
     }
 
-    let formatted = render(tree.root_node(), parser_source.as_ref(), source.text);
-    Ok(FormatOutcome {
-        changed: formatted != source.text,
-        source: formatted,
-    })
+    Ok(tree)
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +92,7 @@ struct Leaf<'a> {
     text: &'a str,
     start: usize,
     end: usize,
+    starts_statement: bool,
     needs_leading_space: bool,
     is_comment: bool,
     /// Indentation to supply if this leaf opens a line and the author supplied
@@ -142,6 +156,9 @@ fn render(root: Node<'_>, source: &str, authored: &str) -> String {
                     output.push('\n');
                 }
                 output.push_str(&indentation_for(original_gap, leaf));
+            } else if leaf.starts_statement && previous.text == "." {
+                output.push('\n');
+                output.push_str(&indentation_for("", leaf));
             } else if leaf.needs_leading_space
                 || needs_space(previous.text, leaf.text, next, leaf.is_comment)
             {
@@ -161,7 +178,7 @@ fn render(root: Node<'_>, source: &str, authored: &str) -> String {
 /// The indentation to emit before a leaf that opens a line.
 ///
 /// The author's own indentation wins whenever there is one. This formatter
-/// never moves a line break — it normalizes spacing *within* a line — so
+/// preserves authored line breaks and splits adjacent statements, so
 /// re-deriving indentation from a structure it declines to impose would only
 /// let it fight hand-aligned continuations, which `patterns/double-wo.lx`
 /// nests four levels deep and `patterns/sfe.lx` aligns under an opening
@@ -226,6 +243,7 @@ fn collect_statement<'source>(
     let first = leaves.len();
     collect_leaves(node, source, base + 1, leaves);
     if let Some(leaf) = leaves.get_mut(first) {
+        leaf.starts_statement = !leaf.is_comment;
         leaf.fallback_indent = base;
     }
 }
@@ -274,6 +292,7 @@ fn push_leaf<'source>(
         text,
         start,
         end,
+        starts_statement: false,
         needs_leading_space: text == "{"
             && node
                 .parent()

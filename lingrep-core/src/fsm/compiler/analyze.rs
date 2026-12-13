@@ -714,7 +714,11 @@ fn inspect_intersection_operands(
     });
     for (node, _) in nodes.filter(|(_, inside)| *inside) {
         match node {
-            ExecutionExpr::Capture { span, .. } => diagnostics.push(diagnostic(
+            ExecutionExpr::Capture {
+                witness: None,
+                span,
+                ..
+            } => diagnostics.push(diagnostic(
                 sources,
                 *span,
                 DiagnosticCode::CaptureInsideIntersection,

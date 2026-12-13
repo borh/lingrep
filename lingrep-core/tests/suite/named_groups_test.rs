@@ -169,6 +169,7 @@ fn repository_named_groups_retain_top_level_matches() {
 
 fn matched(pattern: &str, start: usize, end: usize) -> Match {
     Match {
+        witnesses: Box::default(),
         pattern: pattern.into(),
         start,
         end,

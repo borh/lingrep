@@ -155,230 +155,13 @@ pub fn report_catalog_drift_with_vectors(
             program: &program,
             budget: effective_limits.max_expansion_work(),
             visits: 0,
+            capture_scopes: None,
         };
         for definition in &program.definitions {
             if super::parameters::authored_name(&definition.name) != definition.name {
                 continue;
             }
-            let (kind, canonical) = match &definition.body {
-                BoundDefinitionBody::Pattern {
-                    visibility,
-                    expr,
-                    relations,
-                    enhanced_relations,
-                    node_constraints,
-                    annotation_constraints,
-                } => {
-                    use super::model::{ParsedAnnotationConstraint, ParsedSpanOperand};
-                    let operand = |n: &ParsedSpanOperand| {
-                        (
-                            Some(n.capture.clone()),
-                            n.position,
-                            n.label.clone(),
-                            n.incoming_label.clone(),
-                            n.properties.clone(),
-                        )
-                    };
-                    let mut canonical_paths = annotation_constraints
-                        .iter()
-                        .map(|constraint| match constraint {
-                            ParsedAnnotationConstraint::SpanPath { kind, nodes } => {
-                                CanonicalAnnotationConstraint::SpanPath {
-                                    kind: kind.clone(),
-                                    nodes: nodes.iter().map(operand).collect(),
-                                }
-                            }
-                            ParsedAnnotationConstraint::Alternate {
-                                capture: (name, _),
-                                properties,
-                            } => CanonicalAnnotationConstraint::Alternate {
-                                capture: name.clone(),
-                                properties: properties.clone(),
-                            },
-                            ParsedAnnotationConstraint::Relation { anchor, filter } => {
-                                CanonicalAnnotationConstraint::Relation {
-                                    anchor: operand(anchor),
-                                    filter: filter.clone(),
-                                }
-                            }
-                            ParsedAnnotationConstraint::SharedEntity {
-                                anchor,
-                                membership,
-                                endpoint_name,
-                            } => CanonicalAnnotationConstraint::SharedEntity {
-                                anchor: operand(anchor),
-                                membership: *membership,
-                                endpoint_name: endpoint_name.clone(),
-                            },
-                        })
-                        .collect::<Vec<_>>();
-                    if *visibility == DefinitionVisibility::Pattern {
-                        let annotated =
-                            super::materialize::annotated_span_paths(&definition.metadata)
-                                .map_err(|(span, message)| {
-                                    CompileError::from_diagnostics(vec![
-                                        super::policy::diagnostic_at(
-                                            &program.sources,
-                                            span,
-                                            DiagnosticCode::InvalidPolicyValue,
-                                            message,
-                                            super::DiagnosticSeverity::Error,
-                                        ),
-                                    ])
-                                })?;
-                        canonical_paths.extend(annotated.into_iter().map(|path| {
-                            CanonicalAnnotationConstraint::SpanPath {
-                                kind: path.kind,
-                                nodes: path
-                                    .operands
-                                    .into_iter()
-                                    .map(|(name, position, label)| {
-                                        (name, position, label, None, Vec::new())
-                                    })
-                                    .collect(),
-                            }
-                        }));
-                    }
-                    canonical_paths.sort();
-                    canonical_paths.dedup();
-                    let mut canonical_node_constraints = node_constraints
-                        .iter()
-                        .flat_map(|order| {
-                            order.operands.iter().zip(&order.operands[1..]).map(
-                                |((before, _), (after, _))| {
-                                    (before.clone(), after.clone(), order.comparison.clone())
-                                },
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    canonical_node_constraints.sort();
-                    canonical_node_constraints.dedup();
-                    let mut canonical_relations = relations
-                        .iter()
-                        .map(|relation| {
-                            // Sorted, like the constraint list itself: a
-                            // listed label set is a disjunction, so `-[a|b]->` and
-                            // `-[b|a]->` are one meaning and must not drift.
-                            let labels = match &relation.labels {
-                                RelationLabels::Any => RelationLabels::Any,
-                                RelationLabels::Listed(labels) => {
-                                    let mut labels = labels.to_vec();
-                                    labels.sort();
-                                    RelationLabels::Listed(labels.into_boxed_slice())
-                                }
-                            };
-                            CanonicalRelation {
-                                head: relation.head.clone(),
-                                labels,
-                                target: match &relation.target {
-                                    super::model::RelationTarget::Captured {
-                                        capture,
-                                        polarity: super::model::RelationPolarity::Positive,
-                                        ..
-                                    } => CanonicalRelationTarget::Captured(capture.clone()),
-                                    super::model::RelationTarget::Captured {
-                                        capture,
-                                        polarity: super::model::RelationPolarity::Negative,
-                                        ..
-                                    } => CanonicalRelationTarget::CapturedNegative(capture.clone()),
-                                    super::model::RelationTarget::Anonymous {
-                                        polarity, ..
-                                    } => CanonicalRelationTarget::Anonymous(*polarity),
-                                    super::model::RelationTarget::Predicate {
-                                        requirement,
-                                        predicates,
-                                        ..
-                                    } => {
-                                        let mut predicates = predicates.to_vec();
-                                        predicates.sort();
-                                        CanonicalRelationTarget::Predicate(
-                                            requirement.clone(),
-                                            predicates.into_boxed_slice(),
-                                        )
-                                    }
-                                },
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    canonical_relations.sort();
-                    let mut canonical_enhanced_relations = enhanced_relations
-                        .iter()
-                        .map(|relation| {
-                            let endpoint =
-                                |endpoint: &super::model::BoundEnhancedEndpoint| match endpoint {
-                                    super::model::BoundEnhancedEndpoint::Reference {
-                                        name, ..
-                                    } => CanonicalEnhancedEndpoint::Reference(name.clone()),
-                                    super::model::BoundEnhancedEndpoint::Binding {
-                                        name,
-                                        predicates,
-                                        ..
-                                    } => {
-                                        let mut predicates = predicates.to_vec();
-                                        predicates.sort();
-                                        CanonicalEnhancedEndpoint::Binding(
-                                            name.clone(),
-                                            predicates.into_boxed_slice(),
-                                        )
-                                    }
-                                    super::model::BoundEnhancedEndpoint::BasicHead {
-                                        dependent,
-                                        ..
-                                    } => CanonicalEnhancedEndpoint::BasicHead(dependent.clone()),
-                                };
-                            let sorted =
-                                |labels: &RelationLabels<super::model::RelationLabel>| match labels
-                                {
-                                    RelationLabels::Any => RelationLabels::Any,
-                                    RelationLabels::Listed(labels) => {
-                                        let mut labels = labels.to_vec();
-                                        labels.sort();
-                                        RelationLabels::Listed(labels.into_boxed_slice())
-                                    }
-                                };
-                            let labels = sorted(&relation.labels);
-                            CanonicalEnhancedRelation {
-                                extent: relation.extent.map_ref(sorted),
-                                layer: relation.layer,
-                                polarity: relation.polarity,
-                                head: endpoint(&relation.head),
-                                labels,
-                                edge: relation.edge.as_ref().map(|(name, _)| name.clone()),
-                                dependent: endpoint(&relation.dependent),
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    canonical_enhanced_relations.sort();
-                    (
-                        kind_of(*visibility),
-                        CanonicalDefinitionBody::Pattern {
-                            expr: canonicalizer.canonicalize(expr, expr).map_err(|()| {
-                                expansion_limit_error(source.name, &definition.name)
-                            })?,
-                            relations: canonical_relations.into_boxed_slice(),
-                            enhanced_relations: canonical_enhanced_relations.into_boxed_slice(),
-                            measures: definition.measures.iter().map(canonical_measure).collect(),
-                            paths: canonical_paths,
-                            interpretation: definition
-                                .interpretation
-                                .as_ref()
-                                .map(CanonicalInterpretation::from),
-                            node_constraints: canonical_node_constraints.into_boxed_slice(),
-                        },
-                    )
-                }
-                BoundDefinitionBody::Lexicon { by, members } => {
-                    let mut sorted_members = members.to_vec();
-                    sorted_members.sort();
-                    (
-                        DriftDefinitionKind::Lexicon,
-                        CanonicalDefinitionBody::Lexicon {
-                            by: by.clone(),
-                            sorted_members: sorted_members.into_boxed_slice(),
-                        },
-                    )
-                }
-            };
+            let (kind, canonical) = canonicalizer.definition(definition, source.name)?;
             grouped.entry(definition.name.clone()).or_default().push((
                 source.name.to_owned(),
                 kind,
@@ -433,6 +216,7 @@ const fn kind_of(visibility: DefinitionVisibility) -> DriftDefinitionKind {
 enum CanonicalExpr {
     Token(Vec<crate::fsm::SymbolicAttrValue>),
     ValueTest {
+        slot: usize,
         predicate: Vec<crate::fsm::SymbolicAttrValue>,
         attribute: crate::token_match::AttributeKey,
     },
@@ -443,6 +227,7 @@ enum CanonicalExpr {
         scope: Option<crate::fsm::LookaroundScope>,
         body: Box<CanonicalExpr>,
     },
+    Scoped(CompactString, Option<CompactString>, Box<CanonicalExpr>),
     Sequence(Vec<CanonicalExpr>),
     Alternation(Vec<CanonicalExpr>),
     /// Its own variant, never folded into [`Self::Alternation`]: two catalogs
@@ -500,15 +285,12 @@ fn canonical_measure(m: &super::model::BoundMeasure) -> (CompactString, Canonica
         labels.sort_unstable();
     }
     if let MeasureSource::Words(test) | MeasureSource::Links { test, .. } = &mut source {
-        for branch in test.iter_mut() {
-            *branch = canonical_predicate(branch).into_boxed_slice();
-        }
-        test.sort_unstable();
+        *test = canonical_branches(test);
     }
     (m.name.clone(), (m.reducer, source))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CanonicalDefinitionBody {
     Pattern {
         expr: CanonicalExpr,
@@ -528,13 +310,13 @@ enum CanonicalDefinitionBody {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CanonicalInterpretation {
     captures: Vec<CanonicalRole>,
     classify_by: Option<CompactString>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CanonicalRole {
     capture: CompactString,
     role: CompactString,
@@ -630,14 +412,268 @@ fn expansion_limit_error(source_name: &str, definition: &str) -> CompileError {
     )])
 }
 
+/// A reference-closed pattern body before catalog-wide result policy.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PatternBody {
+    body: CanonicalDefinitionBody,
+    pub span_only: bool,
+}
+
+impl super::NoMatchExplainer {
+    /// Compare emitting patterns independently of their names, retaining capture paths.
+    pub fn pattern_bodies(&self) -> Result<BTreeMap<String, PatternBody>, CompileError> {
+        let mut canonicalizer = Canonicalizer {
+            program: self.program(),
+            budget: self.limits.max_expansion_work(),
+            visits: 0,
+            capture_scopes: Some(0),
+        };
+        let mut bodies = BTreeMap::new();
+        for def in &self.program().definitions {
+            if def.visibility() != Some(DefinitionVisibility::Pattern)
+                || crate::fsm::policy::is_hidden(&def.name)
+            {
+                continue;
+            }
+            let before = canonicalizer.capture_scopes;
+            let (_, body) = canonicalizer.definition(def, &self.location(def.span).source)?;
+            let span_only = before == canonicalizer.capture_scopes
+                && def.measures.is_empty()
+                && def.interpretation.is_none()
+                && def.relations().is_empty()
+                && def.enhanced_relations().is_empty();
+            bodies.insert(def.name.to_string(), PatternBody { body, span_only });
+        }
+        Ok(bodies)
+    }
+}
+
 /// Carries the expansion budget across one catalog's canonicalization.
 struct Canonicalizer<'a> {
     program: &'a BoundProgram,
     budget: usize,
     visits: usize,
+    capture_scopes: Option<usize>,
 }
 
 impl Canonicalizer<'_> {
+    fn definition(
+        &mut self,
+        definition: &BoundDefinition,
+        source_name: &str,
+    ) -> Result<(DriftDefinitionKind, CanonicalDefinitionBody), CompileError> {
+        Ok(match &definition.body {
+            BoundDefinitionBody::Pattern {
+                visibility,
+                expr,
+                relations,
+                enhanced_relations,
+                node_constraints,
+                annotation_constraints,
+            } => {
+                use super::model::{ParsedAnnotationConstraint, ParsedSpanOperand};
+                let operand = |n: &ParsedSpanOperand| {
+                    (
+                        Some(n.capture.clone()),
+                        n.position,
+                        n.label.clone(),
+                        n.incoming_label.clone(),
+                        n.properties.clone(),
+                    )
+                };
+                let mut canonical_paths = annotation_constraints
+                    .iter()
+                    .map(|constraint| match constraint {
+                        ParsedAnnotationConstraint::SpanPath { kind, nodes } => {
+                            CanonicalAnnotationConstraint::SpanPath {
+                                kind: kind.clone(),
+                                nodes: nodes.iter().map(operand).collect(),
+                            }
+                        }
+                        ParsedAnnotationConstraint::Alternate {
+                            capture: (name, _),
+                            properties,
+                        } => CanonicalAnnotationConstraint::Alternate {
+                            capture: name.clone(),
+                            properties: properties.clone(),
+                        },
+                        ParsedAnnotationConstraint::Relation { anchor, filter } => {
+                            CanonicalAnnotationConstraint::Relation {
+                                anchor: operand(anchor),
+                                filter: filter.clone(),
+                            }
+                        }
+                        ParsedAnnotationConstraint::SharedEntity {
+                            anchor,
+                            membership,
+                            endpoint_name,
+                        } => CanonicalAnnotationConstraint::SharedEntity {
+                            anchor: operand(anchor),
+                            membership: *membership,
+                            endpoint_name: endpoint_name.clone(),
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                if *visibility == DefinitionVisibility::Pattern {
+                    let annotated = super::materialize::annotated_span_paths(&definition.metadata)
+                        .map_err(|(span, message)| {
+                            CompileError::from_diagnostics(vec![super::policy::diagnostic_at(
+                                &self.program.sources,
+                                span,
+                                DiagnosticCode::InvalidPolicyValue,
+                                message,
+                                super::DiagnosticSeverity::Error,
+                            )])
+                        })?;
+                    canonical_paths.extend(annotated.into_iter().map(|path| {
+                        CanonicalAnnotationConstraint::SpanPath {
+                            kind: path.kind,
+                            nodes: path
+                                .operands
+                                .into_iter()
+                                .map(|(name, position, label)| {
+                                    (name, position, label, None, Vec::new())
+                                })
+                                .collect(),
+                        }
+                    }));
+                }
+                canonical_paths.sort();
+                canonical_paths.dedup();
+                let mut canonical_node_constraints = node_constraints
+                    .iter()
+                    .flat_map(|order| {
+                        order.operands.iter().zip(&order.operands[1..]).map(
+                            |((before, _), (after, _))| {
+                                (before.clone(), after.clone(), order.comparison.clone())
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                canonical_node_constraints.sort();
+                canonical_node_constraints.dedup();
+                let mut canonical_relations = relations
+                    .iter()
+                    .map(|relation| {
+                        // Sorted, like the constraint list itself: a
+                        // listed label set is a disjunction, so `-[a|b]->` and
+                        // `-[b|a]->` are one meaning and must not drift.
+                        let labels = match &relation.labels {
+                            RelationLabels::Any => RelationLabels::Any,
+                            RelationLabels::Listed(labels) => {
+                                let mut labels = labels.to_vec();
+                                labels.sort();
+                                RelationLabels::Listed(labels.into_boxed_slice())
+                            }
+                        };
+                        CanonicalRelation {
+                            head: relation.head.clone(),
+                            labels,
+                            target: match &relation.target {
+                                super::model::RelationTarget::Captured {
+                                    capture,
+                                    polarity: super::model::RelationPolarity::Positive,
+                                    ..
+                                } => CanonicalRelationTarget::Captured(capture.clone()),
+                                super::model::RelationTarget::Captured {
+                                    capture,
+                                    polarity: super::model::RelationPolarity::Negative,
+                                    ..
+                                } => CanonicalRelationTarget::CapturedNegative(capture.clone()),
+                                super::model::RelationTarget::Anonymous { polarity, .. } => {
+                                    CanonicalRelationTarget::Anonymous(*polarity)
+                                }
+                                super::model::RelationTarget::Predicate {
+                                    requirement,
+                                    predicates,
+                                    ..
+                                } => {
+                                    let predicates = canonical_branches(predicates);
+                                    CanonicalRelationTarget::Predicate(
+                                        requirement.clone(),
+                                        predicates,
+                                    )
+                                }
+                            },
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                canonical_relations.sort();
+                let mut canonical_enhanced_relations = enhanced_relations
+                    .iter()
+                    .map(|relation| {
+                        let endpoint =
+                            |endpoint: &super::model::BoundEnhancedEndpoint| match endpoint {
+                                super::model::BoundEnhancedEndpoint::Reference { name, .. } => {
+                                    CanonicalEnhancedEndpoint::Reference(name.clone())
+                                }
+                                super::model::BoundEnhancedEndpoint::Binding {
+                                    name,
+                                    predicates,
+                                    ..
+                                } => {
+                                    let predicates = canonical_branches(predicates);
+                                    CanonicalEnhancedEndpoint::Binding(name.clone(), predicates)
+                                }
+                                super::model::BoundEnhancedEndpoint::BasicHead {
+                                    dependent,
+                                    ..
+                                } => CanonicalEnhancedEndpoint::BasicHead(dependent.clone()),
+                            };
+                        let sorted =
+                            |labels: &RelationLabels<super::model::RelationLabel>| match labels {
+                                RelationLabels::Any => RelationLabels::Any,
+                                RelationLabels::Listed(labels) => {
+                                    let mut labels = labels.to_vec();
+                                    labels.sort();
+                                    RelationLabels::Listed(labels.into_boxed_slice())
+                                }
+                            };
+                        let labels = sorted(&relation.labels);
+                        CanonicalEnhancedRelation {
+                            extent: relation.extent.map_ref(sorted),
+                            layer: relation.layer,
+                            polarity: relation.polarity,
+                            head: endpoint(&relation.head),
+                            labels,
+                            edge: relation.edge.as_ref().map(|(name, _)| name.clone()),
+                            dependent: endpoint(&relation.dependent),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                canonical_enhanced_relations.sort();
+                (
+                    kind_of(*visibility),
+                    CanonicalDefinitionBody::Pattern {
+                        expr: self
+                            .canonicalize(expr, expr)
+                            .map_err(|()| expansion_limit_error(source_name, &definition.name))?,
+                        relations: canonical_relations.into_boxed_slice(),
+                        enhanced_relations: canonical_enhanced_relations.into_boxed_slice(),
+                        measures: definition.measures.iter().map(canonical_measure).collect(),
+                        paths: canonical_paths,
+                        interpretation: definition
+                            .interpretation
+                            .as_ref()
+                            .map(CanonicalInterpretation::from),
+                        node_constraints: canonical_node_constraints.into_boxed_slice(),
+                    },
+                )
+            }
+            BoundDefinitionBody::Lexicon { by, members } => {
+                let mut sorted_members = members.to_vec();
+                sorted_members.sort();
+                (
+                    DriftDefinitionKind::Lexicon,
+                    CanonicalDefinitionBody::Lexicon {
+                        by: by.clone(),
+                        sorted_members: sorted_members.into_boxed_slice(),
+                    },
+                )
+            }
+        })
+    }
+
     /// Canonicalizes `expr`, resolving `same_as` declarations against `owner`
     /// — the root body of the definition `expr` currently sits in.
     ///
@@ -659,10 +695,12 @@ impl Canonicalizer<'_> {
         Ok(match expr {
             BoundExpr::Token(predicate) => CanonicalExpr::Token(canonical_predicate(predicate)),
             BoundExpr::ValueTest {
+                slot,
                 predicate,
                 attribute,
                 ..
             } => CanonicalExpr::ValueTest {
+                slot: *slot,
                 predicate: canonical_predicate(predicate),
                 attribute: attribute.clone(),
             },
@@ -683,19 +721,23 @@ impl Canonicalizer<'_> {
                 // positive inside lookaround.
                 body: Box::new(self.canonicalize(&lookaround.body, owner)?),
             },
-            BoundExpr::Sequence(items) => CanonicalExpr::Sequence(
-                items
-                    .iter()
-                    .map(|item| self.canonicalize(item, owner))
-                    .collect::<Result<Vec<_>, ()>>()?,
-            ),
-            // Branch order preserved — see the module doc.
-            BoundExpr::Alternation(branches) => CanonicalExpr::Alternation(
-                branches
+            BoundExpr::Sequence(items) => {
+                let mut sequence = Vec::new();
+                for item in items {
+                    match self.canonicalize(item, owner)? {
+                        CanonicalExpr::Sequence(nested) => sequence.extend(nested),
+                        atom => sequence.push(atom),
+                    }
+                }
+                CanonicalExpr::Sequence(sequence)
+            }
+            BoundExpr::Alternation(branches) => {
+                let branches = branches
                     .iter()
                     .map(|branch| self.canonicalize(branch, owner))
-                    .collect::<Result<Vec<_>, ()>>()?,
-            ),
+                    .collect::<Result<Vec<_>, ()>>()?;
+                literal_choice(&branches).unwrap_or(CanonicalExpr::Alternation(branches))
+            }
             // Operand order preserved, for the same reason branch order is:
             // `&` is commutative as a language operation, but drift compares
             // authored text, and reordering here would report two differently
@@ -714,15 +756,25 @@ impl Canonicalizer<'_> {
                 operands.sort();
                 CanonicalExpr::AnyOrder(operands)
             }
+            BoundExpr::Repeat {
+                expr,
+                min: 1,
+                max: Some(1),
+            } => self.canonicalize(expr, owner)?,
             BoundExpr::Repeat { expr, min, max } => CanonicalExpr::Repeat {
                 expr: Box::new(self.canonicalize(expr, owner)?),
                 min: *min,
                 max: *max,
             },
-            BoundExpr::Capture { name, expr, .. } => CanonicalExpr::Capture {
-                name: name.clone(),
-                expr: Box::new(self.canonicalize(expr, owner)?),
-            },
+            BoundExpr::Capture { name, expr, .. } => {
+                if let Some(count) = &mut self.capture_scopes {
+                    *count += 1;
+                }
+                CanonicalExpr::Capture {
+                    name: name.clone(),
+                    expr: Box::new(self.canonicalize(expr, owner)?),
+                }
+            }
             BoundExpr::SameAs {
                 declaration,
                 projection,
@@ -736,11 +788,18 @@ impl Canonicalizer<'_> {
             // a reference only to an earlier accepted definition, so no cycle
             // exists. The referenced body becomes its own `owner`: its
             // captures and its `same_as` declarations are numbered within it.
-            BoundExpr::Definition { id, .. } => {
-                let referenced = definition_by_id(*id, self.program)
+            BoundExpr::Definition { id, instance, .. } => {
+                let definition = definition_by_id(*id, self.program);
+                let referenced = definition
                     .expr()
                     .expect("lexicon references are refused during binding");
-                self.canonicalize(referenced, referenced)?
+                let before = self.capture_scopes;
+                let body = self.canonicalize(referenced, referenced)?;
+                if self.capture_scopes == before {
+                    body
+                } else {
+                    CanonicalExpr::Scoped(definition.name.clone(), instance.clone(), Box::new(body))
+                }
             }
         })
     }
@@ -774,6 +833,54 @@ fn definition_by_id(id: DefinitionId, program: &BoundProgram) -> &BoundDefinitio
         .expect("bind resolves references only to accepted definitions")
 }
 
+// Boolean disjunctions lower to sorted branches. Keep the incoming order so
+// an authored pattern alternation still compares in capture-priority order.
+fn literal_choice(branches: &[CanonicalExpr]) -> Option<CanonicalExpr> {
+    let mut values = Vec::with_capacity(branches.len());
+    let mut key = None;
+    for branch in branches {
+        let CanonicalExpr::Token(predicate) = branch else {
+            return None;
+        };
+        let [
+            AttrValue {
+                attr,
+                complement: false,
+                value: AttrValueType::Single(word),
+            },
+        ] = predicate.as_slice()
+        else {
+            return None;
+        };
+        if key.replace(attr).is_some_and(|previous| previous != attr) {
+            return None;
+        }
+        values.push(word.clone());
+    }
+    Some(CanonicalExpr::Token(vec![AttrValue {
+        attr: key?.clone(),
+        complement: false,
+        value: AttrValueType::OneOf(values.into()),
+    }]))
+}
+
+fn sorted_members(members: &[CompactString]) -> Arc<[CompactString]> {
+    let mut sorted = members.to_vec();
+    sorted.sort_unstable();
+    sorted.into()
+}
+
+fn canonical_branches(
+    branches: &[super::model::TokenPredicate],
+) -> Box<[super::model::TokenPredicate]> {
+    let mut sorted: Vec<_> = branches
+        .iter()
+        .map(|branch| canonical_predicate(branch).into_boxed_slice())
+        .collect();
+    sorted.sort_unstable();
+    sorted.into_boxed_slice()
+}
+
 /// Sorts a token predicate's attributes and each set operand's members.
 ///
 /// This is the normalization pass P2(a)/(b) mandates: neither authored
@@ -790,21 +897,23 @@ fn canonical_predicate(
                 // Sorting needs an owned copy: the list is shared with every
                 // other site that resolved to the same set, and drift
                 // normalization must not reorder theirs.
-                AttrValueType::OneOf(members) => {
-                    let mut members = members.to_vec();
-                    members.sort_unstable();
-                    AttrValueType::OneOf(Arc::from(members))
+                AttrValueType::OneOf(members) if members.len() == 1 => {
+                    AttrValueType::Single(members[0].clone())
                 }
-                AttrValueType::NotIn(members) => {
-                    let mut members = members.to_vec();
-                    members.sort_unstable();
-                    AttrValueType::NotIn(Arc::from(members))
+                AttrValueType::OneOf(members) => AttrValueType::OneOf(sorted_members(members)),
+                AttrValueType::NotIn(members) => AttrValueType::NotIn(sorted_members(members)),
+                AttrValueType::SetHasAny(members) => {
+                    AttrValueType::SetHasAny(sorted_members(members))
+                }
+                AttrValueType::SetNotHasAny(members) => {
+                    AttrValueType::SetNotHasAny(sorted_members(members))
                 }
                 other => other.clone(),
             },
         })
         .collect();
     attrs.sort_unstable();
+    attrs.dedup();
     attrs
 }
 
@@ -826,6 +935,32 @@ mod tests {
             .iter()
             .map(|entry| entry.name.as_str())
             .collect()
+    }
+
+    #[test]
+    fn normalization_preserves_dependency_predicates_and_exact_repeats() {
+        let original = "p := (?<h> [upos=VERB]){1} where $h -[obj]-> [upos in {PROPN, NOUN} & lemma=猫] as $n.";
+        let normalized =
+            "p := (?<h> [upos=VERB]) where $h -[obj]-> [lemma=猫 & upos in {NOUN, PROPN}] as $n.";
+        let different =
+            "p := (?<h> [upos=VERB]) where $h -[obj]-> [lemma=犬 & upos in {NOUN, PROPN}] as $n.";
+        let report = drift(&[("a", original), ("b", normalized), ("c", different)]);
+        assert_eq!(report.entries[0].bodies.len(), 2);
+        assert_eq!(report.entries[0].bodies[0].carriers.len(), 2);
+    }
+
+    #[test]
+    fn normalized_choices_and_spliced_sequences_compare_as_one_body() {
+        let report = drift(&[
+            (
+                "a",
+                "fragment pair := 猫 犬. p := @pair (?<x> [text=魚 | text=鳥]).",
+            ),
+            ("b", "p := 猫 犬 (?<x> [text in {鳥, 魚}])."),
+            ("c", "p := 犬 猫 (?<x> [text in {鳥, 魚}])."),
+        ]);
+        assert_eq!(report.entries[0].bodies.len(), 2);
+        assert_eq!(report.entries[0].bodies[0].carriers.len(), 2);
     }
 
     #[test]

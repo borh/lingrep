@@ -161,6 +161,9 @@ class DependencyComplexity(unittest.TestCase):
             self.assertEqual(first_word, rows[0, "word"])
             self.assertEqual(first_bunsetsu["status"], "invalid_tree")
             self.assertIsNone(first_bunsetsu["peak_open_links"])
+            records[-1]["data"]["retained_matches"] = {"size": 1}
+            save(records)
+            self.assertNotEqual(run().returncode, 0)
             save(records[:-1])
             self.assertNotEqual(run().returncode, 0)
 

@@ -1113,6 +1113,7 @@ pub fn run(
                 document: args.selection.document,
                 pattern: args.catalog.question_pattern.clone(),
                 raw_matches: false,
+                ..Default::default()
             },
             catalog_fingerprint: catalog_fingerprint.clone(),
             definition_count: descriptors.len(),
@@ -1300,6 +1301,7 @@ pub fn run(
             &run_id,
         )?;
         let complete = QueryComplete {
+            opportunities: None,
             policy_drops: completed
                 .metrics
                 .report
@@ -2811,6 +2813,7 @@ mod tests {
 
     fn complete_fixture() -> QueryComplete {
         QueryComplete {
+            opportunities: None,
             policy_drops: None,
             definition_coverage: None,
             grouping_coverage: None,

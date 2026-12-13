@@ -3,7 +3,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use lingrep_cli_common::SafeText;
-use lingrep_core::fsm::{CompileLimits, PatternSource, format_pattern_source};
+use lingrep_core::fsm::{
+    CompileLimits, PatternSource, RewriteMode, format_pattern_source, normalize_expanded_pattern,
+    rewrite_pattern_source,
+};
 
 use super::CommandOutcome;
 use crate::cli::FmtArgs;
@@ -53,8 +56,27 @@ pub(super) fn run(args: &FmtArgs, output: OutputMode) -> Result<CommandOutcome, 
     let source = String::from_utf8(bytes)
         .map_err(|_| CliError::PatternParse(format!("{name}: pattern source must be UTF-8")))?;
 
-    let formatted = format_pattern_source(PatternSource::named(name.as_ref(), &source), limits)
-        .map_err(|error| CliError::PatternParse(format!("{name}: {error}")))?;
+    let input = PatternSource::named(name.as_ref(), &source);
+    if let Some(pattern) = &args.expand {
+        let expanded = normalize_expanded_pattern(input, limits, pattern)
+            .map_err(|error| CliError::PatternParse(error.to_string()))?;
+        io::stdout()
+            .lock()
+            .write_all(expanded.as_bytes())
+            .map_err(CliError::stdout)?;
+        return Ok(CommandOutcome::Success);
+    }
+    let formatted = if args.simplify || args.normalize {
+        let mode = if args.normalize {
+            RewriteMode::Normalize
+        } else {
+            RewriteMode::Simplify
+        };
+        rewrite_pattern_source(input, limits, mode).map(|(output, _)| output)
+    } else {
+        format_pattern_source(input, limits)
+    }
+    .map_err(|error| CliError::PatternParse(format!("{name}: {error}")))?;
     if args.check {
         if formatted.changed {
             writeln!(

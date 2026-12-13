@@ -35,6 +35,7 @@ fn matcher(source: &str) -> CompiledCatalog {
 /// A Match with no captures, spelled out for equality comparison.
 fn m(pattern: &str, start: usize, end: usize) -> Match {
     Match {
+        witnesses: Box::default(),
         pattern: pattern.into(),
         start,
         end,

@@ -2091,11 +2091,13 @@ fn hash_bound_expr(
 ) {
     match expr {
         BoundExpr::ValueTest {
+            slot,
             predicate,
             attribute,
             ..
         } => {
             hasher.update(&[12]);
+            hasher.update(&(*slot as u64).to_le_bytes());
             hash_name(hasher, attribute.as_str());
             hash_predicate(hasher, predicate);
         }

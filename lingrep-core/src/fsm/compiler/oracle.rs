@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OraclePath {
-    value: Option<compact_str::CompactString>,
+    values: std::collections::BTreeMap<usize, compact_str::CompactString>,
     position: usize,
     slots: BTreeMap<CaptureId, (usize, usize)>,
     decisions: Vec<OracleDecision>,
@@ -62,7 +62,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
     let mut matches = Vec::new();
     for start in 0..tokens.len() {
         let initial = OraclePath {
-            value: None,
+            values: Default::default(),
             position: start,
             slots: BTreeMap::new(),
             decisions: Vec::new(),
@@ -221,6 +221,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
             );
             counts.sort();
             matches.push(Match {
+                witnesses: Box::default(),
                 pattern: definition.name.clone(),
                 start,
                 end: selected.position,
@@ -465,6 +466,7 @@ fn evaluate_execution<T: TokenInfoTrait>(
             .into_iter()
             .collect(),
         ExecutionExpr::ValueTest {
+            slot,
             predicate,
             attribute,
             ..
@@ -477,11 +479,15 @@ fn evaluate_execution<T: TokenInfoTrait>(
                 return Vec::new();
             };
             if predicate_matches(token, predicate)
-                && path.value.as_deref().is_none_or(|earlier| earlier == value)
+                && path.values.get(slot).is_none_or(|earlier| earlier == value)
             {
                 vec![OraclePath {
                     position: path.position + 1,
-                    value: Some(value.into()),
+                    values: {
+                        let mut values = path.values;
+                        values.insert(*slot, value.into());
+                        values
+                    },
                     ..path
                 }]
             } else {
@@ -829,6 +835,7 @@ pub(crate) fn oracle_matches<T: TokenInfoTrait>(
                     continue;
                 }
                 matches.push(Match {
+                    witnesses: Box::default(),
                     pattern: definition.name.clone(),
                     start,
                     end,
@@ -1812,6 +1819,7 @@ mod tests {
         assert_eq!(
             oracle_matches(&program, &tokens),
             vec![Match {
+                witnesses: Box::default(),
                 pattern: CompactString::from("pair"),
                 start: 0,
                 end: 2,

@@ -237,3 +237,15 @@ end
   assert.equal(planSymbolRename(dangling.index, source.indexOf("@shared") + 1, "missing").changes.length, 2);
   assert.equal(planSymbolRename(dangling.index, source.indexOf("%shared") + 1, "missing").changes, undefined);
 });
+
+test("local value navigation stays in one emitting definition", async () => {
+  const variable = "${?word}";
+  const body = "[lemma=" + variable + "] と [lemma=" + variable + "].";
+  const { index, source } = await navigateSource("猫 := " + body + "\n犬 := " + body);
+  const first = source.indexOf(variable);
+  const last = source.lastIndexOf(variable);
+  const second = source.indexOf(variable, first + 1);
+  assert.equal(navigationTarget(index, first, "next").from, second);
+  assert.equal(navigationTarget(index, second, "next").from, first);
+  assert.equal(navigationTarget(index, last, "definition").from, source.indexOf(variable, second + 1));
+});

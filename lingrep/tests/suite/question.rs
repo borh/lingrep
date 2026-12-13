@@ -920,6 +920,7 @@ fn a_question_is_colored_like_its_command() {
     )
     .unwrap();
     let answered = lingrep()
+        .env_remove("NO_COLOR")
         .args(["--color", "always", "question", "run"])
         .arg(&file)
         .arg("--corpus")
@@ -928,6 +929,7 @@ fn a_question_is_colored_like_its_command() {
         .unwrap();
     assert_success(&answered);
     let direct = lingrep()
+        .env_remove("NO_COLOR")
         .args([
             "--color",
             "always",

@@ -692,6 +692,7 @@ fn a_record_this_catalog_does_not_declare_survives_the_program() {
     // one and the assertion below could not pass by accident.
     let foreign = vec![
         Match {
+            witnesses: Box::default(),
             pattern: "elsewhere".into(),
             start: 0,
             end: 2,
@@ -701,6 +702,7 @@ fn a_record_this_catalog_does_not_declare_survives_the_program() {
             lexical: None,
         },
         Match {
+            witnesses: Box::default(),
             pattern: "elsewhere".into(),
             start: 1,
             end: 2,

@@ -185,6 +185,7 @@ fn record(mut data: MatchData, level: DiffLevel) -> Result<Record, String> {
         DiffLevel::Record => {
             record.roles = role_positions(&data);
             data.sequence = 0;
+            data.definition = None;
             data.char_span = None;
             data.tokens.clear();
             data.left_context = None;

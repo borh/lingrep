@@ -1511,3 +1511,30 @@ async fn editor_applies_punctuation_fixes_and_renames_bundles_in_one_undo() -> W
     served.server.abort();
     result
 }
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn editor_lint_preserves_source_and_rewrites_undo_individually() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(&served.base).await?;
+        wait_for(&driver, CHECKED, "the editor's first check").await?;
+        let source = "猫:=[text=猫] [upos=VERB & lemma=する].";
+        driver.execute("const field = document.querySelector('#sample-pattern'); field.value = arguments[0]; field.dispatchEvent(new Event('input', {bubbles:true}));", vec![json!(source)]).await?;
+        driver.find(By::Css(".pattern-editor-tools input")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('.cm-lintRange-warning')", "the simplification warning").await?;
+        let value = "return document.querySelector('#sample-pattern').value";
+        observed(&driver, value, json!(source), "lint preserves the draft").await?;
+        let simplified = "猫 := 猫 [upos=VERB & lemma=する].\n";
+        for (mode, expected) in [("simplify", simplified), ("normalize", "猫 := 猫 [lemma=する & upos=VERB].\n")] {
+            driver.find(By::Css(format!(".pattern-editor-tools [data-mode='{mode}']"))).await?.click().await?;
+            wait_for(&driver, &format!("{value} === {}", json!(expected)), mode).await?;
+        }
+        driver.find(By::Css(".cm-content")).await?.send_keys(crate::MOD + "z").await?;
+        observed(&driver, value, json!(simplified), "undo only normalization").await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}

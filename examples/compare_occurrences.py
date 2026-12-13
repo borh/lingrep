@@ -19,6 +19,8 @@ import sys
 from collections import Counter
 from typing import Any, TextIO
 
+from export_contract import require_complete
+
 SCHEMA = "lingrep.query/v2"
 
 
@@ -67,13 +69,13 @@ def read_stream(source: TextIO, label: str) -> dict[str, Any]:
         raise InputError(f"{label}: empty stream")
     if complete is None:
         raise InputError(f"{label}: no complete event; the run failed or was interrupted")
-    if complete.get("coverage") != "full" or complete.get("termination") != "eof":
-        raise InputError(f"{label}: the run stopped early (for example at --limit); rerun with --limit all")
-    if complete.get("retained_matches") is not None:
-        raise InputError(f"{label}: the run kept a --retain sample; rerun without --retain")
+    try:
+        require_complete(run, complete, emitted=len(records))
+    except ValueError as error:
+        raise InputError(f"{label}: {error}") from error
     if not complete.get("analysis_identity"):
         raise InputError(f"{label}: the run has no corpus analysis identity (stdin input)")
-    return {"complete": complete, "patterns": patterns, "records": records}
+    return {"run": run, "complete": complete, "patterns": patterns, "records": records}
 
 
 def identity(stream: dict[str, Any]) -> tuple[Any, ...]:
@@ -83,6 +85,7 @@ def identity(stream: dict[str, Any]) -> tuple[Any, ...]:
         complete.get("source_identity"),
         complete.get("analysis_identity"),
         json.dumps(complete.get("scope"), sort_keys=True),
+        json.dumps(stream["run"].get("sentence_exclusions"), sort_keys=True),
     )
 
 
@@ -94,7 +97,7 @@ def select(stream: dict[str, Any], pattern: str | None, label: str) -> list[dict
         pattern = stream["patterns"][0]
     elif pattern not in stream["patterns"]:
         raise InputError(f"{label}: the run has no pattern `{pattern}`")
-    return [record for record in stream["records"] if record["pattern"] == pattern]
+    return [record for record in stream["records"] if record.get("definition", record["pattern"]) == pattern]
 
 
 def roles(record: dict[str, Any]) -> dict[str, str]:

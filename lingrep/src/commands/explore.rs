@@ -64,7 +64,9 @@ pub fn run(
         let mut terminal = Terminal::new(backend)?;
         let mut model = tui::Model::new().with_pattern_text(catalog.source.text);
         model.prepared = execution.is_prepared();
-        if let Some(path) = &args.query.catalog.patterns {
+        if let Some(path) = &args.query.catalog.patterns
+            && path != std::path::Path::new("-")
+        {
             model = model.with_pattern_file(path.clone());
         }
         tui::run(

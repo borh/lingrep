@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
-from collections import Counter
 import json
 import math
 import sys
+from collections import Counter
 from typing import TextIO
 
+from export_contract import require_complete
 
 SCHEMA = "lingrep.query/v2"
 
@@ -28,7 +29,8 @@ def count_pairs(
     pairs: Counter[tuple[str, str]] = Counter()
     outgoing: Counter[str] = Counter()
     incoming: Counter[str] = Counter()
-    saw_run = False
+    run = None
+    emitted = 0
     complete = False
     current_ordinal: int | None = None
     current_tokens: dict[int, str] = {}
@@ -60,15 +62,16 @@ def count_pairs(
         event_type = event.get("type")
         data = event.get("data")
 
-        if not saw_run:
+        if run is None:
             if event_type != "run" or not isinstance(data, dict):
                 raise ValueError("stream must begin with a ling run event")
             if data.get("mode") != "matches":
                 raise ValueError("gravity accepts only ling matches output")
-            saw_run = True
+            run = data
         elif event_type == "run":
             raise ValueError("stream has more than one run event")
         elif event_type == "match":
+            emitted += 1
             if not isinstance(data, dict) or not isinstance(data.get("tokens"), list):
                 raise ValueError(f"line {line_number}: match is missing `tokens`")
             ordinal = data.get("corpus_sentence_ordinal")
@@ -88,8 +91,7 @@ def count_pairs(
         elif event_type == "complete":
             if not isinstance(data, dict):
                 raise ValueError("complete event is missing data")
-            if data.get("coverage") != "full" or data.get("termination") != "eof":
-                raise ValueError("gravity requires full coverage terminating at eof")
+            require_complete(run, data, emitted=emitted)
             complete = True
         elif event_type != "definition":
             raise ValueError(f"line {line_number}: unexpected event type `{event_type}`")

@@ -1038,6 +1038,7 @@ impl CompiledCatalog {
             let pattern = self.dense.pattern_name(span.pattern);
             run.budget.output.reserve(compact_heap_bytes(pattern))?;
             let mut matched = Match {
+                witnesses: Box::default(),
                 pattern: pattern.clone(),
                 start: span.start,
                 end: span.end,
@@ -1059,8 +1060,13 @@ impl CompiledCatalog {
             let found =
                 plan.try_find_matches(run.budget, run.predicates, tokens, assertions, run.graph)?;
             run.observer.on_evaluated_plan(found.len());
-            run.budget.output.reserve_vec(&mut matches, found.len())?;
-            matches.extend(found);
+            if matches.is_empty() {
+                // The plan already charged this buffer to the same output budget.
+                matches = found;
+            } else {
+                run.budget.output.reserve_vec(&mut matches, found.len())?;
+                matches.extend(found);
+            }
         }
         run.observer.finish_evaluated(evaluated_timer);
 
@@ -1929,6 +1935,7 @@ mod tests {
 
     fn expected(pattern: &str, span: (usize, usize)) -> crate::fsm::types::Match {
         crate::fsm::types::Match {
+            witnesses: Box::default(),
             pattern: pattern.into(),
             start: span.0,
             end: span.1,
@@ -2221,15 +2228,7 @@ mod tests {
         assert_eq!(
             matches,
             (0..512)
-                .map(|start| super::Match {
-                    pattern: "run".into(),
-                    start,
-                    end: 513,
-                    captures: Box::default(),
-                    graph_bindings: Box::default(),
-                    interpretations: Box::default(),
-                    lexical: None,
-                })
+                .map(|start| expected("run", (start, 513)))
                 .collect::<Vec<_>>()
         );
     }

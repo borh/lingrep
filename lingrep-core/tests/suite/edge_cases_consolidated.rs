@@ -9,6 +9,7 @@ fn repeated_text_matches_every_occurrence_in_order() {
         .enumerate()
         .filter(|(_, token)| token.orth() == Some("テスト"))
         .map(|(start, _)| lingrep_core::fsm::Match {
+            witnesses: Box::default(),
             pattern: "test".into(),
             start,
             end: start + 1,
@@ -57,6 +58,7 @@ fn tokenization_preserves_written_forms_and_omits_whitespace() {
 fn trailing_line_endings_preserve_matches() {
     let matcher = compile_test_pattern("[text=テスト]");
     let expected = vec![lingrep_core::fsm::Match {
+        witnesses: Box::default(),
         pattern: "test".into(),
         start: 0,
         end: 1,

@@ -176,7 +176,7 @@ other := [text=研究].
         report
             .failures
             .iter()
-            .map(|failure| (failure.definition.clone(), failure.kind))
+            .map(|failure| (failure.definition.clone(), failure.kind.clone()))
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -195,5 +195,27 @@ other := [text=研究].
     assert_eq!(
         unlimited,
         verify_examples(&matcher, &|text| tokenize_japanese(text))
+    );
+}
+
+#[test]
+fn malformed_span_claims_do_not_consume_the_verification_limit() {
+    let catalog = matcher(
+        r#"
+examples: [{text:"猫", spans:[]}, {text:"猫", spans:[[1,0]]}, {text:"猫", spans:[[0,1,2]]}, {text:"猫", spans:[[0,1]], typo:true}, {text:"猫", spans:[[0,1]]}, "猫"]
+counterexamples: [{text:"猫", spans:[[0,1]]}]
+cat := 猫.
+"#,
+    );
+    let report =
+        lingrep_core::fsm::try_verify_examples_within(&catalog, &|text| tokenize_japanese(text), 1)
+            .unwrap();
+    assert_eq!((report.checked, report.unchecked), (1, 1));
+    assert_eq!(report.failures.len(), 5);
+    assert!(
+        report
+            .failures
+            .iter()
+            .all(|f| f.kind == ExampleFailureKind::Malformed)
     );
 }

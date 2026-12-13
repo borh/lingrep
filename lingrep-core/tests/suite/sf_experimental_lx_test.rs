@@ -129,6 +129,7 @@ fn overlapping_sentence_final_forms_publish_one_record_per_occurrence() {
             .filter(|hit| alternatives.contains(&hit.pattern.as_str()))
             .collect::<Vec<_>>();
         let expected = Match {
+            witnesses: Box::default(),
             pattern: (*name).into(),
             start: span.start,
             end: span.end,

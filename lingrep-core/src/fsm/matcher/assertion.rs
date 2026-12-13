@@ -752,7 +752,18 @@ pub(crate) fn clear_assertion_scratch() {
     });
 }
 
+use super::resource::MatchResourceError;
+type TraceCharge<'a> = dyn FnMut(usize) -> Result<(), MatchResourceError> + 'a;
+
 pub(super) trait AssertionLookup {
+    fn distance(
+        &mut self,
+        _id: AssertionOccurrenceId,
+        _boundary: usize,
+        _charge: &mut TraceCharge<'_>,
+    ) -> Result<usize, MatchResourceError> {
+        Ok(0)
+    }
     fn holds(&mut self, occurrence: AssertionOccurrenceId, boundary: usize) -> bool;
 }
 
@@ -760,6 +771,47 @@ impl<S: TokenSequence + ?Sized> AssertionLookup for AssertionSession<'_, '_, S> 
     #[inline]
     fn holds(&mut self, occurrence: AssertionOccurrenceId, boundary: usize) -> bool {
         AssertionSession::holds(self, occurrence, boundary)
+    }
+    fn distance(
+        &mut self,
+        id: AssertionOccurrenceId,
+        boundary: usize,
+        charge: &mut TraceCharge<'_>,
+    ) -> Result<usize, MatchResourceError> {
+        let mut program =
+            &self.catalog.programs[self.catalog.occurrences[id.index()].program.index()];
+        while let CompiledAssertionBody::Union(members) = &program.body {
+            charge(members.len())?;
+            let Some(member) = members.iter().find(|id| {
+                self.rows[id.index()]
+                    .as_ref()
+                    .is_some_and(|row| row.get(boundary))
+            }) else {
+                return Ok(0);
+            };
+            program = &self.catalog.programs[member.index()];
+        }
+        let CompiledAssertionBody::Automaton(automaton) = &program.body else {
+            return Ok(0);
+        };
+        let reverse = program.direction == LookDirection::PrecededBy;
+        if let Some(scope) = &program.scope
+            && let Some(window) = self.context.and_then(|context| context.windows.get(scope))
+        {
+            charge(self.tokens.len().saturating_add(program.reach))?;
+            let (before, after) = if reverse {
+                (program.reach, 0)
+            } else {
+                (0, program.reach)
+            };
+            let (joined, offset, starts, ends) =
+                WindowTokens::join(self.tokens, window, before, after);
+            let mut session =
+                AssertionSession::new(self.catalog, &self.predicates.unmemoized(), &joined);
+            session.sentence_marks = Some((starts, ends));
+            return session.first_accept(automaton, boundary + offset, reverse, charge);
+        }
+        self.first_accept(automaton, boundary, reverse, charge)
     }
 }
 
@@ -1008,6 +1060,44 @@ impl<'catalog, 'tokens, S: TokenSequence + ?Sized> AssertionSession<'catalog, 't
             return row;
         }
         self.evaluate_automaton(program.direction, automaton)
+    }
+
+    // Replay from one known successful boundary. The nearest accepting
+    // boundary gives a concrete witness even for nullable and unbounded bodies.
+    fn first_accept(
+        &mut self,
+        automaton: &CompiledAssertionAutomaton,
+        origin: usize,
+        reverse: bool,
+        charge: &mut TraceCharge<'_>,
+    ) -> Result<usize, MatchResourceError> {
+        let mut frontier = std::mem::take(&mut self.frontier);
+        frontier.reset(automaton.states);
+        let (start, accept) = if reverse {
+            (automaton.accept, automaton.start)
+        } else {
+            (automaton.start, automaton.accept)
+        };
+        frontier.insert(start);
+        let mut position = origin;
+        loop {
+            charge(automaton.states)?;
+            self.close(automaton, &mut frontier, position, reverse);
+            if frontier.contains(accept)
+                || (if reverse {
+                    position == 0
+                } else {
+                    position == self.tokens.len()
+                })
+            {
+                break;
+            }
+            let token = if reverse { position - 1 } else { position };
+            self.consume(automaton, &mut frontier, token, reverse);
+            position = if reverse { token } else { token + 1 };
+        }
+        self.frontier = frontier;
+        Ok(position.abs_diff(origin))
     }
 
     fn evaluate_automaton(

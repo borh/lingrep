@@ -10,15 +10,19 @@ use crate::token_match::{TokenAttributeIndex, TokenInfoTrait};
 use compact_str::CompactString;
 
 /// Why one documented claim failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExampleFailureKind {
     /// An `examples:` entry its own definition does not match.
     ExpectedMatch,
     /// A `counterexamples:` entry its own definition does match.
     UnexpectedMatch,
-    /// The key is present but is not a list of strings, so nothing could be
-    /// executed.
+    /// The metadata does not describe an executable claim.
     Malformed,
+    /// Distinct half-open token intervals, in sentence order.
+    SpanMismatch {
+        expected: Vec<[usize; 2]>,
+        actual: Vec<[usize; 2]>,
+    },
 }
 
 /// One documented claim that the compiled catalog contradicts.
@@ -128,7 +132,7 @@ impl ExampleVerifier<'_> {
             })
     }
 
-    /// String claims in verification order, with a Boolean for the expected match.
+    /// Claim texts in verification order, with a Boolean for the expected match.
     pub fn claims(&self) -> impl Iterator<Item = (&CompactString, bool, &str)> {
         std::iter::once(self.matcher)
             .chain(self.fragments.iter())
@@ -419,12 +423,85 @@ pub fn try_verify_examples<T: TokenInfoTrait>(
     try_verify_examples_within(matcher, tokenize, usize::MAX)
 }
 
-/// Every string entry under `examples:` and `counterexamples:`, as
-/// `(definition, must_match, entry)` in the order [`try_verify_examples`]
-/// checks them.
-pub fn declared_claims(
-    matcher: &CompiledCatalog,
-) -> impl Iterator<Item = (&CompactString, bool, &str)> {
+pub(super) struct Claim<'a> {
+    text: &'a str,
+    expected: Expectation,
+}
+
+enum Expectation {
+    Any,
+    None,
+    Spans(Vec<[usize; 2]>),
+}
+
+impl<'a> Claim<'a> {
+    pub(super) fn parse(entry: &'a serde_json::Value, positive: bool) -> Option<Self> {
+        if let Some(text) = entry.as_str() {
+            return Some(Self {
+                text,
+                expected: if positive {
+                    Expectation::Any
+                } else {
+                    Expectation::None
+                },
+            });
+        }
+        if !positive || entry.as_object()?.len() != 2 {
+            return None;
+        }
+        let text = entry.get("text")?.as_str()?;
+        let mut spans = Vec::new();
+        for pair in entry.get("spans")?.as_array()? {
+            let [start, end] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            let start = usize::try_from(start.as_u64()?).ok()?;
+            let end = usize::try_from(end.as_u64()?).ok()?;
+            if start >= end {
+                return None;
+            }
+            spans.push([start, end]);
+        }
+        spans.sort_unstable();
+        if spans.is_empty() || spans.windows(2).any(|pair| pair.first() == pair.last()) {
+            return None;
+        }
+        Some(Self {
+            text,
+            expected: Expectation::Spans(spans),
+        })
+    }
+
+    fn failure(
+        self,
+        definition: &str,
+        name: &str,
+        matches: &[super::Match],
+    ) -> Option<ExampleFailure> {
+        let mut hits = matches.iter().filter(|hit| hit.pattern == name);
+        let kind = match self.expected {
+            Expectation::Any if hits.next().is_none() => ExampleFailureKind::ExpectedMatch,
+            Expectation::None if hits.next().is_some() => ExampleFailureKind::UnexpectedMatch,
+            Expectation::Spans(expected) => {
+                let mut actual: Vec<_> = hits.map(|hit| [hit.start, hit.end]).collect();
+                actual.sort_unstable();
+                actual.dedup();
+                if actual == expected {
+                    return None;
+                }
+                ExampleFailureKind::SpanMismatch { expected, actual }
+            }
+            _ => return None,
+        };
+        Some(ExampleFailure {
+            definition: definition.to_owned(),
+            example: self.text.to_owned(),
+            kind,
+        })
+    }
+}
+
+fn parsed_claims(matcher: &CompiledCatalog) -> impl Iterator<Item = (&CompactString, Claim<'_>)> {
     matcher.patterns().iter().flat_map(|(name, pattern)| {
         VERIFIED_KEYS.iter().flat_map(move |(key, must_match)| {
             pattern
@@ -433,9 +510,22 @@ pub fn declared_claims(
                 .and_then(|value| value.as_array())
                 .into_iter()
                 .flatten()
-                .filter_map(|entry| entry.as_str())
-                .map(move |entry| (name, *must_match, entry))
+                .filter_map(move |entry| Claim::parse(entry, *must_match))
+                .map(move |claim| (name, claim))
         })
+    })
+}
+
+/// Valid claims as (definition, must match, text) in verification order.
+pub fn declared_claims(
+    matcher: &CompiledCatalog,
+) -> impl Iterator<Item = (&CompactString, bool, &str)> {
+    parsed_claims(matcher).map(|(name, claim)| {
+        (
+            name,
+            !matches!(claim.expected, Expectation::None),
+            claim.text,
+        )
     })
 }
 
@@ -487,7 +577,7 @@ fn verify<S: crate::token_match::TokenSequence>(
         left.definition
             .cmp(&right.definition)
             .then_with(|| left.example.cmp(&right.example))
-            .then_with(|| (left.kind as u8).cmp(&(right.kind as u8)))
+            .then_with(|| left.kind.cmp(&right.kind))
     };
     report.failures.sort_by(order);
     report.post_policy_failures.sort_by(order);
@@ -506,9 +596,6 @@ fn verify_raw<S: crate::token_match::TokenSequence>(
             let Some(value) = pattern.metadata.get(*key) else {
                 continue;
             };
-            // A key that is present but not a list of strings is reported, not
-            // skipped. Skipping it would make an unexecutable claim
-            // indistinguishable from a claim that held.
             let Some(entries) = value.as_array() else {
                 report.failures.push(ExampleFailure {
                     definition: name.to_string(),
@@ -518,7 +605,7 @@ fn verify_raw<S: crate::token_match::TokenSequence>(
                 continue;
             };
             for entry in entries {
-                let Some(entry) = entry.as_str() else {
+                let Some(claim) = Claim::parse(entry, *must_match) else {
                     report.failures.push(ExampleFailure {
                         definition: name.to_string(),
                         example: format!("{key}: {entry}"),
@@ -530,22 +617,11 @@ fn verify_raw<S: crate::token_match::TokenSequence>(
                     report.unchecked += 1;
                     continue;
                 }
-                let tokens = analyze(entry);
-                let matched = matcher
-                    .try_find_matches(&tokens)?
-                    .iter()
-                    .any(|matched| matched.pattern == *name);
+                let tokens = analyze(claim.text);
+                let matches = matcher.try_find_matches(&tokens)?;
                 report.checked += 1;
-                if matched != *must_match {
-                    report.failures.push(ExampleFailure {
-                        definition: name.to_string(),
-                        example: entry.to_owned(),
-                        kind: if *must_match {
-                            ExampleFailureKind::ExpectedMatch
-                        } else {
-                            ExampleFailureKind::UnexpectedMatch
-                        },
-                    });
+                if let Some(failure) = claim.failure(name, name, &matches) {
+                    report.failures.push(failure);
                 }
             }
         }
@@ -575,29 +651,15 @@ fn verify_post_policy<S: crate::token_match::TokenSequence>(
     if !policy.declared() {
         return Ok(());
     }
-    // Malformed values are already reported by the raw pass; `declared_claims`
-    // omits them, so one broken claim is not counted twice.
-    for (name, must_match, entry) in declared_claims(matcher)
-        .filter(|(name, _, _)| selected(name))
+    for (name, claim) in parsed_claims(matcher)
+        .filter(|(name, _)| selected(name))
         .take(limit)
     {
-        let published_name = policy.published_name(name);
-        let tokens = analyze(entry);
+        let tokens = analyze(claim.text);
         let published = matcher.try_find_published_matches(&tokens)?;
-        let matched = published
-            .iter()
-            .any(|matched| matched.pattern == published_name);
         report.post_policy_checked += 1;
-        if matched != must_match {
-            report.post_policy_failures.push(ExampleFailure {
-                definition: name.to_string(),
-                example: entry.to_owned(),
-                kind: if must_match {
-                    ExampleFailureKind::ExpectedMatch
-                } else {
-                    ExampleFailureKind::UnexpectedMatch
-                },
-            });
+        if let Some(failure) = claim.failure(name, policy.published_name(name), &published) {
+            report.post_policy_failures.push(failure);
         }
     }
     Ok(())

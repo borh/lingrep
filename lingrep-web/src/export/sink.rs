@@ -149,6 +149,7 @@ impl MatchSink for ExportSink {
                     index
                 };
                 derived_matches.push(Match {
+                    witnesses: Box::default(),
                     pattern: CompactString::from(self.patterns[index].name.as_str()),
                     start: chain.start,
                     end: chain.end,
@@ -227,6 +228,7 @@ mod tests {
     }
     fn m(pattern: &str, start: usize, end: usize) -> lingrep_core::fsm::Match {
         lingrep_core::fsm::Match {
+            witnesses: Box::default(),
             pattern: CompactString::from(pattern),
             start,
             end,

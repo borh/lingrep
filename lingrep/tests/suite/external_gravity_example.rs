@@ -141,3 +141,19 @@ fn gravity_rejects_retired_analysis_options() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("no options"));
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn gravity_rejects_retention_after_a_full_scan() {
+    let events = String::from_utf8(synthetic_matches(&[&["A", "B"]])).unwrap();
+    for input in [
+        events.replace(
+            "\"coverage\":\"full\"",
+            "\"coverage\":\"full\",\"retained_matches\":{\"seen\":2,\"retained\":1}",
+        ),
+        events.replace("\"mode\":\"matches\"", "\"mode\":\"matches\",\"sample\":{}"),
+    ] {
+        let output = gravity(input.as_bytes(), &[]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

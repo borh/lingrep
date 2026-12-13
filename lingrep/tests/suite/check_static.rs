@@ -160,8 +160,8 @@ fn check_lists_contained_definitions_on_request() {
 fn fmt_handles_check_mode_and_stdin_without_a_dictionary() {
     let directory = TempDir::new().unwrap();
     let catalog = directory.path().join("format.lx");
-    let input = "走る:=[lemma=走る].\n";
-    let expected = "走る := [lemma=走る].\n";
+    let input = "走る:=[lemma=走る]. x:=か. # comment\n";
+    let expected = "走る := [lemma=走る].\nx := か. # comment\n";
     std::fs::write(&catalog, input).unwrap();
     let check = lingrep_without_dictionary()
         .args(["fmt", "--check"])
@@ -289,4 +289,340 @@ end
     assert_eq!(report["failures"].as_array().unwrap().len(), 1);
     assert_eq!(report["failures"][0]["definition"], "focus");
     assert_eq!(report["failures"][0]["kind"], "unexpected_match");
+}
+
+#[test]
+fn rewrite_modes_are_opt_in_and_idempotent() {
+    for (flag, source, expected) in [
+        (
+            "--simplify",
+            "p := [lemma=猫 | lemma=\\u732B].",
+            "p := [lemma=猫 | lemma=\\u732B].\n",
+        ),
+        (
+            "--normalize",
+            "p := [lemma != 犬 & lemma!=犬].",
+            "p := [lemma!=犬].\n",
+        ),
+        (
+            "--normalize",
+            "p := [text=犬] # tail\n  [surface=猫].",
+            "p := 犬 # tail\n  [surface=猫].\n",
+        ),
+        (
+            "--simplify",
+            "p := [text=猫 | text in {犬}] [lemma=猫 & lemma = 猫].",
+            "p := [text in {猫, 犬}] [lemma=猫].\n",
+        ),
+        (
+            "--simplify",
+            "p :=\n  [text=猫]\n  [text=犬].",
+            "p :=\n  猫\n  犬.\n",
+        ),
+        (
+            "--normalize",
+            "p := [upos=VERB & lemma=猫 & !(text=犬)].",
+            "p := [!(text=犬) & lemma=猫 & upos=VERB].\n",
+        ),
+        (
+            "--simplify",
+            "p:=(( [text=猫] )){1} [text in {犬}]{0,1} [lemma in {鳥}]{1,} (魚){0,}.",
+            "p := 猫 犬? [lemma=鳥]+ 魚*.\n",
+        ),
+        (
+            "--simplify",
+            "p:=[upos=VERB | upos=NOUN] [lemma=猫 & lemma=猫].",
+            "p := [upos in {VERB, NOUN}] [lemma=猫].\n",
+        ),
+        (
+            "--simplify",
+            "p:=[surface=猫] [text=same_as] [text=where] [text=a-b] [text=123]. # keep",
+            "p := [surface=猫] [text=same_as] [text=where] [text=a-b] [text=123]. # keep\n",
+        ),
+        (
+            "--normalize",
+            "p:=[upos in {VERB,NOUN} & lemma=${?form}]と[lemma=${?form}].",
+            "p := [lemma=${?v1} & upos in {NOUN, VERB}] と [lemma=${?v1}].\n",
+        ),
+        (
+            "--normalize",
+            "p:=[lemma=${?x} & upos in {NOUN,VERB}] と [lemma=${?x}].",
+            "p := [lemma=${?v1} & upos in {NOUN, VERB}] と [lemma=${?v1}].\n",
+        ),
+        (
+            "--normalize",
+            "p:=[lemma=${?x}] [lemma=${?y}] [lemma=${?x}]. q:=[lemma=${?z}].",
+            "p := [lemma=${?v1}] [lemma=${?v2}] [lemma=${?v1}].\nq := [lemma=${?v1}].\n",
+        ),
+        (
+            "--normalize",
+            "p:=猫[text=犬]鳥. q:=(a b){0,1}.",
+            "p := 猫 犬 鳥.\nq := (a b)?.\n",
+        ),
+    ] {
+        let output = lingrep_without_dictionary()
+            .args(["fmt", flag, "-"])
+            .write_stdin(source)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        lingrep_without_dictionary()
+            .args(["fmt", flag, "--check", "-"])
+            .write_stdin(expected)
+            .assert()
+            .success();
+    }
+    lingrep_without_dictionary()
+        .args(["fmt", "-"])
+        .write_stdin("p:=[text=猫].")
+        .assert()
+        .success()
+        .stdout("p := [text=猫].\n");
+}
+
+#[test]
+fn lint_suggests_replacements_at_original_byte_offsets() {
+    let source = "猫 := [text=猫].";
+    let data = check(source, &["--lint"]);
+    let warning = &data["warnings"][0];
+    assert_eq!(warning["code"], "simplify_pattern");
+    assert_eq!(
+        warning["location"]["source_span"],
+        json!({"start": 7, "end": 17})
+    );
+    assert!(warning["message"].as_str().unwrap().contains("猫"));
+    assert_eq!(check(source, &[])["warnings"], json!([]));
+}
+
+#[test]
+fn equivalent_compares_bound_patterns_without_equating_capture_order() {
+    for (left, right, expected) in [
+        ("[text=猫]", "猫", "equivalent"),
+        ("猫 | 犬", "犬 | 猫", "equivalent"),
+        ("猫", "犬", "different"),
+        ("[!(lemma=猫)]", "[lemma!=猫]", "different"),
+        (
+            "[lemma=${?x}] [lemma=${?x}]",
+            "[lemma=${?y}] [lemma=${?y}]",
+            "equivalent",
+        ),
+        ("(?<a> 猫) | (?<b> 猫)", "(?<b> 猫) | (?<a> 猫)", "unknown"),
+    ] {
+        let output = lingrep_without_dictionary()
+            .args(["--json", "check", "--pattern", left, "--equivalent", right])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{left}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result = &parse_jsonl(&output.stdout)[0]["data"]["equivalence"];
+        assert_eq!(result["result"], expected, "{left}");
+        if expected == "different" {
+            assert!(!result["tokens"].as_array().unwrap().is_empty());
+        }
+    }
+    let data = check(
+        "fragment f := 猫. a := @f. b := 猫.",
+        &["--equivalent", "a", "b"],
+    );
+    assert_eq!(data["equivalence"]["result"], "equivalent");
+    let scoped = check(
+        "fragment f := (?<x> 猫). a := @f::one. b := @f::two.",
+        &["--equivalent", "a", "b", "--duplicates"],
+    );
+    assert_eq!(scoped["equivalence"]["result"], "unknown");
+    assert_eq!(scoped["duplicates"], json!([]));
+}
+
+#[test]
+fn duplicate_groups_resolve_references_and_keep_publication_and_source_distinct() {
+    let dir = TempDir::new().unwrap();
+    let other = dir.path().join("other.lx");
+    std::fs::write(&other, "z := [text=猫].").unwrap();
+    let data = check(
+        "fragment f := 猫. a := @f. b := 猫. c := (?<cat> 猫).\noutput_name: \"other\"\nd := 猫.",
+        &["--duplicates", "--compare-with", other.to_str().unwrap()],
+    );
+    let groups = data["duplicates"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let sites = groups[0].as_array().unwrap();
+    assert_eq!(
+        sites
+            .iter()
+            .map(|s| s["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["a", "b", "z"]
+    );
+    assert_eq!(sites[2]["location"]["source_file"], other.to_str().unwrap());
+    assert_eq!(sites[2]["location"]["source_span"]["start"], 0);
+}
+
+#[test]
+fn fmt_expands_one_normalized_pattern_with_identical_captures_and_matches() {
+    use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
+    use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
+    let source = concat!(
+        "set words := {猫, 犬}.\n",
+        "test pet := text in @words.\n",
+        "test animal := @pet.\n",
+        "fragment pair := [@animal] [text=と].\n",
+        "fragment tail := 鳥.\n",
+        "p := (?<pairs> @pair+)犬@tail.\n"
+    );
+    let output = lingrep_without_dictionary()
+        .args(["fmt", "--normalize", "--expand", "p", "-"])
+        .write_stdin(source)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expanded = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        expanded,
+        "p := (?<pairs> ([text in {犬, 猫}] と)+) 犬 鳥.\n"
+    );
+
+    let tokens: Vec<_> = ["猫", "と", "犬", "と", "犬", "鳥"]
+        .into_iter()
+        .map(|text| {
+            let mut token = TokenInfo::default();
+            token.set(TokenAttributeIndex::Orth, text.into());
+            token
+        })
+        .collect();
+    let matches = |text| {
+        compile_catalog(
+            PatternSource::named("pets.lx", text),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .try_find_matches(&tokens)
+        .unwrap()
+    };
+    let original = matches(source);
+    assert!(!original.is_empty());
+    assert_eq!(matches(&expanded), original);
+}
+
+#[test]
+fn fmt_refuses_expansions_that_cannot_stand_alone() {
+    for (source, reason) in [
+        ("q := 猫.", "no pattern named p"),
+        ("test t := text=か. skip: @t\nq := a b. p := @q.", "skip"),
+        ("fragment F := (?<v> 猫). p := @F.", "capture"),
+        ("fragment F := 猫. p := @F::left.", "scope"),
+        ("test t(x) := lemma=${x}. p := [@t(=猫)].", "scope"),
+        ("output_name: \"alias\"\np := 猫.", "output_name"),
+        ("p := @unknown.", "unknown"),
+    ] {
+        let output = lingrep_without_dictionary()
+            .args(["fmt", "--normalize", "--expand", "p", "-"])
+            .write_stdin(source)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{source}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(reason), "{source}: {stderr}");
+    }
+}
+
+#[test]
+fn check_compares_exact_token_spans_before_and_after_policy() {
+    let directory = TempDir::new().unwrap();
+    let catalog = directory.path().join("spans.lx");
+    std::fs::write(
+        &catalog,
+        r#"
+examples: ["猫と猫", {text: "猫と猫", spans: [[2,3],[0,1]]}, {text: "猫と猫", spans: [[2,3]]}]
+cat := 猫.
+examples: [{text: "猫がいる", spans: [[0,1]]}]
+wide := 猫 が.
+policy
+  admit @cat terminal: {exact: true, anchor: sentence_end}.
+end
+"#,
+    )
+    .unwrap();
+    let dictionary = lingrep_core::testing::MiniDictionary::new();
+    let output = lingrep_without_dictionary()
+        .args(["--json", "check", "--verify-examples", "--patterns"])
+        .arg(catalog)
+        .arg("--dict-path")
+        .arg(dictionary.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = parse_jsonl(&output.stdout);
+    let data = &events
+        .iter()
+        .find(|event| event["type"] == "check")
+        .unwrap()["data"];
+    assert_eq!(data["warnings"], json!([]));
+    let report = &data["examples"];
+    assert_eq!(report["checked"], 4, "{report}");
+    let raw = &report["failures"];
+    assert_eq!(raw.as_array().unwrap().len(), 2);
+    assert_eq!(raw[0]["kind"], "span_mismatch");
+    assert_eq!(raw[0]["expected_spans"], json!([[2, 3]]));
+    assert_eq!(raw[0]["actual_spans"], json!([[0, 1], [2, 3]]));
+    assert_eq!(raw[1]["actual_spans"], json!([[0, 2]]));
+    let published = &report["post_policy_failures"];
+    assert_eq!(published[0]["expected_spans"], json!([[0, 1], [2, 3]]));
+    assert_eq!(published[0]["actual_spans"], json!([[2, 3]]));
+}
+
+#[test]
+fn check_reports_composed_metadata_and_local_exceptions() {
+    let data = check(
+        r#"
+schema
+  pattern layer: string required
+  pattern family: string required
+  pattern note: string
+end
+bundle epistemic
+  layer: "S2"
+  note: "shared"
+end
+bundle you
+  family: "よう"
+  note: "shared"
+end
+use @epistemic
+use @you
+p := よう.
+use @you
+use @epistemic
+override layer: "S1"
+override note: none
+q := よう.
+"#,
+        &[],
+    );
+    assert_eq!(
+        data["definitions"][0]["metadata"],
+        json!({"family":"よう","layer":"S2","note":"shared"}),
+        "{data}"
+    );
+    assert_eq!(
+        data["definitions"][1]["metadata"],
+        json!({"family":"よう","layer":"S1"})
+    );
 }

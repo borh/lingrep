@@ -167,7 +167,31 @@ pub struct BindingData {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum EquivalenceData {
+    Equivalent,
+    Different {
+        side: String,
+        span: [u64; 2],
+        tokens: Vec<std::collections::BTreeMap<String, serde_json::Value>>,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DuplicateSite {
+    pub name: String,
+    pub location: SourceLocation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CheckData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalence: Option<EquivalenceData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicates: Option<Vec<Vec<DuplicateSite>>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture_key_edits: Vec<CaptureKeyEdit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -326,6 +350,10 @@ pub struct ExampleFailure {
     pub definition: String,
     pub example: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_spans: Option<Vec<[u64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_spans: Option<Vec<[u64; 2]>>,
     /// For an `expected_match` failure, why the definition did not publish a
     /// match. Additive under the `lingrep.check/v1` rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]

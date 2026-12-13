@@ -2238,6 +2238,7 @@ mod tests {
     fn match_with_capture(pattern: &str, capture_name: &str) -> lingrep_core::fsm::Match {
         use compact_str::CompactString;
         lingrep_core::fsm::Match {
+            witnesses: Box::default(),
             pattern: CompactString::from(pattern),
             start: 0,
             end: 1,

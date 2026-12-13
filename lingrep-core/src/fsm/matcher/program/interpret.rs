@@ -301,7 +301,7 @@ impl Program {
             tokens,
             end,
         };
-        let slots = self.captures.len() + usize::from(!self.variable_attributes.is_empty());
+        let slots = self.captures.len() + self.value_slots;
         replay.charge(1, slots * size_of::<Option<Span>>())?;
         let initial = State {
             position: start,
@@ -318,6 +318,7 @@ impl Program {
             let candidate = Candidate {
                 position: end,
                 slots: state.slots,
+                history: Vec::new(),
                 any_order_branches: Vec::new(),
             };
             if !accept(&candidate, replay.budget)? {

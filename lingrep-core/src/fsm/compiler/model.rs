@@ -568,28 +568,28 @@ pub(crate) enum ParsedDefinitionBody {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Reducer {
     Count,
     Mean,
     Max,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TreeLayer {
     Word,
     Bunsetsu,
     Span(CompactString),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TreeSeries {
     Length,
     Depth,
     OpenLinks,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum MeasureSource<C, T, L> {
     Tree(TreeLayer, TreeSeries),
     Depth(TreeLayer, C),
@@ -1423,6 +1423,8 @@ impl BoundDefinition {
 pub(crate) enum BoundExpr {
     Token(TokenPredicate),
     ValueTest {
+        name: CompactString,
+        slot: usize,
         predicate: TokenPredicate,
         attribute: AttributeKey,
         span: SourceSpan,
@@ -1481,6 +1483,7 @@ impl LookaroundExpr<BoundExpr> {
 pub(crate) enum ExecutionExpr {
     Token(TokenPredicate),
     ValueTest {
+        slot: usize,
         predicate: TokenPredicate,
         attribute: AttributeKey,
         span: SourceSpan,
@@ -1505,6 +1508,7 @@ pub(crate) enum ExecutionExpr {
     Capture {
         id: CaptureId,
         name: CompactString,
+        witness: Option<Box<WitnessSite>>,
         lookup: Option<CompactString>,
         path: CompactString,
         span: SourceSpan,
@@ -1827,6 +1831,7 @@ pub(crate) struct InterpretationRecipe {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExecutionDefinition {
+    pub(crate) inspection: super::Inspection,
     pub(crate) measures: Box<[ExecutionMeasure]>,
     pub(crate) interpretation: Option<Box<InterpretationRecipe>>,
     pub(crate) annotation_constraints: Box<[BoundAnnotationConstraint]>,
@@ -1954,4 +1959,17 @@ mod tests {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WitnessSite {
+    Inclusion,
+    Branch,
+    Iteration,
+    Assertion {
+        reverse: bool,
+        occurrence: Option<crate::fsm::AssertionOccurrenceId>,
+        previous: bool,
+    },
+    Variable(AttributeKey),
 }

@@ -1,3 +1,5 @@
+mod comparison;
+
 use std::io::{self, Write};
 
 #[cfg(test)]
@@ -8,8 +10,8 @@ use lingrep_core::fsm::{
     COMPILER_SCHEMA_IDENTITY, GRAMMAR_SEMANTICS_REVISION, POLICY_SEMANTICS_IDENTITY,
 };
 use lingrep_core::fsm::{
-    DiagnosticSeverity as CompilerSeverity, DriftDefinitionKind, PatternSource,
-    report_catalog_drift_with_vectors,
+    CompileLimits, DiagnosticSeverity as CompilerSeverity, DriftDefinitionKind, PatternSource,
+    RewriteMode, report_catalog_drift_with_vectors, rewrite_pattern_source,
 };
 
 #[cfg(test)]
@@ -105,6 +107,36 @@ pub fn run(
             }
         })
         .collect();
+    if args.lint {
+        let source = &catalog.source;
+        let (_, edits) = rewrite_pattern_source(
+            PatternSource::named(&source.name, &source.text),
+            CompileLimits::default(),
+            RewriteMode::Simplify,
+        )
+        .map_err(|error| CliError::PatternParse(format!("{}: {error}", source.name)))?;
+        warnings.extend(edits.into_iter().map(|edit| {
+            let action = if edit.replacement.is_empty() {
+                "remove redundant quantifier".to_owned()
+            } else {
+                format!("replace with `{}`", edit.replacement)
+            };
+            CompileWarning {
+                code: "simplify_pattern".into(),
+                message: format!(
+                    "{}:{}..{}: {action}",
+                    source.name, edit.span.start, edit.span.end
+                ),
+                location: Some(SourceLocation {
+                    source_file: source.name.clone(),
+                    source_span: SourceSpan {
+                        start: edit.span.start as u64,
+                        end: edit.span.end as u64,
+                    },
+                }),
+            }
+        }));
+    }
     warnings.extend(
         catalog
             .output
@@ -156,8 +188,22 @@ pub fn run(
                 .collect(),
         }
     });
-    let (drift, comparison) =
-        compare_catalogs(&catalog.source, &args.compare_with, table.as_ref())?;
+    let others = args
+        .compare_with
+        .iter()
+        .map(|path| load(&CatalogInput::File(path.clone())))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (drift, comparison) = compare_catalogs(&catalog.source, &others, table.as_ref())?;
+    let equivalence = comparison::equivalent(
+        &catalog,
+        &args.equivalent,
+        args.catalog.pattern.is_some(),
+        table.as_ref(),
+    )?;
+    let duplicates = args
+        .duplicates
+        .then(|| comparison::duplicates(&catalog, others, table.as_ref()))
+        .transpose()?;
     let drift_found = !drift.is_empty();
     let binding = args
         .schema
@@ -173,6 +219,8 @@ pub fn run(
             .map(Into::into)
             .collect(),
         comparison,
+        equivalence,
+        duplicates,
         examples,
         catalog_fingerprint: catalog.fingerprint,
         definitions,
@@ -318,11 +366,9 @@ fn publish_check<W: Write>(
                 data.warnings.len()
             )
             .map_err(crate::protocol::OutputError::from)?;
-            for warning in data
-                .warnings
-                .iter()
-                .filter(|warning| warning.code.starts_with("unsatisfiable_"))
-            {
+            for warning in data.warnings.iter().filter(|warning| {
+                warning.code.starts_with("unsatisfiable_") || warning.code == "simplify_pattern"
+            }) {
                 writeln!(
                     writer,
                     "warning[{}]: {}",
@@ -330,6 +376,45 @@ fn publish_check<W: Write>(
                     SafeText::from_untrusted(&warning.message)
                 )
                 .map_err(crate::protocol::OutputError::from)?;
+            }
+            if let Some(result) = &data.equivalence {
+                use crate::protocol::check::EquivalenceData;
+                match result {
+                    EquivalenceData::Equivalent => writeln!(writer, "equivalent"),
+                    EquivalenceData::Unknown { reason } => {
+                        writeln!(writer, "unknown: {}", SafeText::from_untrusted(reason))
+                    }
+                    EquivalenceData::Different { side, span, tokens } => writeln!(
+                        writer,
+                        "different: only {side} matches {}..{} on {}",
+                        span[0],
+                        span[1],
+                        SafeText::from_untrusted(&serde_json::json!(tokens).to_string())
+                    ),
+                }
+                .map_err(crate::protocol::OutputError::from)?;
+            }
+            if let Some(groups) = &data.duplicates {
+                writeln!(writer, "duplicate groups: {}", groups.len())
+                    .map_err(crate::protocol::OutputError::from)?;
+                for group in groups {
+                    let names = group
+                        .iter()
+                        .map(|site| {
+                            let loc = &site.location;
+                            format!(
+                                "{} ({}:{}..{})",
+                                site.name,
+                                loc.source_file,
+                                loc.source_span.start,
+                                loc.source_span.end
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    writeln!(writer, "duplicates: {}", SafeText::from_untrusted(&names))
+                        .map_err(crate::protocol::OutputError::from)?;
+                }
             }
             if let Some(containment) = &data.containment {
                 writeln!(
@@ -373,11 +458,12 @@ fn publish_check<W: Write>(
                     examples.post_policy_failures.len()
                 )
                 .map_err(crate::protocol::OutputError::from)?;
-                for failure in examples
-                    .failures
-                    .iter()
-                    .chain(&examples.post_policy_failures)
-                {
+                for (stage, failure) in examples.failures.iter().map(|f| ("raw", f)).chain(
+                    examples
+                        .post_policy_failures
+                        .iter()
+                        .map(|f| ("published", f)),
+                ) {
                     writeln!(
                         writer,
                         "{}: {}: {}",
@@ -386,6 +472,12 @@ fn publish_check<W: Write>(
                         SafeText::from_untrusted(&failure.example)
                     )
                     .map_err(crate::protocol::OutputError::from)?;
+                    if let (Some(expected), Some(actual)) =
+                        (&failure.expected_spans, &failure.actual_spans)
+                    {
+                        writeln!(writer, "  {stage} token spans [start, end): expected {expected:?}, actual {actual:?}")
+                            .map_err(crate::protocol::OutputError::from)?;
+                    }
                     if let Some(explanation) = &failure.explanation {
                         for line in explanation_lines(explanation) {
                             writeln!(writer, "  {}", SafeText::from_untrusted(&line))
@@ -489,7 +581,7 @@ fn publish_check<W: Write>(
 /// measured over a broken catalog is meaningless.
 fn compare_catalogs(
     primary: &CatalogSource,
-    compare_with: &[std::path::PathBuf],
+    compare_with: &[CatalogSource],
     table: Option<&lingrep_corpus::word_vectors::VectorTable>,
 ) -> Result<
     (
@@ -502,14 +594,7 @@ fn compare_catalogs(
         return Ok((Vec::new(), Vec::new()));
     }
 
-    let mut catalogs = vec![CatalogSource {
-        name: primary.name.clone(),
-        text: primary.text.clone(),
-    }];
-    for path in compare_with {
-        catalogs.push(load(&CatalogInput::File(path.clone()))?);
-    }
-
+    let catalogs: Vec<_> = std::iter::once(primary).chain(compare_with).collect();
     let sources: Vec<PatternSource<'_>> = catalogs
         .iter()
         .map(|catalog| PatternSource::named(&catalog.name, &catalog.text))
@@ -885,15 +970,27 @@ fn verify_examples(
         } else {
             None
         };
+        use lingrep_core::fsm::ExampleFailureKind;
+        let spans = |pairs: Vec<[usize; 2]>| {
+            pairs
+                .into_iter()
+                .map(|pair| pair.map(|n| n as u64))
+                .collect()
+        };
+        let (kind, expected_spans, actual_spans) = match f.kind {
+            ExampleFailureKind::ExpectedMatch => ("expected_match", None, None),
+            ExampleFailureKind::UnexpectedMatch => ("unexpected_match", None, None),
+            ExampleFailureKind::Malformed => ("malformed", None, None),
+            ExampleFailureKind::SpanMismatch { expected, actual } => {
+                ("span_mismatch", Some(spans(expected)), Some(spans(actual)))
+            }
+        };
         Ok::<_, CliError>(crate::protocol::check::ExampleFailure {
             definition: f.definition,
             example: f.example,
-            kind: match f.kind {
-                lingrep_core::fsm::ExampleFailureKind::ExpectedMatch => "expected_match",
-                lingrep_core::fsm::ExampleFailureKind::UnexpectedMatch => "unexpected_match",
-                lingrep_core::fsm::ExampleFailureKind::Malformed => "malformed",
-            }
-            .into(),
+            kind: kind.into(),
+            expected_spans,
+            actual_spans,
             explanation,
         })
     };
@@ -1114,6 +1211,8 @@ mod tests {
             },
             warnings: Vec::new(),
             containment: None,
+            equivalence: None,
+            duplicates: None,
             drift: Vec::new(),
             binding: None,
         }))

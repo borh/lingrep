@@ -5,11 +5,11 @@
 use tree_sitter::{Node, Parser};
 use tree_sitter_lingrep::LANGUAGE;
 
-use super::PatternSource;
-use super::format::format_pattern_source;
+use super::format::{RewriteMode, format_pattern_source, rewrite_pattern_source};
 use super::limits::CompileLimits;
 use super::lower::lower_document;
 use super::source_text::parser_text;
+use super::{CompileError, PatternSource};
 
 /// A definition and its reference-free equivalent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,8 +56,105 @@ pub enum ExpandError {
     UnresolvedReference { name: String },
     #[error("reference cycle: {}", names.join(" -> "))]
     ReferenceCycle { names: Vec<String> },
+    #[error("cannot expand @{name} without changing capture paths or reference scope")]
+    ScopedReference { name: String },
     #[error("lingrep patterns parser initialization failed")]
     Parser,
+}
+
+/// Print one emitting pattern as a normalized declaration that compiles on its own.
+/// Reject expansions that lose capture paths, skip rules or publication constraints.
+pub fn normalize_expanded_pattern(
+    source: PatternSource<'_>,
+    limits: CompileLimits,
+    name: &str,
+) -> Result<String, CompileError> {
+    let lowered = super::lower::lower_document_with_stats(&source, &limits)?;
+    let program = lowered.program;
+    let definition = program
+        .definitions
+        .iter()
+        .find(|definition| definition.name == name)
+        .ok_or_else(|| CompileError::new(source.name, format!("no pattern named {name}")))?;
+    let unsupported = if program.policy.is_some() {
+        Some("policy")
+    } else if definition.skip_test.is_some() {
+        Some("skip")
+    } else if definition.key.is_some() {
+        Some("key")
+    } else {
+        crate::fsm::policy::POLICY_KEYS
+            .iter()
+            .copied()
+            .chain(["within_span", "span_dependency"])
+            .find(|key| definition.metadata.contains_key(*key))
+    };
+    if let Some(feature) = unsupported {
+        return Err(CompileError::new(
+            source.name,
+            format!("cannot expand {name} without its {feature}"),
+        ));
+    }
+    let skipped: std::collections::BTreeSet<_> = program
+        .definitions
+        .iter()
+        .filter(|definition| definition.skip_test.is_some())
+        .map(|definition| definition.name.clone())
+        .collect();
+    super::compile_program(
+        program,
+        &limits,
+        lowered.stats,
+        lowered.warnings,
+        super::Inspection::default(),
+        None,
+    )?;
+
+    let tree =
+        parse(&parser_text(source.text)).map_err(|error| CompileError::new(source.name, error))?;
+    let index = index_definitions(tree.root_node(), source.text);
+    let entry = index
+        .iter()
+        .find(|entry| entry.name == name && entry.kind == ExpandedDefinitionKind::Pattern)
+        .ok_or_else(|| {
+            CompileError::new(source.name, format!("{name} is not an emitting pattern"))
+        })?;
+    let mut state = Expansion {
+        subject: entry.name,
+        out: String::new(),
+        path: vec![entry.name],
+        references: Vec::new(),
+        has_scoped_reference: false,
+        standalone: true,
+        max_reference_depth: limits.max_nesting_depth(),
+    };
+    for line in &entry.analytical_entries {
+        state.out.push_str(line);
+        state.out.push('\n');
+    }
+    render_definition(entry, &index, source.text, limits, &mut state)
+        .map_err(|error| CompileError::new(source.name, error))?;
+    if let Some(reference) = state
+        .references
+        .iter()
+        .find(|name| skipped.contains(name.as_str()))
+    {
+        return Err(CompileError::new(
+            source.name,
+            format!("cannot expand @{reference} without its skip rule"),
+        ));
+    }
+    let (normalized, _) = rewrite_pattern_source(
+        PatternSource::named(source.name, &state.out),
+        limits,
+        RewriteMode::Normalize,
+    )
+    .map_err(|error| CompileError::new(source.name, error))?;
+    super::compile_catalog(
+        PatternSource::named(source.name, &normalized.source),
+        limits,
+    )?;
+    Ok(normalized.source)
 }
 
 /// Expand one definition of `source`, by name.
@@ -122,6 +219,7 @@ pub fn expand_pattern_definition(
         path: vec![entry.name],
         references: Vec::new(),
         has_scoped_reference: false,
+        standalone: false,
         max_reference_depth: usize::MAX,
     };
     render_definition(entry, &index, text, limits, &mut state)?;
@@ -222,6 +320,7 @@ pub(super) fn expand_indexed_declaration(
         path: vec![entry.name],
         references: Vec::new(),
         has_scoped_reference: false,
+        standalone: false,
         max_reference_depth,
     };
     render_definition(entry, &index, text, limits, &mut state)?;
@@ -391,6 +490,17 @@ fn render_node<'source>(
         });
     }
 
+    if inlined && state.standalone {
+        match node.kind() {
+            "named_group" | "where_clause" | "measure_clause" => {
+                return Err(ExpandError::ScopedReference {
+                    name: state.path.last().unwrap_or(&state.subject).to_string(),
+                });
+            }
+            "comment" => return Ok(()),
+            _ => {}
+        }
+    }
     if let Some(kind) = reference_kind(node) {
         state.has_scoped_reference |= node.kind() == "named_pattern_reference"
             || node.child_by_field_name("argument").is_some();
@@ -405,6 +515,11 @@ fn render_node<'source>(
                 name: name.to_owned(),
             });
         };
+        if state.standalone && state.has_scoped_reference {
+            return Err(ExpandError::ScopedReference {
+                name: name.to_owned(),
+            });
+        }
         if state.path.contains(&name) {
             let mut names: Vec<String> = state.path.iter().map(|open| (*open).to_owned()).collect();
             names.push(name.to_owned());
@@ -426,7 +541,27 @@ fn render_node<'source>(
             state.path.pop();
             return Ok(());
         }
-        let parenthesize = needs_parentheses(kind, node, &body_nodes(entry.node));
+        let body = body_nodes(entry.node);
+        let parenthesize = if state.standalone
+            && node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "node_pattern")
+        {
+            false
+        } else if state.standalone
+            && let [word] = body.as_slice()
+            && word.kind() == "bare_element"
+        {
+            matches!(slice(text, span(*word)), "where" | "measure")
+        } else {
+            needs_parentheses(kind, node, &body)
+        };
+        if state.standalone
+            && kind == ReferenceKind::Pattern
+            && !state.out.ends_with(char::is_whitespace)
+        {
+            state.out.push(' ');
+        }
         if parenthesize {
             state.out.push('(');
         }
@@ -485,6 +620,7 @@ struct Expansion<'source> {
     path: Vec<&'source str>,
     references: Vec<String>,
     has_scoped_reference: bool,
+    standalone: bool,
     max_reference_depth: usize,
 }
 
@@ -857,6 +993,18 @@ mod tests {
     }
 
     #[test]
+    fn standalone_expansion_keeps_clause_keywords_in_expression_position() {
+        let source = "fragment f := where. fragment g := measure. p := 猫 @f @g.";
+        let expanded = normalize_expanded_pattern(
+            PatternSource::named("test.lx", source),
+            CompileLimits::default(),
+            "p",
+        )
+        .expect("keyword literals must remain legal");
+        assert_eq!(expanded, "p := 猫 (where) (measure).\n");
+    }
+
+    #[test]
     fn an_expansion_past_the_source_budget_is_refused_by_name() {
         let source = concat!(
             "fragment a := [upos=VERB] [upos=NOUN] [upos=ADJ] [upos=ADV].\n",
@@ -867,6 +1015,13 @@ mod tests {
         let limits = CompileLimits::default()
             .tightened(|draft| draft.max_source_bytes = 512)
             .expect("512 bytes is a valid budget");
+        let refusal =
+            normalize_expanded_pattern(PatternSource::named("test.lx", source), limits, "wide")
+                .expect_err("standalone source must fit the budget");
+        assert!(
+            refusal.to_string().contains("exceeds 512 bytes"),
+            "{refusal}"
+        );
         let error =
             expand_pattern_definition(PatternSource::named("test.lx", source), limits, "wide")
                 .expect_err("the expansion must exceed the budget");

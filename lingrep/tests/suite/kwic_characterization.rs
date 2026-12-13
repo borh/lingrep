@@ -124,7 +124,7 @@ fn matches_render_the_exact_surface_where_text_is_folded() {
     let record = |sequence: u64, start: usize, char_start: usize, left, right| {
         serde_json::json!({
             "sequence": sequence,
-            "pattern": "inline",
+            "pattern": "inline", "definition":"inline",
             "span": {"start": start, "end": start + 1},
             "char_span": {"start": char_start, "end": char_start + 2},
             "captures": [],

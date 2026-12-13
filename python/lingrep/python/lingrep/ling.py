@@ -1,7 +1,7 @@
 import json
 import subprocess
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from os import PathLike, fspath
 from pathlib import Path
@@ -9,6 +9,8 @@ from tempfile import TemporaryFile
 from typing import IO, Any, cast
 
 from ._native import QueryStream
+from .annotations import annotated_conllu
+from .observations import Annotation, Identity, observations, record_batches
 from .query import Query, as_query
 from .records import PublishedMatch
 
@@ -58,15 +60,45 @@ class Ling:
     def check(self, query: str | Query) -> "subprocess.CompletedProcess[bytes]":
         return subprocess.run([self.executable, "check", _source_arg(query)], check=True)
 
+    def annotated_conllu(
+        self, corpus: str | PathLike[str], annotations: Iterable[Annotation]
+    ) -> Iterator[str]:
+        return annotated_conllu(self.executable, corpus, annotations)
+
     @contextmanager
-    def search(self, query: str | Query, *, text: str | None = None,
-               path: str | PathLike[str] | None = None,
-               corpus: str | PathLike[str] | None = None, source_metadata: Sequence[str] = (),
-               analyzer_config: str | PathLike[str] | None = None) -> Iterator["SearchResults"]:
+    def search(
+        self,
+        query: str | Query,
+        *,
+        text: str | None = None,
+        path: str | PathLike[str] | None = None,
+        corpus: str | PathLike[str] | None = None,
+        source_metadata: Sequence[str] = (),
+        raw_matches: bool = False,
+        candidates: bool = False,
+        witnesses: bool = False,
+        derivations: bool = False,
+        evidence: bool = False,
+        opportunities: tuple[str, str] | None = None,
+        analyzer_config: str | PathLike[str] | None = None,
+    ) -> Iterator["SearchResults"]:
         """Stream published match mappings. Inspect completion after exhausting the iterator."""
         if sum(x is not None for x in (text, path, corpus)) != 1:
             raise ValueError("supply exactly one of text, path or corpus")
         args: list[str | PathLike[str]] = [self.executable, "--json", "matches", _source_arg(query)]
+        if raw_matches or candidates or witnesses or derivations:
+            args.append("--raw-matches")
+        if candidates:
+            args.append("--candidates")
+        if witnesses or derivations:
+            args.append("--witnesses")
+        if derivations:
+            args.append("--derivations")
+        if evidence:
+            args.append("--evidence")
+        if opportunities is not None:
+            hit, unit = opportunities
+            args.append(f"--opportunities={hit}/{unit}")
         if isinstance(source_metadata, str):
             source_metadata = (source_metadata,)
         for selector in source_metadata:
@@ -98,10 +130,56 @@ class SearchResults:
         self.definitions: list[dict[str, Any]] = []
         self.completion: dict[str, Any] | None = None
         self.diagnostics: list[dict[str, Any]] = []
+        self._emitted = 0
         self._matches = self._read(proc, stderr)
 
     def __iter__(self) -> Iterator[PublishedMatch]:
         return self._matches
+
+    @property
+    def identity(self) -> Identity:
+        return Identity.from_event(self.completion or self.run or {})
+
+    def require_complete(self, *, allow_sample: bool = False) -> None:
+        from .export_contract import require_complete
+
+        require_complete(self.run or {}, self.completion, allow_sample=allow_sample, emitted=self._emitted)
+
+    def observations(self, unit: str, features: Sequence[str]) -> Iterator[dict[str, Any]]:
+        if self._emitted:
+            raise ValueError("observations require a fresh result stream")
+
+        def check_names() -> None:
+            unknown = {unit, *features} - {d["name"] for d in self.definitions}
+            if unknown:
+                raise ValueError(f"unknown definition(s): {sorted(unknown)}")
+
+        def matches() -> Iterator[dict[str, Any]]:
+            for index, hit in enumerate(self):
+                if index == 0:
+                    check_names()
+                yield self._identified(hit)
+            self.require_complete()
+            check_names()
+
+        yield from observations(matches(), unit, features)
+
+    def _identified(self, hit: PublishedMatch) -> dict[str, Any]:
+        run = self.run or {}
+        return {
+            **hit,
+            **{
+                k: run[k]
+                for k in ("source_identity", "analysis_identity", "run_id", "catalog_fingerprint")
+                if k in run
+            },
+        }
+
+    def record_batches(self, *, batch_size: int = 4096) -> Iterator[Any]:
+        if self._emitted:
+            raise ValueError("record batches require a fresh result stream")
+        yield from record_batches((self._identified(hit) for hit in self), batch_size=batch_size)
+        self.require_complete()
 
     def _read(self, proc: "subprocess.Popen[bytes]", stderr: IO[bytes]) -> Iterator[PublishedMatch]:
         completion = None
@@ -117,6 +195,7 @@ class SearchResults:
             elif kind == "definition":
                 self.definitions.append(data)
             elif kind == "match":
+                self._emitted += 1
                 yield cast(PublishedMatch, data)
             elif kind == "complete":
                 completion = data

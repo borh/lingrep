@@ -999,3 +999,230 @@ fn overlaps_is_rejected_with_raw_matches_and_with_a_written_table() {
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
     }
 }
+
+#[test]
+fn evidence_preserves_authored_names_and_preselection_spans() {
+    let fixture = PreparedPolicyFixture::new();
+    let published = fixture.run(&["matches"]);
+    assert_success(&published, "published");
+    let events = parse_jsonl(&published.stdout);
+    let renamed = events
+        .iter()
+        .find(|e| e["data"]["pattern"] == "published")
+        .unwrap();
+    assert_eq!(renamed["data"]["definition"], "trimmed");
+    std::fs::write(&fixture.patterns, "a := 研究 | だ | 研究 だ [].").unwrap();
+    let selected = fixture.run(&["matches", "--raw-matches"]);
+    assert_success(&selected, "selected");
+    assert_eq!(match_records(&selected), [("a".into(), 0, 3)]);
+    let all = fixture.run(&["matches", "--raw-matches", "--candidates"]);
+    assert_success(&all, "candidates");
+    assert_eq!(
+        match_records(&all),
+        [("a".into(), 0, 1), ("a".into(), 0, 3), ("a".into(), 1, 2)]
+    );
+}
+
+#[test]
+fn successful_derivation_and_opportunity_counts() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(&fixture.patterns, "fragment noun := 研究. hit := (@noun | 犬) [lemma=${?x}] followed_by([upos=PUNCT]). unit := [] []. dep := (?<h> 研究) (?<d> だ) where $h -[+ *]-> $d.").unwrap();
+    let out = fixture.run(&[
+        "matches",
+        "--raw-matches",
+        "--witnesses",
+        "--opportunities",
+        "hit/unit",
+    ]);
+    assert_success(&out, "inspect");
+    let events = parse_jsonl(&out.stdout);
+    let hit = events
+        .iter()
+        .find(|e| e["data"]["pattern"] == "hit")
+        .unwrap();
+    let witnesses = hit["data"]["witnesses"].to_string();
+    for label in ["@noun", "|", "?x", "だ", "followed_by"] {
+        assert!(witnesses.contains(label), "{witnesses}");
+    }
+    let path = events
+        .iter()
+        .find(|e| e["data"]["pattern"] == "dep")
+        .unwrap();
+    let steps = path["data"]["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == "path")
+        .collect::<Vec<_>>();
+    assert_eq!(steps[0]["name"], "path.1.0");
+    assert_eq!(steps[0]["span"]["start"], 1);
+    assert_eq!(steps[1]["span"]["start"], 0);
+    assert_eq!(hit["data"]["captures"], serde_json::json!([]));
+    let assertion = hit["data"]["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == "followed_by")
+        .unwrap();
+    assert_eq!(assertion["span"], serde_json::json!({"start":2,"end":3}));
+    let counts = &events.last().unwrap()["data"]["opportunities"];
+    assert_eq!(counts["hits"], 1);
+    assert_eq!(counts["eligible"], 2);
+}
+
+#[test]
+fn witnesses_cover_intersection_operands_and_enhanced_intermediates() {
+    let fixture = PreparedPolicyFixture::new();
+    let input = fixture._directory.path().join("path.conllu");
+    std::fs::write(&input,"# text = A B C\n1\tA\tA\tNOUN\t_\t_\t0\troot\t0:root\t_\n2\tB\tB\tNOUN\t_\t_\t1\tdep\t1:dep\t_\n3\tC\tC\tNOUN\t_\t_\t2\tdep\t2:dep\t_\n\n").unwrap();
+    let artifact = fixture._directory.path().join("path.lingcorpus");
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--output"])
+            .arg(&artifact)
+            .arg(input)
+            .output()
+            .unwrap(),
+        "build",
+    );
+    std::fs::write(&fixture.patterns,"fragment left := A. fragment right := []. both := @left & @right. path := (?<a> A) B (?<c> C) where $a -[enhanced + *]-> $c.").unwrap();
+    let fixture = PreparedPolicyFixture {
+        artifact,
+        ..fixture
+    };
+    let out = fixture.run(&["matches", "--raw-matches", "--witnesses"]);
+    assert_success(&out, "witnesses");
+    let events = parse_jsonl(&out.stdout);
+    let labels = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["data"]["pattern"] == name)
+            .unwrap()["data"]["witnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["name"].as_str().unwrap(),
+                    v["span"]["start"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels("both"), [("@left", 0), ("@right", 0)]);
+    assert_eq!(
+        labels("path"),
+        [
+            ("a", 0),
+            ("c", 2),
+            ("path.1.0", 2),
+            ("path.1.1", 1),
+            ("path.1.2", 0)
+        ]
+    );
+}
+
+#[test]
+fn opportunities_count_distinct_units_under_shared_publication_names() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(
+        &fixture.patterns,
+        r#"
+output_name: "same"
+a := 研究 | だ.
+output_name: "same"
+b := [upos=PUNCT].
+unit := [] [].
+"#,
+    )
+    .unwrap();
+    let out = fixture.run(&["matches", "--opportunities", "a/unit"]);
+    assert_success(&out, "opportunities");
+    let events = parse_jsonl(&out.stdout);
+    let names = events
+        .iter()
+        .filter(|e| e["data"]["pattern"] == "same")
+        .map(|e| e["data"]["definition"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["a", "a", "b"]);
+    assert_eq!(
+        events.last().unwrap()["data"]["opportunities"],
+        serde_json::json!({"hit":"a","unit":"unit","hits":2,"eligible":2})
+    );
+    let invalid = fixture.run(&["matches", "--opportunities", "same/unit"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+}
+
+#[test]
+fn witness_words_and_capture_roles_are_independent() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(
+        &fixture.patterns,
+        "p := (?<n> (研究 | 犬)) followed_by(だ). repeated := ([] | 犬){2}.",
+    )
+    .unwrap();
+    let out = fixture.run(&["matches", "--raw-matches", "--witnesses", "--evidence"]);
+    assert_success(&out, "witness evidence");
+    let events = parse_jsonl(&out.stdout);
+    let hit = |name: &str| {
+        &events
+            .iter()
+            .find(|e| e["data"]["pattern"] == name)
+            .unwrap()["data"]
+    };
+    let words = &hit("p")["evidence"]["words"];
+    assert_eq!(words[0]["roles"], serde_json::json!(["n"]));
+    assert_eq!(words[1]["text"], "だ");
+    assert_eq!(hit("p")["witnesses"][0]["kind"], "branch");
+    let source = std::fs::read_to_string(&fixture.patterns).unwrap();
+    let location = &hit("p")["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == "assertion")
+        .unwrap()["source_span"];
+    let start = location["start"].as_u64().unwrap() as usize;
+    let end = location["end"].as_u64().unwrap() as usize;
+    assert_eq!(source.get(start..end), Some("followed_by(だ)"));
+    let repeated = hit("repeated")["witnesses"].as_array().unwrap();
+    for kind in ["iteration", "branch"] {
+        assert_eq!(repeated.iter().filter(|w| w["kind"] == kind).count(), 2);
+    }
+}
+
+#[test]
+fn distinct_histories_keep_only_the_selected_end_and_trace_local_assertions() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(&fixture.patterns,"p := (研究 | [] | 研究 だ) followed_by([]+). q := 研究 followed_by(だ []?). r := preceded_by([]+) [upos=PUNCT]. measured := (研究 | []) measure count(match.words[upos=NOUN]) as $n.").unwrap();
+    let out = fixture.run(&["matches", "--raw-matches", "--witnesses", "--derivations"]);
+    assert_success(&out, "derivations");
+    let events = parse_jsonl(&out.stdout);
+    let hits = |name: &str| {
+        events
+            .iter()
+            .filter(|e| e["data"]["pattern"] == name && e["data"]["span"]["start"] == 0)
+            .map(|e| &e["data"])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hits("p").len(), 1);
+    assert_eq!(hits("measured").len(), 2);
+    assert_eq!(hits("p")[0]["span"]["end"], 2);
+    assert_eq!(
+        hits("q")[0]["witnesses"][0]["span"],
+        serde_json::json!({"start":1,"end":2})
+    );
+    let candidates = fixture.run(&[
+        "matches",
+        "--raw-matches",
+        "--witnesses",
+        "--derivations",
+        "--candidates",
+    ]);
+    assert_success(&candidates, "all histories");
+    let p = match_records(&candidates)
+        .into_iter()
+        .filter(|(name, start, end)| name == "p" && *start == 0 && *end == 1)
+        .count();
+    assert_eq!(p, 2);
+}

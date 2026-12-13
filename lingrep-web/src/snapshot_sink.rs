@@ -187,6 +187,8 @@ impl ResultIndexState {
             .iter()
             .map(|capture| character_span(sentence, capture.span.clone()))
             .collect();
+        occurrence.definition =
+            (published.pattern != published.definition).then(|| published.definition.to_owned());
         occurrence.unit = published.unit.map(str::to_owned);
         occurrence.key = published.key.map(<[_]>::to_vec);
         occurrence.lexical_key = published.lexical_key.map(<[_]>::to_vec);
@@ -936,6 +938,7 @@ impl SnapshotSink {
                 self.catalog.record_coincidence(key, authored);
             }
             compounds.push(lingrep_core::fsm::Match {
+                witnesses: Box::default(),
                 pattern: CompactString::new(self.catalog.patterns[key.index()].name.as_str()),
                 start: chain.start,
                 end: chain.end,
@@ -1127,6 +1130,7 @@ fn character_span(
 fn occurrence_bytes(row: &crate::result_index::ResultOccurrence) -> usize {
     reference_bytes(&row.reference)
         + row.source_name.len()
+        + row.definition.as_ref().map_or(0, String::len)
         + row.source_metadata.as_ref().map_or(0, |metadata| {
             serde_json::to_vec(metadata)
                 .map_or(usize::MAX / 8, |bytes| bytes.len().saturating_mul(8))
@@ -1346,6 +1350,7 @@ mod tests {
     /// join rather than the empty sentence the older tests use.
     fn a_span_match(pattern: &str, span: std::ops::Range<usize>) -> lingrep_core::fsm::Match {
         lingrep_core::fsm::Match {
+            witnesses: Box::default(),
             pattern: CompactString::from(pattern),
             start: span.start,
             end: span.end,
@@ -1358,6 +1363,7 @@ mod tests {
 
     fn a_match(pattern: &str) -> lingrep_core::fsm::Match {
         lingrep_core::fsm::Match {
+            witnesses: Box::default(),
             pattern: CompactString::from(pattern),
             start: 0,
             end: 1,
@@ -1382,6 +1388,7 @@ mod tests {
 
     fn match_with_capture(pattern: &str, capture_name: &str) -> lingrep_core::fsm::Match {
         lingrep_core::fsm::Match {
+            witnesses: Box::default(),
             pattern: CompactString::from(pattern),
             start: 0,
             end: 1,

@@ -8,8 +8,9 @@ use axum::{
     routing::post,
 };
 use lingrep_core::fsm::{
-    CatalogAnalysis, CompileOutput, CompilerStats, Diagnostic, DiagnosticCode, DiagnosticLocation,
-    DiagnosticSeverity, FormatError, FullWidthCharacter,
+    CatalogAnalysis, CompileLimits, CompileOutput, CompilerStats, Diagnostic, DiagnosticCode,
+    DiagnosticLocation, DiagnosticSeverity, FormatError, FullWidthCharacter, PatternSource,
+    RewriteMode, rewrite_pattern_source,
 };
 use lingrep_core::token_match::AttributeKey;
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ async fn diagram(
     State(store): State<RequestStore>,
     request: Result<Json<DiagramRequest>, JsonRejection>,
 ) -> Response {
-    use lingrep_core::fsm::{CompileLimits, DiagramCatalog, DiagramError, PatternSource};
+    use lingrep_core::fsm::{DiagramCatalog, DiagramError};
     let Ok(Json(request)) = request else {
         return (StatusCode::BAD_REQUEST, Json(DiagramResponse::BadRequest)).into_response();
     };
@@ -88,7 +89,25 @@ async fn diagram(
 }
 
 #[derive(Deserialize)]
+struct FormatRequest {
+    source: String,
+    #[serde(default)]
+    mode: FormatMode,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FormatMode {
+    #[default]
+    Format,
+    Simplify,
+    Normalize,
+}
+
+#[derive(Deserialize)]
 struct EditorRequest {
+    #[serde(default)]
+    lint: bool,
     source: String,
     /// The key of a served corpus. When it names a ready corpus, `check` also
     /// binds the source to that corpus's token schema and reports what the
@@ -187,9 +206,17 @@ async fn check(
         return (StatusCode::BAD_REQUEST, Json(CheckResponse::BadRequest)).into_response();
     };
     let source = request.source.clone();
-    let compiled = match store
+    let (compiled, lint) = match store
         .coordinators
-        .pattern_task(move || compile_web_pattern(&source))
+        .pattern_task(move || {
+            let compiled = compile_web_pattern(&source);
+            let lint = if request.lint && compiled.is_ok() {
+                simplification_diagnostics(&source)
+            } else {
+                Ok(Vec::new())
+            };
+            (compiled, lint)
+        })
         .await
     {
         Ok(compiled) => compiled,
@@ -198,6 +225,10 @@ async fn check(
     match compiled {
         Ok(output) => {
             let mut diagnostics = editor_diagnostics(&request.source, &output.diagnostics);
+            let Ok(lint) = lint else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            diagnostics.extend(lint);
             let mut token_keys = None;
             if let Some((schema, schema_name)) =
                 corpus_schema(&store, request.corpus.as_deref()).await
@@ -368,20 +399,103 @@ fn mention(source: &str, line: usize, needle: &str) -> Option<EditorLocation> {
     })
 }
 
-async fn format(request: Result<Json<EditorRequest>, JsonRejection>) -> Response {
+fn simplification_diagnostics(source: &str) -> Result<Vec<EditorDiagnostic>, FormatError> {
+    let (_, edits) = rewrite_pattern_source(
+        PatternSource::named(WEB_PATTERN_SOURCE_NAME, source),
+        CompileLimits::default(),
+        RewriteMode::Simplify,
+    )?;
+    let mut diagnostics = Vec::with_capacity(edits.len());
+    let (mut offset, mut line, mut column) = (0, 1, 1);
+    for edit in edits {
+        let start = edit.span.start;
+        for ch in source
+            .get(offset..start)
+            .expect("ordered tree ranges")
+            .chars()
+        {
+            if ch == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        offset = start;
+        let (message_key, message, args) = if edit.replacement.is_empty() {
+            (
+                "editor.diag_remove_repeat",
+                Cow::Borrowed("Remove the redundant quantifier."),
+                None,
+            )
+        } else {
+            (
+                "editor.diag_simplify",
+                Cow::Owned(format!("Replace with {}.", edit.replacement)),
+                Some(serde_json::json!({"replacement":edit.replacement})),
+            )
+        };
+        diagnostics.push(EditorDiagnostic {
+            code: "simplify_pattern".into(),
+            category: "lint",
+            severity: "warning",
+            message,
+            message_key,
+            args,
+            location: Some(EditorLocation {
+                source_name: WEB_PATTERN_SOURCE_NAME.into(),
+                line,
+                column,
+                byte_range: Some(EditorByteRange {
+                    start,
+                    end: edit.span.end,
+                }),
+            }),
+            replacement: None,
+        });
+    }
+    Ok(diagnostics)
+}
+
+async fn format(
+    State(store): State<RequestStore>,
+    request: Result<Json<FormatRequest>, JsonRejection>,
+) -> Response {
     let Ok(Json(request)) = request else {
         return (StatusCode::BAD_REQUEST, Json(FormatResponse::BadRequest)).into_response();
     };
-    match format_web_pattern(&request.source) {
-        Ok(output) => (
-            StatusCode::OK,
-            Json(FormatResponse::Formatted {
-                source: output.source,
-                changed: output.changed,
-            }),
-        )
-            .into_response(),
-        Err(FormatError::Syntax { line, column }) => (
+    let formatted = store
+        .coordinators
+        .pattern_task(move || {
+            let mode = match request.mode {
+                FormatMode::Format => return format_web_pattern(&request.source),
+                FormatMode::Simplify => RewriteMode::Simplify,
+                FormatMode::Normalize => RewriteMode::Normalize,
+            };
+            rewrite_pattern_source(
+                PatternSource::named(WEB_PATTERN_SOURCE_NAME, &request.source),
+                CompileLimits::default(),
+                mode,
+            )
+            .map(|(formatted, _)| formatted)
+        })
+        .await;
+    match formatted {
+        Err(error) => return super::pattern_task_error(error),
+        Ok(result) => result,
+    }
+    .map_or_else(format_error, |output| {
+        Json(FormatResponse::Formatted {
+            source: output.source,
+            changed: output.changed,
+        })
+        .into_response()
+    })
+}
+
+fn format_error(error: FormatError) -> Response {
+    match error {
+        FormatError::Syntax { line, column } => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(FormatResponse::Invalid {
                 diagnostics: vec![EditorDiagnostic {
@@ -402,7 +516,7 @@ async fn format(request: Result<Json<EditorRequest>, JsonRejection>) -> Response
             }),
         )
             .into_response(),
-        Err(FormatError::SourceTooLarge { .. }) => (
+        FormatError::SourceTooLarge { .. } => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(FormatResponse::Invalid {
                 diagnostics: vec![EditorDiagnostic {
@@ -418,7 +532,7 @@ async fn format(request: Result<Json<EditorRequest>, JsonRejection>) -> Response
             }),
         )
             .into_response(),
-        Err(FormatError::Parser) => (
+        FormatError::Parser => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(FormatResponse::ServerError),
         )
@@ -618,6 +732,7 @@ mod tests {
         let response = check(
             State(store.clone()),
             Ok(Json(EditorRequest {
+                lint: false,
                 source: "p := [].".into(),
                 corpus: None,
             })),
@@ -657,6 +772,7 @@ mod tests {
         let response = check(
             State(store),
             Ok(Json(EditorRequest {
+                lint: false,
                 source: "p := [].".into(),
                 corpus: None,
             })),
@@ -669,6 +785,7 @@ mod tests {
         let response = check(
             State(RequestStore::default()),
             Ok(Json(EditorRequest {
+                lint: false,
                 source: source.into(),
                 corpus: None,
             })),

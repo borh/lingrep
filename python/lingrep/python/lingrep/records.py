@@ -32,7 +32,26 @@ class RawMatch(TypedDict):
     lexical: LexicalMatch | None
 
 
+class Witness(TypedDict, total=False):
+    source_span: Span
+    context_before: int
+    context_after: int
+    name: str
+    kind: str
+    site: str
+    span: Span
+    value: str
+
+
 class _OptionalHitFields(TypedDict, total=False):
+    definition: str
+    witnesses: list[Witness]
+    evidence: dict[str, Any]
+    interpretations: list[dict[str, Any]]
+    graph_bindings: list[dict[str, Any]]
+    sequence: int
+    document_ordinal: int
+    document_sentence_ordinal: int
     char_span: Span
     source_metadata: dict[str, Any]
 

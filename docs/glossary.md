@@ -52,8 +52,8 @@ when the name also refers to a newer analysis.
 Fragments and sets are reusable definitions that publish no matches.
 
 **catalog**: the definitions that are compiled together, usually one `.lx`
-file. References resolve inside one catalog. `--pattern TEXT` accepts one
-pattern definition.
+file. References resolve inside one catalog. `--pattern TEXT` accepts an
+expression or an inline catalog with at least one public pattern.
 
 **example**: a sentence listed under a definition's `examples:` annotation
 as an expected match. Check it with `ling check --verify-examples`.

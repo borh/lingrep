@@ -204,17 +204,30 @@ impl NoMatchExplainer {
     /// are not part of the comparison.
     #[must_use]
     pub fn containment(&self, contained: &str, containing: &str) -> Containment {
-        let program = self.program();
-        let find = |name: &str| {
+        self.containment_against(contained, self, containing)
+    }
+
+    /// Compare spans with a pattern in a separately compiled catalog.
+    #[must_use]
+    pub fn containment_against(
+        &self,
+        contained: &str,
+        other: &Self,
+        containing: &str,
+    ) -> Containment {
+        fn find<'a>(program: &'a BoundProgram, name: &str) -> Option<&'a BoundDefinition> {
             program
                 .definitions
                 .iter()
                 .find(|candidate| candidate.name == name && candidate.expr().is_some())
-        };
-        let (Some(left), Some(right)) = (find(contained), find(containing)) else {
+        }
+        let (Some(left), Some(right)) = (
+            find(self.program(), contained),
+            find(other.program(), containing),
+        ) else {
             return Containment::UnknownDefinition;
         };
-        match (self.automaton(left), self.automaton(right)) {
+        match (self.automaton(left), other.automaton(right)) {
             (Ok(left), Ok(right)) => compare(&left, &right),
             (Err(construct), _) | (_, Err(construct)) => Containment::NotDecided { construct },
         }

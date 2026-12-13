@@ -1301,6 +1301,7 @@ fn repeated_capture_projections_follow_the_last_successful_binding() {
         assert_eq!(
             matches,
             [Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 0,
                 end: 2,

@@ -128,6 +128,7 @@ fn rejects_nullable_unbounded_and_too_wide_referenced_captures() {
 /// The single `p` match over `start..end` capturing `u` at `0..1`.
 fn unit_match(end: usize) -> Match {
     Match {
+        witnesses: Box::default(),
         pattern: "p".into(),
         start: 0,
         end,

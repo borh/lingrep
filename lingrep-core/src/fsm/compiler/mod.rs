@@ -54,14 +54,17 @@ pub use diagnostic::{
 };
 pub use diagram::{DiagramCatalog, DiagramError, PatternDiagram};
 pub use drift::{
-    CatalogDriftReport, DriftBody, DriftCarrier, DriftDefinitionKind, DriftEntry,
+    CatalogDriftReport, DriftBody, DriftCarrier, DriftDefinitionKind, DriftEntry, PatternBody,
     report_catalog_drift, report_catalog_drift_with_vectors,
 };
 pub use expand::{
     DefinitionExpansion, ExpandError, ExpandedDefinitionKind, expand_pattern_definition,
-    render_definition_diagram,
+    normalize_expanded_pattern, render_definition_diagram,
 };
-pub use format::{FormatError, FormatOutcome, format_pattern_source};
+pub use format::{
+    FormatError, FormatOutcome, PatternEdit, RewriteMode, format_pattern_source,
+    rewrite_pattern_source,
+};
 pub use limits::{CompileLimitError, CompileLimits, CompilerStats, TightenedCompileLimits};
 pub use model::{CatalogVectors, NearQuery, NearTest, SimilarityThreshold};
 pub use no_match::{
@@ -206,6 +209,34 @@ pub fn compile_catalog_selection(
     pattern: Option<&str>,
     vectors: Option<&dyn WordVectors>,
 ) -> Result<CompileOutput, CompileError> {
+    compile_catalog_for_inspection(source, limits, pattern, vectors, Inspection::default())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Inspection {
+    /// Keep shorter and nested spans accepted by each pattern.
+    pub candidates: bool,
+    /// Record successful events separately from authored captures.
+    pub witnesses: bool,
+    /// Keep distinct histories tied at a selected span.
+    pub derivations: bool,
+}
+
+/// Compiles a catalog for raw match inspection.
+///
+/// # Errors
+/// Returns the same diagnostics as [`compile_catalog_selection`].
+pub fn compile_catalog_for_inspection(
+    source: PatternSource<'_>,
+    limits: CompileLimits,
+    pattern: Option<&str>,
+    vectors: Option<&dyn WordVectors>,
+    inspection: Inspection,
+) -> Result<CompileOutput, CompileError> {
+    let inspection = Inspection {
+        witnesses: inspection.witnesses || inspection.derivations,
+        ..inspection
+    };
     let lowered = lower_document_with_stats(&source, &limits)?;
     let mut program = lowered.program;
     let mut deselected_emitters = BTreeSet::new();
@@ -241,7 +272,14 @@ pub fn compile_catalog_selection(
             ));
         }
     }
-    let mut output = compile_program(program, &limits, lowered.stats, lowered.warnings, vectors)?;
+    let mut output = compile_program(
+        program,
+        &limits,
+        lowered.stats,
+        lowered.warnings,
+        inspection,
+        vectors,
+    )?;
     output.deselected_emitters = deselected_emitters;
     Ok(output)
 }
@@ -331,6 +369,7 @@ impl DefinitionAccumulator {
             limits,
             self.stats,
             self.lowering_warnings,
+            Inspection::default(),
             vectors,
         )
     }
@@ -415,6 +454,7 @@ fn compile_program(
     limits: &CompileLimits,
     lowered_stats: CompilerStats,
     mut lowering_warnings: Vec<Diagnostic>,
+    inspection: Inspection,
     vectors: Option<&dyn WordVectors>,
 ) -> Result<CompileOutput, CompileError> {
     lowering_warnings.extend(text_key::check_set_references(&program)?);
@@ -568,7 +608,12 @@ fn compile_program(
 
     let assertions = compile_assertions(&bound, limits, &anchors)?;
     let nfa_limits = limits_after_assertions(*limits, &assertions.cost);
-    let mut execution = materialize_program(&bound, limits, &assertions.occurrences)?;
+    let mut execution = materialize::materialize_for_inspection(
+        &bound,
+        limits,
+        &assertions.occurrences,
+        inspection,
+    )?;
     // After materialization: the checks need expanded capture occurrences and
     // their paths, which binding alone does not provide.
     let reference_errors =
@@ -587,6 +632,11 @@ fn compile_program(
     let capture_key_edits =
         capture_key::editable_capture_keys(&catalog_policy, &execution, &bound.sources);
     analyze_program(&mut execution, &bound.sources)?;
+    if inspection.candidates || inspection.witnesses {
+        for definition in &mut execution {
+            definition.route = model::ExecutionRoute::WholeDefinition;
+        }
+    }
     let lowered = lower_to_nfa(&bound, &nfa_limits, &execution, &assertions.occurrences)?;
     let matcher = CompiledCatalog::from_parts(CompiledCatalogParts {
         patterns: lowered.patterns,
@@ -962,20 +1012,26 @@ impl CompileOutput {
 fn unverifiable_examples_warnings(bound: &BoundProgram) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for definition in &bound.definitions {
-        for (key, _) in super::examples::VERIFIED_KEYS {
+        for (key, positive) in super::examples::VERIFIED_KEYS {
             let Some(entry) = definition.metadata.get(*key) else {
                 continue;
             };
             let value = &entry.value;
-            if !value
-                .as_array()
-                .is_some_and(|entries| entries.iter().all(serde_json::Value::is_string))
-            {
+            if !value.as_array().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .all(|entry| super::examples::Claim::parse(entry, *positive).is_some())
+            }) {
+                let expected = if *positive {
+                    "strings or {text, spans} examples with nonempty, distinct [start, end) token intervals"
+                } else {
+                    "strings"
+                };
                 diagnostics.push(bound.sources.diagnostic(
                     entry.span,
                     DiagnosticCode::UnverifiableExamples,
                     format!(
-                        "`{key}:` on `{}` must be a list of strings to be verifiable; found {value}",
+                        "`{key}:` on `{}` must be a list of {expected} to be verifiable; found {value}",
                         definition.name
                     ),
                     DiagnosticSeverity::Warning,

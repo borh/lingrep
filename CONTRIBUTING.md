@@ -115,8 +115,9 @@ python3 scripts/check-adapter-wheels.py --update-exports
 ```
 
 Write `docs/release-notes/v<VERSION>.md` and commit the release changes. Run the
-local release checks from that commit. They use the same dependency audit as
-GitHub and verify that the adapter wheels match the proposed tag.
+local release checks from that commit. They run the same locked Rust unit and
+integration suite as GitHub's Apple silicon job. They also run the dependency
+audit used by GitHub and verify that the adapter wheels match the proposed tag.
 
 ```bash
 nix develop .#ci --command ./ci.sh --release v<VERSION>

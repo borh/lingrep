@@ -138,6 +138,145 @@ After iteration, `results.diagnostics` contains the warnings from `ling`.
 The Python package also emits them through `warnings`. A failed run raises
 `SearchError`, a `subprocess.CalledProcessError` that includes the reported errors.
 
+## Count features in each unit
+
+Which sentences end in ませんか or ましょうか? Keep all sentences ending
+in `か。` so you can count how often neither form occurs.
+
+```bash
+printf '%s\n' '一緒に帰りませんか。' 'もう帰りましょうか。' '何時ですか。' > questions.txt
+ling corpus build --output questions.lingcorpus questions.txt
+cat > endings.lx <<'EOF'
+question := ^ []* か [text=。] $.
+masenka := ませ ん か [text=。] $.
+mashouka := ましょう か [text=。] $.
+EOF
+```
+
+With UniDic CWJ, 何時ですか。 contributes a row with two zeros.
+
+```python
+from lingrep import Ling, Query
+
+ling = Ling()
+corpus = "questions.lingcorpus"
+query = Query.from_file("endings.lx")
+features = ["masenka", "mashouka"]
+with ling.search(query, corpus=corpus) as results:
+    for row in results.observations("question", features):
+        print(row["corpus_sentence_ordinal"], row["counts"])
+    identity = results.identity
+```
+
+```text
+0 {'masenka': 1, 'mashouka': 0}
+1 {'masenka': 0, 'mashouka': 1}
+2 {'masenka': 0, 'mashouka': 0}
+```
+
+Each row represents one distinct unit span. Each feature span counts once
+per unit that fully contains it, even if several derivations match.
+For a single total, use [`ling matches --opportunities`](cli-usage-guide.md#count-opportunities).
+
+To save the rows as JSONL, use the Python package’s `lingrep` command
+with `ling` on PATH. Check the exit status before using the file.
+An interrupted run can leave partial output.
+
+```bash
+lingrep observations --corpus questions.lingcorpus --patterns endings.lx \
+  --unit question --feature masenka --feature mashouka > units.jsonl
+```
+
+For Arrow, install the `arrow` extra and start a fresh search. Each batch
+includes a `count.NAME` column per feature and the full row in `record_json`.
+
+```python
+from lingrep import record_batches
+
+with ling.search(query, corpus=corpus) as results:
+    units = results.observations("question", features)
+    for batch in record_batches(units, features=features):
+        print(batch.column("count.masenka").to_pylist())  # [1, 0, 0]
+```
+
+Use `results.record_batches()` for individual matches. Both streams check
+completion at EOF. When iterating over matches directly, call
+`results.require_complete()` after the loop. It checks coverage within the
+selected scope and rejects early stops, retained samples, mismatched record
+counts and, by default, sampled corpora.
+
+For [raw matches](cli-usage-guide.md#inspect-candidate-spans-and-successful-matches),
+pass `raw_matches=True` to `ling.search`. The options `candidates=True`,
+`witnesses=True` and `derivations=True` each enable raw matches.
+Derivations also enable witnesses. Add `evidence=True` for context or
+`opportunities=("masenka", "question")` for counts in
+`results.completion["opportunities"]`.
+
+## Join annotations and compare tokenizations
+
+Get the corpus identity from `results.identity` after a complete search or
+`Identity.from_event(data)` on event data containing both identities.
+`identity.address(hit)` identifies a half-open span in one corpus sentence.
+`identity.token(0, 1)` addresses the second token of the first sentence.
+Use `identity.occurrence(hit, results.run)` to distinguish records at the same
+address by run and sequence. Feed addresses and annotations in sentence
+order to `join_annotations(addresses, annotations, identity)` for an exact
+left join. Unmatched addresses yield an empty list.
+
+Pair sentences from the same source at the same ordinal. Here 東京都
+covers one token in the source and two in the target. Replace the sample
+identities with those from your runs.
+
+```python
+from lingrep import Alignment, Identity
+
+source = Identity("tokyo", "two_tokens")
+target = Identity("tokyo", "three_tokens")
+alignment = Alignment(source, target, 0, ["東京都", "に"], ["東京", "都", "に"])
+projected = alignment.project(source.token(0, 0))  # target tokens [0, 2)
+```
+
+The concatenated surfaces must match exactly. Projection fails if either
+endpoint falls inside a target token.
+
+### Label an invitation
+
+Label ませんか in the [first question](#count-features-in-each-unit) as
+an invitation. Rebuild the corpus to search by intent.
+
+```python
+from lingrep import Annotation
+
+with ling.search(query, corpus=corpus) as results:
+    invitation = next(
+        identity.address(hit) for hit in results
+        if hit["corpus_sentence_ordinal"] == 0 and hit["definition"] == "masenka"
+    )
+
+labels = [Annotation(invitation, "intent", "invitation")]
+with open("annotated.conllu", "w", encoding="utf-8") as output:
+    output.writelines(ling.annotated_conllu(corpus, labels))
+```
+
+```bash
+ling corpus build --output annotated.lingcorpus annotated.conllu
+ling matches --corpus annotated.lingcorpus --pattern '
+  within_span: {kind: "intent", label: "invitation", position: "whole"}
+  invitation := ませ ん か [text=。] $.'
+# 一緒に帰り ⟦ませんか。⟧
+```
+
+The exporter holds the annotations in memory and uses a temporary file for
+two passes over the corpus. CoNLL-U can lose analyzer-specific attributes
+and represents numeric scores as text labels. For JSONL, use
+`Annotation.as_dict()` and `Annotation.from_dict()` to preserve strings,
+finite numbers and optional relation targets.
+
+Native relations accept `pas`, `bridging`, `coreference` and `discourse` with
+a string label and a target address. Both endpoints require sentence IDs
+in the same document. The exporter reuses matching endpoint spans or creates
+`knp.base_phrase` spans (`knp.clause` for discourse).
+
 ## Export token tables with Arrow
 
 Install the `arrow` extra for token tables. The example also uses the `polars`

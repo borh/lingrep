@@ -1324,6 +1324,7 @@ fn a_measure_clause_applies_after_an_alternation_an_intersection_a_quantified_op
             .expect("schema matches")
     };
     let measured = |start: usize, end: usize, captures: &[(&str, usize)]| Match {
+        witnesses: Box::default(),
         pattern: "p".into(),
         start,
         end,
@@ -4804,6 +4805,7 @@ fn normalized_grammar_preserves_precedence_and_complete_matches() {
     assert_eq!(
         contextual,
         [Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 1,
             end: 3,
@@ -6107,6 +6109,7 @@ fn typed_compilation_keeps_full_match_output_and_canonical_order() {
 
     let expected = vec![
         Match {
+            witnesses: Box::default(),
             pattern: "a".into(),
             start: 0,
             end: 1,
@@ -6116,6 +6119,7 @@ fn typed_compilation_keeps_full_match_output_and_canonical_order() {
             lexical: None,
         },
         Match {
+            witnesses: Box::default(),
             pattern: "b".into(),
             start: 0,
             end: 1,
@@ -6203,6 +6207,7 @@ fn final_tree_lowering_has_golden_full_match_coverage() {
 
 fn full_match(pattern: &str, start: usize, end: usize) -> Match {
     Match {
+        witnesses: Box::default(),
         pattern: pattern.into(),
         start,
         end,
@@ -6811,6 +6816,7 @@ fn named_fragment_same_as_preserves_the_complete_match_and_capture_path() {
     assert_eq!(
         matches,
         [Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 0,
             end: 2,
@@ -6944,6 +6950,7 @@ fn repeated_capture_reads_the_same_span_in_same_as_and_where() {
     assert_eq!(
         run(sentence),
         [Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 0,
             end: 3,
@@ -7033,6 +7040,7 @@ fn span_equality_inside_an_alternative_uses_that_alternatives_capture_width() {
     assert_eq!(
         matcher.find_matches(&tokens),
         [Match {
+            witnesses: Box::default(),
             pattern: "p".into(),
             start: 0,
             end: 2,
@@ -7086,6 +7094,7 @@ fn alternation_branches_share_one_capture_path_and_value() {
             assert_eq!(
                 found,
                 [Match {
+                    witnesses: Box::default(),
                     pattern: "p".into(),
                     start: 0,
                     end: 3,
@@ -7327,7 +7336,6 @@ fn scalar_variables_require_a_positive_test_and_a_scalar_value() {
     };
     for source in [
         "p := [lemma=${?x} & text=${?x}].",
-        "p := [lemma=${?x}] [lemma=${?y}].",
         "p := [lemma!=${?x}].",
         "p := [!(lemma=${?x})].",
         "p := [lemma=${?x} | text=A].",
@@ -7406,5 +7414,50 @@ fn reachable_parameter_instances_keep_the_authored_declarations_live() {
         source
             .get(unused[0].location().byte_range())
             .is_some_and(|declaration| declaration.starts_with("fragment dead"))
+    );
+}
+
+#[test]
+fn composed_bundles_preserve_captures_and_apply_to_one_definition() {
+    let run = |prefix: &str| {
+        let source = format!("{prefix}p := (?<animal> 猫).\nq := 猫.");
+        let output = compile_catalog(
+            PatternSource::named("test.lx", &source),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        assert!(output.matcher.patterns()["q"].metadata.is_empty());
+        output
+            .matcher
+            .try_find_matches(&[token("猫", "名詞")])
+            .unwrap()
+    };
+    let plain = run("");
+    assert_eq!(plain.len(), 2);
+    assert_eq!(
+        run("bundle a\n layer: \"S2\"\nend\nbundle b\n family: \"cat\"\nend\nuse @a\nuse @b\n"),
+        plain
+    );
+}
+
+#[test]
+fn independent_scalar_bindings_compare_their_own_values() {
+    let tokens = ["A", "B", "A", "B", "B", "A"]
+        .map(|lemma| token_with_attrs(&[(TokenAttributeIndex::Lemma, lemma)]));
+    let find = |source| {
+        compile_catalog(
+            PatternSource::named("pairs.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher
+        .try_find_matches(&tokens)
+        .unwrap()
+    };
+    let expected = find("p := [lemma=A] [lemma=B] [lemma=A] [lemma=B].");
+    assert_eq!(expected.len(), 1);
+    assert_eq!(
+        find("p := [lemma=${?x}] [lemma=${?y}] [lemma=${?x}] [lemma=${?y}]."),
+        expected
     );
 }

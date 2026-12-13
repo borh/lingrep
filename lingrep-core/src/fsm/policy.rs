@@ -1490,6 +1490,7 @@ impl PublishedRecord {
     #[must_use]
     pub fn into_match(self) -> Match {
         Match {
+            witnesses: self.raw.witnesses,
             pattern: self.name,
             start: self.start,
             end: self.end,
@@ -1511,6 +1512,7 @@ impl PublishedRecord {
 /// that derived nothing, which is most of them on most catalogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordView<'a> {
+    pub witnesses: &'a [crate::fsm::Witness],
     /// Published pattern name — `output_name` already applied.
     pub pattern: &'a str,
     /// The name the researcher wrote, before `output_name`.
@@ -1553,6 +1555,7 @@ impl<'a> RecordView<'a> {
             start: matched.start,
             end: matched.end,
             captures: &matched.captures,
+            witnesses: &matched.witnesses,
             graph_bindings: &matched.graph_bindings,
             unit: None,
             key: None,
@@ -1572,6 +1575,7 @@ impl<'a> RecordView<'a> {
             start: record.start,
             end: record.end,
             captures: &record.components,
+            witnesses: &record.raw.witnesses,
             graph_bindings: &record.raw.graph_bindings,
             unit: record.unit.as_deref(),
             key: record.key.as_deref(),
@@ -2383,6 +2387,7 @@ mod tests {
             matched_by: Box::new([]),
         };
         let record = |definition, key, unit, lexical| RecordView {
+            witnesses: &[],
             interpretations: &[],
             pattern: definition,
             definition,

@@ -13,6 +13,7 @@
       {
         "sequence": 1,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -60,6 +61,7 @@
       {
         "sequence": 3,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -107,6 +109,7 @@
       {
         "sequence": 5,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -154,6 +157,7 @@
       {
         "sequence": 7,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -201,6 +205,7 @@
       {
         "sequence": 9,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -248,6 +253,7 @@
       {
         "sequence": 11,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -295,6 +301,7 @@
       {
         "sequence": 13,
         "pattern": "copula",
+        "definition": "copula",
         "span": {
           "start": 1,
           "end": 2
@@ -344,6 +351,7 @@
       {
         "sequence": 0,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2
@@ -413,6 +421,7 @@
       {
         "sequence": 2,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2
@@ -482,6 +491,7 @@
       {
         "sequence": 4,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2
@@ -551,6 +561,7 @@
       {
         "sequence": 6,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2
@@ -620,6 +631,7 @@
       {
         "sequence": 8,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2
@@ -689,6 +701,7 @@
       {
         "sequence": 10,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2
@@ -758,6 +771,7 @@
       {
         "sequence": 12,
         "pattern": "phrase",
+        "definition": "phrase",
         "span": {
           "start": 0,
           "end": 2

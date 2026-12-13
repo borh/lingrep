@@ -430,6 +430,23 @@ pub struct QuestionRunArgs {
 
 #[derive(Debug, Args)]
 pub struct FmtArgs {
+    /// Shorten redundant expressions and literal text tests.
+    #[arg(long, conflicts_with = "normalize")]
+    pub simplify: bool,
+
+    /// Simplify and standardize token predicates, sets and local value variables.
+    #[arg(long)]
+    pub normalize: bool,
+
+    /// Print one standalone pattern with fragment, test and set references expanded.
+    #[arg(
+        long,
+        requires = "normalize",
+        conflicts_with = "check",
+        value_name = "NAME"
+    )]
+    pub expand: Option<String>,
+
     /// Pattern file, or '-' to read stdin.
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
@@ -460,7 +477,7 @@ pub struct DoctorArgs {
     /// Unicode normalization to resolve for the analyzer bundle.
     #[arg(long, value_enum, default_value_t, requires = "analyzer_config")]
     pub normalization: NormalizationArg,
-    /// lingrep patterns catalog to compile as an independent check.
+    /// Compile a catalog from a file or use `-` for stdin.
     #[arg(short = 'f', long, value_name = "FILE", help_heading = "Catalog")]
     pub patterns: Option<PathBuf>,
     /// Verify that this prepared artifact opens; do not hash stored content.
@@ -782,6 +799,17 @@ pub enum CompletionShell {
 #[derive(Debug, Args)]
 #[command(group(clap::ArgGroup::new("named_check").args(["diagram", "verify_examples"])))]
 pub struct CheckArgs {
+    /// Compare --pattern with one expression, or compare two named patterns in this catalog.
+    #[arg(long, num_args = 1..=2, value_name = "EXPR_OR_NAME", conflicts_with = "diagram", help_heading = "Diagnostics")]
+    pub equivalent: Vec<String>,
+    /// Group emitting patterns with identical resolved bodies and pattern policies.
+    #[arg(long, conflicts_with = "diagram", help_heading = "Diagnostics")]
+    pub duplicates: bool,
+
+    /// Suggest the edits that ling fmt --simplify would make.
+    #[arg(long, conflicts_with = "diagram", help_heading = "Diagnostics")]
+    pub lint: bool,
+
     /// Show recognition flow instead of the check report; references stay named unless --expand is set.
     #[arg(long, conflicts_with_all = ["json", "compare_with", "verify_examples", "schema"], help_heading = "Diagrams")]
     pub diagram: bool,
@@ -1021,6 +1049,19 @@ pub struct MatchesArgs {
     /// Publish matcher output before applying the catalog's policy block.
     #[arg(long, help_heading = "Matching", hide_short_help = true)]
     pub raw_matches: bool,
+
+    /// Emit shorter and nested accepted spans before selection (JSON only).
+    #[arg(long, requires = "raw_matches", conflicts_with_all = ["plan", "serve", "link"], help_heading = "Matching")]
+    pub candidates: bool,
+    /// Label successful branches, inclusions, assertions and bindings (JSON only).
+    #[arg(long, requires = "raw_matches", conflicts_with_all = ["plan", "serve", "link"], help_heading = "Matching")]
+    pub witnesses: bool,
+    /// Keep distinct witness histories tied at a selected span.
+    #[arg(long, requires = "witnesses", help_heading = "Matching")]
+    pub derivations: bool,
+    /// Count distinct UNIT spans containing at least one HIT (JSON only).
+    #[arg(long, value_name = "HIT/UNIT", conflicts_with_all = ["limit", "retain", "plan", "serve", "link"], help_heading = "Output")]
+    pub opportunities: Option<String>,
 
     /// Print an Analysis tools link and exit without reading the corpus.
     ///
@@ -2066,19 +2107,19 @@ pub struct InteractiveQueryArgs {
     pub resources: InteractiveResourceArgs,
 }
 
-/// Complete-file or normalized one-definition catalog selection.
+/// Select a catalog from a file, stdin, or inline source.
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct CatalogArgs {
-    /// Load patterns from a .lx file.
+    /// Load patterns from a .lx file or use `-` for stdin.
     ///
     /// For pattern syntax, run `ling check --help`.
     #[arg(short = 'f', long, value_name = "FILE", help_heading = "Catalog")]
     pub patterns: Option<PathBuf>,
 
-    /// Match an inline pattern, such as `[upos=VERB].`.
+    /// Use an inline expression or catalog, such as `a := 猫. b := 犬.`.
     ///
-    /// Accepts an expression or a complete catalog. For syntax, run `ling check --help`.
+    /// For syntax, run `ling check --help`.
     #[arg(long, value_name = "PATTERN", help_heading = "Catalog")]
     pub pattern: Option<String>,
 
@@ -2124,15 +2165,15 @@ impl CatalogArgs {
 #[derive(Debug, Args)]
 #[group(required = false, multiple = false)]
 pub struct OptionalCatalogArgs {
-    /// Load patterns from a .lx file.
+    /// Load patterns from a .lx file or use `-` for stdin.
     ///
     /// For pattern syntax, run `ling check --help`.
     #[arg(short = 'f', long, value_name = "FILE", help_heading = "Catalog")]
     pub patterns: Option<PathBuf>,
 
-    /// Match an inline pattern, such as `[upos=VERB].`.
+    /// Use an inline expression or catalog, such as `a := 猫. b := 犬.`.
     ///
-    /// Accepts an expression or a complete catalog. For syntax, run `ling check --help`.
+    /// For syntax, run `ling check --help`.
     #[arg(long, value_name = "PATTERN", help_heading = "Catalog")]
     pub pattern: Option<String>,
 }
@@ -2967,6 +3008,17 @@ impl Cli {
         }
         let mut cli = Self::from_arg_matches(&matches)?;
         let (path, leaf) = leaf_subcommand(&matches);
+        if ["patterns", "root"].iter().all(|id| {
+            leaf.try_get_one::<PathBuf>(id)
+                .ok()
+                .flatten()
+                .is_some_and(|path| path == Path::new("-"))
+        }) {
+            return Err(Self::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--patterns - and the corpus cannot both read stdin",
+            ));
+        }
         let tsv = leaf.try_get_one::<bool>("tsv").ok().flatten() == Some(&true);
         let output_format = leaf.try_contains_id("output_format").unwrap_or(false);
         if cli.json && tsv {

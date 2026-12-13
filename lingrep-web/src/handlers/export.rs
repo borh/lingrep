@@ -595,6 +595,7 @@ mod tests {
             },
             &[TokenInfo::default().with_orth("a")],
             &[Match {
+                witnesses: Box::default(),
                 pattern: CompactString::from("p"),
                 start: 0,
                 end: 1,

@@ -844,6 +844,7 @@ fn bind_definition(
 /// so the walk that resolves either has to hand both back.
 #[derive(Default)]
 struct Uses {
+    variables: std::collections::BTreeMap<CompactString, usize>,
     sets: BTreeSet<CompactString>,
     tests: BTreeSet<CompactString>,
     /// The authored span of each `BoundExpr::Token` of the body, in the
@@ -1496,12 +1497,19 @@ fn bind_expr(
 ) -> BoundExpr {
     match expr {
         ParsedExpr::Token(mut test, span) => {
-            let variable = super::value_variables::take(&mut test);
+            let variable =
+                super::value_variables::take(&mut test).map(|(attribute, span, name)| {
+                    let next = uses.variables.len();
+                    let slot = *uses.variables.entry(name.clone()).or_insert(next);
+                    (attribute, span, name, slot)
+                });
             let branches = bind_token_test(&test, ctx, uses, diagnostics);
             uses.token_spans
                 .extend(std::iter::repeat_n(span, branches.len()));
             let token = |predicate| match &variable {
-                Some((attribute, span)) => BoundExpr::ValueTest {
+                Some((attribute, span, name, slot)) => BoundExpr::ValueTest {
+                    name: name.clone(),
+                    slot: *slot,
                     predicate,
                     attribute: attribute.clone(),
                     span: *span,

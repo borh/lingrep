@@ -318,7 +318,7 @@ fn claims_beyond_the_request_budget_are_counted_and_not_checked() {
         report
             .failures
             .iter()
-            .map(|failure| (failure.example.as_str(), failure.kind))
+            .map(|failure| (failure.example.as_str(), failure.kind.clone()))
             .collect::<Vec<_>>(),
         vec![("甲", ClaimFailureKind::UnexpectedMatch)]
     );
@@ -692,6 +692,29 @@ fn a_stored_dependency_sentence_matches_a_where_clause_the_sample_tokenizer_cann
         sentences[0].why_not[0].outcome,
         WhyNotOutcome::WhereRejected {
             spans: "0..2".into()
+        }
+    );
+}
+
+#[test]
+fn fragment_examples_report_an_incorrect_start_with_the_original_sentence() {
+    use lingrep_web::sample::{ClaimFailureKind, SampleClaims};
+    let run = run_of(
+        r#"examples: [{text: "甲乙", spans: [[0,2]]}]
+fragment part := 乙.
+p := @part."#,
+    );
+    let SampleClaims::Checked(report) = run.claims else {
+        panic!("fragment claims were skipped")
+    };
+    assert_eq!(report.checked, 1);
+    assert_eq!(report.failures[0].example, "甲乙");
+    assert_eq!(
+        report.failures[0].kind,
+        ClaimFailureKind::SpanMismatch {
+            expected: "[[0, 2]]".into(),
+            actual: "[[1, 2]]".into(),
+            published: false
         }
     );
 }

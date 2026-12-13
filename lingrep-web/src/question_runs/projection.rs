@@ -324,6 +324,7 @@ pub(super) async fn project_occurrences_with_provenance(
             let mut row = json!({
                 "sequence": occurrence.sequence,
                 "pattern": pattern,
+                "definition": occurrence.definition.as_deref().unwrap_or(pattern),
                 "span": {"start": range.start, "end": range.end},
                 "corpus_sentence_ordinal": sentence,
                 "source_name": source_name,

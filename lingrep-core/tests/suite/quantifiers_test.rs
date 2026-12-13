@@ -35,6 +35,7 @@ fn quantifiers_match_their_token_count_boundaries() {
         for (label, text, end) in rows {
             let expected: Vec<_> = end
                 .map(|end| Match {
+                    witnesses: Box::default(),
                     pattern: "test".into(),
                     start: 0,
                     end,

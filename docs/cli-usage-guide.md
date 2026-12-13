@@ -21,48 +21,163 @@ options and defaults. Use `ling describe COMMAND` for capabilities and examples,
 
 ## Catalogs and matching
 
-Verify catalog claims with the analyzer and dictionary you will use on the
-corpus. Generate counterexample candidates from one sentence per line.
+Find two ways to suggest going home together. With UniDic CWJ, ませんか
+splits into three tokens and ましょうか into two.
+
+```bash
+printf '%s\n' '一緒に帰りませんか。' 'もう帰りましょうか。' |
+  ling matches --pattern 'masenka := ませ ん か. mashouka := ましょう か.' -
+```
+
+```text
+一緒に帰り ⟦ませんか⟧ 。
+もう帰り ⟦ましょうか⟧ 。
+```
+
+`--pattern` accepts an expression or a catalog. End each definition with
+a period. Inline catalogs allow helper fragments and require at least
+one public pattern. Use `--patterns -` for a catalog on stdin when the
+corpus comes from a file.
+
+### Check examples against your dictionary
+
+Save the pattern and its [expected token span](pattern-language-reference.md#checking-exact-example-spans)
+in `catalog.lx`. With UniDic CWJ, ませんか spans tokens 3 through 5 (counting from zero).
+
+```lingrep
+examples: [{text: "一緒に帰りませんか。", spans: [[3, 6]]}]
+masenka := ませ ん か.
+```
+
+Use the same analyzer and dictionary as for your corpus. For counterexample
+suggestions, put one sentence per line in `sentences.txt`.
 
 ```bash
 ling check --patterns catalog.lx --verify-examples
-ling check --patterns catalog.lx --verify-examples --name definition
+ling check --patterns catalog.lx --verify-examples --name masenka
 ling check --patterns catalog.lx --verify-examples \
   --propose-counterexamples sentences.txt
 ```
 
-Add examples and counterexamples to patterns or fragments. Patterns are
-also checked after result policy. Fragments are checked for a matching span.
-An unavailable attribute or an analysis error stops verification. A
-`vacuous_counterexamples` finding means the sentence still fails to match
-after each supported single-constraint relaxation. The finding leaves the
-exit status unchanged. Use the reported stopping element to revise a
-failed claim.
-[Pattern language reference](pattern-language-reference.md)
+Verification checks patterns before and after publication policy and
+fragments in isolation. Unavailable attributes or analysis errors stop the check.
 
-The `shared_output_span` warning names definitions with the same `output_name`
-when `ling check` finds a common token span. The bounded search checks matches
-before result policy can suppress or rewrite them.
+- `span_mismatch` includes `expected_spans` and `actual_spans` in JSON.
+- `vacuous_counterexamples` means the sentence still fails to match after
+  each supported relaxation of a single constraint. Use the reported
+  stopping element to revise the example. The exit status stays unchanged.
+- `shared_output_span` flags definitions with the same `output_name` when
+  a bounded search finds a shared span before publication policy.
 
-Open a match from the Analysis tools page in the Sample debugger to use its
-stored tokens and inspect which catalog element matched each token. A link
-from the current run carries its scope. Edit the sample text to switch to
-live analysis.
-The sentence reader also offers **Debug sentence**.
-[Sample analyzer setup](deployment-guide.md#configure-live-analysis-for-the-sample-debugger)
+To inspect a match token by token, open it in the Sample debugger from
+Analysis tools or choose **Debug sentence** in the reader. Links from
+the current run preserve its scope. Editing the text switches from stored
+tokens to [live analysis](deployment-guide.md#configure-live-analysis-for-the-sample-debugger).
 
 ### Format a pattern file
 
+`ling fmt` puts each definition on its own line. Use `-` to read from stdin.
+
 ```bash
-ling fmt catalog.lx > formatted.lx
-ling fmt --check catalog.lx
-ling fmt - < catalog.lx
+printf '%s\n' 'masenka:=ませ ん か. mashouka:=ましょう か.' | ling fmt -
+# masenka := ませ ん か.
+# mashouka := ましょう か.
 ```
 
-`ling fmt` writes the formatted source to standard output and leaves the file
-unchanged. `--check` writes no source and exits with status 1 when
-formatting would change the file. `ling fmt` exits with status 2 and the
-position of the first error for an invalid file.
+`ling fmt catalog.lx` writes to stdout and leaves the file unchanged.
+`ling fmt --check catalog.lx` prints no source and exits with status 1
+if formatting would change the file. Invalid input gives status 2 and
+the location of the first error.
+
+### Simplify and compare pattern source
+
+Preview edits with `--lint`, then print the shorter form with `--simplify`.
+
+```bash
+ling check --lint --pattern 'mashouka := [text=ましょう] [text=か].'
+printf '%s\n' 'mashouka := [text=ましょう] [text=か].' | ling fmt --simplify -
+# mashouka := ましょう か.
+```
+
+Each `simplify_pattern` warning gives a byte range and a replacement.
+For unnamed expressions, offsets refer to the generated `inline := ….`
+definition. Simplification also removes redundant parentheses and duplicate
+tests, shortens `{0,1}` to `?`, turns singleton sets into equality tests
+and combines alternatives such as `[upos=VERB | upos=NOUN]` into
+`[upos in {VERB, NOUN}]`.
+
+Find repetitions such as 降っても降っても by requiring the same lemma
+before each ても. Compare two spellings of the pattern with `--normalize`.
+
+```bash
+for pattern in \
+  'repeat := [upos=VERB & lemma=${?verb}] て も [lemma=${?verb}] て も.' \
+  'repeat := [lemma=${?x} & upos=VERB] て も [lemma=${?x}] て も.'
+do
+  printf '%s\n' "$pattern" | ling fmt --normalize -
+done
+```
+
+Both normalize to the same pattern.
+
+```lingrep
+repeat := [lemma=${?v1} & upos=VERB] て も [lemma=${?v1}] て も.
+```
+
+Normalization sorts token tests and set members and renames local variables.
+Use `ling fmt --normalize --check catalog.lx` to check a file.
+
+Both modes preserve capture names, token order and pattern alternatives.
+They leave references in place and avoid moving terms across comments.
+Different normalized outputs can still match the same inputs.
+
+### Expand one pattern
+
+```bash
+printf '%s\n' 'fragment ending := か [text=。] $. masenka := ませ ん @ending.' |
+  ling fmt --normalize --expand masenka -
+# masenka := ませ ん (か [text=。] $).
+```
+
+The final `$` restricts the match to the end of the sentence.
+`--expand` substitutes fragment, test and set references within compiler
+limits, omits descriptive metadata and checks that the result compiles.
+Use the original catalog if expansion fails because of scoped references,
+captures in referenced definitions, literal parameters, skip rules,
+publication policy or other constraints.
+
+### Compare expressions and find duplicate patterns
+
+```bash
+ling check --pattern '[text=ましょう] [text=か]' --equivalent 'ましょう か'
+ling check --pattern '[!(lemma=帰る)]' --equivalent '[lemma!=帰る]'
+ling check --patterns catalog.lx --equivalent first second
+ling check --patterns catalog.lx --duplicates
+ling check --patterns catalog.lx --duplicates --compare-with other.lx
+```
+
+The first pair is equivalent. The second differs on a token with no
+`lemma`. Only the negated equality test matches that token.
+
+Compare two expressions or two emitting patterns from one catalog.
+The comparison ignores names and runs before catalog-wide result policy.
+
+- `equivalent` means the resolved bodies and pattern policies agree, or
+  both span-containment checks prove equality for patterns whose results
+  depend only on the span and whose pattern policies agree.
+- `different` gives a token sequence, the side that matches and the half-open
+  token span that only that side selects. Omitted attributes are absent.
+- `unknown` means the checks cannot decide. For example, equal spans alone
+  cannot establish which capture wins when alternatives change order.
+
+`--duplicates` groups emitting patterns by resolved body and pattern policy,
+including capture names, key projections and output aliases. It lists file
+names and byte ranges in catalog order. Include `--compare-with` to search
+additional files as well. This structural check can miss equivalent
+expressions that require a containment proof.
+
+Use `--json` to read `data.equivalence.result` or `data.duplicates`.
+The findings are informational and do not change the exit status.
 
 ### Pattern diagrams
 
@@ -122,9 +237,11 @@ source, use the [paired treebank workflow](paired-treebank-comparison.md).
 ### Joining annotated relations across sentences
 
 [Scoped lookaround](pattern-language-reference.md#lookaround) can test
-neighboring text and emit a match in the current sentence. To return both
-endpoints of an annotated relation such as coreference, use one
-`ling matches` scan and join its sentence-local matches.
+neighboring text and emit a match in the current sentence. For imported
+[document relations](pattern-language-reference.md#document-relations),
+bind a named endpoint with `where relation(...)` or `same_entity(...)`.
+The JSON `graph_bindings` identify the peer. For annotations held in a
+separate table, join both endpoints to sentence-local matches as below.
 
 In JSONL `match.data`, `source_name` gives the source label and
 `document_ordinal` identifies the document within the input. Use
@@ -187,6 +304,78 @@ blocking cohort's definition when it has one definition and both cohorts
 have uniform raw spans. Statement totals remain available if the attribution
 table exceeds its budget. In the Workbench, enable **Attribute policy drops**
 in Run options to see the same report.
+
+### Inspect candidate spans and successful matches
+
+Each JSON match carries the authored `definition` alongside the published
+`pattern`. Two definitions can share an `output_name`. Group by `definition`
+to keep them separate. Older streams may lack this field.
+
+```bash
+ling --json matches --corpus corpus.lingcorpus --patterns catalog.lx \
+  --raw-matches --candidates --witnesses
+```
+
+* `--raw-matches` skips publication policy. The matcher has already selected
+  spans at this stage.
+* Add `--candidates` to see shorter alternatives at the same start and nested
+  matches that passed the pattern's constraints. For `p := 猫 | 猫 の 手.` on
+  three tokens, the spans are [0, 1) and [0, 3). Equivalent paths to the same
+  span still share the usual tie rules. The matcher charges this search
+  against its resource limits.
+* Add `--witnesses` to see the selected derivation. Both inspection options
+  require `--raw-matches` and JSON. They work independently.
+* Add `--derivations` to `--witnesses` for distinct successful histories
+  tied at a selected span. This can produce several records per span.
+  Combine it with `--candidates` to include shorter and nested spans too.
+
+Each entry in `witnesses` has a `kind`, a `name`, a `site`, and a half-open
+sentence token `span`. The catalog byte range `source_span` identifies the
+enclosing definition when the site has no finer location. Authored captures
+remain in `captures`. Count distinct matches
+per site for observed coverage. Compare sites within the same catalog.
+
+| Name | Evidence |
+| --- | --- |
+| `@noun` | A completed inclusion of `noun`. The site distinguishes repeated references. |
+| `\|1.2` | The second arm of the first alternation, numbered from one in expansion order. |
+| `?x:lemma` | The tested token and its scalar `value`. |
+| `followed_by`, `preceded_by` | Positive tests report the nearest accepting boundary in the first successful arm. Negative tests mark only the assertion boundary. A leading `!` denotes a negative test. |
+| `path.1.0` | A positive dependency path, numbered by relation and then by step from the dependent at zero to the head. Enhanced paths show one successful route. An empty node has a zero-width span and an `.empty.N` suffix. |
+
+Repeated sites retain ordered events, including `iteration` and `capture`.
+Ordinary captures still expose the last binding. For a scoped assertion,
+`context_before` and `context_after` count tokens beyond the sentence.
+`--evidence` includes local witness words without adding capture roles.
+Failed paths, branches inside assertions and indistinguishable internal
+paths are outside this report. Summary coverage follows
+static references, including branches that the matcher never used.
+
+### Count opportunities
+
+How many sentences ending in `か。` also end in `ませんか。`?
+For `--opportunities HIT/UNIT`, name the hit pattern first and the
+eligible unit second. Both must emit matches.
+
+```bash
+printf '%s\n' '一緒に帰りませんか。' 'もう帰りましょうか。' '何時ですか。' |
+  ling --json matches --pattern \
+    'question := ^ []* か [text=。] $. masenka := ませ ん か [text=。] $.' \
+    --opportunities masenka/question - |
+  jq -c 'select(.type == "complete") | .data.opportunities'
+```
+
+```json
+{"hit":"masenka","unit":"question","eligible":3,"hits":1}
+```
+
+Only the first sentence contains a complete `masenka` match. Each distinct
+unit counts once, even with several hits. Overlapping units count independently.
+
+Counts follow publication policy. Use `--raw-matches` to count before policy.
+Sampling is allowed. Omit `--limit` and `--retain`.
+For counts of several endings per sentence, see
+[Python observation tables](python-guide.md#count-features-in-each-unit).
 
 ### Open Analysis tools without compound derivation
 

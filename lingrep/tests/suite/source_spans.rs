@@ -99,7 +99,7 @@ fn expected(sentences: &[String], tokens: &[Token]) -> Vec<Value> {
                 .collect();
             let record = json!({
                 "sequence": sequence,
-                "pattern": "t",
+                "pattern": "t", "definition":"t",
                 "span": {"start": index, "end": index + 1},
                 "char_span": {"start": start, "end": end},
                 "captures": [],

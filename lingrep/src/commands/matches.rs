@@ -26,7 +26,7 @@ use super::query_support::{
     finish_run_with_claim, match_progress, projection_keys, publication, publish_query_jsonl,
     publish_run_and_definitions, query_run, with_run_id, write_vectors_notice,
 };
-use crate::catalog_input::load_and_compile_with_vectors;
+use crate::catalog_input::load_for_inspection;
 use crate::cli::{ExecutionCliConfig, MatchesArgs, ProgressMode};
 use crate::direct_source::{matched_orth_tokens, matched_surface, matched_surface_into};
 use crate::error::CliError;
@@ -129,7 +129,7 @@ struct BorrowedCapture<'a> {
 impl Serialize for BorrowedCaptures<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.captures.len()))?;
+        let mut seq = serializer.serialize_seq(None)?;
         for capture in self.captures {
             seq.serialize_element(&BorrowedCapture {
                 name: capture.name.as_str(),
@@ -455,6 +455,27 @@ fn borrowed_match_envelope<'a>(
         schema: crate::protocol::query::SCHEMA,
         kind: "match",
         data: BorrowedMatchData {
+            definition: Some(record.definition),
+            witnesses: record
+                .witnesses
+                .iter()
+                .map(|w| crate::protocol::query::MatchWitness {
+                    source_span: Some(SourceSpan {
+                        start: u64::from(w.source_span.start),
+                        end: u64::from(w.source_span.end),
+                    }),
+                    context_before: (w.context_before > 0).then_some(w.context_before as u64),
+                    context_after: (w.context_after > 0).then_some(w.context_after as u64),
+                    kind: Some(w.kind),
+                    name: w.name.to_string(),
+                    site: w.site.to_string(),
+                    span: SourceSpan {
+                        start: w.start as u64,
+                        end: w.end as u64,
+                    },
+                    value: w.value.as_ref().map(ToString::to_string),
+                })
+                .collect(),
             sequence,
             pattern: record.pattern,
             span: SourceSpan {
@@ -675,14 +696,42 @@ pub(super) fn run_with_writers(
         ));
     }
     let started = Instant::now();
-    let catalog = load_and_compile_with_vectors(
+    if (args.candidates || args.witnesses || args.opportunities.is_some())
+        && output != OutputMode::Jsonl
+    {
+        return Err(CliError::InvalidArgs(
+            "match inspection requires --json".into(),
+        ));
+    }
+    let catalog = load_for_inspection(
         &args.catalog.catalog_input()?,
         args.vectors.as_deref(),
         args.overlaps.into(),
+        lingrep_core::fsm::Inspection {
+            candidates: args.candidates,
+            witnesses: args.witnesses,
+            derivations: args.derivations,
+        },
     )?;
     write_vectors_notice(&catalog, config)?;
     let word_vectors = super::query_support::word_vectors_report(&catalog);
     let matcher = &catalog.output.matcher;
+    if let Some(pair) = &args.opportunities {
+        let domain = matcher.catalog_policy().definitions();
+        let valid = |name: &str| {
+            domain
+                .id(name)
+                .is_some_and(|id| domain.eligible().contains(&id))
+        };
+        if !pair
+            .split_once('/')
+            .is_some_and(|(hit, unit)| valid(hit) && valid(unit))
+        {
+            return Err(CliError::InvalidArgs(
+                "--opportunities needs two emitting definition names HIT/UNIT".into(),
+            ));
+        }
+    }
     if output == OutputMode::Tsv
         && !matcher
             .catalog_policy()
@@ -793,6 +842,10 @@ pub(super) fn run_with_writers(
                 document: args.selection.document,
                 pattern: args.catalog.question_pattern.clone(),
                 raw_matches: args.raw_matches,
+                candidates: args.candidates,
+                witnesses: args.witnesses,
+                derivations: args.derivations,
+                opportunities: args.opportunities.clone(),
             },
             catalog_fingerprint,
             definition_count: descriptors.len(),
@@ -935,6 +988,7 @@ pub(super) fn run_with_writers(
             publish_query_jsonl(
                 sink.writer,
                 &QueryEnvelope::new(QueryEvent::Complete(QueryComplete {
+                    opportunities: sink.opportunities.take(),
                     policy_drops: None,
                     definition_coverage: None,
                     grouping_coverage: None,
@@ -1070,6 +1124,11 @@ fn match_evidence(
                 .entry(index)
                 .or_default()
                 .push(capture.name.to_string());
+        }
+    }
+    for witness in record.witnesses {
+        for index in witness.start..witness.end {
+            roles.entry(index).or_default();
         }
     }
     let mut bind = |node: EnhancedNodeId, role: String| {
@@ -1221,6 +1280,7 @@ struct DirectMatchSink<'a, W> {
     /// The original attribute projection, present when `--evidence` adds fields.
     evidence: Option<Vec<lingrep_core::token_match::AttributeKey>>,
     endings: Option<super::ending_report::EndingReport>,
+    opportunities: Option<crate::protocol::query::OpportunityCounts>,
     retention: Option<MatchRetention>,
     stored_groups: Option<(
         &'a mut io::BufWriter<std::fs::File>,
@@ -1325,6 +1385,16 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
             last_committed: None,
             scratch: Vec::new(),
             surface_scratch: String::new(),
+            opportunities: args
+                .opportunities
+                .as_deref()
+                .and_then(|s| s.split_once('/'))
+                .map(|(hit, unit)| crate::protocol::query::OpportunityCounts {
+                    hit: hit.into(),
+                    unit: unit.into(),
+                    hits: 0,
+                    eligible: 0,
+                }),
             endings: args
                 .ending_report
                 .as_ref()
@@ -1403,7 +1473,16 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
         mut now: impl FnMut() -> Instant,
     ) -> Result<SinkControl, ExecutionError> {
         let mut records_emitted = 0usize;
+        let mut spans = std::collections::BTreeSet::new();
         for record in records {
+            if let Some(counts) = &self.opportunities {
+                if record.definition == counts.hit {
+                    spans.insert((record.start, true, record.end));
+                }
+                if record.definition == counts.unit {
+                    spans.insert((record.start, false, record.end));
+                }
+            }
             if self.limit.is_some_and(|limit| self.emitted == limit) {
                 return Ok(SinkControl::StopAfter { records_emitted });
             }
@@ -1588,6 +1667,18 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                 return Ok(SinkControl::StopAfter { records_emitted });
             }
         }
+        if let Some(counts) = &mut self.opportunities {
+            // Scan right to left, processing hits before units at the same start.
+            let mut earliest_end = usize::MAX;
+            for (_, hit, end) in spans.into_iter().rev() {
+                if hit {
+                    earliest_end = earliest_end.min(end);
+                } else {
+                    counts.eligible += 1;
+                    counts.hits += u64::from(earliest_end <= end);
+                }
+            }
+        }
         if records_emitted != 0 {
             self.flush_human_sentence(now)?;
         }
@@ -1614,6 +1705,7 @@ impl<W: Write> DirectMatchSink<'_, W> {
             && self.retention.is_none()
             && self.stored_groups.is_none()
             && self.endings.is_none()
+            && self.opportunities.is_none()
     }
 
     /// Publishes in sentence order and preserves records before a rendering failure.
@@ -1926,6 +2018,7 @@ mod tests {
     fn sink_test_matches(count: usize) -> Vec<Match> {
         (0..count)
             .map(|index| Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: index % 3,
                 end: index % 3 + 1,
@@ -1958,6 +2051,7 @@ mod tests {
             surface_scratch: String::new(),
             evidence: None,
             endings: None,
+            opportunities: None,
             retention: None,
             stored_groups: None,
         }
@@ -2395,6 +2489,7 @@ mod tests {
         let sentence = vec![token];
         let matches = vec![
             Match {
+                witnesses: Box::default(),
                 pattern: "p".into(),
                 start: 0,
                 end: 1,
@@ -2680,6 +2775,8 @@ mod tests {
                 }
             }
             let owned = QueryEnvelope::new(QueryEvent::Match(MatchData {
+                definition: Some(record.definition.to_owned()),
+                witnesses: Vec::new(),
                 sequence: 7,
                 pattern: record.pattern.to_owned(),
                 span: SourceSpan {
@@ -2799,6 +2896,7 @@ mod tests {
         // Case 1: fully populated with scalar key, context, and evidence narrowing.
         check_case(
             RecordView {
+                witnesses: &[],
                 pattern: "p",
                 definition: "p",
                 start: 1,
@@ -2819,6 +2917,7 @@ mod tests {
         // Case 2: lexical key (scalar + segments), no context, no evidence.
         check_case(
             RecordView {
+                witnesses: &[],
                 pattern: "lex",
                 definition: "lex",
                 start: 0,

@@ -25,7 +25,9 @@ adjacent pair, in lexical pair order. Ranking, thresholding, chain formation,
 and presentation are left to the calling analysis workflow.
 
 The script accepts only a complete `ling` run with full coverage and EOF
-termination, and rejects a failed, canceled, or limited upstream query.
+termination. It rejects sampled or retained results, early stops and
+discrepancies with the emitted record count. Keep `export_contract.py`
+beside the script when copying it out of the checkout.
 
 ## Scope and resource boundary
 

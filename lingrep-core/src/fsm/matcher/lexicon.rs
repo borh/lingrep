@@ -160,6 +160,7 @@ impl CompiledLexicons {
             }
             let matched_by = matched_by.into_boxed_slice();
             matches.push(Match {
+                witnesses: Box::default(),
                 pattern: definition.name.clone(),
                 start,
                 end,

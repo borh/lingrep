@@ -22,8 +22,11 @@ SELECT CASE WHEN
     count(*) FILTER (WHERE schema IS DISTINCT FROM 'lingrep.query/v2') = 0
     AND count(*) FILTER (WHERE type = 'run') = 1
     AND count(*) FILTER (WHERE type = 'run' AND (data->>'mode') = 'matches') = 1
+    AND count(*) FILTER (WHERE type = 'complete' AND (data->>'coverage') = 'full' AND (data->>'termination') = 'eof'
+        AND (data->>'retained_matches') IS NULL) = 1
+    AND count(*) FILTER (WHERE type = 'run' AND (data->>'sample') IS NOT NULL) = 0
+    AND count(*) FILTER (WHERE type = 'match') = max((data->'counters'->>'records_emitted')::BIGINT)
     AND count(*) FILTER (WHERE type = 'complete') = 1
-    AND count(*) FILTER (WHERE type = 'complete' AND (data->>'coverage') = 'full') = 1
     AND max((data->'counters'->>'sentences_admitted')::BIGINT) = (SELECT count(*) FROM sentences)
     AND max((data->'counters'->>'tokens_scanned')::BIGINT) = (SELECT coalesce(sum(word_count), 0) FROM sentences)
     AND (SELECT count(DISTINCT sentence) = count(*) FROM sentences)

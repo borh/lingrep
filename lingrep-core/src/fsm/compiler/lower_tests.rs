@@ -130,10 +130,7 @@ fn invalid_annotation_bundles_report_the_conflicting_fields() {
             "role: \"x\"\nuse @family\np := x.",
             "starts an annotation run",
         ),
-        (
-            "use @family\nuse @family\np := x.",
-            "starts an annotation run",
-        ),
+        ("use @family\nuse @family\np := x.", "duplicate use"),
         ("use @family\n", "annotates no definition"),
         (
             "bundle family\n  source: \"x\"\nend",
@@ -1486,4 +1483,28 @@ fn an_escape_inside_a_regex_value_is_left_to_the_regex_engine() {
     // the decoder ran here it would reject `\d` as an unknown escape.
     lower("p := [text~/\\d+/].");
     lower("p := [text~/\\u3000/].");
+}
+
+#[test]
+fn conflicting_bundles_report_the_first_conflicting_field_on_the_second_use() {
+    let source = r#"
+bundle first
+  a: 1
+  b: 2
+end
+bundle second
+  b: 3
+  a: 4
+end
+use @first
+use @second
+override b: 0
+p := x.
+"#;
+    let error = refuse(source);
+    assert_eq!(&source[error_range(&error)], "second");
+    assert!(
+        error.to_string().contains("conflicting values for `b`"),
+        "{error}"
+    );
 }

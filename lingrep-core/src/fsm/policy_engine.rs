@@ -959,6 +959,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, pattern)| Match {
+                witnesses: Box::default(),
                 pattern: CompactString::new(*pattern),
                 start: index,
                 end: index + 1,
@@ -1238,6 +1239,7 @@ mod tests {
                 public_end: end,
             });
             raw.push(Match {
+                witnesses: Box::default(),
                 pattern: name,
                 start,
                 end,

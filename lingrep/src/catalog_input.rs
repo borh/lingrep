@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,8 +9,9 @@ use compact_str::CompactString;
 pub(crate) use lingrep_core::fsm::catalog_fingerprint;
 use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{
-    CompileLimits, CompileOutput, CompiledCatalog, NearQuery, PatternSource, WordVectors,
-    catalog_fingerprint_with_vectors, compile_catalog_selection, normalize_inline_pattern,
+    CompileLimits, CompileOutput, CompiledCatalog, Inspection, NearQuery, PatternSource,
+    WordVectors, catalog_fingerprint_with_vectors, compile_catalog_for_inspection,
+    normalize_inline_pattern,
 };
 use lingrep_corpus::word_vectors::VectorTable;
 use tree_sitter::{Node, Parser};
@@ -72,6 +74,14 @@ pub(crate) fn load_and_compile_with_vectors(
     vectors: Option<&Path>,
     overlaps: Overlaps,
 ) -> Result<LoadedCatalog, CliError> {
+    load_for_inspection(input, vectors, overlaps, Inspection::default())
+}
+pub(crate) fn load_for_inspection(
+    input: &CatalogInput,
+    vectors: Option<&Path>,
+    overlaps: Overlaps,
+    inspection: Inspection,
+) -> Result<LoadedCatalog, CliError> {
     let source = load(input)?;
     let table = vectors_path(vectors)
         .map(|path| VectorTable::open(&path))
@@ -99,6 +109,7 @@ pub(crate) fn load_and_compile_with_vectors(
         matches!(input, CatalogInput::File(_)),
         selection,
         overlaps,
+        inspection,
     )
 }
 
@@ -112,6 +123,7 @@ pub(crate) fn question_uses_vectors(
         pattern,
         overlaps,
         Some(&QuestionPreflightVectors),
+        Inspection::default(),
     )
     .map_err(|error| CliError::CatalogCompile {
         error,
@@ -148,7 +160,14 @@ pub(crate) fn compile(
     table: Option<&VectorTable>,
     authored_file: bool,
 ) -> Result<LoadedCatalog, CliError> {
-    compile_selected(source, table, authored_file, None, Overlaps::Catalog)
+    compile_selected(
+        source,
+        table,
+        authored_file,
+        None,
+        Overlaps::Catalog,
+        Inspection::default(),
+    )
 }
 
 fn compile_selected(
@@ -157,12 +176,14 @@ fn compile_selected(
     authored_file: bool,
     selection: Option<&str>,
     overlaps: Overlaps,
+    inspection: Inspection,
 ) -> Result<LoadedCatalog, CliError> {
     let output = compile_publication(
         PatternSource::named(&source.name, &source.text),
         selection,
         overlaps,
         table.map(|table| table as &dyn WordVectors),
+        inspection,
     )
     .map_err(|error| CliError::CatalogCompile {
         error,
@@ -193,12 +214,14 @@ fn compile_publication(
     selection: Option<&str>,
     overlaps: Overlaps,
     vectors: Option<&dyn WordVectors>,
+    inspection: Inspection,
 ) -> Result<CompileOutput, lingrep_core::fsm::CompileError> {
-    let mut output = compile_catalog_selection(
+    let mut output = compile_catalog_for_inspection(
         source,
         CompileLimits::default(),
         selection.filter(|_| overlaps != Overlaps::Longest),
         vectors,
+        inspection,
     )?;
     if let Some(name) = selection {
         output.select_publication(name)?;
@@ -208,6 +231,19 @@ fn compile_publication(
 
 pub(crate) fn load(input: &CatalogInput) -> Result<CatalogSource, CliError> {
     match input {
+        CatalogInput::File(path) if path == Path::new("-") => {
+            let limit = CompileLimits::default().max_source_bytes();
+            let text = io::read_to_string(io::stdin().lock().take(limit as u64 + 1)).map_err(
+                |source| CliError::InputIo {
+                    path: path.clone(),
+                    source,
+                },
+            )?;
+            Ok(CatalogSource {
+                name: "<stdin>".into(),
+                text,
+            })
+        }
         CatalogInput::File(path) => lingrep_core::text_input::read_utf8_file(path)
             .map(|text| CatalogSource {
                 name: path.display().to_string(),
@@ -245,31 +281,20 @@ fn validate_inline_catalog_shape(source: &str) -> Result<(), CliError> {
         return Ok(());
     }
 
-    let mut definitions = 0usize;
-    let mut public_definitions = 0usize;
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
-        if node.kind() == "pattern_definition" {
-            definitions += 1;
-            let is_fragment = node
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    if root.named_children(&mut cursor).any(|node| {
+        node.kind() == "pattern_definition"
+            && node
                 .child_by_field_name("kind")
                 .and_then(|kind| parser_text.get(kind.byte_range()))
-                == Some("fragment");
-            public_definitions += usize::from(!is_fragment);
-            continue;
-        }
-        let mut cursor = node.walk();
-        let children = node.named_children(&mut cursor).collect::<Vec<_>>();
-        stack.extend(children.into_iter().rev());
-    }
-
-    if definitions == 1 && public_definitions == 1 {
+                != Some("fragment")
+    }) {
         Ok(())
     } else {
-        Err(CliError::InlineCatalogShape(format!(
-            "--pattern must contain exactly one public definition and no fragments; found \
-             {public_definitions} public definition(s) among {definitions} declaration(s)"
-        )))
+        Err(CliError::InlineCatalogShape(
+            "--pattern requires at least one public definition".into(),
+        ))
     }
 }
 

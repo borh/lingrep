@@ -263,6 +263,7 @@ fn expected_match(sequence: u64) -> Value {
     let punctuation = json!({"index":2,"attributes":{"text":"。"}});
     let mut row = json!({
         "sequence":sequence,"pattern":if phrase{"phrase"}else{"copula"},
+        "definition":if phrase{"phrase"}else{"copula"},
         "span":{"start":u64::from(!phrase),"end":2},
         "captures":if phrase{vec![json!({"name":"item","hygienic_path":"phrase/item","span":{"start":0,"end":1}})]}else{vec![]},
         "corpus_sentence_ordinal":sentence,"document_ordinal":document,"document_sentence_ordinal":local,

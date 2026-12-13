@@ -266,6 +266,7 @@ mod tests {
         );
         let sentence = vec![TokenInfo::from("未知".to_owned()), punctuation];
         let matched = Match {
+            witnesses: Box::default(),
             pattern: "punctuation".into(),
             start: 1,
             end: 2,

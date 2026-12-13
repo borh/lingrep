@@ -468,6 +468,7 @@ mod tests {
         assert_eq!(
             published,
             vec![Match {
+                witnesses: Box::default(),
                 pattern: "と考えられる".into(),
                 start: 0,
                 end: 3,

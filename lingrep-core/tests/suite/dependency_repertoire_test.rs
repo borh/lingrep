@@ -136,6 +136,7 @@ fn publish_over_conllu(
 
 fn matched(pattern: &str, start: usize, end: usize, captures: &[(&str, usize, usize)]) -> Match {
     Match {
+        witnesses: Box::default(),
         pattern: pattern.into(),
         start,
         end,

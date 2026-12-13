@@ -60,6 +60,7 @@ fn scalar_predicates_distinguish_absent_empty_equal_and_unequal_values(tc: hegel
             ] {
                 if accepts {
                     expected.push(Match {
+                        witnesses: Box::default(),
                         pattern: pattern.into(),
                         start,
                         end: start + 1,

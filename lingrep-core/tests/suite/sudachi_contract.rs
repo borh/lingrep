@@ -585,6 +585,7 @@ fn long_sudachi_input_keeps_one_sentence_and_complete_source_alignment() {
                 matcher
                     .find_matches(sentence.words())
                     .contains(&lingrep_core::fsm::Match {
+                        witnesses: Box::default(),
                         pattern: "boundary".into(),
                         start: 16_381,
                         end: 16_383,

@@ -267,6 +267,7 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
         Some(Candidate {
             position: end + 1,
             slots,
+            history: Vec::new(),
             any_order_branches: Vec::new(),
         })
     }
@@ -307,6 +308,7 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                     .iter()
                     .map(|word| word.map(|word| (word, word + 1)))
                     .collect(),
+                history: Vec::new(),
                 any_order_branches: if self.any_order {
                     vec![partial.order[..partial.depth].into()]
                 } else {

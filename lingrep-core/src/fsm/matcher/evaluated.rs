@@ -55,6 +55,7 @@ impl EvaluatedPlan {
                 start: matched.start,
                 end: matched.end,
                 captures: matched.captures,
+                witnesses: matched.witnesses,
                 graph_bindings: matched.graph_bindings,
                 interpretations: matched.interpretations,
                 lexical: None,

@@ -322,6 +322,14 @@ pub struct QuerySelection {
     pub pattern: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw_matches: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub candidates: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub witnesses: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derivations: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opportunities: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -651,6 +659,23 @@ impl TokenAttributes {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MatchWitness {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_span: Option<SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<lingrep_core::fsm::WitnessKind>,
+    pub name: String,
+    pub site: String,
+    pub span: SourceSpan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Capture {
     pub name: String,
     pub hygienic_path: String,
@@ -816,6 +841,10 @@ macro_rules! define_match_data {
         $visibility struct $name $(<$lifetime>)? {
             pub sequence: u64,
             pub pattern: $text,
+            #[serde(default, skip_serializing_if="Option::is_none")]
+            pub definition: Option<$text>,
+            #[serde(default,skip_serializing_if="Vec::is_empty")]
+            pub witnesses:Vec<$crate::protocol::query::MatchWitness>,
             pub span: $crate::protocol::query::SourceSpan,
             /// Sentence-local annotation IDs enclosing the complete published match.
             #[serde(default, skip_serializing_if = $span_ids_empty)]
@@ -1154,7 +1183,17 @@ pub struct RetainedMatches {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OpportunityCounts {
+    pub hit: String,
+    pub unit: String,
+    pub eligible: u64,
+    pub hits: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QueryComplete {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opportunities: Option<OpportunityCounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_drops: Option<lingrep_core::fsm::PolicyDropReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

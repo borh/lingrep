@@ -173,6 +173,7 @@ fn with_capture(
 
 fn match_at(pattern: &str, start: usize, end: usize) -> lingrep_core::fsm::Match {
     lingrep_core::fsm::Match {
+        witnesses: Box::default(),
         pattern: pattern.into(),
         start,
         end,
@@ -362,6 +363,7 @@ fn sentences_around_256_tokens_publish_the_same_required_literal_matches() {
             let expected = (0..length - 1)
                 .filter(|_| matching)
                 .map(|start| lingrep_core::fsm::Match {
+                    witnesses: Box::default(),
                     pattern: "run".into(),
                     start,
                     end: length,

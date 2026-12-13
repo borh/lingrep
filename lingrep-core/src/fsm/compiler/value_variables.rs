@@ -15,7 +15,7 @@ pub(super) fn validate(
     let ParsedDefinitionBody::Pattern { expr, .. } = &definition.body else {
         return Ok(false);
     };
-    let mut declared = None;
+    let mut declared = false;
     for (expr, allowed) in expr.descendants_with(allowed_in_definition, |parent, allowed| {
         *allowed
             && !matches!(
@@ -41,26 +41,26 @@ pub(super) fn validate(
             }
         }
     }
-    Ok(declared.is_some())
+    Ok(declared)
 }
 
 pub(super) fn reject_in_named_test(
     test: &ParsedTest,
     sources: &SourceRegistry,
 ) -> Result<(), CompileError> {
-    check_test(test, false, sources, &mut None, &mut None)
+    check_test(test, false, sources, &mut false, &mut None)
 }
 
-fn check_test<'a>(
-    test: &'a ParsedTest,
+fn check_test(
+    test: &ParsedTest,
     allowed: bool,
     sources: &SourceRegistry,
-    declared: &mut Option<&'a CompactString>,
+    declared: &mut bool,
     bound_here: &mut Option<SourceSpan>,
 ) -> Result<(), CompileError> {
     match test {
         ParsedTest::Attr(ParsedAttr {
-            value: ParsedAttrValue::ValueVariable { name, span },
+            value: ParsedAttrValue::ValueVariable { span, .. },
             ..
         }) => {
             let error = |message| {
@@ -79,12 +79,7 @@ fn check_test<'a>(
             if bound_here.is_some() {
                 return Err(error("a token test may use only one value-variable atom"));
             }
-            if declared.is_some_and(|declared| declared != name) {
-                return Err(error(
-                    "an emitting definition may use only one value variable",
-                ));
-            }
-            *declared = Some(name);
+            *declared = true;
             *bound_here = Some(*span);
         }
         ParsedTest::And(parts) | ParsedTest::Or(parts) => {
@@ -107,13 +102,13 @@ fn disjunctive(test: &ParsedTest) -> bool {
     }
 }
 
-pub(super) fn take(test: &mut ParsedTest) -> Option<(AttributeKey, SourceSpan)> {
+pub(super) fn take(test: &mut ParsedTest) -> Option<(AttributeKey, SourceSpan, CompactString)> {
     match test {
         ParsedTest::Attr(attribute) => {
-            let ParsedAttrValue::ValueVariable { span, .. } = attribute.value else {
+            let ParsedAttrValue::ValueVariable { span, ref name } = attribute.value else {
                 return None;
             };
-            let result = (attribute.attr.clone(), span);
+            let result = (attribute.attr.clone(), span, name.clone());
             *test = ParsedTest::And(Vec::new());
             Some(result)
         }

@@ -408,6 +408,7 @@ fn a_detached_tail_cannot_erase_itself_from_a_gap() {
         candidates: Box::new([
             lingrep_core::fsm::ExplainedMatch {
                 raw: lingrep_core::fsm::Match {
+                    witnesses: Box::default(),
                     pattern: "left".into(),
                     start: 0,
                     end: 3,
@@ -417,6 +418,7 @@ fn a_detached_tail_cannot_erase_itself_from_a_gap() {
                     lexical: None,
                 },
                 published: Some(lingrep_core::fsm::Match {
+                    witnesses: Box::default(),
                     pattern: "left".into(),
                     start: 0,
                     end: 2,
@@ -428,6 +430,7 @@ fn a_detached_tail_cannot_erase_itself_from_a_gap() {
             },
             lingrep_core::fsm::ExplainedMatch {
                 raw: lingrep_core::fsm::Match {
+                    witnesses: Box::default(),
                     pattern: "right".into(),
                     start: 2,
                     end: 3,
@@ -437,6 +440,7 @@ fn a_detached_tail_cannot_erase_itself_from_a_gap() {
                     lexical: None,
                 },
                 published: Some(lingrep_core::fsm::Match {
+                    witnesses: Box::default(),
                     pattern: "right".into(),
                     start: 2,
                     end: 3,
@@ -467,6 +471,7 @@ fn suppressed_candidates_publish_no_composition() {
     let explanation = lingrep_core::fsm::SentenceExplanation {
         candidates: Box::new([lingrep_core::fsm::ExplainedMatch {
             raw: lingrep_core::fsm::Match {
+                witnesses: Box::default(),
                 pattern: "left".into(),
                 start: 0,
                 end: 1,

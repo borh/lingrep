@@ -67,6 +67,7 @@ fn named_and_unnamed_group_erasure_preserves_full_matches(tc: hegel::TestCase) {
             ("unnamed", None),
         ] {
             expected.push(Match {
+                witnesses: Box::default(),
                 pattern: pattern.into(),
                 start,
                 end: start + 2,
