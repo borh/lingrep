@@ -32,6 +32,7 @@ pub fn requested(cli: &Cli) -> bool {
             | CorpusCommand::Prune(_) => false,
         },
         Command::Doctor(_)
+        | Command::SelfManage(_)
         | Command::Dictionary(_)
         | Command::Neighbors(_)
         | Command::Diff(_)

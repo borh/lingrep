@@ -1,0 +1,7 @@
+test keep := upos=NOUN.
+
+key: [$l.text, $r.text]
+pattern pair := l:[@keep] [!@keep]* r:[@keep].
+
+key: [text]
+pattern word := [@keep].

@@ -22,6 +22,7 @@ import os
 import re
 import sys
 from collections import Counter
+from itertools import chain
 from typing import Any
 
 from compare_occurrences import InputError, identity, read_stream, roles, select
@@ -32,7 +33,7 @@ def read_conllu(path: str, label: str) -> dict[str, Any]:
     sentences: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     with open(path, encoding="utf-8") as source:
-        for line in [*source, ""]:
+        for line in chain(source, ("",)):
             line = line.rstrip("\n")
             if not line:
                 if current is not None:
@@ -90,6 +91,7 @@ def read_side(paths: list[str], conllu: dict[str, Any], label: str) -> dict[str,
     if len({identity(stream) for _, stream in streams}) != 1:
         raise InputError(f"{label}: the runs differ in corpus, analysis or --where scope")
     records = []
+    breakdown = []
     for path, stream in streams:
         admitted = stream["complete"]["counters"]["sentences_admitted"]
         if admitted != len(conllu["sentences"]):
@@ -97,7 +99,9 @@ def read_side(paths: list[str], conllu: dict[str, Any], label: str) -> dict[str,
                 f"{label} {path}: the run read {admitted} sentences, "
                 f"{conllu['path']} has {len(conllu['sentences'])}"
             )
-        for record in select(stream, None, f"{label} {path}"):
+        selected = select(stream, None, f"{label} {path}")
+        breakdown.append((path, len(selected)))
+        for record in selected:
             sent_id = record.get("source_metadata", {}).get("sentence", {}).get("sent_id")
             if sent_id is None:
                 raise InputError(
@@ -112,7 +116,7 @@ def read_side(paths: list[str], conllu: dict[str, Any], label: str) -> dict[str,
             ):
                 raise InputError(f"{label} {path}: record {record['sequence']} is not from {conllu['path']}")
             records.append((path, sent_id, record))
-    return {"label": label, "conllu": conllu, "paths": [name for name, _ in streams], "records": records,
+    return {"label": label, "conllu": conllu, "breakdown": breakdown, "records": records,
             "complete": streams[0][1]["complete"]}
 
 
@@ -159,14 +163,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     counts: dict[tuple[str, tuple[str, ...]], list[int]] = {}
     shown: dict[tuple[str, tuple[str, ...]], list[dict[str, Any] | None]] = {}
-    per_stream: Counter[str] = Counter()
     try:
         for index, side in enumerate(sides):
             for path, sent_id, record in side["records"]:
                 key = (sent_id, unit(record, compared, f"{side['label']} {path}"))
                 counts.setdefault(key, [0, 0])[index] += 1
                 shown.setdefault(key, [None, None])[index] = record
-                per_stream[path] += 1
     except InputError as error:
         print(f"compare_paired_treebanks: {error}", file=sys.stderr)
         return 2
@@ -187,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         sys.stdout.write("\t".join(field.replace("\t", " ") for field in fields) + "\n")
     for side in sides:
-        streams = ", ".join(f"{path} {per_stream[path]}" for path in side["paths"])
+        streams = ", ".join(f"{path} {count}" for path, count in side["breakdown"])
         print(
             f"{side['label']}: {len(side['records'])} records ({streams}), "
             f"source_identity {side['complete']['source_identity']}, "

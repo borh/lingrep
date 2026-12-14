@@ -17,7 +17,7 @@ authoring reference.
 | [Markdown corpus dialect](markdown-corpus-dialect.md) | Markdown admission, section labels, and selection |
 | [TSV contracts](lingrep-tsv-contracts.md) | Generated current TSV field and ordering contracts |
 | [N-gram analysis](ngram-analysis.md) | One-to-five-token windows expressed with lingrep patterns |
-| [Gravity analysis](gravity-analysis.md) | External corpus-global analysis over query JSONL |
+| [Gravity analysis](gravity-analysis.md) | SQL over LX summary counts and lexical gravity from summaries or matches |
 | [Paired treebank comparison](paired-treebank-comparison.md) | One query rewritten for UD and SUD, compared occurrence by occurrence |
 | [Progress reporting](progress-reporting-guide.md) | Human and machine progress behavior |
 

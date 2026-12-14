@@ -46,14 +46,6 @@ macOS), `~/.zshrc` (`$ZDOTDIR/.zshrc` when set),
 Running the script again replaces the installed files without adding a second
 line.
 
-To update an installer-managed installation, download the latest `install.sh`
-with the commands above and run it with the same install-directory settings.
-Set `LING_VERSION` to select a specific release or roll back, then check
-`ling --version`. Check the release notes for prepared-corpus format changes
-before updating; incompatible artifacts must be rebuilt from source. Update
-Nix, Cargo, and distribution-managed installations through their original
-package manager.
-
 | Variable | Effect |
 |---|---|
 | `LING_VERSION=0.3.2` | Install that release instead of the script's own |
@@ -69,6 +61,32 @@ completion, add this line to `~/.zshrc` before `compinit` runs:
 ```zsh
 fpath=("${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions" $fpath)
 ```
+
+## Upgrade ling
+
+```bash
+ling self upgrade --check
+ling self upgrade
+ling --version
+```
+
+The check reports the installed and latest stable versions without changing
+the installation. To upgrade in place, `ling` checks the executable against
+the SHA-256 digest that `install.sh` saved in `.ling-install` beside it.
+It refreshes manual pages, completions and notices in the recorded data
+directory. It leaves shell startup files and dictionaries alone and skips
+equal or older releases. Check the release notes before upgrading if you use
+prepared corpora. Incompatible artifacts need rebuilding.
+
+If your version lacks this command or the receipt, rerun the latest
+`install.sh` with your original directory settings. For a rollback, set
+`LING_VERSION` when running the installer. Update Nix, Cargo and distribution
+packages through the original package manager.
+
+For the homepage mirror, keep `LING_DOWNLOAD_BASE` exported. The command
+reads the version line in `releases/latest/download/install.sh` and downloads
+the matching archive and checksum from `releases/download/v<version>/`.
+Use a trusted mirror because it supplies both files.
 
 ## Download an archive
 

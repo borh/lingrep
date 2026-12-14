@@ -5,7 +5,7 @@ from pathlib import Path
 from ._native import CompiledQuery, Schema, Sentence, Token
 from ._native import Engine as _Engine
 from .documents import from_spacy, from_stanza
-from .export_contract import require_complete
+from .export_contract import read_counts, read_export, require_complete
 from .ling import Ling, SearchError, SearchResults
 from .observations import (
     Address,
@@ -39,6 +39,8 @@ __all__ = [
     "join_annotations",
     "observation_rows",
     "prepared_token_batches",
+    "read_counts",
+    "read_export",
     "record_batches",
     "require_complete",
     "token_batches",

@@ -88,7 +88,8 @@ def convert(events, binding, corpus, catalog, vocabulary, exit_code):
         raise ValueError("this consumer supports one source file only")
     failed = exit_code != 0 or completion is None
     partial = (not failed and (completion["coverage"] != "full" or completion["termination"] != "eof"
-                              or "sample" in run or completion.get("state") != "known"))
+                              or run.get("sample") is not None or completion.get("retained_matches") is not None
+                              or completion.get("state") != "known"))
     matches = [event["data"] for event in events if event["type"] == "match"]
     if not run["char_offsets"]:
         raise ValueError("offset publication was unavailable for this run")

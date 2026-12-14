@@ -71,6 +71,8 @@ fn capability(command: &Command, path: &str) -> CapabilityData {
         path,
         "explore"
             | "serve"
+            | "self"
+            | "self upgrade"
             | "analyzer"
             | "analyzer prepare"
             | "corpus render"

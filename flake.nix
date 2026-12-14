@@ -153,6 +153,7 @@
               || isSqlxCache
               || isWebLabels
               || isDictionaryLicense
+              || (toString path == toString ./scripts/install.sh)
               || isAnalyzerRequirements
               || craneLib.filterCargoSources path type;
           };

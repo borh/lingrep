@@ -3,6 +3,9 @@ source: lingrep-core/tests/suite/compiler_stats_test.rs
 description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: report
 ---
+examples/gravity.lx
+  catalog  definitions=2 lexicon-members=0 expressions=8 references=0 depth=3 regex-bytes=0 metadata-bytes=34 expansion-work=8 nfa-states=7 transitions=8 source-bytes=153
+  document definitions=2 lexicon-members=0 expressions=8 references=0 depth=3 regex-bytes=0 metadata-bytes=34 expansion-work=8 nfa-states=7 transitions=8 source-bytes=153
 examples/occurrence-measures.lx
   catalog  definitions=4 lexicon-members=0 expressions=14 references=0 depth=3 regex-bytes=12 metadata-bytes=66 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1020
   document definitions=4 lexicon-members=0 expressions=14 references=0 depth=3 regex-bytes=12 metadata-bytes=66 expansion-work=0 nfa-states=0 transitions=0 source-bytes=1020

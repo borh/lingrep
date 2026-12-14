@@ -70,9 +70,9 @@ invocations report progress at least every 100K sentences.
 
 ### External gravity example
 
-The supported boundary is the canonical JSONL stream from `ling matches`.
-The [external gravity example](gravity-analysis.md) holds corpus-global
-maps in memory and has its own workload limits.
+The [external gravity example](gravity-analysis.md) accepts canonical JSONL
+from `ling summarize` or `ling matches`. It uses temporary SQLite storage.
+The matches path also holds distinct terms and pairs in memory.
 
 ## Development Workflow
 

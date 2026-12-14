@@ -4,6 +4,10 @@ description: "A per-catalog pin. After a reviewed change to a catalog under patt
 expression: baseline
 ---
 {
+    "examples/gravity.lx": {
+        "pattern pair": {},
+        "pattern word": {},
+    },
     "examples/occurrence-measures.lx": {
         "pattern bunsetsu_profile": {},
         "pattern chunk_script": {

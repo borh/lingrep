@@ -1,149 +1,88 @@
 #!/usr/bin/env python3
-"""Calculate adjacent-pair gravity from lingrep patterns-selected ling matches."""
+"""Compute lexical gravity from gravity.lx summaries or the union of match spans."""
 
 from __future__ import annotations
 
-import json
-import math
+import argparse
+import sqlite3
 import sys
 from collections import Counter
-from typing import TextIO
+from contextlib import closing
+from itertools import groupby, pairwise
+from pathlib import Path
 
-from export_contract import require_complete
+from aggregate import load_counts, query, read_counts
 
-SCHEMA = "lingrep.query/v2"
-
-
-def token_text(token: object) -> str:
-    if not isinstance(token, dict) or not isinstance(token.get("index"), int):
-        raise ValueError("token evidence must have an integer `index`")
-    attributes = token.get("attributes")
-    if not isinstance(attributes, dict) or not isinstance(attributes.get("text"), str):
-        raise ValueError("token evidence is missing string attribute `text`")
-    return attributes["text"]
+KEYS = {"pair": ("$l.text", "$r.text"), "word": ("text",)}
 
 
-def count_pairs(
-    source: TextIO,
-) -> tuple[Counter[tuple[str, str]], Counter[str], Counter[str]]:
-    pairs: Counter[tuple[str, str]] = Counter()
-    outgoing: Counter[str] = Counter()
-    incoming: Counter[str] = Counter()
-    run = None
-    emitted = 0
-    complete = False
-    current_ordinal: int | None = None
-    current_tokens: dict[int, str] = {}
-    closed_ordinal = -1
-
-    def finish_sentence() -> None:
-        nonlocal current_tokens, closed_ordinal
-        if current_ordinal is None:
-            return
-        sentence = [current_tokens[index] for index in sorted(current_tokens)]
-        for left, right in zip(sentence, sentence[1:]):
-            pairs[(left, right)] += 1
-            outgoing[left] += 1
-            incoming[right] += 1
-        closed_ordinal = current_ordinal
-        current_tokens = {}
-
-    for line_number, line in enumerate(source, 1):
-        if not line.strip():
-            continue
-        if complete:
-            raise ValueError("event follows the complete event")
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise ValueError(f"line {line_number}: invalid JSON: {error.msg}") from error
-        if not isinstance(event, dict) or event.get("schema") != SCHEMA:
-            raise ValueError(f"line {line_number}: expected {SCHEMA}")
-        event_type = event.get("type")
-        data = event.get("data")
-
-        if run is None:
-            if event_type != "run" or not isinstance(data, dict):
-                raise ValueError("stream must begin with a ling run event")
-            if data.get("mode") != "matches":
-                raise ValueError("gravity accepts only ling matches output")
-            run = data
-        elif event_type == "run":
-            raise ValueError("stream has more than one run event")
-        elif event_type == "match":
-            emitted += 1
-            if not isinstance(data, dict) or not isinstance(data.get("tokens"), list):
-                raise ValueError(f"line {line_number}: match is missing `tokens`")
-            ordinal = data.get("corpus_sentence_ordinal")
-            if not isinstance(ordinal, int) or ordinal < 0:
-                raise ValueError(f"line {line_number}: match has invalid sentence ordinal")
-            if current_ordinal != ordinal:
-                finish_sentence()
-                if ordinal <= closed_ordinal:
-                    raise ValueError("match events are not in sentence order")
-                current_ordinal = ordinal
-            for token in data["tokens"]:
-                text = token_text(token)
-                index = token["index"]
-                previous = current_tokens.setdefault(index, text)
-                if previous != text:
-                    raise ValueError("overlapping match evidence disagrees on token text")
-        elif event_type == "complete":
-            if not isinstance(data, dict):
-                raise ValueError("complete event is missing data")
-            require_complete(run, data, emitted=emitted)
-            complete = True
-        elif event_type != "definition":
-            raise ValueError(f"line {line_number}: unexpected event type `{event_type}`")
-
-    finish_sentence()
-    if not complete:
-        raise ValueError("gravity requires the final ling complete event")
-    return pairs, outgoing, incoming
+def match_counts(rows):
+    words = Counter()
+    pairs = Counter()
+    previous = -1
+    for ordinal, matches in groupby(
+        rows, lambda row: row.get("corpus_sentence_ordinal")
+    ):
+        if type(ordinal) is not int or ordinal <= previous:
+            raise ValueError("expected matches in increasing sentence order")
+        previous = ordinal
+        tokens = {}
+        for match in matches:
+            if not isinstance(match.get("tokens"), list):
+                raise TypeError("match is missing tokens")
+            for token in match["tokens"]:
+                if (
+                    not isinstance(token, dict)
+                    or type(token.get("index")) is not int
+                    or token["index"] < 0
+                ):
+                    raise ValueError("expected a nonnegative token index")
+                attrs = token.get("attributes")
+                if not isinstance(attrs, dict) or not isinstance(
+                    attrs.get("text"), str
+                ):
+                    raise TypeError("expected token text")
+                if tokens.setdefault(token["index"], attrs["text"]) != attrs["text"]:
+                    raise ValueError(
+                        "overlapping match evidence disagrees on token text"
+                    )
+        sentence = [tokens[i] for i in sorted(tokens)]
+        words.update(sentence)
+        pairs.update(pairwise(sentence))
+    for word, n in words.items():
+        yield "word", (word,), n
+    for pair, n in pairs.items():
+        yield "pair", pair, n
 
 
-def gravity_score(
-    left: str,
-    right: str,
-    count: int,
-    outgoing: Counter[str],
-    incoming: Counter[str],
-) -> float:
-    left_total = outgoing[left] + incoming[left]
-    right_total = outgoing[right] + incoming[right]
-    return math.log(count * outgoing[left] / left_total) + math.log(
-        count * incoming[right] / right_total
-    )
+def check_endpoints(db):
+    for position in (0, 1):
+        invalid = db.execute(
+            """
+            SELECT 1 FROM counts AS p
+            LEFT JOIN counts AS w ON w.pattern = 'word'
+                AND w.key = json_array(json_extract(p.key, ?))
+            WHERE p.pattern = 'pair'
+            GROUP BY w.key HAVING w.key IS NULL OR sum(p.n) > w.n LIMIT 1
+        """,
+            (f"$[{position}]",),
+        ).fetchone()
+        if invalid:
+            raise ValueError("pair endpoints exceed word frequencies")
 
 
-def analyze(source: TextIO, output: TextIO) -> None:
-    pairs, outgoing, incoming = count_pairs(source)
-    for (left, right), count in sorted(pairs.items()):
-        json.dump(
-            {
-                "left": left,
-                "right": right,
-                "count": count,
-                "score": gravity_score(left, right, count, outgoing, incoming),
-            },
-            output,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        output.write("\n")
-
-
-def main() -> int:
-    if len(sys.argv) != 1:
-        print("gravity: no options; selection belongs in the lingrep patterns catalog", file=sys.stderr)
-        return 2
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args()
     try:
-        analyze(sys.stdin, sys.stdout)
-    except (OSError, ValueError) as error:
-        print(f"gravity: {error}", file=sys.stderr)
-        return 2
-    return 0
+        counts = read_counts(sys.stdin, keys=KEYS, matches=match_counts)
+        with closing(sqlite3.connect("")) as db:
+            load_counts(db, counts)
+            check_endpoints(db)
+            query(db, Path(__file__).with_suffix(".sql").read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError, sqlite3.Error, OverflowError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

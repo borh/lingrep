@@ -3,6 +3,7 @@ source: lingrep-web/tests/suite/catalog_projection_baseline.rs
 description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: projections
 ---
+examples/gravity.lx: (None, [])
 examples/occurrence-measures.lx: (None, [])
 lingrep/tests/fixtures/lexicon-research-mix.lx: (None, [])
 lingrep/tests/fixtures/lexicon-semantic.lx: (None, [])

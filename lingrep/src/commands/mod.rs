@@ -132,6 +132,36 @@ pub fn dispatch(
             AnalyzerCommand::Packages(args) => analyzer_packages::run(args, output),
             AnalyzerCommand::Prepare(args) => analyzer::run(args, config, output),
         },
+        Command::SelfManage(crate::cli::SelfCommand::Upgrade { check }) => {
+            if output != crate::presentation::OutputMode::Human {
+                return Err(CliError::UnsupportedOutput {
+                    command: "self upgrade",
+                    output: if output == crate::presentation::OutputMode::Jsonl {
+                        "json"
+                    } else {
+                        "tsv"
+                    },
+                });
+            }
+            let status = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    include_str!("../../../scripts/install.sh"),
+                    "ling",
+                    "--self-upgrade",
+                ])
+                .arg(std::env::current_exe()?)
+                .args([
+                    env!("CARGO_PKG_VERSION"),
+                    if *check { "check" } else { "apply" },
+                ])
+                .status()?;
+            Ok(if status.success() {
+                CommandOutcome::Success
+            } else {
+                CommandOutcome::Failure
+            })
+        }
         Command::Doctor(args) => doctor::run(args, config, terminal, output),
         Command::Dictionary(args) => match &args.command {
             DictionaryCommand::List => dictionary::run_list(output),

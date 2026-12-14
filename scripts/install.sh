@@ -47,7 +47,7 @@ die() {
 }
 
 fetch() { # url output
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --location \
+    curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --location \
         --retry 3 --output "$2" "$1" || {
             status=$?
             location=${1#https://}
@@ -168,8 +168,8 @@ add_to_path() { # dir
 }
 
 install_file() { # source destination mode
-    staged="$(dirname "$2")/.$(basename "$2").install.$$"
     mkdir -p "$(dirname "$2")"
+    staged=$(mktemp "$(dirname "$2")/.ling-install.XXXXXX")
     cp "$1" "$staged"
     chmod "$3" "$staged"
     mv -f "$staged" "$2"
@@ -190,29 +190,56 @@ install_data() { # unpacked archive, data directory
     return 0
 }
 
+check_install() {
+    receipt="$dir/.ling-install"
+    [ -f "$receipt" ] && [ ! -L "$receipt" ] && [ -f "$dir/ling" ] && [ ! -L "$dir/ling" ] &&
+        [ "$(sed -n '1p' "$receipt")" = "$(sha256_of "$dir/ling")" ] ||
+        die "this binary is not managed by install.sh. Update it through your package manager or rerun the release installer."
+    data=$(sed -n '2p' "$receipt")
+    case "$data" in
+        /*) ;;
+        *) die "invalid installation receipt. Rerun the release installer." ;;
+    esac
+}
+
+upgrade() { # executable current-version check|apply
+    dir=$(dirname "$1")
+    if [ "$3" = apply ]; then
+        [ "$1" = "$dir/ling" ] || die "renamed executable. Use your package manager or the release installer."
+        check_install
+    fi
+
+    # Read only the version assignment. Never run code from the downloaded script.
+    fetch "${download_base%/download}/latest/download/install.sh" "$tmp/latest"
+    version=$(sed -n "s/^RELEASE_VERSION='\\([0-9][0-9.]*\\)'$/\\1/p" "$tmp/latest")
+    if ! printf '%s\n' "$version" | awk -F. '
+        NR != 1 || NF != 3 {exit 1}
+        {for (i=1; i<=3; i++) if ($i !~ /^(0|[1-9][0-9]*)$/) exit 1}
+    '; then
+        die "could not determine the latest release version"
+    fi
+    say "installed $2, latest release $version"
+    if ! awk -v current="$2" -v latest="$version" 'BEGIN {
+        split(current, a, "[.]"); split(latest, b, "[.]")
+        for (i=1; i<=3; i++) {
+            if (b[i]+0 > a[i]+0) exit 0
+            if (b[i]+0 < a[i]+0) exit 1
+        }
+        exit 1
+    }'; then
+        say "no upgrade needed"
+        exit 0
+    fi
+    if [ "$3" = check ]; then
+        say "upgrade available"
+        exit 0
+    fi
+}
+
 main() {
     [ -n "${HOME:-}" ] || die "HOME is not set"
     command -v curl >/dev/null 2>&1 || die "curl is required"
     command -v tar >/dev/null 2>&1 || die "tar is required"
-
-    version=${LING_VERSION:-$RELEASE_VERSION}
-    case "$version" in
-        *@*) die "this copy was not published with a release; set LING_VERSION, such as LING_VERSION=0.3.2" ;;
-    esac
-    printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
-        || die "LING_VERSION must look like 0.3.2, not '$version'"
-
-    dir=${LING_INSTALL_DIR:-$(xdg_dir "${XDG_BIN_HOME:-}" "$HOME/.local/bin")}
-    data=$(xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")
-    case "$dir" in
-        /*) ;;
-        *) die "LING_INSTALL_DIR must be an absolute path" ;;
-    esac
-    # These characters would break the quoted PATH line written to the startup file.
-    # shellcheck disable=SC1003
-    case "$dir" in
-        *'"'* | *'$'* | *'`'* | *'\'*) die "LING_INSTALL_DIR must not contain quotes, \$, \` or \\" ;;
-    esac
 
     download_base=${LING_DOWNLOAD_BASE:-$REPOSITORY/releases/download}
     case "$download_base" in
@@ -221,13 +248,38 @@ main() {
     esac
     download_base=${download_base%/}
 
-    target=$(detect_target)
-    name="ling-$version-$target"
-    base="$download_base/v$version"
-
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/lingrep-install.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 130' INT TERM
+
+    upgrading=false
+    if [ "${1:-}" = --self-upgrade ]; then
+        upgrading=true
+        upgrade "$2" "$3" "$4"
+    else
+        version=${LING_VERSION:-$RELEASE_VERSION}
+        case "$version" in
+            *@*) die "this copy was not published with a release; set LING_VERSION, such as LING_VERSION=0.3.2" ;;
+        esac
+        printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || die "LING_VERSION must look like 0.3.2, not '$version'"
+
+        dir=${LING_INSTALL_DIR:-$(xdg_dir "${XDG_BIN_HOME:-}" "$HOME/.local/bin")}
+        data=$(xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")
+        case "$dir" in
+            /*) ;;
+            *) die "LING_INSTALL_DIR must be an absolute path" ;;
+        esac
+        # These characters would break the quoted PATH line written to the startup file.
+        # shellcheck disable=SC1003
+        case "$dir" in
+            *'"'* | *'$'* | *'`'* | *'\'*) die "LING_INSTALL_DIR must not contain quotes, \$, \` or \\" ;;
+        esac
+    fi
+
+    target=$(detect_target)
+    name="ling-$version-$target"
+    base="$download_base/v$version"
 
     say "downloading ling $version for $target"
     fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz"
@@ -244,13 +296,22 @@ main() {
     tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
     [ -f "$tmp/$name/bin/ling" ] || die "$name.tar.gz has no bin/ling"
 
-    install_file "$tmp/$name/bin/ling" "$dir/ling" 755
-
-    reported=$("$dir/ling" --version 2>&1) || die "$dir/ling does not run: $reported"
-    [ "$reported" = "ling $version" ] || die "$dir/ling reports '$reported', expected 'ling $version'"
-    say "installed $reported to $dir/ling"
+    mkdir -p "$dir"
+    stage=$(mktemp -d "$dir/.ling-upgrade.XXXXXX")
+    trap 'rm -rf "$tmp" "$stage"' EXIT
+    candidate="$stage/ling"
+    cp "$tmp/$name/bin/ling" "$candidate"
+    chmod 755 "$candidate"
+    reported=$("$candidate" --version 2>&1) || die "downloaded ling does not run: $reported"
+    [ "$reported" = "ling $version" ] || die "downloaded ling reports '$reported', expected 'ling $version'"
+    if "$upgrading"; then check_install; fi
+    printf '%s\n%s\n' "$(sha256_of "$candidate")" "$data" >"$tmp/receipt"
     install_data "$tmp/$name" "$data"
+    mv -f "$candidate" "$dir/ling"
+    install_file "$tmp/receipt" "$dir/.ling-install" 644
+    say "installed $reported to $dir/ling"
     say "installed manual pages, shell completions and notices under $data"
+    if "$upgrading"; then return 0; fi
 
     add_to_path "$dir"
     found=$(command -v ling 2>/dev/null || true)

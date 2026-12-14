@@ -1211,3 +1211,27 @@ fn describe_lists_json_exactly_for_commands_that_accept_json() {
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
+
+#[test]
+fn self_upgrade_refuses_an_unmanaged_binary_before_fetching() {
+    let output = lingrep_without_dictionary()
+        .args(["self", "upgrade"])
+        .env(
+            "LING_DOWNLOAD_BASE",
+            "https://invalid.invalid/releases/download",
+        )
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("package manager"));
+    let check = lingrep_without_dictionary()
+        .args(["self", "upgrade", "--check"])
+        .env(
+            "LING_DOWNLOAD_BASE",
+            "http://invalid.invalid/releases/download",
+        )
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stderr).contains("https://"));
+}

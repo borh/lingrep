@@ -60,6 +60,9 @@ aligned = [e for e in aligned if e['type'] != 'match' or e['data']['corpus_sente
 aligned[-1]['data']['counters']['records_emitted'] = 1
 aligned[-1]['data']['counters'].pop('offsets_omitted', None)
 assert convert(aligned)[0]['status'] == 'completed'
+retained = copy.deepcopy(aligned)
+retained[-1]['data']['retained_matches'] = {'seen': 2, 'retained': 1}
+assert convert(retained)[0]['status'] == 'partial'
 sampled = copy.deepcopy(aligned); sampled[0]['data']['sample'] = {'rate_per_million': 500000, 'seed': 7, 'unit': 'sentence'}
 assert convert(sampled)[0]['status'] == 'partial'
 assert convert(events('sample.jsonl'))[0]['status'] == 'partial'

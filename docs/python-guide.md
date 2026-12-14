@@ -138,6 +138,37 @@ After iteration, `results.diagnostics` contains the warnings from `ling`.
 The Python package also emits them through `warnings`. A failed run raises
 `SearchError`, a `subprocess.CalledProcessError` that includes the reported errors.
 
+## Read grouped counts
+
+Run `ling --json summarize --top all` with a catalog that declares scalar
+keys and save the output to `summary.jsonl`. To count occurrences by pattern,
+consume the entire stream before using the totals.
+
+```python
+from collections import Counter
+from lingrep import read_counts
+
+totals = Counter()
+with open("summary.jsonl", "rb") as source:
+    for pattern, key, frequency in read_counts(source):
+        totals[pattern] += frequency
+print(totals)
+```
+
+Each key is a tuple of strings in catalog order. Pass
+`keys={"word": ("text",)}` to accept only rows with that pattern and
+projection. The final event checks coverage, record counts and whether
+every match contributed to a group. Discard intermediate results if
+iteration fails. The [gravity example](gravity-analysis.md) joins several
+patterns in SQLite and supplies a reducer for overlapping match spans.
+
+For a saved match stream or a summary whose definitions and provenance you
+need, iterate over `lingrep.read_export(source)`. It yields pairs of event type
+and data, including the initial `run` and final `complete`. Wait for the
+validated `complete` event before publishing results. The
+[occurrence comparison](../examples/compare_occurrences.py) uses this reader
+to check that both inputs cover the same analysis and scope.
+
 ## Count features in each unit
 
 Which sentences end in ませんか or ましょうか? Keep all sentences ending

@@ -26,7 +26,7 @@ make_archive() { # target [extra member]
     local name="ling-$version-$1" work="$temporary/archive-$1"
     rm -rf "$work"
     mkdir -p "$work/$name/bin"
-    printf '#!/bin/sh\necho "ling %s"\n' "$version" >"$work/$name/bin/ling"
+    printf '#!/bin/sh\necho "ling %s"\n' "${TEST_REPORTED_VERSION:-$version}" >"$work/$name/bin/ling"
     chmod 755 "$work/$name/bin/ling"
     mkdir -p "$work/$name/share/man/man1" "$work/$name/share/bash-completion/completions" \
         "$work/$name/share/fish/vendor_completions.d" "$work/$name/share/zsh/site-functions"
@@ -72,7 +72,7 @@ if [[ ${TEST_CURL_FAIL:-0} == 1 ]]; then
     if [[ $show_error == 1 ]]; then printf 'curl: failed URL: %s\n' "$url" >&2; fi
     exit 22
 fi
-[[ $url == https://github.com/borh/lingrep/releases/download/v* || $url == https://mirror.example/lingrep/releases/download/v* || $url == https://review-user:review-password@mirror.example/lingrep/releases/download/v* ]] || exit 22
+[[ $url == https://mirror.example/lingrep/releases/latest/download/install.sh || $url == https://github.com/borh/lingrep/releases/download/v* || $url == https://mirror.example/lingrep/releases/download/v* || $url == https://review-user:review-password@mirror.example/lingrep/releases/download/v* ]] || exit 22
 cp "$TEST_RELEASE/${url##*/}" "$output" 2>/dev/null || exit 22
 EOF
 cat >"$stubs/uname" <<'EOF'
@@ -199,6 +199,33 @@ for shell in "${shells[@]}"; do
     # LING_NO_MODIFY_PATH leaves startup files alone; a directory on PATH requires no line.
     run 0 LING_NO_MODIFY_PATH=1 && [[ ! -e "$home/.bashrc" && $out == *"not on PATH"* ]] || fail "LING_NO_MODIFY_PATH"
     run 0 LING_INSTALL_DIR="$temporary/onpath" PATH="$temporary/onpath:$stubs:$PATH" && [[ ! -e "$home/.bashrc" ]] || fail "directory already on PATH"
+
+    # Exercise the same installer entry point that the CLI embeds.
+    upgrade() {
+        env -i HOME="$home" SHELL=/bin/bash TMPDIR="$temporary" PATH="$stubs:$PATH" \
+            TEST_RELEASE="$release" TEST_CURL_LOG="$temporary/curl.log" \
+            TEST_UNAME_S=Linux TEST_UNAME_M=x86_64 LING_VERSION=0.0.1 \
+            LING_DOWNLOAD_BASE=https://mirror.example/lingrep/releases/download/ \
+            "$shell" "$repo_root/scripts/install.sh" --self-upgrade "$home/custom/ling" "$@" 2>&1
+    }
+    run 0 LING_INSTALL_DIR="$temporary/home/custom" XDG_DATA_HOME="$temporary/home/data" LING_NO_MODIFY_PATH=1
+    cp "$installer" "$release/install.sh"
+    echo 'exit 97' >>"$release/install.sh"
+    : >"$temporary/curl.log"
+    out=$(upgrade 9.8.6 check) && [[ $out == *"9.8.7"* && $(wc -l <"$temporary/curl.log") == 1 ]] || fail "check only"
+    out=$(upgrade 9.8.7 apply) && [[ $(wc -l <"$temporary/curl.log") == 2 ]] || fail "already current"
+    out=$(upgrade 9.10.0 apply) && [[ $(wc -l <"$temporary/curl.log") == 3 ]] || fail "no downgrade"
+    TEST_REPORTED_VERSION=0.0.1 make_archive x86_64-unknown-linux-gnu
+    if upgrade 9.8.6 apply >/dev/null; then fail "accepted mismatched binary"; fi
+    [[ $("$home/custom/ling" --version) == "ling $version" ]] || fail "wrong version replaced working binary"
+    make_archive x86_64-unknown-linux-gnu
+    printf 'bad' >>"$release/ling-$version-x86_64-unknown-linux-gnu.tar.gz"
+    if upgrade 9.8.6 apply >/dev/null; then fail "accepted corrupt archive"; fi
+    make_archive x86_64-unknown-linux-gnu
+    rm "$home/data/man/man1/ling.1"
+    out=$(upgrade 9.8.6 apply) && [[ -f "$home/data/man/man1/ling.1" && ! -e "$home/.bashrc" ]] || fail "custom upgrade: $out"
+    echo '# changed' >>"$home/custom/ling"
+    if upgrade 9.8.6 apply >/dev/null; then fail "replaced unmanaged executable"; fi
 
     # A tampered archive fails the checksum and installs nothing.
     cp "$release/ling-$version-x86_64-unknown-linux-gnu.tar.gz" "$temporary/good.tar.gz"

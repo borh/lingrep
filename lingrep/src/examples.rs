@@ -473,6 +473,20 @@ static SEMANTICS: &[CommandSemantics] = &[
         },
     },
     CommandSemantics {
+        command: "self",
+        input_modes: &[],
+        examples: ExamplePublication::Omitted {
+            reason: "installation management commands require a release source",
+        },
+    },
+    CommandSemantics {
+        command: "self upgrade",
+        input_modes: &[],
+        examples: ExamplePublication::Omitted {
+            reason: "requires a release source and can replace the installed executable",
+        },
+    },
+    CommandSemantics {
         command: "dictionary",
         input_modes: &[],
         examples: ExamplePublication::Omitted {

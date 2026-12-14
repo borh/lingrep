@@ -3,6 +3,7 @@ source: lingrep-core/tests/suite/catalog_examples.rs
 description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: counts
 ---
+examples/gravity.lx: 0
 examples/occurrence-measures.lx: 0
 lingrep/tests/fixtures/lexicon-research-mix.lx: 0
 lingrep/tests/fixtures/lexicon-semantic.lx: 0

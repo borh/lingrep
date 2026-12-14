@@ -5,6 +5,45 @@ expression: repository_catalog_fingerprints()
 ---
 [
     CatalogFingerprint {
+        source: "examples/gravity.lx",
+        definitions: 2,
+        catalog: [
+            (
+                "pair",
+                [
+                    (
+                        "key",
+                        "$l.text,$r.text",
+                    ),
+                ],
+            ),
+            (
+                "word",
+                [
+                    (
+                        "key",
+                        "text",
+                    ),
+                ],
+            ),
+        ],
+        policy: [],
+        required_attributes: [
+            "AttributeKey(\"upos\")",
+        ],
+        predicates: PredicateDigest(
+            "00c51a28a693921336f95105f2be75628ae9395e792daed3aca437800150469b",
+        ),
+        compiler_stats: CompilerStatsFingerprint {
+            definitions: 2,
+            expression_nodes: 8,
+            max_depth: 3,
+            reference_edges: 0,
+            nfa_states: 7,
+            transitions: 8,
+        },
+    },
+    CatalogFingerprint {
         source: "examples/occurrence-measures.lx",
         definitions: 4,
         catalog: [

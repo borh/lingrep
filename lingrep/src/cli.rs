@@ -302,6 +302,9 @@ pub enum Command {
     Diff(DiffArgs),
     /// List and install UniDic dictionaries for Japanese analysis.
     Dictionary(DictionaryArgs),
+    /// Manage this installation of ling.
+    #[command(name = "self", subcommand)]
+    SelfManage(SelfCommand),
     /// Prepare a Python analyzer in a directory you choose.
     Analyzer(AnalyzerArgs),
     /// Check the named dictionary, catalog and prepared corpus.
@@ -315,6 +318,19 @@ pub enum Command {
     Completions(CompletionsArgs),
     /// Write a manual page for every command to a directory.
     Manpages(ManpagesArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SelfCommand {
+    /// Upgrade an install.sh installation to the latest stable release.
+    ///
+    /// Use the original package manager for Nix, Cargo and distribution packages.
+    /// Set LING_DOWNLOAD_BASE to use a trusted release mirror.
+    Upgrade {
+        /// Compare versions without installing anything. Works for any installation.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -3114,7 +3130,8 @@ impl Cli {
                 normalization: args.normalization,
                 ..ResourceArgs::default()
             },
-            Command::Dictionary(_)
+            Command::SelfManage(_)
+            | Command::Dictionary(_)
             | Command::Fmt(_)
             | Command::Neighbors(_)
             | Command::Diff(_)

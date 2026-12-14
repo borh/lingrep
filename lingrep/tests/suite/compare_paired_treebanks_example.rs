@@ -201,6 +201,15 @@ fn paired_comparison_aligns_by_sent_id_and_word_id_and_pools_b_runs() {
     let direct = fixture.matches("direct.jsonl", SUD_DIRECT, "sud.conllu", "all");
     let via = fixture.matches("via.jsonl", SUD_VIA, "sud.conllu", "all");
 
+    let same_name = fixture.path("other/ud.jsonl");
+    std::fs::create_dir(same_name.parent().unwrap()).unwrap();
+    std::fs::copy(&direct, &same_name).unwrap();
+    let distinct = fixture.compare("ud.conllu", "sud.conllu", &ud, &[&same_name]);
+    assert_success(&distinct);
+    let report = String::from_utf8_lossy(&distinct.stderr);
+    assert!(report.contains("A: 3 records (ud.jsonl 3)"), "{report}");
+    assert!(report.contains("B: 2 records (ud.jsonl 2)"), "{report}");
+
     let output = fixture.compare("ud.conllu", "sud.conllu", &ud, &[&direct, &via]);
     assert_eq!(totals(&output), "shared 2, a_only 1, b_only 1");
     assert_eq!(

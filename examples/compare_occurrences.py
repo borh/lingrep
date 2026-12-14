@@ -19,9 +19,12 @@ import sys
 from collections import Counter
 from typing import Any, TextIO
 
-from export_contract import require_complete
-
-SCHEMA = "lingrep.query/v2"
+try:
+    from lingrep import read_export
+except ModuleNotFoundError as error:
+    if error.name != "lingrep":
+        raise
+    from export_contract import read_export
 
 
 class InputError(Exception):
@@ -29,49 +32,23 @@ class InputError(Exception):
 
 
 def read_stream(source: TextIO, label: str) -> dict[str, Any]:
-    run: dict[str, Any] | None = None
-    complete: dict[str, Any] | None = None
     patterns: list[str] = []
     records: list[dict[str, Any]] = []
-    for line_number, line in enumerate(source, 1):
-        if not line.strip():
-            continue
-        where = f"{label} line {line_number}"
-        if complete is not None:
-            raise InputError(f"{where}: event follows the complete event")
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise InputError(f"{where}: invalid JSON: {error.msg}") from error
-        if not isinstance(event, dict) or event.get("schema") != SCHEMA:
-            raise InputError(f"{where}: expected a {SCHEMA} event")
-        kind, data = event.get("type"), event.get("data")
-        if not isinstance(data, dict):
-            raise InputError(f"{where}: event has no data object")
-        if run is None:
-            if kind != "run" or data.get("mode") != "matches":
-                raise InputError(f"{label}: stream must begin with a `ling matches` run event")
-            if data.get("sample") is not None:
-                raise InputError(f"{label}: the run sampled the corpus; rerun without --sample")
-            run = data
-        elif kind == "definition":
-            if data.get("body", {}).get("kind") == "pattern":
-                patterns.append(data["name"])
-        elif kind == "match":
-            if "evidence" not in data:
-                raise InputError(f"{where}: match has no evidence; rerun with --evidence")
-            records.append(data)
-        elif kind == "complete":
-            complete = data
-        else:
-            raise InputError(f"{where}: unexpected `{kind}` event")
-    if run is None:
-        raise InputError(f"{label}: empty stream")
-    if complete is None:
-        raise InputError(f"{label}: no complete event; the run failed or was interrupted")
     try:
-        require_complete(run, complete, emitted=len(records))
-    except ValueError as error:
+        events = read_export(source)
+        _, run = next(events)
+        if run["mode"] != "matches":
+            raise InputError(f"{label}: expected a `ling matches` run")
+        for kind, data in events:
+            if kind == "definition" and data.get("body", {}).get("kind") == "pattern":
+                patterns.append(data["name"])
+            elif kind == "match":
+                if not isinstance(data.get("evidence"), dict):
+                    raise InputError(f"{label}: match has no evidence; rerun with --evidence")
+                records.append(data)
+            elif kind == "complete":
+                complete = data
+    except (TypeError, ValueError) as error:
         raise InputError(f"{label}: {error}") from error
     if not complete.get("analysis_identity"):
         raise InputError(f"{label}: the run has no corpus analysis identity (stdin input)")
