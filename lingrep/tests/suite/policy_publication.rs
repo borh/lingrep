@@ -1226,3 +1226,28 @@ fn distinct_histories_keep_only_the_selected_end_and_trace_local_assertions() {
         .count();
     assert_eq!(p, 2);
 }
+
+#[test]
+fn regular_path_witness_includes_revisited_nodes() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(
+        &fixture.patterns,
+        "dep := h:[text=研究] d:[text=だ] where $h -[path(. ^. .)]-> $d.",
+    )
+    .unwrap();
+    let out = fixture.run(&["matches", "--raw-matches", "--witnesses"]);
+    assert_success(&out, "path witness");
+    let events = parse_jsonl(&out.stdout);
+    let record = events
+        .iter()
+        .find(|e| e["data"]["pattern"] == "dep")
+        .expect("dep");
+    let starts = record["data"]["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == "path")
+        .map(|w| w["span"]["start"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(starts, [1, 0, 1, 0]);
+}

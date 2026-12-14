@@ -91,7 +91,7 @@ applies the corpus's text-use policy before writing or sharing results.
 from lingrep import Query, Tokenizer
 
 tokenizer = Tokenizer(workers=4)
-subject = Query("subject := (?<noun> [upos=NOUN]) [surface=が].").compile()
+subject = Query("subject := noun:[upos=NOUN] [surface=が].").compile()
 verb = Query("[upos=VERB].").compile()
 for sentence in tokenizer.analyze_pipe(["猫が眠る。", "犬が走る。"]):
     print([(token.surface, token.lemma, token["unidic.cform"]) for token in sentence])
@@ -340,7 +340,7 @@ or `Query.from_file(path)`. [Adapter setup](cli-usage-guide.md#use-an-external-p
 from lingrep.spacy_matcher import Matcher
 
 subjects = Matcher(
-    "subject := (?<noun> [upos=NOUN]) where (?<verb> [upos=VERB]) -[nsubj]-> $noun.",
+    "subject := noun:[upos=NOUN] where verb:[upos=VERB] -[nsubj]-> $noun.",
     attributes=("text", "upos", "dep.head", "dep.rel"),
 )
 for doc in nlp.pipe(texts):  # an existing spaCy or GiNZA pipeline
@@ -355,7 +355,7 @@ with the pattern and capture names.
 ```python
 from lingrep.stanza_matcher import Matcher
 
-articles = Matcher("article := (?<det> [upos=DET]).")
+articles = Matcher("article := det:[upos=DET].")
 for hit in articles(doc):  # an existing Stanza Document
     for word in hit.words:
         print(word.text, word.parent.text)

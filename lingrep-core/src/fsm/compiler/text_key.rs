@@ -53,6 +53,11 @@ pub(super) fn check_set_references(
                 }
             }
             for relation in enhanced_relations {
+                for op in relation.regular.as_deref().unwrap_or_default() {
+                    if let super::model::PathOp::Test { predicates, .. } = op {
+                        scan.test(predicates)?;
+                    }
+                }
                 for endpoint in [&relation.head, &relation.dependent] {
                     if let ParsedEnhancedEndpoint::Binding { test, .. } = endpoint {
                         scan.test(test)?;

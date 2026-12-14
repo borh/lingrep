@@ -7,6 +7,7 @@ export {
   ViewPlugin,
   Decoration,
   keymap,
+  lineNumbers,
   placeholder,
   hoverTooltip,
   showTooltip,

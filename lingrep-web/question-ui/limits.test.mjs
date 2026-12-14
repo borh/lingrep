@@ -39,6 +39,8 @@ test('a catalog diagnostic names its line and column in the page language withou
   const diagnostic={schema:'lingrep.diagnostic/v1',type:'diagnostic',data:{stage:'catalog',severity:'error',message:'invalid lingrep patterns syntax',location:{line:1,column:1,source_span:{start:0,end:17}}}};
   assert.match(diagnosticText(diagnostic,'ja'),/^1 行 1 文字目: パターンの書き方に誤りがあります。/);
   assert.match(diagnosticText(diagnostic,'en'),/^Line 1, column 1: The pattern is not written correctly\./);
+  const missing={...diagnostic,data:{...diagnostic.data,location:{line:1,column:18,source_span:{start:17,end:17}}}};
+  assert.match(diagnosticText(missing,'en','cat := [text=猫]'),/^Line 1, column 16:/);
   const other={...diagnostic,data:{...diagnostic.data,message:'unknown key `orth`',location:{line:3}}};
   assert.equal(diagnosticText(other,'ja'),'3 行: unknown key `orth`');
 });

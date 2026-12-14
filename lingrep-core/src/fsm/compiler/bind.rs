@@ -2001,8 +2001,12 @@ fn bind_relation_labels(
                     continue;
                 };
                 for member in members.iter() {
-                    match RelationLabel::parse(member) {
-                        Some(label) => push(label, *span, &mut labels, diagnostics),
+                    match RelationLabel::parse_term(member) {
+                        Some(expanded) => {
+                            for label in expanded {
+                                push(label, *span, &mut labels, diagnostics);
+                            }
+                        }
                         None => diagnostics.push(pending_diagnostic(
                             ctx.sources,
                             *span,
@@ -2069,6 +2073,37 @@ fn bind_enhanced_relations(
                 diagnostics,
             );
             BoundEnhancedRelation {
+                regular: relation.regular.as_ref().map(|ops| {
+                    ops.iter()
+                        .map(|op| {
+                            use super::model::PathOp;
+                            match op {
+                                PathOp::Step {
+                                    labels: (terms, span),
+                                    inverse,
+                                    next,
+                                } => PathOp::Step {
+                                    labels: bind_relation_labels(
+                                        terms,
+                                        *span,
+                                        test_spans,
+                                        ctx,
+                                        uses,
+                                        diagnostics,
+                                    ),
+                                    inverse: *inverse,
+                                    next: *next,
+                                },
+                                PathOp::Test { predicates, next } => PathOp::Test {
+                                    predicates: bind_token_test(predicates, ctx, uses, diagnostics),
+                                    next: *next,
+                                },
+                                PathOp::Split(a, b) => PathOp::Split(*a, *b),
+                                PathOp::Accept => PathOp::Accept,
+                            }
+                        })
+                        .collect()
+                }),
                 extent: relation.extent.map_ref(|(boundary, span)| {
                     bind_relation_labels(boundary, *span, test_spans, ctx, uses, diagnostics)
                 }),

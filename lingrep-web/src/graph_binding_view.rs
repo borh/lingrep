@@ -1,9 +1,74 @@
 //! The projection of a match's graph binding shared by the question API,
 //! which serializes it, and the workbench hit detail, which displays it.
 
+use lingrep_core::corpus::conllu::EnhancedNodeId;
 use lingrep_core::corpus::document_relations::DocumentBinding;
 use lingrep_core::fsm::{GraphBinding, GraphNodeAttribute};
 use serde::{Serialize, Serializer};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyWord {
+    pub id: String,
+    pub text: String,
+    pub focused: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyView {
+    pub head: DependencyWord,
+    pub dependent: DependencyWord,
+    pub relation: String,
+    pub enhanced: bool,
+}
+
+impl DependencyView {
+    pub(crate) fn new(
+        basic: Option<&lingrep_core::fsm::BasicDependency>,
+        bindings: &[GraphBinding],
+        focus: std::ops::Range<usize>,
+        text: impl Fn(usize) -> String,
+    ) -> Option<Self> {
+        let word = |node: EnhancedNodeId| {
+            let (text, focused) = match node {
+                EnhancedNodeId::Word { token_index } => {
+                    (text(token_index), focus.contains(&token_index))
+                }
+                EnhancedNodeId::Empty { .. } => (String::new(), false),
+            };
+            DependencyWord {
+                id: node.spelling(),
+                text,
+                focused,
+            }
+        };
+        if let Some(edge) = basic {
+            return Some(Self {
+                head: word(EnhancedNodeId::Word {
+                    token_index: edge.head,
+                }),
+                dependent: word(EnhancedNodeId::Word {
+                    token_index: edge.dependent,
+                }),
+                relation: edge.relation.to_string(),
+                enhanced: false,
+            });
+        }
+        bindings.iter().find_map(|binding| match binding {
+            GraphBinding::Edge {
+                head,
+                dependent,
+                relation,
+                ..
+            } => Some(Self {
+                head: word(*head),
+                dependent: word(*dependent),
+                relation: relation.to_string(),
+                enhanced: true,
+            }),
+            _ => None,
+        })
+    }
+}
 
 /// Serializes as one `graph_bindings` entry of a question-run row, in its
 /// `lingrep.query/v2` form.
@@ -50,6 +115,14 @@ impl GraphBindingView<'_> {
             GraphBinding::Edge {
                 head, dependent, ..
             } => format!("{} → {}", head.spelling(), dependent.spelling()),
+        }
+    }
+
+    pub fn missing_value(&self) -> Option<&'static str> {
+        match self.0 {
+            GraphBinding::Measure { value, .. } if value.number().is_none() => Some(value.status()),
+            GraphBinding::Count { value: None, .. } => Some("unknown"),
+            _ => None,
         }
     }
 

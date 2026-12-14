@@ -115,7 +115,7 @@ layer: "S2"
 category: "S2f 志向"
 examples: ["検討したい", "参照されたい"]
 research_classes: ["S2I"]
-たい := not_preceded_by([upos in {VERB, AUX}]) [upos in {VERB, AUX}]+ [text=たい & upos=AUX].
+たい := !preceded_by([upos in {VERB, AUX}]) [upos in {VERB, AUX}]+ [text=たい & upos=AUX].
 
 role: "research"
 layer: "S2"
@@ -182,7 +182,7 @@ examples: ["検討するそうだ"]
 groups: ["trailing_copula"]
 research_classes: ["S2G"]
 output_name: "そう"
-そうだ := not_preceded_by([unidic.cform=連用形-一般]) そう @DA.
+そうだ := !preceded_by([unidic.cform=連用形-一般]) そう @DA.
 
 role: "research"
 layer: "S2"

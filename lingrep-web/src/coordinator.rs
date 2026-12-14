@@ -85,12 +85,22 @@ pub struct LivePatternTotal {
     pub total: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveExample {
+    pub dependency: Option<crate::graph_binding_view::DependencyView>,
+    pub pattern: String,
+    pub left: String,
+    pub hit: String,
+    pub right: String,
+}
+
 /// A revision-bound, provisional summary of the corpus prefix scanned so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveSummary {
     pub revision: RevisionId,
     pub corpus_identity: CorpusIdentity,
     pub rows: Arc<[LivePatternTotal]>,
+    pub examples: Arc<Vec<LiveExample>>,
     pub preview: Arc<[crate::result_index::ResultOccurrence]>,
     pub capture_catalog: Arc<[crate::snapshot::CaptureDescriptor]>,
     pub publication_attributes: Arc<[AttributeKey]>,
@@ -882,6 +892,7 @@ async fn forward_progress(
                 corpus_identity: corpus_identity.clone(),
                 rows: update.rows,
                 preview: update.preview,
+                examples: update.examples,
                 capture_catalog: update.capture_catalog,
                 publication_attributes: update.publication_attributes,
             },
@@ -2513,6 +2524,7 @@ mod tests {
             .into_boxed_slice(),
             match_refs: vec![
                 MatchRef {
+                    basic_dependency: None,
                     sentence_index: 0,
                     span: 0..1,
                     pattern_key,
@@ -2523,6 +2535,7 @@ mod tests {
                     in_chain: false,
                 },
                 MatchRef {
+                    basic_dependency: None,
                     sentence_index: 1,
                     span: 0..1,
                     pattern_key,
@@ -2634,6 +2647,7 @@ mod tests {
             },
             rows: Arc::from([]),
             preview: Arc::from([]),
+            examples: Default::default(),
             capture_catalog: Arc::from([]),
             publication_attributes: Arc::from([]),
         }));
@@ -2708,6 +2722,7 @@ mod tests {
                 corpus_identity: CorpusIdentity::new("fixture"),
                 rows: Arc::from([]),
                 preview: Arc::from([]),
+                examples: Default::default(),
                 capture_catalog: Arc::from([]),
                 publication_attributes: Arc::from([]),
             },

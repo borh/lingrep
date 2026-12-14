@@ -2,7 +2,7 @@
   --pattern-font-mono: var(--mono, ui-monospace, SFMono-Regular, Consolas, "Noto Sans Mono CJK JP", monospace);
   --pattern-caret: light-dark(#111827, #e6e6e6);
   --pattern-selection: light-dark(rgb(37 99 235 / 25%), rgb(96 165 250 / 35%));
-  --pattern-mirror-border: light-dark(#9ca3af, #4b5563);
+  --pattern-mirror-border: light-dark(#76808f, #7c8797);
   --pattern-mirror-text: light-dark(#1f2937, #d1d5db);
   --pattern-status-text: light-dark(#4b5563, #9aa0a6);
   --pattern-tooltip-bg: light-dark(#ffffff, #23252b);
@@ -83,6 +83,12 @@
 }
 .pattern-editor-tools button:hover { text-decoration: underline; }
 .pattern-editor-tools input { margin: 0; accent-color: var(--pattern-focus); }
+.pattern-inspection { margin: .35rem 0; font-size: var(--text-sm, 0.8667rem); overflow-wrap: anywhere; }
+.pattern-inspection summary { cursor: pointer; color: var(--pattern-status-text); }
+.pattern-inspection dl { display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr); gap: .2rem 1rem; margin: .5rem 0; }
+.pattern-inspection dt { font-weight: 600; }
+.pattern-inspection dd { margin: 0; }
+.pattern-inspection p { margin: .25rem 0; }
 .pattern-editor-status { color: var(--pattern-status-text); font-size: var(--text-sm, 0.8667rem); margin: 0.35rem 0 0; overflow-wrap: anywhere; }
 .pattern-editor-status[data-invalid] { color: var(--error, light-dark(#991b1b, #fca5a5)); font-weight: 600; }
 .pattern-diagnostic-excerpt, .lx-diagnostic-excerpt { margin: .25rem 0; padding: .4rem; background: light-dark(#fff7ed, #3a2a12); color: light-dark(#9a3412, #fbbf24); white-space: pre-wrap; }
@@ -124,8 +130,26 @@
    prefers-color-scheme. Everything here rides the --pattern-* variables, which
    already flip in dark mode. */
 .pattern-editor .cm-editor .cm-panel.cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.35rem;
   border-block-start: 1px solid var(--pattern-mirror-border);
 }
+.pattern-editor .cm-editor .cm-panel.cm-search > :is(input, button, label) {
+  margin: 0;
+  min-height: 28px;
+  min-width: 28px;
+  max-width: 100%;
+}
+.pattern-editor .cm-editor .cm-panel.cm-search label {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.875rem;
+  padding-inline: 0.35rem;
+}
+.pattern-editor .cm-editor .cm-panel.cm-search br { flex-basis: 100%; }
 .pattern-editor .cm-editor .cm-panel.cm-search input[type="text"],
 .pattern-editor .cm-editor .cm-panel.cm-search input:not([type]) {
   background: var(--pattern-tooltip-bg);
@@ -154,6 +178,7 @@
   border-color: var(--pattern-focus);
 }
 .pattern-editor .cm-editor .cm-panel.cm-search [name="close"] {
+  position: static;
   background: transparent;
   background-image: none;
   border: 0;
@@ -218,3 +243,50 @@
 .pattern-live-summary table { width: 100%; border-collapse: collapse; font-size: var(--text-sm, 0.8667rem); }
 .pattern-live-summary th, .pattern-live-summary td { padding: .25rem .5rem; text-align: left; overflow-wrap: anywhere; }
 .pattern-live-summary th:last-child, .pattern-live-summary td:last-child { text-align: right; }
+
+.pattern-tool-hint { color: var(--pattern-status-text); }
+.pattern-preview {
+  width: min(54rem, 94vw);
+  max-height: 90dvh;
+  background: var(--pattern-tooltip-bg);
+  color: var(--pattern-mirror-text);
+  border: 1px solid var(--pattern-mirror-border);
+  padding: 1rem;
+}
+.pattern-preview::backdrop { background: rgb(0 0 0 / 40%); }
+.pattern-preview h2 { margin: 0; font-size: 1.15rem; }
+.pattern-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 25dvh;
+  font: 0.95rem/1.5 var(--pattern-font-mono);
+  margin: 0.4rem 0 1rem;
+}
+.pattern-preview mark { background: var(--pattern-selection); color: inherit; }
+.pattern-preview button { margin-inline-end: 0.75rem; }
+.pattern-preview [data-apply] { color: var(--pattern-focus); font-weight: 600; }
+.pattern-editor-tools [data-definition-jump] {
+  width: 12em;
+  max-width: 100%;
+  font: inherit;
+}
+@media (pointer: coarse), (max-width: 40rem) {
+  .pattern-editor .cm-editor .cm-panel.cm-search [name="search"] {
+    flex-basis: calc(100% - 48px);
+    margin-inline-end: 48px;
+  }
+  .pattern-editor .cm-editor .cm-panel.cm-search [name="close"] {
+    position: absolute;
+    top: 0.35rem;
+  }
+  .pattern-editor .cm-editor .cm-panels-bottom {
+    max-height: min(40dvh, 60%);
+    overflow-y: auto;
+  }
+  .pattern-editor .cm-editor .cm-panel.cm-search > :is(input, button, label),
+  .pattern-editor-tools :is(button, label, select), .pattern-preview button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

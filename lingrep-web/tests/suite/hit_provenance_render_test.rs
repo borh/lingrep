@@ -21,6 +21,8 @@ use crate::render_security_support::{
 
 fn fragment(provenance: Option<HitProvenance>) -> String {
     HitDetailFragment {
+        routes: Some(vec![]),
+        dependency: None,
         lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),

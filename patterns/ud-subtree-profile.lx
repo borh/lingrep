@@ -18,31 +18,31 @@ key: [$head.upos, $left.dep.rel, $left.upos, $right.dep.rel, $right.upos]
 topology: "fork"
 output_name: "two_dependents"
 pattern head_left_right :=
-  (?<head> []) []* (?<left> [@DEPENDENCY_RELATION]) []*
-  (?<right> [@DEPENDENCY_RELATION])
+  head:[] []* left:[@DEPENDENCY_RELATION] []*
+  right:[@DEPENDENCY_RELATION]
   where $head -[*]-> $left, $head -[*]-> $right.
 
 key: [$head.upos, $left.dep.rel, $left.upos, $right.dep.rel, $right.upos]
 topology: "fork"
 output_name: "two_dependents"
 pattern left_head_right :=
-  (?<left> [@DEPENDENCY_RELATION]) []* (?<head> []) []*
-  (?<right> [@DEPENDENCY_RELATION])
+  left:[@DEPENDENCY_RELATION] []* head:[] []*
+  right:[@DEPENDENCY_RELATION]
   where $head -[*]-> $left, $head -[*]-> $right.
 
 key: [$head.upos, $left.dep.rel, $left.upos, $right.dep.rel, $right.upos]
 topology: "fork"
 output_name: "two_dependents"
 pattern left_right_head :=
-  (?<left> [@DEPENDENCY_RELATION]) []*
-  (?<right> [@DEPENDENCY_RELATION]) []* (?<head> [])
+  left:[@DEPENDENCY_RELATION] []*
+  right:[@DEPENDENCY_RELATION] []* head:[]
   where $head -[*]-> $left, $head -[*]-> $right.
 
 key: [$head.upos, $middle.dep.rel, $middle.upos, $leaf.dep.rel, $leaf.upos]
 topology: "chain"
 pattern dependency_chain := any_order(
-  (?<head> []),
-  (?<middle> [@DEPENDENCY_RELATION]),
-  (?<leaf> [@DEPENDENCY_RELATION])
+  head:[],
+  middle:[@DEPENDENCY_RELATION],
+  leaf:[@DEPENDENCY_RELATION]
 )
   where $head -[*]-> $middle, $middle -[*]-> $leaf.

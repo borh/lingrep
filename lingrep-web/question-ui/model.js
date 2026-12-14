@@ -198,8 +198,12 @@ function noteText(message, locale) {
     return `${message}.`;
 }
 /** A catalog diagnostic as one located sentence in `locale`, followed by its notes; messages without a translation stay as the compiler wrote them. */
-export function diagnosticText(diagnostic, locale) {
-    const { line, column } = diagnostic.data.location ?? {};
+export function diagnosticText(diagnostic, locale, source) {
+    const { line, column: reported, source_span } = diagnostic.data.location ?? {};
+    const offset = source_span && source != null ? sourceSelection(source, source_span)?.[0] : undefined;
+    const column = offset != null && source != null
+        ? [...source.slice(source.lastIndexOf('\n', offset - 1) + 1, offset)].length + 1
+        : reported;
     const message = [diagnosticMessages[diagnostic.data.message]?.[locale] ?? diagnostic.data.message, ...(diagnostic.data.related_locations ?? []).map(note => noteText(note.message, locale))].join(' ');
     if (!line)
         return message;

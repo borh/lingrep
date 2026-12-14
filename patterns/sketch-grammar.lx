@@ -112,7 +112,7 @@ source: "JpWaC =modifier_Adv"
 examples: ["ゆっくり歩く", "少し変わっ"]
 key: [$head.first.norm, $collocate.norm]
 pattern sketch_adverb_modifies_predicate :=
-  (?<collocate> [unidic.pos1=副詞])
+  collocate:[unidic.pos1=副詞]
   (@sk_gap){0,2}
   (?<head> @sk_predicate).
 
@@ -192,6 +192,6 @@ source: "JpWaC bound_V/V_bound, て-linked branch only"
 examples: ["見てもらっ", "閉め切ってしまっ"]
 key: [$head.norm, $collocate.norm]
 pattern sketch_te_bound_verb :=
-  (?<head> [unidic.pos1=動詞])
+  head:[unidic.pos1=動詞]
   [unidic.orthbase in {て, で} & unidic.pos1=助詞 & unidic.pos2=接続助詞]
-  (?<collocate> [unidic.pos1=動詞]).
+  collocate:[unidic.pos1=動詞].

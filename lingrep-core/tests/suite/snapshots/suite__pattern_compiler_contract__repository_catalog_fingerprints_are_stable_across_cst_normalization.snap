@@ -973,7 +973,7 @@ expression: repository_catalog_fingerprints()
                     ),
                     (
                         "discriminator",
-                        "not_preceded_by(N に)\n",
+                        "\"!preceded_by(N に)\"\n",
                     ),
                     (
                         "examples",

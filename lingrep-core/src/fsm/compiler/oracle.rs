@@ -88,6 +88,7 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
                     return false;
                 };
                 match &constraint.comparison {
+                    NodeComparison::NextWord => positions[1] == positions[0] + 1,
                     NodeComparison::SourceOrder => {
                         positions.windows(2).all(|pair| pair[0] < pair[1])
                     }
@@ -1243,6 +1244,7 @@ mod tests {
         // generator regression that stops emitting one fails here.
         let tokens = [token("a"), token("x"), token("z")];
         for source in [
+            "pattern p := !preceded_by([text=z]) [text=x] !followed_by([text=a]).",
             "pattern p := preceded_by([text=a]) [text=x].",
             "pattern p := not_preceded_by([text=z]) [text=x].",
             "pattern p := [text=x] followed_by([text=z]).",
@@ -1485,6 +1487,18 @@ mod tests {
             let expected = execution_oracle_with_spans(&definition, &rows, annotated.spans());
             assert_eq!(expected.len(), usize::from(governor.is_some()));
             assert_eq!(bound.find_matches(&annotated).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn adjacent_words_match_the_execution_oracle() {
+        let tokens = [token("a"), token("a"), token("b")];
+        for source in [
+            "p := a:[] b:[] where next_word($a, $b).",
+            "p := a:[] b:[] where next_word($b, $a).",
+            "p := a:[] [] b:[] where next_word($a, $b).",
+        ] {
+            assert_execution_oracle(source, &tokens);
         }
     }
 

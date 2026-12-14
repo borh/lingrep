@@ -242,6 +242,11 @@ fn definition_calls(
             }
         }
         for relation in enhanced_relations {
+            for op in relation.regular.as_deref_mut().unwrap_or_default() {
+                if let super::model::PathOp::Test { predicates, .. } = op {
+                    test_calls(predicates, instances)?;
+                }
+            }
             for endpoint in [&mut relation.head, &mut relation.dependent] {
                 if let ParsedEnhancedEndpoint::Binding { test, .. } = endpoint {
                     test_calls(test, instances)?;

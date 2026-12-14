@@ -7,7 +7,7 @@ import {expectedAnalysis,defaultView,parseView,locationHash,locationURL,question
 import type {ViewLocation, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
 import { begin, receive, receiveUpdate, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
-import {boundOutside,dependencyView,evidenceWords,hasDependencies,annotatedBunsetsu,bunsetsuStarts,dependencyUnits,focusLayout,verticalArcs,headLabel,valueName,tokenDetails as detailsOf} from './dependency.js';
+import {boundOutside,dependencyView,evidenceWords,matchValues,hasDependencies,annotatedBunsetsu,bunsetsuStarts,dependencyUnits,focusLayout,verticalArcs,headLabel,valueName,tokenDetails as detailsOf} from './dependency.js';
 import type {Arc,DependencyView,EvidenceWord,DetailRow} from './dependency.js';
 
 import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, diagnosticText } from './model.js';
@@ -38,7 +38,8 @@ const tokenDetails=document.createElement('details');tokenDetails.id='token-deta
 const tokenSummary=document.createElement('summary');tokenDetails.append(tokenSummary);
 const dependencyPanel=$('#dependency-panel');
 for(const element of [...tokenLab.children].slice(1))if(element!==dependencyPanel)tokenDetails.append(element);
-tokenLab.append(focusedSentence,exampleSteps,dependencyPanel,tokenDetails);
+const valueList=document.createElement('dl');valueList.className='match-values';valueList.hidden=true;
+tokenLab.append(focusedSentence,exampleSteps,valueList,dependencyPanel,tokenDetails);
 const sourceRow=(id:string)=>{const row=document.createElement('p');row.id=id;row.className='source-links';row.setAttribute('role','group');row.setAttribute('aria-labelledby',`${id}-label`);row.hidden=true;return row;};
 const tokenSourceLinks=sourceRow('token-source-links');tokenLab.querySelector(':scope>header')!.after(tokenSourceLinks);
 const readerPanel=$<HTMLDialogElement>('#inspector');
@@ -277,11 +278,13 @@ function focusSource(from:number|null,to=from){
   const input=$<HTMLTextAreaElement>('#source');input.focus();if(from!=null)input.setSelectionRange(from,to??from);
   void loadPatternEditor().then(editor=>{if(editor&&!$('#source-editor').hidden)editor.selectSource(input,from??0,to??from??0);});
 }
-function editFailedPattern(focus=true){
+function editFailedPattern(){
   const run=state.current,diagnostic=patternFailure(run);if(!run||!diagnostic)return;
-  $('#source-editor').hidden=false;$('#edit-source').setAttribute('aria-expanded','true');void loadPatternEditor();
+  showSourceEditor(true);void loadPatternEditor();
   const input=$<HTMLTextAreaElement>('#source');
-  if(focus){const span=diagnostic.data.location?.source_span;const range=span&&input.value===run.source?sourceSelection(run.source,span):null;focusSource(range?.[0]??null,range?.[1]);}
+  const span=diagnostic.data.location?.source_span;
+  const range=span&&input.value===run.source?sourceSelection(run.source,span):null;
+  focusSource(range?.[0]??null,range?.[1]);
 }
 editError.addEventListener('click',()=>editFailedPattern());
 const limitChoices=document.createElement('details');limitChoices.id='limit-choices';limitChoices.className='limit-choices';limitChoices.hidden=true;editError.after(limitChoices);
@@ -347,9 +350,10 @@ const post = <T = {id: string}>(path:string,body:object={},signal?:AbortSignal) 
 
 function translate() {
   document.documentElement.lang = locale;document.title=locale==='ja'?'問い · lingrep':'Question · lingrep';void editorLocale?.(locale);
-  localizeExample();renderDependencies();if(tokenData&&inspecting)selectToken(tokenIndex);
+  localizeExample();renderMatchValues();renderDependencies();if(tokenData&&inspecting)selectToken(tokenIndex);
   if(readerContentKey)void localizeReader($('#document-body')).catch(()=>{});
   for (const element of document.querySelectorAll<HTMLElement>('[data-t]')) element.textContent = t(element.dataset.t??'');
+  showSourceEditor(!$('#source-editor').hidden);
   $('#language').textContent = locale === 'en' ? '日本語' : 'English';
   $('.sentence-period').textContent = locale === 'ja' ? 'を' : '.';
   $('#corpus-join').textContent=locale==='ja'?'':' in ';
@@ -417,6 +421,27 @@ async function refreshConfiguration(){
   updateCorpus();
 }
 
+function showSourceEditor(open:boolean){
+  $('#source-editor').hidden=!open;
+  $('#toggle-source').setAttribute('aria-expanded',String(open));
+  $('#toggle-source').textContent=open?(locale==='ja'?'ソースを閉じる':'Hide source'):(locale==='ja'?'ソースを編集':'Edit source');
+}
+
+function draftFeedback(){
+  const current=state.current,source=$<HTMLTextAreaElement>('#source');
+  const invalid=source.getAttribute('aria-invalid')==='true';
+  $('#draft-note').hidden=invalid;
+  const failure=patternFailure(current);
+  if(failure&&current){
+    const stale=current.source!==source.value;
+    $('#error').hidden=stale||invalid&&!$('#source-editor').hidden;
+    editError.hidden=stale;
+    if(!stale&&!invalid)return;
+  }else if(current)return;
+  $('#status-dot').className=invalid?'status-dot failed':'status-dot';
+  $('#status').textContent=invalid?(locale==='ja'?'パターンを修正してから検索してください。':'Fix the pattern error before searching.'):t('ready');
+}
+
 function updateDraft(commit: boolean | Event=true) {
   const source = $<HTMLTextAreaElement>('#source').value;
   scheduleWorkbenchLink();
@@ -428,6 +453,8 @@ function updateDraft(commit: boolean | Event=true) {
   renderLimits(limit);
   const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || draftOverlaps!==ranRecipe?.overlaps || (limit?.pattern??null)!==(ranRecipe?.pattern??null) || (limit?.document??null)!==(ranRecipe?.document??null));
   $('#draft-badge').hidden = !dirty;
+  $('#draft-badge').textContent=state.completed?t('edited'):(locale==='ja'?'変更あり・未検索':'Edited · not searched yet');
+  if(commit)draftFeedback();
   if(!config||!controls)return;
   const evidence=displayedEvidence();
   const params: Record<string,string|number>={...questionDocument(),behavior:$<HTMLSelectElement>('#behavior').value};
@@ -560,7 +587,7 @@ function connect(id: string) {
         if(view)void navigateView(hrefFor(snapshot,view),true,'replace');
         if(occurrence)void openOccurrence(snapshot,occurrence);
         if (!state.previous && !$('#source-editor').contains(document.activeElement)) {
-          $('#source-editor').hidden=true;
+          showSourceEditor(false);
           $('#edit-source').setAttribute('aria-expanded','false');
         }
         sessionStorage.setItem('ling-questions-completed',snapshot.id);
@@ -591,12 +618,12 @@ function render(force=false) {
   $('#error').hidden=!current?.error;
   const diagnostic=patternFailure(current),line=diagnostic?.data.location?.line;
   const located=current?.phase==='failed'?(current.diagnostics??[]).filter(d=>d.data.stage==='catalog'&&d.data.severity==='error'):[];
-  $('#error').textContent=located.length?located.map(d=>diagnosticText(d,locale)).join('\n'):current?overflowText(current)??runError(current,t)??'':'';
+  $('#error').textContent=located.length?located.map(d=>diagnosticText(d,locale,current?.source)).join('\n'):current?overflowText(current)??runError(current,t)??'':'';
   renderLimitChoices(current);
   currentCorpus.hidden=!(current?.phase==='failed'&&(current.error_code==='analysis_changed'||current.error_code==='vectors_changed'&&config?.vectors_blake3));currentCorpus.textContent=current?.error_code==='vectors_changed'?(locale==='ja'?'現在の単語ベクトルで検索':'Search with the current word vectors'):t('searchCurrentCorpus');
   editError.hidden=!diagnostic;
   editError.textContent=line?(locale==='ja'?`${line} 行目のパターンを修正`:`Edit pattern at line ${line}`):(locale==='ja'?'パターンを修正':'Edit pattern');
-  if(diagnostic&&current&&revealedFailure!==current.id){revealedFailure=current.id;editFailedPattern($<HTMLTextAreaElement>('#source').value===current.source);}
+  if(diagnostic&&current&&current.source===$<HTMLTextAreaElement>('#source').value&&revealedFailure!==current.id){revealedFailure=current.id;editFailedPattern();}
   $('#status-dot').className='status-dot '+(current?.phase ?? '');
   if (current) {
     const prefix=isReplay?t('replayed'):t('real');
@@ -604,6 +631,7 @@ function render(force=false) {
     $('#status').textContent = current.phase==='running' ? `${prefix} · ${t('running')} · ${current.definitions.length>1?(locale==='ja'?`${count(current.definitions.length)} 定義の合計 ${count(current.received)} ${t('soFar')}`:`${count(current.received)} ${t('soFar')} across ${count(current.definitions.length)} definitions`):`${count(current.received)} ${t('soFar')}`}${keeping?' · '+t('keeping'):''}` : current.phase==='complete' ? `${isReplay?t('replayed')+' · ':''}${t('completed')}` : current.phase==='cancelled' ? t('stopped') : overflowed(current)&&!limitChoices.hidden?t('chooseDefinition') : state.previous?t('failedKeep'):t('errorRetry');
     $('#live-counts').innerHTML=Object.entries(current.counts).filter(([name])=>name===(selection.get(current.id)??current.definitions[0])).map(([name,total])=>`<span>${escape(name)} <strong>${count(total)}</strong>${current.phase==='running'?` <span>${locale==='ja'?'件（途中）':'so far'}</span>`:locale==='ja'?' 件':''}</span>`).join('');
   } else $('#status').textContent=t('ready');
+  draftFeedback();
   const behavior=$<HTMLSelectElement>('#behavior').value as Behavior;
   const pinned=!documentSections.size&&(!!viewEvidence&&current?.phase==='complete'&&viewEvidence.id!==current.id||behavior==='keep'&&inspecting&&tokenLab.isConnected&&!tokenLab.hidden&&state.current?.phase==='complete'&&inspecting.run.id!==state.current.id);
   $('#show-latest').hidden=!pinned;
@@ -1521,6 +1549,7 @@ async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement) {
     for(const corpusText of [focusedSentence,$('#token-ribbon'),$('#dependency-diagram'),$('#dependency-evidence')])corpusText.lang=corpusLang(run.dataset);
     focusedSentence.innerHTML=escape(before)+'<mark>'+escape(hit)+'</mark>'+escape(after);
     renderSourceLinks(tokenSourceLinks,row);
+    renderMatchValues();
     const roles=new Map(evidenceWords(row,data.tokens.length).filter(word=>word.roles.length).map(word=>[word.index,word.roles.join(' ')]));
     $('#token-ribbon').innerHTML=data.tokens.map(token=>{const bound=roles.get(token.index);return `<button type="button" data-token="${token.index}" class="${token.index>=row.span.start&&token.index<row.span.end?'is-hit':''}${bound?' bound':''}"${bound?` data-roles="${escape(bound)}"`:''}>${escape(surfaceOf(token))}</button>`;}).join('');
     const keys=Object.keys(data.tokens[tokenIndex].attributes);
@@ -1670,6 +1699,11 @@ addEventListener('beforeprint',()=>{for(const chips of document.querySelectorAll
 function relationCell(rel:string){const gloss=named('dep.rel',rel);return gloss?`${escape(gloss)} <code>${escape(rel)}</code>`:escape(rel);}
 function relationGloss(rel:string){const gloss=named('dep.rel',rel);return gloss?` <span class="dependency-gloss">${escape(gloss)}</span>`:'';}
 function roleTags(roles:readonly string[]){return roles.map(role=>`<span class="dependency-role">${escape(role)}</span>`).join('');}
+function renderMatchValues(){
+  const values=inspecting?matchValues(inspecting.row,locale):[];
+  valueList.hidden=!values.length;
+  valueList.innerHTML=values.map(({label,value})=>`<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('');
+}
 function renderDependencies(){
   const tokens=tokenData?.tokens,row=inspecting?.row;
   const storedChunks=annotatedBunsetsu(tokenData?.spans??[],tokens??[]);
@@ -1864,7 +1898,12 @@ readingOptions.addEventListener('keydown',event=>{
   if(event.target instanceof HTMLInputElement&&event.key==='Enter'&&!event.ctrlKey&&!event.metaKey&&!event.altKey)event.preventDefault();
 });
 $('#query-form').addEventListener('submit',search);
-$<HTMLTextAreaElement>('#source').addEventListener('input',updateDraft);
+$('#source').addEventListener('input',()=>{
+  $('#source').removeAttribute('aria-invalid');
+  updateDraft();
+});
+$('#source').addEventListener('pattern:invalid',draftFeedback);
+$('#source').addEventListener('pattern:valid',draftFeedback);
 
 $<HTMLSelectElement>('#corpus').addEventListener('change',()=>{analysisExpectation=null;updateCorpus();updateDraft();void patternEditor?.then(editor=>editor?.recheck($<HTMLTextAreaElement>('#source')));});
 $('#format-source').addEventListener('click',()=>{void patternEditor?.then(editor=>editor?.formatCurrent($<HTMLTextAreaElement>('#source')));});
@@ -1884,9 +1923,14 @@ $('#edit-source').addEventListener('click',()=>{
   if(menuDefinitions().length){if(definitionMenu.hidden)openDefinitionMenu();else closeDefinitionMenu();return;}
   openSourceEditor();
 });
+$('#toggle-source').addEventListener('click',()=>{
+  closeDefinitionMenu(false);
+  openSourceEditor();
+});
 function openSourceEditor(){
-  const editor=$('#source-editor');editor.hidden=!editor.hidden;$('#edit-source').setAttribute('aria-expanded',String(!editor.hidden));
-  if(editor.hidden)return;
+  showSourceEditor(!!$('#source-editor').hidden);
+  draftFeedback();
+  if($('#source-editor').hidden)return;
   const input=$<HTMLTextAreaElement>('#source'),at=definitionOffset(input.value,$('#source-label').textContent??'');
   focusSource(at<0?null:at);
   if(at<0)return;
@@ -1916,7 +1960,7 @@ function renderDefinitionMenu(){
   const filterLabel=ja?'定義を絞り込む':'Filter definitions';
   const filter=definitions.length>12?`<input type="search" class="definition-filter" aria-label="${filterLabel}" placeholder="${filterLabel}">`:'';
   const actions=`<p class="definition-actions">${counted.length?'':`<button type="button" data-definition="" aria-pressed="${chosen===null}">${ja?'すべての定義を検索':'Search every definition'}</button>`}<button type="button" data-edit-source>${ja?'パターンのソースを編集':'Edit the pattern source'}</button></p>`;
-  const markup=`<h2 id="definition-menu-title">${ja?'検索する定義を選択':'Choose a definition to search'} (${count(definitions.length)})</h2>${filter}${actions}<ul>${definitions.filter(definition=>!definition.count_only).map(item).join('')}</ul>${counted.length?`<h3>${ja?'頻度表のみ':'Counts only (see Frequencies)'}</h3><p>${ja?'語ごとの件数を数える定義です。用例を一覧するには数が多すぎます。':'These definitions count words; they have too many matches to list.'}</p><ul>${counted.map(item).join('')}</ul>`:''}`;
+  const markup=`<h2 id="definition-menu-title">${ja?'検索可能な定義':'Searchable definitions'} (${count(definitions.length-counted.length)})</h2>${filter}${actions}<ul>${definitions.filter(definition=>!definition.count_only).map(item).join('')}</ul>${counted.length?`<h3>${ja?'頻度表のみ':'Counts only (see Frequencies)'}</h3><p>${ja?'語ごとの件数を数える定義です。用例を一覧するには数が多すぎます。':'These definitions count words; they have too many matches to list.'}</p><ul>${counted.map(item).join('')}</ul>`:''}`;
   definitionMenu.setAttribute('aria-labelledby','definition-menu-title');
   if(renderSignatures.get(definitionMenu)===markup)return;
   const previousFilter=definitionMenu.querySelector<HTMLInputElement>('.definition-filter');
@@ -1931,7 +1975,7 @@ function renderDefinitionMenu(){
   if(focused)[...definitionMenu.querySelectorAll<HTMLElement>('button,a')].find(control=>control.textContent===focused.textContent)?.focus({preventScroll:true});
 }
 function openDefinitionMenu(){
-  $('#source-editor').hidden=true;definitionMenu.hidden=false;$('#edit-source').setAttribute('aria-expanded','true');
+  showSourceEditor(false);definitionMenu.hidden=false;$('#edit-source').setAttribute('aria-expanded','true');
   renderDefinitionMenu();
   if(frequencyPairs===undefined)void loadFrequencyPairs().then(()=>{if(!definitionMenu.hidden)renderDefinitionMenu();});
   (definitionMenu.querySelector<HTMLElement>('.definition-filter')??definitionMenu.querySelector<HTMLElement>('[aria-pressed=true]')??definitionMenu.querySelector<HTMLElement>('button,a'))?.focus({preventScroll:true});

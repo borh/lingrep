@@ -1,0 +1,16 @@
+<div class="dependency-example" role="group" aria-label="Matched dependency" data-i18n-aria-label="hit.dependency">
+  <span class="dependency-word">
+    <span class="visually-hidden" data-i18n="hit.dependency_head">Head</span>
+    {% if edge.head.focused %}<mark>{{ edge.head.text }}</mark>{% else %}{{ edge.head.text }}{% endif %}
+    <small>#{{ edge.head.id }}</small>
+  </span>
+  <span class="dependency-arrow">
+    <code>{% if edge.enhanced %}enhanced {% endif %}{{ edge.relation }}</code>
+    <svg aria-hidden="true" width="100%" height="10"><line x1="0" y1="5" x2="100%" y2="5"/><path d="M -5 -4 L 0 0 L -5 4"/></svg>
+  </span>
+  <span class="dependency-word">
+    <span class="visually-hidden" data-i18n="hit.dependency_dependent">Dependent</span>
+    {% if edge.dependent.focused %}<mark>{{ edge.dependent.text }}</mark>{% else %}{{ edge.dependent.text }}{% endif %}
+    <small>#{{ edge.dependent.id }}</small>
+  </span>
+</div>

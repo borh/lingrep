@@ -67,6 +67,7 @@ fn fixture(
         }]
         .into_boxed_slice(),
         match_refs: vec![MatchRef {
+            basic_dependency: None,
             sentence_index: 0,
             span: 1..2,
             pattern_key: key,
@@ -95,6 +96,7 @@ fn fixture_two_refs(
     let key = snapshot_mut.match_refs[0].pattern_key;
     snapshot_mut.match_refs = vec![
         MatchRef {
+            basic_dependency: None,
             sentence_index: 0,
             span: 0..1,
             pattern_key: key,
@@ -105,6 +107,7 @@ fn fixture_two_refs(
             in_chain: false,
         },
         MatchRef {
+            basic_dependency: None,
             sentence_index: 0,
             span: 1..2,
             pattern_key: key,

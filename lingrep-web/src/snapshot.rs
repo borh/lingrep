@@ -147,6 +147,8 @@ pub struct CaptureSpanRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchRef {
+    #[serde(skip)]
+    pub basic_dependency: Option<Box<lingrep_core::fsm::BasicDependency>>,
     pub sentence_index: u64,
     pub span: Range<usize>,
     pub pattern_key: PatternKey,

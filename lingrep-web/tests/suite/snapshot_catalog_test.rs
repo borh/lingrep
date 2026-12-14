@@ -136,6 +136,7 @@ fn reference_ordinal_is_scoped_to_its_pattern() {
         .into_boxed_slice(),
         match_refs: vec![
             MatchRef {
+                basic_dependency: None,
                 sentence_index: 0,
                 span: 0..1,
                 pattern_key: first,
@@ -146,6 +147,7 @@ fn reference_ordinal_is_scoped_to_its_pattern() {
                 in_chain: false,
             },
             MatchRef {
+                basic_dependency: None,
                 sentence_index: 0,
                 span: 1..2,
                 pattern_key: second,

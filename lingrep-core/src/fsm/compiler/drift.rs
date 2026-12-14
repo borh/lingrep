@@ -349,6 +349,7 @@ enum CanonicalEnhancedEndpoint {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CanonicalEnhancedRelation {
+    regular: Option<super::model::BoundPath>,
     extent: super::model::RelationExtent<RelationLabels<super::model::RelationLabel>>,
     layer: super::model::DependencyLayer,
     polarity: super::model::RelationPolarity,
@@ -631,6 +632,19 @@ impl Canonicalizer<'_> {
                             };
                         let labels = sorted(&relation.labels);
                         CanonicalEnhancedRelation {
+                            regular: relation.regular.clone().map(|mut ops| {
+                                use super::model::PathOp;
+                                for op in std::sync::Arc::make_mut(&mut ops) {
+                                    match op {
+                                        PathOp::Step { labels, .. } => *labels = sorted(labels),
+                                        PathOp::Test { predicates, .. } => {
+                                            *predicates = canonical_branches(predicates)
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                ops
+                            }),
                             extent: relation.extent.map_ref(sorted),
                             layer: relation.layer,
                             polarity: relation.polarity,

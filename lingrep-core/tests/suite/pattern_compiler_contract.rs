@@ -4481,6 +4481,7 @@ fn regexes_in_measure_and_dependent_tests_are_charged_regex_bytes() {
         "p := [] measure count(match.words[lemma ~ /終止形/]) as $n.",
         "p := (?<v> []) measure count($v -[*]-> [lemma ~ /終止形/]) as $n.",
         "p := (?<v> []) where $v -[*]-> [lemma ~ /終止形/].",
+        "p := v:[] where $v -[path(. [lemma ~ /終止形/] obj)]-> d:[].",
     ] {
         assert_eq!(bytes(source), body, "{source}");
     }
@@ -7460,4 +7461,240 @@ fn independent_scalar_bindings_compare_their_own_values() {
         find("p := [lemma=${?x}] [lemma=${?y}] [lemma=${?x}] [lemma=${?y}]."),
         expected
     );
+}
+
+#[test]
+fn focused_dependency_and_count_queries_preserve_complete_matches() {
+    let sentence = "1\tA\tA\tNOUN\t_\t_\t3\tobj\t_\t_\n\
+                    2\tB\tB\tNOUN\t_\t_\t3\tobj\t_\t_\n\
+                    3\tdoes\tdo\tVERB\t_\t_\t0\troot\t_\t_\n\
+                    4\twaits\twait\tVERB\t_\t_\t3\tconj\t_\t_\n";
+    let run = |body: &str| {
+        let source = format!("p := {body}.");
+        let compiled = compile_catalog(
+            PatternSource::named("focus.lx", &source),
+            CompileLimits::default(),
+        )
+        .expect("valid dependency query")
+        .matcher;
+        let bound = compiled
+            .bind(&lingrep_core::corpus::conllu::token_schema())
+            .unwrap();
+        bound
+            .find_matches(&conllu_sentence(sentence, &bound))
+            .unwrap()
+    };
+    for (short, explicit, hits) in [
+        (
+            "(?<verb> [upos=VERB]) -[family(obj)]-> _",
+            "(?<verb> [upos=VERB]) where $verb -[obj|obj:*]-> _",
+            1,
+        ),
+        (
+            "(?<noun> [upos=NOUN]) <-[family(obj)]- (?<v> [])",
+            "(?<noun> [upos=NOUN]) where (?<v> []) -[obj|obj:*]-> $noun",
+            2,
+        ),
+        (
+            "[upos=VERB] -[obj]-> _",
+            "(?<focus> [upos=VERB]) where $focus -[obj]-> _",
+            1,
+        ),
+        (
+            "[] -[obj]-> [upos=NOUN]",
+            "(?<focus> []) where $focus -[obj]-> [upos=NOUN]",
+            1,
+        ),
+        (
+            "[] -[obj]-> (?<o> [])",
+            "(?<focus> []) where $focus -[obj]-> (?<o> [])",
+            2,
+        ),
+        (
+            "[upos=NOUN] <-[obj]- [upos=VERB]",
+            "(?<focus> [upos=NOUN]) where (?<head> [upos=VERB]) -[obj]-> $focus",
+            2,
+        ),
+        (
+            "[] <-[obj]- _",
+            "(?<focus> []) where (?<head> []) -[obj]-> $focus",
+            2,
+        ),
+        (
+            "[] <-[obj]- (?<v> [])",
+            "(?<focus> []) where (?<v> []) -[obj]-> $focus",
+            2,
+        ),
+        (
+            "(?<v> [upos=VERB]) where count($v -[obj]-> []) as $n",
+            "(?<v> [upos=VERB]) where $v -[obj]-> [] as $n",
+            2,
+        ),
+        (
+            "(?<v> [upos=VERB]) where count($v -[obj]-> []{2}) as $n",
+            "(?<v> [upos=VERB]) where $v -[obj]-> []{2} as $n",
+            1,
+        ),
+    ] {
+        let tree = parse_with_pinned_grammar(&format!("p := {short}."));
+        let root = tree.root_node();
+        assert!(!root.has_error(), "{root}");
+        let kind = if short.contains("count(") {
+            "dependent_count_constraint"
+        } else {
+            "focused_dependency"
+        };
+        assert_eq!(count_named_nodes(root, kind), 1);
+        let actual = run(short);
+        assert_eq!(actual.len(), hits, "{short}");
+        assert_eq!(actual, run(explicit), "{short}");
+    }
+}
+
+#[test]
+fn dependency_endpoint_repairs_distinguish_binding_from_existence() {
+    for (query, hint, anonymous) in [
+        (
+            "p := (?<v> []) where $v -[obj]-> $o.",
+            "one match per assignment",
+            true,
+        ),
+        (
+            "p := (?<v> []) where not $v -[obj]-> $o.",
+            "in the pattern",
+            false,
+        ),
+        (
+            "p := (?<v> []) where $o -[obj]-> $v.",
+            "in the pattern",
+            false,
+        ),
+        (
+            "p := (?<v> []) where $v -[enhanced obj]-> $o.",
+            "one-word capture",
+            false,
+        ),
+        (
+            "p := (?<v> [] []) where $v -[obj]-> _.",
+            "inferred width 2",
+            false,
+        ),
+        (
+            "p := (?<v> []+) where $v -[enhanced obj]-> (?<o> []).",
+            "1+",
+            false,
+        ),
+    ] {
+        let error = compile_catalog(
+            PatternSource::named("repair.lx", query),
+            CompileLimits::default(),
+        )
+        .err()
+        .unwrap();
+        let message = &error.diagnostics[0].message;
+        assert!(message.contains(hint), "{query} {message}");
+        if anonymous {
+            assert!(message.contains("`o:[]`"));
+        }
+        assert_eq!(message.contains("`_`"), anonymous, "{query} {message}");
+    }
+    for endpoint in ["o:[]", "_"] {
+        let query = format!("p := (?<v> []) where $v -[obj]-> {endpoint}.");
+        compile_catalog(
+            PatternSource::named("repair.lx", &query),
+            CompileLimits::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn dependency_errors_show_an_applicable_repair() {
+    for (query, hint) in [
+        ("p := (?<v> []) where $v -[obj]-> $o.", "o:[]"),
+        ("p := (?<v> []) where $v -[obj]-> _{2}.", "[]{2}"),
+        ("p := (?<v> []) where $v -[enhanced obj]-> _.", "d:[]"),
+        ("p := (?<v> []) where $v <-[obj]- (?<o> []).", "head"),
+        ("p := [upos=VERB] -[obj]-> .", "endpoint"),
+        ("p := [] <-[obj]- .", "endpoint"),
+        ("p := (?<v> []) where $v -[obj]-> .", "endpoint"),
+        ("p := (?<v> []) where count($v -[obj]-> _) as $n.", "[]"),
+        ("p := [] <-[obj]-> [].", "one direction"),
+        ("p := [] -[]-> _.", "label"),
+    ] {
+        let error = compile_catalog(
+            PatternSource::named("repair.lx", query),
+            CompileLimits::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.diagnostics[0].message.contains(hint), "{error:?}");
+    }
+}
+
+#[test]
+fn compact_word_bindings_and_adjacency_filter_complete_assignments() {
+    let sentence = "1\tsaw\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+                    1.1\tpro\tpro\tNOUN\t_\t_\t_\t_\t1:obj\t_\n\
+                    2\tA\ta\tNOUN\t_\t_\t1\tobj\t1:obj\t_\n\
+                    3\t,\t,\tPUNCT\t_\t_\t1\tpunct\t1:punct\t_\n\
+                    4\tB\tb\tNOUN\t_\t_\t1\tobj\t1:obj\t_\n";
+    let run = |source: &str| {
+        let compiled = compile_catalog(
+            PatternSource::named("next.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        let bound = compiled
+            .matcher
+            .bind(&lingrep_core::corpus::conllu::token_schema())
+            .unwrap();
+        let record = lingrep_core::corpus::conllu::Reader::new(sentence.as_bytes(), "next")
+            .next()
+            .unwrap()
+            .unwrap();
+        let input = BoundSentenceInput::new(
+            record.project(bound.projection()).unwrap(),
+            EnhancedGraphInput::Observation(record.enhanced_graph().clone()),
+        );
+        bound.find_matches_input(&input).unwrap()
+    };
+    for layer in ["", "enhanced "] {
+        let source = format!(
+            "p := v:[upos=VERB & text=saw] where next_word($v, $o), $v -[{layer}obj]-> o:[]."
+        );
+        let tree = parse_with_pinned_grammar(&source);
+        for kind in ["named_group", "graph_node_binding", "next_word_constraint"] {
+            assert_eq!(count_named_nodes(tree.root_node(), kind), 1);
+        }
+        let expected = run(&format!(
+            "p := (?<v> [upos=VERB & text=saw]) where $v -[{layer}obj]-> (?<o> [text=A])."
+        ));
+        assert_eq!(expected.len(), 1);
+        assert_eq!(run(&source), expected);
+        assert!(run(&source.replace("$v, $o", "$o, $v")).is_empty());
+    }
+    assert!(run("p := a:[text=A] [] b:[text=B] where next_word($a,$b).").is_empty());
+    assert_eq!(
+        run("p := !preceded_by([]) v:[] !followed_by([text=B])."),
+        run("p := not_preceded_by([]) (?<v> []) not_followed_by([text=B]).")
+    );
+}
+
+#[test]
+fn pinned_regular_path_distinguishes_repetition_from_relation_families() {
+    let tree = parse_with_pinned_grammar(
+        "p := v:[] where $v -[path((^obj* | family(obj)) [upos=VERB] .)]-> d:[], $v -[obj*]-> $d.",
+    );
+    let root = tree.root_node();
+    assert!(!root.has_error(), "{root}");
+    for (kind, count) in [
+        ("regular_path", 1),
+        ("path_repeat", 1),
+        ("path_step", 3),
+        ("path_wildcard", 1),
+        ("label_set", 1),
+    ] {
+        assert_eq!(count_named_nodes(root, kind), count, "{root}");
+    }
 }

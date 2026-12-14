@@ -353,32 +353,52 @@ impl BoundCatalog {
             tokens: input.words(),
             projection: &self.projection,
         };
+        self.compiled
+            .try_find_matches_with(&tokens, self.input_graph(input)?, context, output)
+            .map_err(BoundExecutionError::Resource)
+    }
+
+    /// Replay the positive dependency paths of a raw match from this input.
+    /// Each route runs from the left endpoint to the right in clause order.
+    ///
+    /// # Errors
+    /// Returns a binding error for incompatible inputs or a resource error
+    /// when reconstructing the selected routes exceeds the sentence budget.
+    pub fn dependency_routes(
+        &self,
+        input: &BoundSentenceInput,
+        raw: &Match,
+    ) -> Result<Vec<Vec<crate::corpus::conllu::EnhancedNodeId>>, BoundExecutionError> {
+        self.validate_tokens(input.words())?;
+        let tokens = BoundExecutionTokens {
+            tokens: input.words(),
+            projection: &self.projection,
+        };
+        self.compiled
+            .dependency_routes(&tokens, self.input_graph(input)?, raw)
+            .map_err(BoundExecutionError::Resource)
+    }
+
+    fn input_graph<'a>(
+        &self,
+        input: &'a BoundSentenceInput,
+    ) -> Result<Option<&'a crate::corpus::conllu::EnhancedGraph>, BoundExecutionError> {
         if !self.compiled.requires_enhanced_graph() {
-            return self
-                .compiled
-                .try_find_matches_with(&tokens, None, context, output)
-                .map_err(BoundExecutionError::Resource);
+            return Ok(None);
         }
-        match input.enhanced_graph() {
-            EnhancedGraphInput::NotRequested => Err(BoundExecutionError::EnhancedGraphNotRequested),
-            EnhancedGraphInput::Observation(observation) => {
-                let Some(graph) = observation.complete() else {
-                    return self
-                        .compiled
-                        .try_find_matches_with(&tokens, None, context, output)
-                        .map_err(BoundExecutionError::Resource);
-                };
-                if graph.word_count() != input.words().len() {
-                    return Err(BoundExecutionError::EnhancedGraphWordCountMismatch {
-                        expected: input.words().len(),
-                        actual: graph.word_count(),
-                    });
-                }
-                self.compiled
-                    .try_find_matches_with(&tokens, Some(graph), context, output)
-                    .map_err(BoundExecutionError::Resource)
-            }
+        let EnhancedGraphInput::Observation(observation) = input.enhanced_graph() else {
+            return Err(BoundExecutionError::EnhancedGraphNotRequested);
+        };
+        let graph = observation.complete();
+        if let Some(graph) = graph
+            && graph.word_count() != input.words().len()
+        {
+            return Err(BoundExecutionError::EnhancedGraphWordCountMismatch {
+                expected: input.words().len(),
+                actual: graph.word_count(),
+            });
         }
+        Ok(graph)
     }
 
     #[must_use]

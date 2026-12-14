@@ -121,6 +121,21 @@ async fn stale_detail_revision_never_reinterprets_pattern_key() {
     )
     .unwrap();
     assert!(html.contains("Newer results are available"), "{html}");
+    let stale = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/hit-detail/{}/{}/0/0",
+                    workbench.as_str(),
+                    first.0
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), axum::http::StatusCode::CONFLICT);
+    assert!(!body_string(stale).await.contains("data-route-node"));
     assert_eq!(ready.decoded_block_count(), before);
 }
 

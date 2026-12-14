@@ -1302,16 +1302,18 @@ async fn command_summaries_keep_kwic_wide_and_cluster_controls_preserve_focus()
         wait_for(&driver, "return !!document.querySelector('.cm-lint-marker-warning')", "the unused-fragment warning").await?;
         driver.execute("document.querySelector('input[name=derive_compounds]').checked = false; document.querySelector('[data-corpus-search]').requestSubmit()", vec![]).await?;
         wait_for(&driver, "return !!document.querySelector('.kwic-row') && !!document.querySelector('[data-cli-command]')", "the concordance and its command summary").await?;
-        let layout = driver.execute("const r = document.querySelector('.pattern-rail').getBoundingClientRect(); const d = document.querySelector('.detail-panel').getBoundingClientRect(); return {rail:r.toJSON(), detail:d.toJSON(), overflow:document.documentElement.scrollWidth-innerWidth};", vec![]).await?.json().clone();
-        assert!(layout["detail"]["x"].as_f64().unwrap() >= layout["rail"]["right"].as_f64().unwrap(), "{layout}");
-        assert!(layout["detail"]["width"].as_f64().unwrap() > 800.0, "{layout}");
-        assert!(layout["overflow"].as_f64().unwrap() <= 1.0, "{layout}");
         driver.find(By::Css(".kwic-row")).await?.click().await?;
-        wait_for(&driver, "return !!document.querySelector('#inspector-dock:not([hidden]) .hit-detail')", "the docked inspector").await?;
+        wait_for(&driver, "return !!document.querySelector('.kwic-inspector-row .hit-detail')", "inline details beside the editor").await?;
+        driver.find(By::Css("[data-editor-fold]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('#inspector-dock:not([hidden]) .hit-detail')", "selection survives folding").await?;
         let inspector = driver.execute("const d = document.querySelector('.detail-panel').getBoundingClientRect(); const i = document.querySelector('#inspector-dock').getBoundingClientRect(); return [d.width, i.left >= d.right - 1];", vec![]).await?.json().clone();
         assert!(inspector[0].as_f64().unwrap() > 400.0, "{inspector}");
         assert_eq!(inspector[1], true);
         driver.find(By::Css("#inspector-dock [data-inspector-close]")).await?.click().await?;
+        let layout = driver.execute("const r = document.querySelector('.pattern-rail').getBoundingClientRect(); const d = document.querySelector('.detail-panel').getBoundingClientRect(); return {rail:r.toJSON(), detail:d.toJSON(), overflow:document.documentElement.scrollWidth-innerWidth};", vec![]).await?.json().clone();
+        assert!(layout["detail"]["x"].as_f64().unwrap() >= layout["rail"]["right"].as_f64().unwrap(), "{layout}");
+        assert!(layout["detail"]["width"].as_f64().unwrap() > 800.0, "{layout}");
+        assert!(layout["overflow"].as_f64().unwrap() <= 1.0, "{layout}");
         crate::resize(&driver, 390, 900).await?;
         let mobile = driver.execute("return [document.querySelector('.detail-panel').getBoundingClientRect().width, document.documentElement.scrollWidth - innerWidth]", vec![]).await?.json().clone();
         assert!(mobile[0].as_f64().unwrap() > 300.0, "{mobile}");
@@ -1439,6 +1441,9 @@ async fn workbench_checks_fragment_examples_and_jumps_to_the_checked_source() ->
             )
             .await?;
         wait_for(&driver, &format!("return {jump}?.disabled"), "stale jump refused").await?;
+        observed(&driver, "return !document.querySelector('[data-sample-stale]').hidden", json!(true), "previous example labelled").await?;
+        driver.execute("const text = document.querySelector('[data-inline-sample-text]'); text.value = ''; text.dispatchEvent(new Event('input', {bubbles:true}));", vec![]).await?;
+        observed(&driver, "return document.querySelector('#inline-sample-results').childElementCount", json!(0), "clearing the sample clears results").await?;
         Ok(())
     }
     .await;
@@ -1527,12 +1532,77 @@ async fn editor_lint_preserves_source_and_rewrites_undo_individually() -> WebDri
         let value = "return document.querySelector('#sample-pattern').value";
         observed(&driver, value, json!(source), "lint preserves the draft").await?;
         let simplified = "猫 := 猫 [upos=VERB & lemma=する].\n";
+        driver.find(By::Css(".pattern-editor-tools [data-mode=simplify]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('.pattern-preview[open]')", "preview before cancellation").await?;
+        driver.find(By::Css(".pattern-preview button")).await?.send_keys(Key::Escape).await?;
+        wait_for(&driver, "return !document.querySelector('.pattern-preview')", "dismissed preview").await?;
+        observed(&driver, value, json!(source), "Escape preserves the draft").await?;
         for (mode, expected) in [("simplify", simplified), ("normalize", "猫 := 猫 [lemma=する & upos=VERB].\n")] {
             driver.find(By::Css(format!(".pattern-editor-tools [data-mode='{mode}']"))).await?.click().await?;
+            wait_for(&driver, "return !!document.querySelector('.pattern-preview[open]')", "rewrite preview").await?;
+            observed(&driver, "return document.querySelector('.pattern-preview pre:last-of-type').textContent", json!(expected), "preview matches the proposed source").await?;
+            driver.find(By::Css(".pattern-preview [data-apply]")).await?.click().await?;
             wait_for(&driver, &format!("{value} === {}", json!(expected)), mode).await?;
         }
         driver.find(By::Css(".cm-content")).await?.send_keys(crate::MOD + "z").await?;
         observed(&driver, value, json!(simplified), "undo only normalization").await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn live_workbench_waits_for_composition_and_keeps_the_editor_focused() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve_sectioned(true).await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(format!("{}workbench", served.base.trim_end_matches("sample"))).await?;
+        wait_for(&driver, "return !!document.querySelector('#corpus-editor .cm-content')", "editor").await?;
+        driver.execute(r#"
+          window.editor = document.querySelector('#corpus-editor .cm-content');
+          window.posts = [];
+          const field = document.querySelector('#corpus-pattern');
+          window.edit = source => {
+              field.value = source;
+              field.dispatchEvent(new Event('input', {bubbles:true}));
+          };
+          field.addEventListener('pattern:valid', e => window.checked = e.detail.source);
+          field.form.addEventListener('htmx:beforeRequest', e => {
+              if (e.detail.elt === field.form) posts.push(field.value);
+          });
+          editor.focus();
+          window.editorTop = editor.getBoundingClientRect().top;
+          editor.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+          edit('p := [text=OTHER].');
+          edit('p := [text=HIT].');
+        "#, vec![]).await?;
+        wait_for(&driver, "return window.checked === 'p := [text=HIT].'", "checked draft").await?;
+        observed(&driver, "return posts", json!([]), "no search during composition").await?;
+        driver.execute("editor.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))", vec![]).await?;
+        wait_for(&driver, "return !!document.querySelector('#pattern-rows tr[data-exact-total=\"4\"]')", "live matches").await?;
+        wait_for(&driver, "return !!document.querySelector('.kwic-row')", "loaded lines").await?;
+        two_frames(&driver).await?;
+        observed(&driver, "return Math.abs(editor.getBoundingClientRect().top - editorTop) < 2", json!(true), "stationary editor").await?;
+        observed(&driver, "return document.activeElement === editor", json!(true), "focus after search").await?;
+        driver.execute("window.checked = null; document.querySelector('[data-live-search]').focus();", vec![]).await?;
+        wait_for(&driver, "return !!window.checked", "blur check").await?;
+        observed(&driver, "return document.querySelector('#corpus-pattern').value", json!("p := [text=HIT]."), "inspecting results leaves the draft untouched").await?;
+        driver.execute("editor.focus(); edit('p := [');", vec![]).await?;
+        wait_for(&driver, "return !!document.querySelector('#results-stale .stale-notice')", "previous results marked").await?;
+        driver.execute("document.querySelector('[data-live-search]').click(); edit('p := [text=OTHER].');", vec![]).await?;
+        wait_for(&driver, "return window.checked === 'p := [text=OTHER].'", "paused draft").await?;
+        observed(&driver, "return posts", json!(["p := [text=HIT]."]), "only the final valid live edit").await?;
+        driver.execute("editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true}))", vec![]).await?;
+        wait_for(&driver, "return !!document.querySelector('#pattern-rows tr[data-exact-total=\"2\"]')", "manual matches").await?;
+        observed(&driver, "return editor.offsetHeight > 0", json!(true), "manual search keeps editor open").await?;
+        driver.execute("editor.focus(); edit('p := [text=rare].');", vec![]).await?;
+        wait_for(&driver, "return window.checked === 'p := [text=rare].'", "valid paused edit").await?;
+        driver.find(By::Css("[data-live-search]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('#pattern-rows tr[data-exact-total=\"1\"]')", "resumed search").await?;
+        observed(&driver, "return posts.slice(2)", json!(["p := [text=rare]."]), "resuming posts the untouched draft once").await
     }.await;
     driver.quit().await?;
     served.server.abort();

@@ -44,13 +44,14 @@ pub(crate) use sentence_filter::derive_sentence_filter;
 pub use sentence_filter::{SentenceFilter, SentenceFilterTerm};
 
 pub use analysis::{AttributeReferenceSite, CatalogAnalysis, ExclusionSite, LexiconProjectionSite};
+pub use analyze::DefinitionInspection;
 pub use capture_key::CaptureKeyEdit;
 pub use definition_coverage::{
     DefinitionCoverage, DefinitionHits, EmittingCoverage, HelperCoverage,
 };
 pub use diagnostic::{
     CompileError, Diagnostic, DiagnosticCode, DiagnosticLocation, DiagnosticSeverity,
-    FullWidthCharacter, RelatedDiagnosticLocation,
+    EndpointRepair, FullWidthCharacter, RelatedDiagnosticLocation,
 };
 pub use diagram::{DiagramCatalog, DiagramError, PatternDiagram};
 pub use drift::{
@@ -121,6 +122,7 @@ impl<'a> PatternSource<'a> {
 /// A complete immutable matcher, non-fatal diagnostics, and compile metrics.
 #[derive(Clone)]
 pub struct CompileOutput {
+    pub inspections: Vec<DefinitionInspection>,
     pub capture_key_edits: Vec<CaptureKeyEdit>,
     pub matcher: CompiledCatalog,
     pub diagnostics: Vec<Diagnostic>,
@@ -631,7 +633,8 @@ fn compile_program(
     );
     let capture_key_edits =
         capture_key::editable_capture_keys(&catalog_policy, &execution, &bound.sources);
-    analyze_program(&mut execution, &bound.sources)?;
+    let mut inspections = analyze_program(&mut execution, &bound.sources)?;
+    DefinitionInspection::attach_attributes(&mut inspections, &analysis);
     if inspection.candidates || inspection.witnesses {
         for definition in &mut execution {
             definition.route = model::ExecutionRoute::WholeDefinition;
@@ -685,6 +688,7 @@ fn compile_program(
     });
 
     Ok(CompileOutput {
+        inspections,
         capture_key_edits,
         matcher,
         diagnostics,

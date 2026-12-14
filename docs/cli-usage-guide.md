@@ -106,6 +106,12 @@ tests, shortens `{0,1}` to `?`, turns singleton sets into equality tests
 and combines alternatives such as `[upos=VERB | upos=NOUN]` into
 `[upos in {VERB, NOUN}]`.
 
+For dependency searches, `--simplify` combines adjacent alternatives such
+as `obj|obj:*` into `family(obj)`. It leaves literal sets alone. A single
+positive basic edge can go directly after its named anchor. For example,
+`v:[upos=VERB] where $v -[obj]-> _` becomes
+`v:[upos=VERB] -[obj]-> _`. Both forms keep `$v` available in `key:`.
+
 Find repetitions such as 降っても降っても by requiring the same lemma
 before each ても. Compare two spellings of the pattern with `--normalize`.
 
@@ -1415,8 +1421,8 @@ uv run --no-project --with rhoknp==1.8.2 python "$adapter" \
   import-knp parsed.knp --semantic-relations > parsed.conllu
 ling corpus build --output parsed.lingcorpus parsed.conllu
 ling --json matches --corpus parsed.lingcorpus --pattern '
-  object := (?<predicate> [lemma=読む])
-    where relation(pas, $predicate.head -["ヲ" as $case]-> (?<argument> [])).'
+  object := predicate:[lemma=読む]
+    where relation(pas, $predicate.head -["ヲ" as $case]-> argument:[]).'
 ```
 
 The same pattern accepts `parsed.conllu` as filesystem input in place of
@@ -1473,10 +1479,10 @@ GiNZA's bunsetu recognizer supplies `spacy.ginza.bunsetu` on tokens and
 spans. See the [span reference](pattern-language-reference.md#sentence-spans).
 
 ```pattern
-fragment BUNSETU := [spacy.ginza.bunsetu=B] [spacy.ginza.bunsetu=I]* not_followed_by([spacy.ginza.bunsetu=I]).
+fragment BUNSETU := [spacy.ginza.bunsetu=B] [spacy.ginza.bunsetu=I]* !followed_by([spacy.ginza.bunsetu=I]).
 pattern bunsetu := @BUNSETU.
-pattern ga_bunsetu := [spacy.ginza.bunsetu=B] [spacy.ginza.bunsetu=I]* [text=が & spacy.ginza.bunsetu=I] not_followed_by([spacy.ginza.bunsetu=I]).
-pattern verb_bunsetu := (?<head> [spacy.ginza.bunsetu=B & upos=VERB]) [spacy.ginza.bunsetu=I]* not_followed_by([spacy.ginza.bunsetu=I]).
+pattern ga_bunsetu := [spacy.ginza.bunsetu=B] [spacy.ginza.bunsetu=I]* [text=が & spacy.ginza.bunsetu=I] !followed_by([spacy.ginza.bunsetu=I]).
+pattern verb_bunsetu := head:[spacy.ginza.bunsetu=B & upos=VERB] [spacy.ginza.bunsetu=I]* !followed_by([spacy.ginza.bunsetu=I]).
 ```
 
 In `猫が庭で寝ている。`, which GiNZA divides into `猫が`, `庭で` and `寝ている。`,

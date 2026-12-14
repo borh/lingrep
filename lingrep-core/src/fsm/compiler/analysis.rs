@@ -266,6 +266,16 @@ pub(crate) fn analyze(bound: &BoundProgram, evaluated: &BTreeSet<DefinitionId>) 
                     let key = AttributeKey::new(key).expect("dependency keys are canonical");
                     *referenced.entry(key).or_default() += 1;
                 }
+                for op in relation.regular.as_deref().unwrap_or_default() {
+                    if let super::model::PathOp::Test { predicates, .. } = op {
+                        for predicate in predicates {
+                            collect_predicate(predicate, &mut per_attribute);
+                            for atom in predicate {
+                                *referenced.entry(atom.attr.clone()).or_default() += 1;
+                            }
+                        }
+                    }
+                }
                 for endpoint in [&relation.head, &relation.dependent] {
                     match endpoint {
                         BoundEnhancedEndpoint::Binding { predicates, .. } => {

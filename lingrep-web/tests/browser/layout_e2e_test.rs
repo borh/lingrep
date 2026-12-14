@@ -642,6 +642,17 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
     .await
     .unwrap();
     let hit = HitDetailFragment {
+        routes: Some(vec![
+            ["1", "1.1", "1", "2"]
+                .into_iter()
+                .zip(["見た", "", "見た", "映画"])
+                .map(|(id, text)| lingrep_web::templates::RouteNode {
+                    id: id.into(),
+                    text: text.into(),
+                })
+                .collect(),
+        ]),
+        dependency: None,
         lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
@@ -650,7 +661,18 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
         revision: 1,
         pattern_key: 0,
         id_prefix: "reading".into(),
-        tokens: Vec::new(),
+        tokens: ["見た", "映画"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| lingrep_web::templates::KwicTokenData {
+                index,
+                orth: text.into(),
+                is_match: index == 0,
+                pos: String::new(),
+                lemma: String::new(),
+                cform: String::new(),
+            })
+            .collect(),
         capture_lanes: Vec::new(),
         captures: Vec::new(),
         graph_bindings: Vec::new(),
@@ -661,7 +683,7 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
     .render()
     .unwrap();
     let html = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/vendor/htmx.min.js"></script><script type="module" src="/assets/results-explorer.js"></script></head><body><main>{hit}</main></body></html>"#
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/questions/site.css"><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/vendor/htmx.min.js"></script><script type="module" src="/assets/results-explorer.js"></script></head><body><main>{hit}</main></body></html>"#
     );
     let app = lingrep_web::app_router(store).route(
         "/reader-fixture",
@@ -679,6 +701,80 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
         }),
     };
     (artifact, fixture)
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn dependency_route_tracks_visits_instead_of_distinct_tokens() -> WebDriverResult<()> {
+    let driver_url = crate::chromedriver_url().await;
+    let (_artifact, fixture) = reader_fixture().await;
+    let mut capabilities = DesiredCapabilities::chrome();
+    capabilities.add_arg("--headless")?;
+    capabilities.add_arg("--no-sandbox")?;
+    capabilities.add_arg("--disable-dev-shm-usage")?;
+    let driver = crate::session(&driver_url, capabilities).await?;
+    driver
+        .goto(format!("{}/reader-fixture", fixture.address))
+        .await?;
+    wait_for_selector(&driver, "[data-route-node]").await?;
+    for width in [1250, 390] {
+        driver.set_window_rect(0, 0, width, 640).await?;
+        let nodes = driver.find_all(By::Css("[data-route-node]")).await?;
+        nodes[0].click().await?;
+        driver
+            .find(By::Css("[data-route-next]"))
+            .await?
+            .click()
+            .await?;
+        assert_eq!(
+            nodes[1].attr("aria-current").await?.as_deref(),
+            Some("step")
+        );
+        assert!(
+            driver
+                .find_all(By::Css("[data-route-focus]"))
+                .await?
+                .is_empty()
+        );
+        nodes[1].send_keys(Key::Right).await?;
+        assert_eq!(
+            nodes[2].attr("aria-current").await?.as_deref(),
+            Some("step")
+        );
+        assert_eq!(
+            driver
+                .find(By::Css("[data-route-focus]"))
+                .await?
+                .text()
+                .await?,
+            "見た"
+        );
+        nodes[2].send_keys(Key::End).await?;
+        assert_eq!(
+            driver
+                .find(By::Css("[data-route-focus]"))
+                .await?
+                .text()
+                .await?,
+            "映画"
+        );
+        driver
+            .find(By::Css("[data-route-prev]"))
+            .await?
+            .click()
+            .await?;
+        assert_eq!(
+            nodes[2].attr("aria-current").await?.as_deref(),
+            Some("step")
+        );
+        nodes[2].send_keys(Key::Home).await?;
+        assert_eq!(
+            nodes[0].attr("aria-current").await?.as_deref(),
+            Some("step")
+        );
+        assert!(driver.execute("const el=document.querySelector('[data-route]');return el.scrollWidth<=el.clientWidth",vec![]).await?.convert::<bool>()?);
+    }
+    driver.quit().await
 }
 
 #[tokio::test]
@@ -2763,13 +2859,13 @@ return {
                 "rgb(35, 37, 43)",
                 "rgb(209, 213, 219)",
                 "rgb(154, 160, 166)",
-                "rgb(75, 85, 99)",
+                "rgb(124, 135, 151)",
             ),
             "light" => (
                 "rgb(255, 255, 255)",
                 "rgb(31, 41, 55)",
                 "rgb(75, 85, 99)",
-                "rgb(156, 163, 175)",
+                "rgb(118, 128, 143)",
             ),
             _ => unreachable!(),
         };
@@ -4218,6 +4314,8 @@ fn provenance_fixture_html() -> String {
     );
     for ordinal in 0..2 {
         html.push_str(&HitDetailFragment {
+        routes:Some(vec![]),
+        dependency: None,
         lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),

@@ -7,8 +7,8 @@ that compilation enforces.
 ## Regular context only
 
 lingrep patterns supports exact sentence anchors (`^`, `$`) and four non-consuming lookaround
-assertions: `preceded_by(E)`, `not_preceded_by(E)`, `followed_by(E)`, and
-`not_followed_by(E)`. Their bodies accept regular lingrep expressions,
+assertions: `preceded_by(E)`, `!preceded_by(E)`, `followed_by(E)`, and
+`!followed_by(E)`. Their bodies accept regular lingrep expressions,
 including nested lookaround within the compiler's depth budget. Both
 `preceded_by([upos=NOUN] [upos=VERB])` and `preceded_by([]{2,3})` compile.
 Captures and `same_as` are rejected inside a body. Because the bodies are

@@ -83,7 +83,7 @@ slot: "antecedent"
 examples: ["春になると花が咲く。", "研究を進めると分かる。"]
 key: [$antecedent.norm]
 pattern cond_to :=
-  (?<antecedent> [unidic.pos1 in {動詞, 形容詞} & unidic.cform ~ /\A終止形/])
+  antecedent:[unidic.pos1 in {動詞, 形容詞} & unidic.cform ~ /\A終止形/]
   [unidic.orthbase=と & unidic.pos1=助詞].
 
 alternation: "conditional"
@@ -92,7 +92,7 @@ slot: "antecedent"
 examples: ["雨が降れば中止する。", "実験を行わなければならない。"]
 key: [$antecedent.norm]
 pattern cond_ba :=
-  (?<antecedent> [unidic.pos1 in {動詞, 形容詞, 助動詞} & unidic.cform ~ /\A仮定形/])
+  antecedent:[unidic.pos1 in {動詞, 形容詞, 助動詞} & unidic.cform ~ /\A仮定形/]
   [unidic.orthbase=ば & unidic.pos1=助詞 & unidic.pos2=接続助詞].
 
 alternation: "conditional"
@@ -101,7 +101,7 @@ slot: "antecedent"
 examples: ["家に帰ったら電話する。"]
 key: [$antecedent.norm]
 pattern cond_tara :=
-  (?<antecedent> [unidic.pos1 in {動詞, 形容詞} & unidic.cform ~ /\A連用形/])
+  antecedent:[unidic.pos1 in {動詞, 形容詞} & unidic.cform ~ /\A連用形/]
   [unidic.pos1=助動詞 & lemma=た & unidic.cform ~ /\A仮定形/].
 
 alternation: "conditional"
@@ -111,7 +111,7 @@ examples: ["行くなら早いほうがいい。"]
 counterexamples: ["学生なら分かる。"]
 key: [$antecedent.norm]
 pattern cond_nara :=
-  (?<antecedent> [unidic.pos1 in {動詞, 形容詞} & unidic.cform ~ /\A終止形/])
+  antecedent:[unidic.pos1 in {動詞, 形容詞} & unidic.cform ~ /\A終止形/]
   [unidic.pos1=助動詞 & lemma=だ & unidic.cform ~ /\A仮定形/].
 
 alternation: "negation"
@@ -121,7 +121,7 @@ examples: ["結果を確認しない。", "問題を解決できない。"]
 counterexamples: ["理由を述べず終わった。"]
 key: [$verb.norm]
 pattern neg_nai :=
-  (?<verb> [unidic.pos1=動詞 & unidic.cform ~ /\A未然形/])
+  verb:[unidic.pos1=動詞 & unidic.cform ~ /\A未然形/]
   [unidic.pos1=助動詞 & lemma=ない].
 
 alternation: "negation"
@@ -131,7 +131,7 @@ examples: ["理由を述べず終わった。", "影響を及ぼさぬまま。"
 counterexamples: ["結果を確認しない。"]
 key: [$verb.norm]
 pattern neg_zu :=
-  (?<verb> [unidic.pos1=動詞 & unidic.cform ~ /\A未然形/])
+  verb:[unidic.pos1=動詞 & unidic.cform ~ /\A未然形/]
   [unidic.pos1=助動詞 & lemma=ず].
 
 group conditional := alternation = "conditional".

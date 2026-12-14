@@ -437,6 +437,25 @@ fn merge_catalog_matches(
     Ok(output)
 }
 
+impl crate::fsm::BoundCatalog {
+    /// Recover one direct, positive basic edge for a retained hit from this
+    /// catalog. Supply the sentence as projected for the original match.
+    /// Missing endpoints after publication, negation and paths yield no edge.
+    pub fn basic_dependency_example(
+        &self,
+        sentence: &dyn TokenSequence,
+        record: crate::fsm::RecordView<'_>,
+    ) -> Option<crate::fsm::BasicDependency> {
+        let program = self
+            .compiled
+            .evaluated_plans
+            .iter()
+            .map(|plan| &plan.0)
+            .find(|program| program.definition().name == record.definition)?;
+        program.basic_dependency_example(sentence, record, &self.compiled.predicates)
+    }
+}
+
 impl CompiledCatalog {
     /// Constructs a complete, immutable [`CompiledCatalog`] in one step.
     ///
@@ -1387,6 +1406,22 @@ impl CompiledCatalog {
             attributes.push(super::program::dependency_head_key());
         }
         attributes
+    }
+
+    pub(crate) fn dependency_routes<S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &S,
+        graph: Option<&EnhancedGraph>,
+        hit: &Match,
+    ) -> Result<Vec<Vec<crate::corpus::conllu::EnhancedNodeId>>, MatchResourceError> {
+        let Some(plan) = self
+            .evaluated_plans
+            .iter()
+            .find(|p| p.0.definition().name == hit.pattern)
+        else {
+            return Ok(Vec::new());
+        };
+        plan.0.dependency_routes(tokens, graph, hit)
     }
 
     pub(crate) fn requires_enhanced_graph(&self) -> bool {

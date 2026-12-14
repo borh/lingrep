@@ -8,6 +8,30 @@ export function headIndex(token) {
 export function hasDependencies(tokens) {
     return tokens.length > 0 && tokens.every(token => { const head = scalar(token, 'dep.head'); return head !== undefined && /^\d+$/.test(head) && Number(head) <= tokens.length; });
 }
+export function matchValues(row, locale) {
+    const ja = locale === 'ja';
+    const values = [];
+    for (const binding of row.graph_bindings ?? []) {
+        if (binding.binding_kind === 'count') {
+            const value = binding.value === null ? (ja ? '件数不明' : 'Unknown count') : String(binding.value);
+            values.push({ label: `$${binding.name} · ${ja ? '件数' : 'Count'}`, value });
+        }
+        else if (binding.binding_kind === 'measure') {
+            const value = {
+                ok: String(binding.value),
+                empty: ja ? '測定対象なし' : 'No values to measure',
+                unavailable: ja ? '必要なデータなし' : 'Required data unavailable',
+                invalid_tree: ja ? '依存構造木が不正です' : 'Invalid dependency tree',
+            }[binding.status];
+            values.push({ label: `$${binding.name} · ${ja ? '測定値' : 'Measurement'}`, value });
+        }
+    }
+    if (values.length || row.key?.length || row.captures?.length) {
+        const key = row.key?.map(field => `${field.name} = ${JSON.stringify(field.kind === 'scalar' ? field.value : field.values)}`).join(' · ');
+        values.push({ label: ja ? '投影キー' : 'Projected key', value: key || (ja ? 'なし' : 'None') });
+    }
+    return values;
+}
 export function evidenceWords(row, length) {
     const roles = new Map();
     const add = (index, role) => { if (!Number.isSafeInteger(index) || index < 0 || index >= length)

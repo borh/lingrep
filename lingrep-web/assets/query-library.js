@@ -858,7 +858,7 @@ export async function initializeQueryLibrary(root = document) {
   // Attach at once so a request released while IndexedDB opens is queued, not
   // silently omitted from Recent. Persistence remains off the request path.
   form.addEventListener("htmx:beforeRequest", (event) => {
-    if (event.detail?.elt !== form) return;
+    if (event.detail?.elt !== form || form.hasAttribute("data-live-submitting")) return;
     const capture = captureSubmission({
       source: textarea.value,
       corpusDigest: liveCorpusDigest(root),

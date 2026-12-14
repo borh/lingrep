@@ -201,3 +201,24 @@ test('stored bunsetsu governors address the sentence span table across layers', 
     {first:2,last:2,head:null,rel:''},
   ]);
 });
+
+test('inspect counts, measurements and grouping keys independently in either language', async () => {
+  const {matchValues} = await import('./dependency.js');
+  const {readFileSync} = await import('node:fs');
+  const count = value => ({binding_kind:'count', name:'n', value});
+  const measurement = (status, value=null) => ({binding_kind:'measure',name:'m',status,value});
+  for(const locale of ['en','ja']){
+    const dict=JSON.parse(readFileSync(new URL('../assets/i18n/'+locale+'.json',import.meta.url)));
+    const rows = (bindings,key) => matchValues(JSON.parse(JSON.stringify({graph_bindings:bindings,key})),locale);
+    const key = value => [{kind:'scalar',name:'$n',value}];
+    assert.deepEqual(rows([count(0),measurement('empty')],key('0')).map(x=>x.value),['0',dict['hit.value_empty'],'$n = "0"']);
+    assert.deepEqual(rows([count(1),measurement('ok',1)],key('1')).map(x=>x.value),['1','1','$n = "1"']);
+    assert.deepEqual(rows([count(null),measurement('unavailable')]).map(x=>x.value),[dict['hit.value_unknown'],dict['hit.value_unavailable'],locale==='ja'?'なし':'None']);
+    assert.deepEqual(rows([count(1),measurement('invalid_tree')],key('1')).map(x=>x.value),['1',dict['hit.value_invalid_tree'],'$n = "1"']);
+    assert.deepEqual(rows([], [{kind:'list',name:'$term',values:['a','<b>']}]).map(x=>x.value),['$term = ["a","<b>"]']);
+    assert.deepEqual(matchValues({captures:[{name:'noun'}]},locale),[
+      {label:locale==='ja'?'投影キー':'Projected key',value:locale==='ja'?'なし':'None'},
+    ]);
+    assert.deepEqual(rows([]),[]);
+  }
+});

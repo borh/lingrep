@@ -143,7 +143,7 @@ category: "重複を格調査"
 subcategory: "係助詞による除外"
 examples: ["をも世をも"]
 pattern double_wo_exclude_focus_marker :=
-  not_followed_by(@double_wo_adverbial_body)
+  !followed_by(@double_wo_adverbial_body)
   @double_wo_focus_body.
 
 role: "research"
@@ -151,7 +151,7 @@ category: "重複を格調査"
 subcategory: "語彙化アンカーによる除外"
 examples: ["を首を長くして待つ"]
 pattern double_wo_exclude_lexicalized_anchor :=
-  not_followed_by(
+  !followed_by(
     @double_wo_adverbial_body
     | @double_wo_focus_body
   )
@@ -163,7 +163,7 @@ subcategory: "方向・尺度フレームによる除外"
 examples: ["を上に左手を下"]
 counterexamples: ["を上へ左手を下"]
 pattern double_wo_exclude_directional_frame :=
-  not_followed_by(
+  !followed_by(
     @double_wo_adverbial_body
     | @double_wo_focus_body
     | @double_wo_lexicalized_body
@@ -175,7 +175,7 @@ category: "重複を格調査"
 subcategory: "解析ノイズによる除外"
 examples: ["をり列を項目"]
 pattern double_wo_exclude_malformed_first_anchor :=
-  not_followed_by(
+  !followed_by(
     @double_wo_adverbial_body
     | @double_wo_focus_body
     | @double_wo_lexicalized_body
@@ -188,7 +188,7 @@ category: "重複を格調査"
 subcategory: "未除外候補"
 examples: ["氏名を住所を備考に入力した"]
 pattern double_wo_candidate :=
-  not_followed_by(
+  !followed_by(
     @double_wo_adverbial_body
     | @double_wo_focus_body
     | @double_wo_lexicalized_body

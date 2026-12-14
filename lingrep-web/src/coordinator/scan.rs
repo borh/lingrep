@@ -51,7 +51,7 @@ pub(crate) fn scan_projection_attributes(
 pub(crate) struct BoundScan {
     pub(crate) schema: TokenSchema,
     pub(crate) attributes: Arc<[AttributeKey]>,
-    pub(crate) bound: BoundCatalog,
+    pub(crate) bound: Arc<BoundCatalog>,
     pub(crate) source: lingrep_corpus::PreparedSentenceSource,
 }
 
@@ -85,7 +85,7 @@ impl BoundScan {
         Ok(Self {
             schema,
             attributes,
-            bound,
+            bound: Arc::new(bound),
             source,
         })
     }
@@ -550,6 +550,9 @@ pub(super) fn run_scan_blocking_with_options(
             message: error.to_string(),
         },
     })?;
+    if !output.matcher.relation_attributes().is_empty() {
+        sink.dependency_catalog = Some(Arc::clone(&bound_scan.bound));
+    }
     let mut progress = WatchProgress::new(progress_tx, LIVE_SUMMARY_INTERVAL);
     let publication = lingrep_core::execution::Publication::from(PolicySelection::Apply)
         .with_policy_drops(request.run_options.policy_drops);
@@ -586,6 +589,7 @@ pub(super) fn run_scan_blocking_with_options(
 pub(super) struct ScanProgress {
     pub(super) progress: ExecutionProgress,
     pub(super) rows: Arc<[LivePatternTotal]>,
+    pub(super) examples: Arc<Vec<super::LiveExample>>,
     pub(super) preview: Arc<[crate::result_index::ResultOccurrence]>,
     pub(super) capture_catalog: Arc<[crate::snapshot::CaptureDescriptor]>,
     pub(super) publication_attributes: Arc<[AttributeKey]>,
@@ -630,6 +634,7 @@ impl ProgressSink<SnapshotSink> for WatchProgress {
         self.sender.send_replace(Some(ScanProgress {
             progress,
             rows,
+            examples: Arc::clone(&sink.examples),
             preview: preview.to_vec().into(),
             publication_attributes: sink.publication_attributes(),
             capture_catalog: if preview.is_empty() {

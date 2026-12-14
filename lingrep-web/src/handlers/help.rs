@@ -30,12 +30,16 @@ pub const HELP_EXAMPLES: &[HelpExample] = &[
         source: "pattern repeated := (?<unit> [upos=ADV]{1,2}) same_as($unit, by=unidic.kana).",
     },
     HelpExample {
+        title: "Adjacent dependents",
+        source: "pattern pair := v:[upos=VERB] where $v -[obj]-> a:[], $v -[obj]-> b:[], next_word($a, $b).",
+    },
+    HelpExample {
         title: "Boundaries",
         source: "pattern whole_sentence := ^ [upos=VERB] $.",
     },
     HelpExample {
         title: "Regular lookaround",
-        source: "pattern contextual := そう followed_by(([lemma=だ] $)).\npattern hearsay := not_preceded_by([unidic.cform=連用形-一般]) そう.",
+        source: "pattern contextual := そう followed_by(([lemma=だ] $)).\npattern hearsay := !preceded_by([unidic.cform=連用形-一般]) そう.",
     },
     HelpExample {
         title: "Match modes",
@@ -84,14 +88,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn help_describes_all_shipped_regular_lookaround_forms() {
+    async fn help_describes_captures_adjacency_and_assertions() {
         let Html(html) = help_page(State(RequestStore::default())).await;
 
         for construct in [
             "preceded_by(E)",
-            "not_preceded_by(E)",
+            "!preceded_by(E)",
             "followed_by(E)",
-            "not_followed_by(E)",
+            "!followed_by(E)",
+            "name:[]",
+            "next_word($a, $b)",
         ] {
             assert!(
                 html.contains(construct),

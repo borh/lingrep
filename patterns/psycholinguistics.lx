@@ -56,7 +56,7 @@ pattern reading_bunsetsu := []+.
 # has one governor. Head captures locate the two units even across a gap.
 category: "Bunsetsu"
 pattern earlier_dependent :=
-  (?<dependent> []) []* (?<governor> [])
+  dependent:[] []* governor:[]
   where span(bunsetsu, $governor.head -> $dependent.head).
 
 # Miyamoto & Nakamura, escholarship.org/uc/item/1pp1w93k. The overt case
@@ -68,11 +68,11 @@ key: [$verb.lemma, $head.lemma]
 interpret $verb as gap_candidate {role: "subject"}
 classify by gap_candidate
 pattern subject_gap_candidate :=
-  (?<verb> [upos=VERB])
-  where (?<head> [@nominal]) -[acl|acl:relcl]-> $verb,
-        $verb -[obj]-> (?<argument> [@nominal]),
-        $argument -[case]-> (?<marker> [surface=を]),
-        not $verb -[nsubj|nsubj:*]-> _,
+  verb:[upos=VERB]
+  where head:[@nominal] -[acl|acl:relcl]-> $verb,
+        $verb -[obj]-> argument:[@nominal],
+        $argument -[case]-> marker:[surface=を],
+        not $verb -[family(nsubj)]-> _,
         $argument < $marker < $verb < $head.
 
 category: "Relative clause"
@@ -80,24 +80,24 @@ key: [$verb.lemma, $head.lemma]
 interpret $verb as gap_candidate {role: "object"}
 classify by gap_candidate
 pattern object_gap_candidate :=
-  (?<verb> [upos=VERB])
-  where (?<head> [@nominal]) -[acl|acl:relcl]-> $verb,
-        $verb -[nsubj|nsubj:*]-> (?<argument> [@nominal]),
-        $argument -[case]-> (?<marker> [surface=が]),
+  verb:[upos=VERB]
+  where head:[@nominal] -[acl|acl:relcl]-> $verb,
+        $verb -[family(nsubj)]-> argument:[@nominal],
+        $argument -[case]-> marker:[surface=が],
         not $verb -[obj]-> _,
         $argument < $marker < $verb < $head.
 
 # Direct nominal dependents per verbal head, including verbs with none.
 category: "Syntactic complexity"
 key: [$nominals]
-pattern nominal_load := (?<v> [upos=VERB])
-  where $v -[*]-> [@nominal] as $nominals.
+pattern nominal_load := v:[upos=VERB]
+  where count($v -[*]-> [@nominal]) as $nominals.
 
 # Two grammatical arguments of one predicate realize the same lemma with
 # different written forms. Retain each observed subject-object pairing.
 category: "Spelling variation"
 key: [$s.lemma, $s.surface, $o.surface]
-pattern argument_spelling_contrast := (?<v> [upos=VERB])
-  where $v -[nsubj|nsubj:*]-> (?<s> [@nominal]),
-        $v -[obj|obj:*]-> (?<o> [@nominal]),
+pattern argument_spelling_contrast := v:[upos=VERB]
+  where $v -[family(nsubj)]-> s:[@nominal],
+        $v -[family(obj)]-> o:[@nominal],
         $s.lemma = $o.lemma, $s.surface != $o.surface.

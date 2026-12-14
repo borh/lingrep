@@ -2156,7 +2156,9 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 "only fragments and tests may declare literal parameters",
             ));
         }
-        let clause = match node.child_by_field_name("where") {
+        let dependency = node.child_by_field_name("where");
+        let focused = dependency.is_some_and(|n| n.kind() == "focused_dependency");
+        let clause = match dependency {
             None => WhereClause::default(),
             Some(where_node) => {
                 if visibility == DefinitionVisibility::Fragment {
@@ -2169,7 +2171,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                          pattern instead",
                     ));
                 }
-                self.lower_where_clause(where_node)?
+                if focused {
+                    self.lower_focused_dependency(pattern_node, where_node)?
+                } else {
+                    self.lower_where_clause(where_node)?
+                }
             }
         };
 
@@ -2185,7 +2191,16 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             None => Box::default(),
         };
         let before_expr = self.stats;
-        let mut expr = self.lower_expr(pattern_node, 1)?;
+        let mut expr = if focused && pattern_node.kind() == "node_pattern" {
+            self.enter_expr(pattern_node, 1)?;
+            ParsedExpr::NamedGroup {
+                name: "focus".into(),
+                expr: Box::new(self.lower_expr(pattern_node, 2)?),
+                span: self.span_of(pattern_node)?,
+            }
+        } else {
+            self.lower_expr(pattern_node, 1)?
+        };
         let mut skip_test = None;
         match (visibility, skip) {
             (_, None) => {}
@@ -2683,7 +2698,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             _ => Err(self.error(
                 peer,
                 DiagnosticCode::Syntax,
-                "document peer must be _ or a named endpoint such as (?<mention> [])",
+                "document peer must be _ or a named endpoint such as mention:[]",
             )),
         }
     }
@@ -2719,6 +2734,107 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         })
     }
 
+    fn lower_focused_dependency(
+        &mut self,
+        anchor: Node<'_>,
+        arrow: Node<'_>,
+    ) -> Result<WhereClause, CompileError> {
+        use super::model::{
+            DependencyLayer, DependentRequirement, ParsedEnhancedEndpoint, ParsedEnhancedRelation,
+            RelationExtent,
+        };
+        if arrow.has_error() {
+            self.check_recovery_subtree(arrow)?;
+        }
+        let focus_name = if anchor.kind() == "named_group" {
+            self.capture_name(anchor)?
+        } else {
+            CompactString::from("focus")
+        };
+        let incoming = arrow.child_by_field_name("incoming").is_some();
+        let label = required_field(self.source, &self.source_label, arrow, "label", "label_set")?;
+        let labels = self.lower_relation_labels(label)?;
+        let label_span = self.span_of(label)?;
+        let peer = arrow.child_by_field_name("peer").ok_or_else(|| {
+            self.error(
+                arrow,
+                DiagnosticCode::Syntax,
+                "end the arrow with a token test, `_` or a named node",
+            )
+        })?;
+        let span = self.span_of(peer)?;
+        let focus_span = self.span_of(anchor)?;
+        let polarity = RelationPolarity::Positive;
+        let peer = match peer.kind() {
+            "graph_node_binding" => self.lower_enhanced_endpoint(peer)?,
+            "anonymous_dependency_node" | "node_pattern" => {
+                let anonymous = peer.kind() == "anonymous_dependency_node";
+                let test = if anonymous {
+                    ParsedTest::And(Vec::new())
+                } else {
+                    self.lower_token_test(peer, 0)
+                        .map_err(|diagnostic| CompileError::from_diagnostics(vec![diagnostic]))?
+                };
+                if !incoming {
+                    let target = if anonymous {
+                        ParsedRelationTarget::Anonymous { polarity, span }
+                    } else {
+                        ParsedRelationTarget::Predicate {
+                            test,
+                            span,
+                            requirement: DependentRequirement::Exists,
+                        }
+                    };
+                    return Ok(WhereClause {
+                        relations: Box::new([ParsedRelation {
+                            head: focus_name,
+                            head_span: focus_span,
+                            labels,
+                            label_span,
+                            target,
+                        }]),
+                        ..WhereClause::default()
+                    });
+                }
+                ParsedEnhancedEndpoint::Binding {
+                    name: "head".into(),
+                    test,
+                    span,
+                }
+            }
+            _ => {
+                return Err(self.error(
+                    peer,
+                    DiagnosticCode::UnknownNode,
+                    "unknown dependency endpoint",
+                ));
+            }
+        };
+        let focus = ParsedEnhancedEndpoint::Reference {
+            name: focus_name,
+            span: focus_span,
+        };
+        let (head, dependent) = if incoming {
+            (peer, focus)
+        } else {
+            (focus, peer)
+        };
+        Ok(WhereClause {
+            enhanced_relations: Box::new([ParsedEnhancedRelation {
+                regular: None,
+                extent: RelationExtent::Edge,
+                layer: DependencyLayer::Basic,
+                polarity,
+                head,
+                labels,
+                label_span,
+                edge: None,
+                dependent,
+            }]),
+            ..WhereClause::default()
+        })
+    }
+
     fn lower_where_clause(&mut self, node: Node<'_>) -> Result<WhereClause, CompileError> {
         self.check_recovery_node(node)?;
         let mut relations = Vec::new();
@@ -2747,7 +2863,10 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 annotation_constraints.push(self.lower_span_path(constraint)?);
                 continue;
             }
-            if constraint.kind() == "order_constraint" {
+            if matches!(
+                constraint.kind(),
+                "order_constraint" | "next_word_constraint"
+            ) {
                 let mut cursor = constraint.walk();
                 let operands = constraint
                     .children_by_field_name("operand", &mut cursor)
@@ -2755,7 +2874,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     .collect::<Result<_, CompileError>>()?;
                 node_constraints.push(super::model::ParsedNodeConstraint {
                     operands,
-                    comparison: super::model::NodeComparison::SourceOrder,
+                    comparison: if constraint.kind() == "next_word_constraint" {
+                        super::model::NodeComparison::NextWord
+                    } else {
+                        super::model::NodeComparison::SourceOrder
+                    },
                 });
                 continue;
             }
@@ -2846,6 +2969,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 "a relation head is a capture, a graph-node binder or `basic_head(…)`",
             ));
         }
+        let regular = if syntax.label.kind() == "regular_path" {
+            Some(self.lower_regular_path(syntax.label)?)
+        } else {
+            None
+        };
         if syntax.enhanced {
             if let (Some(_), Some(edge)) = (syntax.path, syntax.edge) {
                 return Err(self.error(
@@ -2865,8 +2993,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 return Err(self.error(
                     node,
                     DiagnosticCode::InvalidRelationEndpoint,
-                    "an enhanced relation dependent is a capture, a graph-node binder or \
-                     `basic_head(…)`",
+                    if syntax.negated {
+                        "use an existing node such as `$d` or `basic_head($d)` for a negative enhanced edge"
+                    } else {
+                        "name the enhanced dependent with `d:[]`, reuse a bound node or use `basic_head($d)`"
+                    },
                 ));
             }
             self.reject_count(&syntax, "an enhanced relation")?;
@@ -2878,7 +3009,11 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 ));
             }
             let head = self.lower_enhanced_endpoint(syntax.head.node())?;
-            let labels = self.lower_relation_labels(syntax.label)?;
+            let labels = if regular.is_some() {
+                RelationLabels::Any
+            } else {
+                self.lower_relation_labels(syntax.label)?
+            };
             let label_span = self.span_of(syntax.label)?;
             let edge = syntax
                 .edge
@@ -2895,6 +3030,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                 head,
                 labels,
                 label_span,
+                regular,
                 edge,
                 dependent: self.lower_enhanced_endpoint(syntax.dependent.node())?,
             }));
@@ -2974,8 +3110,13 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             layer: DependencyLayer::Basic,
             polarity,
             head: self.lower_enhanced_endpoint(syntax.head.node())?,
-            labels: self.lower_relation_labels(label_node)?,
+            labels: if regular.is_some() {
+                RelationLabels::Any
+            } else {
+                self.lower_relation_labels(label_node)?
+            },
             label_span: self.span_of(label_node)?,
+            regular,
             edge: None,
             dependent: self.lower_enhanced_endpoint(syntax.dependent.node())?,
         }))
@@ -3046,7 +3187,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     return Err(self.error(
                         count,
                         DiagnosticCode::InvalidQuantifier,
-                        "count on an anonymous dependent. Use a dependent token test to count dependents",
+                        "use a token test before a count, for example `[]{2}` for exactly two dependents",
                     ));
                 }
                 ParsedRelationTarget::Anonymous {
@@ -3157,6 +3298,141 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         Ok((self.capture_name(operand)?, self.span_of(operand)?))
     }
 
+    fn lower_regular_path(
+        &mut self,
+        node: Node<'_>,
+    ) -> Result<Box<[super::model::ParsedPathOp]>, CompileError> {
+        use super::model::PathOp;
+        let mut ops = vec![PathOp::Accept, PathOp::Accept];
+        if self.lower_path_part(node, 0, 1, 1, &mut ops)? {
+            return Err(self.error(
+                node,
+                DiagnosticCode::InvalidRelationModifier,
+                "every alternative in path(...) must consume an edge. Use + for one or more steps",
+            ));
+        }
+        Ok(ops.into_boxed_slice())
+    }
+
+    // Fill a reserved entry slot, continuing at exit. Return whether a route
+    // can reach exit without consuming an edge, even if it tests a word.
+    fn lower_path_part(
+        &mut self,
+        node: Node<'_>,
+        entry: usize,
+        exit: usize,
+        depth: usize,
+        ops: &mut Vec<super::model::ParsedPathOp>,
+    ) -> Result<bool, CompileError> {
+        use super::model::PathOp;
+        self.enter_expr(node, depth)?;
+        self.check_recovery_node(node)?;
+        let field = |name: &str| {
+            node.child_by_field_name(name).ok_or_else(|| {
+                self.error(
+                    node,
+                    DiagnosticCode::Syntax,
+                    format!("missing {name} in path"),
+                )
+            })
+        };
+        match node.kind() {
+            "regular_path" | "path_group" => {
+                self.lower_path_part(field("body")?, entry, exit, depth + 1, ops)
+            }
+            "path_choice" | "path_sequence" => {
+                let choice = node.kind() == "path_choice";
+                let mut cursor = node.walk();
+                let mut children = node
+                    .children_by_field_name(
+                        if choice { "alternative" } else { "item" },
+                        &mut cursor,
+                    )
+                    .peekable();
+                let mut start = entry;
+                let mut nullable = !choice;
+                while let Some(child) = children.next() {
+                    let more = children.peek().is_some();
+                    let mut from = start;
+                    let mut to = exit;
+                    if more {
+                        start = ops.len();
+                        ops.push(PathOp::Accept);
+                        if choice {
+                            let branch = ops.len();
+                            ops.push(PathOp::Accept);
+                            ops[from] = PathOp::Split(branch, start);
+                            from = branch;
+                        } else {
+                            to = start;
+                        }
+                    }
+                    let empty = self.lower_path_part(child, from, to, depth + 1, ops)?;
+                    nullable = if choice {
+                        nullable || empty
+                    } else {
+                        nullable && empty
+                    };
+                }
+                Ok(nullable)
+            }
+            "path_repeat" => {
+                let operator = field("operator")?.kind();
+                let body = field("body")?;
+                let slot = ops.len();
+                ops.push(PathOp::Accept);
+                let (from, to) = match operator {
+                    "+" => {
+                        ops[slot] = PathOp::Split(entry, exit);
+                        (entry, slot)
+                    }
+                    "*" => {
+                        ops[entry] = PathOp::Split(slot, exit);
+                        (slot, entry)
+                    }
+                    "?" => {
+                        ops[entry] = PathOp::Split(slot, exit);
+                        (slot, exit)
+                    }
+                    _ => {
+                        return Err(self.error(
+                            node,
+                            DiagnosticCode::Syntax,
+                            "expected +, * or ? in path",
+                        ));
+                    }
+                };
+                if self.lower_path_part(body, from, to, depth + 1, ops)? && operator != "?" {
+                    return Err(self.error(
+                        node,
+                        DiagnosticCode::InvalidRelationModifier,
+                        "each iteration of * or + must consume an edge. Include the step in the repeated group",
+                    ));
+                }
+                Ok(operator != "+")
+            }
+            "path_step" => {
+                ops[entry] = PathOp::Step {
+                    labels: (self.lower_relation_labels(node)?, self.span_of(node)?),
+                    inverse: node.child_by_field_name("inverse").is_some(),
+                    next: exit,
+                };
+                Ok(false)
+            }
+            "node_pattern" => {
+                let predicates = self
+                    .lower_token_test(node, depth)
+                    .map_err(|d| CompileError::from_diagnostics(vec![d]))?;
+                ops[entry] = PathOp::Test {
+                    predicates,
+                    next: exit,
+                };
+                Ok(true)
+            }
+            _ => Err(self.error(node, DiagnosticCode::UnknownNode, "unknown path expression")),
+        }
+    }
+
     fn lower_relation_labels(
         &mut self,
         node: Node<'_>,
@@ -3169,11 +3445,21 @@ impl<'a, 'src> Lowerer<'a, 'src> {
             return Ok(RelationLabels::Any);
         }
         let mut cursor = node.walk();
-        let term_nodes: Vec<_> = node.children_by_field_name("term", &mut cursor).collect();
+        let term_nodes: Vec<_> = if node.kind() == "path_step" {
+            if node
+                .child_by_field_name("label")
+                .is_some_and(|n| n.kind() == "path_wildcard")
+            {
+                return Ok(RelationLabels::Any);
+            }
+            node.children_by_field_name("label", &mut cursor).collect()
+        } else {
+            node.children_by_field_name("term", &mut cursor).collect()
+        };
         let mut terms: Vec<ParsedLabelTerm> = Vec::with_capacity(term_nodes.len());
         for term_node in term_nodes {
             self.check_recovery_node(term_node)?;
-            let term = if term_node.kind() == "set_reference" {
+            if term_node.kind() == "set_reference" {
                 let name_node = term_node.child_by_field_name("name").ok_or_else(|| {
                     self.error(
                         term_node,
@@ -3181,43 +3467,43 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                         "set reference is missing its name",
                     )
                 })?;
-                ParsedLabelTerm::SetReference {
+                terms.push(ParsedLabelTerm::SetReference {
                     name: self.text(name_node)?.into(),
                     span: self.span_of(term_node)?,
-                }
+                });
             } else if matches!(term_node.kind(), "relation_label" | "deep_relation_label") {
                 let text = self.text(term_node)?;
-                let label = RelationLabel::parse(text).ok_or_else(|| {
+                let labels = RelationLabel::parse_term(text).ok_or_else(|| {
                     self.error(
                         term_node,
                         DiagnosticCode::InvalidRelationLabel,
                         format!("`{text}` is not a well-formed dependency relation label"),
                     )
                 })?;
-                if terms
-                    .iter()
-                    .any(|seen| matches!(seen, ParsedLabelTerm::Label(other) if *other == label))
-                {
-                    return Err(self.error(
-                        term_node,
-                        DiagnosticCode::DuplicateRelationLabel,
-                        format!(
-                            "`{}` appears twice in one `where` label set; a dependent carries \
+                for label in labels {
+                    if terms.iter().any(
+                        |seen| matches!(seen, ParsedLabelTerm::Label(other) if *other == label),
+                    ) {
+                        return Err(self.error(
+                            term_node,
+                            DiagnosticCode::DuplicateRelationLabel,
+                            format!(
+                                "`{}` appears twice in one `where` label set; a dependent carries \
                              one `dep.rel`, so the repeat adds nothing and is more likely a \
                              typo than intent",
-                            label.authored()
-                        ),
-                    ));
+                                label.authored()
+                            ),
+                        ));
+                    }
+                    terms.push(ParsedLabelTerm::Label(label));
                 }
-                ParsedLabelTerm::Label(label)
             } else {
                 return Err(self.error(
                     term_node,
                     DiagnosticCode::UnknownNode,
                     "unknown dependency relation term",
                 ));
-            };
-            terms.push(term);
+            }
         }
         Ok(RelationLabels::Listed(terms.into_boxed_slice()))
     }
@@ -4549,10 +4835,23 @@ impl<'a, 'src> Lowerer<'a, 'src> {
     }
 
     fn recovery_message(&self, node: Node<'_>) -> String {
+        if node.is_missing() && node.kind() == "anonymous_dependency_node" {
+            return "missing dependency endpoint. Use `_` for any direct dependent or name a word with `d:[]`".into();
+        }
         if node.is_missing() && !matches!(node.kind(), "literal_parameter" | "value_variable") {
-            format!("missing `{}`", node.kind())
+            return format!("missing `{}`", node.kind());
+        }
+        let text = self.text(node).unwrap_or_default();
+        if text.contains("-[]") {
+            "supply a relation label such as `obj` or use `*` for any label".into()
+        } else if text.contains("<-[") && text.contains("]->") {
+            "choose one direction: `[] -[obj]-> []` or `[] <-[obj]- []`".into()
+        } else if text.contains("<-[") {
+            "in `where`, write the head first: `$head -[obj]-> $dependent`. Use `[] <-[obj]- []` for a focused search".into()
+        } else if text.contains("count(") && text.contains("]->") {
+            "count requires a dependent token test. Use `count($v -[obj]-> []) as $n` to count all objects".into()
         } else {
-            "invalid lingrep patterns syntax".to_string()
+            "invalid lingrep patterns syntax".into()
         }
     }
 
@@ -4606,38 +4905,37 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         error
     }
 
-    /// Byte offset where a missing `.` belongs, if `node` is the ERROR that
-    /// tree-sitter emits when a definition runs into the next one.
-    ///
-    /// Omitting a `.` does NOT produce a MISSING node unless the definition is
-    /// last in the file. Otherwise the parser absorbs the next definition's
-    /// head as `bare_element` pattern references and errors on its `:=`.
-    ///
-    /// Every gate here exists to keep a *confident* message off an *uncertain*
-    /// shape. When any of them fails the caller falls back to the generic
-    /// message, which is no worse than the behavior this replaces.
+    /// Recover a missing period only when a new header starts on a later
+    /// line of the outermost sequence.
     fn unterminated_definition_offset(&self, node: Node<'_>) -> Option<usize> {
-        // The ERROR must be the absorbed definition's `:=`. This is what keeps
-        // ordinary malformed input — a real reference followed by an unrelated
-        // ERROR — out of this path entirely.
-        if !node.is_error() || self.text(node).ok()? != ":=" {
+        if !node.is_error() {
             return None;
         }
-
-        // A definition can only begin at the top level of another definition's
-        // body. Inside a group, a lookaround, or an alternation branch, the
-        // same local shape means something else. Rejecting by ancestry is what
-        // prevents a false `missing `.`` inside `( … )`.
-        let sequence = node.parent()?;
-        if sequence.kind() != "pattern_sequence"
+        let parent = node.parent()?;
+        let text = self.text(node).ok()?;
+        let name = match parent.kind() {
+            // A compact capture can absorb the colon of the next assignment.
+            "named_group"
+                if text.starts_with(":=")
+                    || text.starts_with('=')
+                        && node.prev_sibling().is_some_and(|prev| {
+                            prev.kind() == ":" && prev.end_byte() == node.start_byte()
+                        }) =>
+            {
+                parent
+            }
+            "pattern_sequence" if text == ":=" => node.prev_named_sibling()?,
+            "pattern_definition" if text.starts_with(":=") => {
+                let sequence = node.prev_named_sibling()?;
+                sequence.named_children(&mut sequence.walk()).last()?
+            }
+            _ => return None,
+        };
+        let sequence = name.parent()?;
+        if (name != parent && name.kind() != "bare_element")
+            || sequence.kind() != "pattern_sequence"
             || sequence.parent()?.kind() != "pattern_definition"
         {
-            return None;
-        }
-
-        // The node immediately before the ERROR is the absorbed name.
-        let name = node.prev_named_sibling()?;
-        if name.kind() != "bare_element" {
             return None;
         }
 
@@ -4888,14 +5186,16 @@ impl<'tree> RelationSyntax<'tree> {
             negated: field("polarity").is_some(),
             head: endpoint("head")?,
             enhanced: field("kind").is_some(),
-            path: field("path"),
-            label: required_field(
-                lowerer.source,
-                &lowerer.source_label,
-                node,
-                "label",
-                "label_set",
-            )?,
+            path: field("path").or_else(|| field("label").filter(|n| n.kind() == "regular_path")),
+            label: field("label")
+                .filter(|n| matches!(n.kind(), "label_set" | "regular_path"))
+                .ok_or_else(|| {
+                    lowerer.error(
+                        node,
+                        DiagnosticCode::Syntax,
+                        "expected relation labels or path(...)",
+                    )
+                })?,
             boundary: field("boundary").zip(field("boundary_label")),
             edge: field("edge"),
             dependent: endpoint("dependent")?,

@@ -149,7 +149,7 @@
 
 (sentence_start) @punctuation.special
 (sentence_end) @punctuation.special
-["preceded_by" "not_preceded_by" "followed_by" "not_followed_by"] @keyword
+["!preceded_by" "!followed_by" "preceded_by" "not_preceded_by" "followed_by" "not_followed_by"] @keyword
 "within" @keyword
 (preceded_by scope: (identifier) @constant.builtin)
 (not_preceded_by scope: (identifier) @constant.builtin)
@@ -208,6 +208,10 @@
 
 (where_clause "where" @keyword)
 (relation_kind) @keyword
+(regular_path "path(" @function.builtin)
+(path_step inverse: _ @operator)
+(path_repeat operator: _ @operator)
+(path_wildcard) @constant.builtin
 (basic_head_endpoint "basic_head" @function.builtin)
 ["-[" "]->"] @operator
 (relation_constraint path: _ @operator)
@@ -217,10 +221,10 @@
 
 (span_constraint "span" @keyword)
 (document_relation_constraint "relation" @keyword)
-(document_relation_constraint ["-[" "]->"] @operator)
 (document_relation_constraint layer: (span_layer_name) @property)
-(span_constraint ["->" "-[" "]->"] @operator)
+(span_constraint "->" @operator)
 (alternate_reading_constraint "alternate" @keyword)
+(same_entity_constraint ["same_entity" "membership"] @keyword)
 (entity_membership_kind) @constant.builtin
 
 (annotation_test key: (span_layer_name) @property)
@@ -251,3 +255,11 @@
 (link_lengths "length" @property)
 (capture_depth "depth" @property)
 (relation_constraint "as" @keyword)
+
+
+(focused_dependency ["<-[" "]-"] @operator)
+(dependent_count_constraint ["count" "as"] @keyword)
+
+(next_word_constraint "next_word" @keyword)
+(named_group name: (identifier) @variable.parameter ":" @punctuation.special)
+(graph_node_binding name: (identifier) @variable.parameter ":" @punctuation.special)

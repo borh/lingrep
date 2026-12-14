@@ -9,8 +9,8 @@ use axum::{
 };
 use lingrep_core::fsm::{
     CatalogAnalysis, CompileLimits, CompileOutput, CompilerStats, Diagnostic, DiagnosticCode,
-    DiagnosticLocation, DiagnosticSeverity, FormatError, FullWidthCharacter, PatternSource,
-    RewriteMode, rewrite_pattern_source,
+    DiagnosticLocation, DiagnosticSeverity, EndpointRepair, FormatError, FullWidthCharacter,
+    PatternSource, RewriteMode, rewrite_pattern_source,
 };
 use lingrep_core::token_match::AttributeKey;
 use serde::{Deserialize, Serialize};
@@ -176,6 +176,7 @@ impl From<&CompilerStats> for EditorStats {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum CheckResponse {
     Valid {
+        inspections: Vec<lingrep_core::fsm::DefinitionInspection>,
         capture_key_edits: Vec<lingrep_core::fsm::CaptureKeyEdit>,
         diagnostics: Vec<EditorDiagnostic>,
         stats: EditorStats,
@@ -256,6 +257,7 @@ async fn check(
             (
                 StatusCode::OK,
                 Json(CheckResponse::Valid {
+                    inspections: output.inspections,
                     capture_key_edits: output.capture_key_edits,
                     diagnostics,
                     stats: EditorStats::from(&output.stats),
@@ -549,7 +551,29 @@ fn editor_diagnostics(source: &str, diagnostics: &[Diagnostic]) -> Vec<EditorDia
             let mut args = None;
             let mut replacement = None;
             let mut message = Cow::Borrowed(message);
-            if category == "reference" {
+            if let Some(repair) = diagnostic.endpoint_repair() {
+                let (key, values) = match repair {
+                    EndpointRepair::BindOrTest { name } => (
+                        "editor.diag_bind_or_test",
+                        serde_json::json!({ "name": name }),
+                    ),
+                    EndpointRepair::CaptureWord { name } => (
+                        "editor.diag_capture_word",
+                        serde_json::json!({ "name": name }),
+                    ),
+                    EndpointRepair::DeclareFirst { name } => (
+                        "editor.diag_declare_first",
+                        serde_json::json!({ "name": name }),
+                    ),
+                    EndpointRepair::SingleWord { width } => (
+                        "editor.diag_endpoint_width",
+                        serde_json::json!({ "width": width }),
+                    ),
+                };
+                message_key = key;
+                args = Some(values);
+                message = Cow::Owned(diagnostic.message.clone());
+            } else if category == "reference" {
                 message_key = "editor.diag_reference_detail";
                 message = Cow::Owned(format!("Pattern reference error: {}", diagnostic.message));
                 args = Some(serde_json::json!({ "detail": diagnostic.message }));

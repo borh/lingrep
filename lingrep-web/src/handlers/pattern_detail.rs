@@ -81,16 +81,15 @@ async fn hit_detail(
     .next()
     .flatten()
     .map(|sentence| HitProvenance::from_sentence(&sentence));
-    let overlaps = match super::overlaps::inspect(
+    let evidence = match super::overlaps::inspect_hit(
         &store,
         &ready,
         std::sync::Arc::clone(&snapshot),
-        key,
-        &refs,
+        reference,
     )
     .await
     {
-        Ok(mut overlaps) => overlaps.pop().unwrap_or_default(),
+        Ok(evidence) => evidence,
         Err(response) => return response,
     };
     let corpus = store
@@ -107,7 +106,7 @@ async fn hit_detail(
         &view,
         reference,
         provenance_view,
-        overlaps,
+        evidence,
         format!(
             "{}.{}.{}",
             reference.sentence_index, reference.span.start, reference.span.end
@@ -131,7 +130,7 @@ fn render_hit_detail(
     inspection: &MatchInspection,
     reference: &crate::snapshot::MatchRef,
     provenance: Option<HitProvenance>,
-    overlaps: Vec<crate::inspection::OverlapCandidate>,
+    evidence: super::overlaps::HitEvidence,
     read: String,
     debug_href: String,
 ) -> Response {
@@ -174,8 +173,32 @@ fn render_hit_detail(
         })
         .collect();
     let fragment = HitDetailFragment {
+        dependency: crate::graph_binding_view::DependencyView::new(
+            reference.basic_dependency.as_deref(),
+            &reference.graph_bindings,
+            reference.span.clone(),
+            |index| {
+                inspection
+                    .tokens
+                    .iter()
+                    .find(|token| token.sentence_index == index)
+                    .and_then(|token| token.summary.orth.as_ref())
+                    .map_or_default(ToString::to_string)
+            },
+        ),
         lang,
-        overlaps,
+        routes: evidence.routes.map(|routes| {
+            routes
+                .into_iter()
+                .map(|route| {
+                    route
+                        .into_iter()
+                        .map(|node| route_node(inspection, node))
+                        .collect()
+                })
+                .collect()
+        }),
+        overlaps: evidence.overlaps,
         reference_ordinal,
         workbench_id,
         revision,
@@ -195,6 +218,34 @@ fn render_hit_detail(
         debug_href,
     };
     super::render_or_500(fragment)
+}
+
+fn route_node(
+    inspection: &MatchInspection,
+    node: lingrep_core::corpus::conllu::EnhancedNodeId,
+) -> crate::templates::RouteNode {
+    use lingrep_core::corpus::conllu::EnhancedNodeId;
+    let text = match node {
+        EnhancedNodeId::Word { token_index } => {
+            let mut chars = inspection
+                .tokens
+                .get(token_index)
+                .and_then(|token| token.summary.orth.as_deref())
+                .filter(|word| !word.is_empty())
+                .unwrap_or("—")
+                .chars();
+            let mut label: String = chars.by_ref().take(64).collect();
+            if chars.next().is_some() {
+                label.push('…');
+            }
+            label
+        }
+        EnhancedNodeId::Empty { .. } => String::new(),
+    };
+    crate::templates::RouteNode {
+        id: node.spelling(),
+        text,
+    }
 }
 
 pub(super) fn token_data(token: &crate::inspection::InspectedToken) -> KwicTokenData {

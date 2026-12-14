@@ -28,23 +28,23 @@ passive_evidence: "voice"
 output_name: "passive_oblique_present"
 key: [$predicate.lemma, $candidate.lemma, $candidate.dep.rel]
 pattern voice_candidate_present := any_order(
-  (?<predicate> [@VERBAL_PREDICATE & @VOICE_PASS]),
-  (?<candidate> [@OBLIQUE_CANDIDATE])
+  predicate:[@VERBAL_PREDICATE & @VOICE_PASS],
+  candidate:[@OBLIQUE_CANDIDATE]
 )
   where $predicate -[@OBLIQUE_RELATION]-> $candidate.
 
 passive_evidence: "voice"
 output_name: "passive_oblique_absent"
 key: [$predicate.lemma]
-pattern voice_candidate_absent := (?<predicate> [@VERBAL_PREDICATE & @VOICE_PASS])
+pattern voice_candidate_absent := predicate:[@VERBAL_PREDICATE & @VOICE_PASS]
   where not $predicate -[@OBLIQUE_RELATION]-> [@OBLIQUE_CANDIDATE].
 
 passive_evidence: "aux_pass"
 output_name: "passive_oblique_present"
 key: [$predicate.lemma, $candidate.lemma, $candidate.dep.rel]
 pattern aux_pass_candidate_present := any_order(
-  (?<predicate> [@VERBAL_PREDICATE & !@VOICE_PASS]),
-  (?<candidate> [@OBLIQUE_CANDIDATE])
+  predicate:[@VERBAL_PREDICATE & !@VOICE_PASS],
+  candidate:[@OBLIQUE_CANDIDATE]
 )
   where $predicate -[aux:pass]-> _,
         $predicate -[@OBLIQUE_RELATION]-> $candidate.
@@ -52,7 +52,7 @@ pattern aux_pass_candidate_present := any_order(
 passive_evidence: "aux_pass"
 output_name: "passive_oblique_absent"
 key: [$predicate.lemma]
-pattern aux_pass_candidate_absent := (?<predicate> [@VERBAL_PREDICATE & !@VOICE_PASS])
+pattern aux_pass_candidate_absent := predicate:[@VERBAL_PREDICATE & !@VOICE_PASS]
   where $predicate -[aux:pass]-> _,
         not $predicate -[@OBLIQUE_RELATION]-> [@OBLIQUE_CANDIDATE].
 
@@ -60,8 +60,8 @@ passive_evidence: "japanese_aux"
 output_name: "passive_oblique_present"
 key: [$predicate.lemma, $candidate.lemma, $candidate.dep.rel]
 pattern japanese_aux_candidate_present := any_order(
-  (?<predicate> [@VERBAL_PREDICATE & !@VOICE_PASS]),
-  (?<candidate> [@OBLIQUE_CANDIDATE])
+  predicate:[@VERBAL_PREDICATE & !@VOICE_PASS],
+  candidate:[@OBLIQUE_CANDIDATE]
 )
   where not $predicate -[aux:pass]-> _,
         $predicate -[aux]-> [@PASSIVE_AUXILIARY],
@@ -70,7 +70,7 @@ pattern japanese_aux_candidate_present := any_order(
 passive_evidence: "japanese_aux"
 output_name: "passive_oblique_absent"
 key: [$predicate.lemma]
-pattern japanese_aux_candidate_absent := (?<predicate> [@VERBAL_PREDICATE & !@VOICE_PASS])
+pattern japanese_aux_candidate_absent := predicate:[@VERBAL_PREDICATE & !@VOICE_PASS]
   where not $predicate -[aux:pass]-> _,
         $predicate -[aux]-> [@PASSIVE_AUXILIARY],
         not $predicate -[@OBLIQUE_RELATION]-> [@OBLIQUE_CANDIDATE].

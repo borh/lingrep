@@ -62,7 +62,7 @@ category: "S2H 強調"
 なのである := な の で @ARU.
 
 category: "S2G2 観察・状況に基づく認識"
-そうだ := not_preceded_by([unidic.cform=連用形-一般]) そう @DA.
+そうだ := !preceded_by([unidic.cform=連用形-一般]) そう @DA.
 category: "S2G1 伝聞"
 と言われる := と [lemma=言う] (@RERU | @RARE).
 

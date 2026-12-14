@@ -6,6 +6,12 @@
   <h2 data-i18n="results.live_heading">Matches so far</h2>
   <p class="muted" data-i18n="results.live_note">Exact for the scanned prefix; counts may increase until the scan completes.</p>
   {% endif %}
+  {% for example in examples %}
+  <p class="live-example"><code>{{ example.pattern }}</code> <span>{{ example.left }}<mark>{{ example.hit }}</mark>{{ example.right }}</span></p>
+  {% if let Some(edge) = example.dependency %}
+    {% include "partials/dependency.html" %}
+  {% endif %}
+  {% endfor %}
   <table><thead><tr><th data-i18n="results.col_pattern">Pattern</th><th class="numeric-heading" data-i18n="results.col_matches">Corpus matches</th></tr></thead><tbody>
   {% for result in results %}
     <tr data-exact-total="{{ result.count }}"><td>{{ result.pattern_name }}</td><td class="pattern-count">{{ result.count_label }}</td></tr>

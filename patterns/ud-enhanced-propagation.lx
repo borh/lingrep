@@ -12,8 +12,8 @@ schema
   status: string required in {"experimental"}
 end
 
-set ARGUMENT := {nsubj, nsubj:*, csubj, csubj:*, obj, obj:*,
-                 iobj, iobj:*, obl, obl:*}.
+set ARGUMENT := {family(nsubj), family(csubj), family(obj),
+                 family(iobj), family(obl)}.
 
 phenomenon: "coordination"
 key: [$first.upos, $first.lemma, $coordination.rel, $second.node.kind,
@@ -21,11 +21,11 @@ key: [$first.upos, $first.lemma, $coordination.rel, $second.node.kind,
       $first_role.rel, $second_role.rel, $argument.node.kind,
       $argument.node.id, $argument.upos, $argument.lemma]
 pattern coordinated_shared_argument :=
-  (?<first> [])
-  where $first -[enhanced conj|conj:* as $coordination]->
-          (?<second> []),
+  first:[]
+  where $first -[enhanced family(conj) as $coordination]->
+          second:[],
         $first -[enhanced @ARGUMENT as $first_role]->
-          (?<argument> []),
+          argument:[],
         $second -[enhanced @ARGUMENT as $second_role]-> $argument.
 
 phenomenon: "coordination"
@@ -36,14 +36,14 @@ key: [$first.upos, $first.lemma, $coordination.rel,
       $private_role.rel, $private_argument.node.kind, $private_argument.node.id,
       $private_argument.upos, $private_argument.lemma]
 pattern private_conjunct_argument :=
-  (?<first> [])
-  where $first -[enhanced conj|conj:* as $coordination]->
-          (?<second> []),
+  first:[]
+  where $first -[enhanced family(conj) as $coordination]->
+          second:[],
         $first -[enhanced @ARGUMENT as $shared_first_role]->
-          (?<shared> []),
+          shared:[],
         $second -[enhanced @ARGUMENT as $shared_second_role]-> $shared,
         $first -[enhanced @ARGUMENT as $private_role]->
-          (?<private_argument> []),
+          private_argument:[],
         not $second -[enhanced @ARGUMENT]-> $private_argument.
 
 phenomenon: "control_raising"
@@ -53,11 +53,11 @@ key: [$matrix.upos, $matrix.lemma, $controller_role.rel,
       $controlled.node.id, $controlled.upos, $controlled.lemma,
       $propagated_subject.rel]
 pattern controlled_subject_propagation :=
-  (?<matrix> [])
+  matrix:[]
   where $matrix -[enhanced @ARGUMENT as $controller_role]->
-          (?<controller> []),
-        $matrix -[enhanced xcomp|xcomp:* as $complement]->
-          (?<controlled> []),
+          controller:[],
+        $matrix -[enhanced family(xcomp) as $complement]->
+          controlled:[],
         $controlled
           -[enhanced nsubj:xsubj|csubj:xsubj as $propagated_subject]->
           $controller.
@@ -67,9 +67,9 @@ key: [$antecedent.upos, $antecedent.lemma, $clause.rel,
       $predicate.node.kind, $predicate.node.id, $predicate.upos,
       $predicate.lemma, $role.rel]
 pattern relative_antecedent_argument :=
-  (?<antecedent> [])
+  antecedent:[]
   where $antecedent -[enhanced acl:relcl as $clause]->
-          (?<predicate> []),
+          predicate:[],
         $predicate -[enhanced @ARGUMENT as $role]-> $antecedent.
 
 phenomenon: "relative_clause"
@@ -79,11 +79,11 @@ key: [$antecedent.upos, $antecedent.lemma, $clause.rel,
       $reference.rel,
       $relative.node.kind, $relative.node.id, $relative.lemma]
 pattern relative_reference :=
-  (?<antecedent> [])
+  antecedent:[]
   where $antecedent -[enhanced acl:relcl as $clause]->
-          (?<predicate> []),
+          predicate:[],
         $antecedent -[enhanced ref as $reference]->
-          (?<relative> []),
+          relative:[],
         $predicate -[enhanced @ARGUMENT as $role]-> $antecedent.
 
 phenomenon: "gapping"
@@ -92,11 +92,11 @@ key: [$overt.upos, $overt.lemma, $predicate_link.rel,
       $argument.node.kind, $argument.node.id, $argument.upos,
       $argument.lemma]
 pattern elided_predicate_argument :=
-  (?<overt> [])
+  overt:[]
   where $overt -[enhanced * as $predicate_link]->
-          (?<elided> [node.kind=empty]),
+          elided:[node.kind=empty],
         $elided -[enhanced @ARGUMENT as $role]->
-          (?<argument> []).
+          argument:[].
 
 phenomenon: "gapping"
 key: [$overt.upos, $overt.lemma, $outer_link.rel, $outer.node.id,
@@ -104,10 +104,10 @@ key: [$overt.upos, $overt.lemma, $outer_link.rel, $outer.node.id,
       $inner.upos, $inner.lemma, $role.rel, $argument.node.kind,
       $argument.node.id, $argument.upos, $argument.lemma]
 pattern nested_elided_predicate_argument :=
-  (?<overt> [])
+  overt:[]
   where $overt -[enhanced * as $outer_link]->
-          (?<outer> [node.kind=empty]),
+          outer:[node.kind=empty],
         $outer -[enhanced * as $inner_link]->
-          (?<inner> [node.kind=empty]),
+          inner:[node.kind=empty],
         $inner -[enhanced @ARGUMENT as $role]->
-          (?<argument> []).
+          argument:[].

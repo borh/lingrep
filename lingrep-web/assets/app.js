@@ -415,7 +415,7 @@ if (typeof document !== "undefined") {
         const apply = () => {
             const offset = stickyOffset(
                 band.getBoundingClientRect().height,
-                pinned.matches,
+                pinned.matches && !band.closest(".workbench:has([data-editor-collapsed=false])"),
             );
             document.documentElement.style.setProperty(
                 "--sticky-top",
@@ -458,7 +458,7 @@ if (typeof document !== "undefined") {
             }
         });
         document.addEventListener("keydown", (event) => {
-            if (event.target.closest?.("[data-site-help]")) return;
+            if (event.isComposing || event.target.closest?.("[data-site-help]")) return;
             if (event.key !== "Escape") return;
             for (const openScope of document.querySelectorAll("details.corpus-analysis-scope[open]")) {
                 openScope.open = false;
@@ -483,7 +483,8 @@ if (typeof document !== "undefined") {
             btn.setAttribute("aria-expanded", String(open));
             if (open && runInitial) {
                 sampleInput()?.focus();
-                if (!resultsEl()?.hasChildNodes() && sampleInput()?.value.trim()) {
+                if ((!resultsEl()?.hasChildNodes() || !d.querySelector("[data-sample-stale]").hidden) &&
+                    sampleInput()?.value.trim()) {
                     void runInlineSample();
                 }
             }
@@ -491,6 +492,8 @@ if (typeof document !== "undefined") {
 
         let sampleAbort = null;
         let sampleInputTimer = null;
+        let patternComposing = false;
+        let patternReady = false;
 
         const runInlineSample = async () => {
             const pattern = patternInput()?.value ?? "";
@@ -520,6 +523,7 @@ if (typeof document !== "undefined") {
                 if (sampleAbort !== controller) return;
                 const parsed = new DOMParser().parseFromString(html, "text/html");
                 target.replaceChildren(...parsed.body.childNodes);
+                drawer().querySelector("[data-sample-stale]").hidden = true;
                 localize(target);
                 const summary = definition === null ? "[data-sample-summary]" : ".sample-claims-summary";
                 if (status) status.textContent = target.querySelector(summary)?.textContent.trim() ?? "";
@@ -543,27 +547,50 @@ if (typeof document !== "undefined") {
             void runInlineSample();
         });
 
-        document.addEventListener("pattern:valid", (event) => {
-            if (event.target?.id !== "corpus-pattern") return;
-            if (shouldAutoRunInlineSample(Boolean(drawer()?.hidden), sampleInput()?.value)) {
+        const runValidSample = () => {
+            if (patternReady && !patternComposing &&
+                shouldAutoRunInlineSample(Boolean(drawer()?.hidden), sampleInput()?.value)) {
                 void runInlineSample();
             }
+        };
+        document.addEventListener("pattern:valid", (event) => {
+            if (event.target.id !== "corpus-pattern" || event.detail.source !== patternInput().value) return;
+            patternReady = Boolean(event.detail.source.trim());
+            runValidSample();
         });
+        document.addEventListener("compositionstart", (event) => {
+            if (event.target.closest("#corpus-editor")) patternComposing = true;
+        });
+        document.addEventListener("compositionend", (event) => {
+            if (event.target.closest("#corpus-editor")) {
+                patternComposing = false;
+                queueMicrotask(runValidSample);
+            }
+            if (event.target === sampleInput()) scheduleSample();
+        });
+        const scheduleSample = () => {
+            clearTimeout(sampleInputTimer);
+            sampleInputTimer = setTimeout(runValidSample, 300);
+        };
 
         document.addEventListener("change", (event) => {
             if (event.target.id === "inline-sample-analyzer") void runInlineSample();
         });
 
         document.addEventListener("input", (event) => {
-            if (!event.target.matches?.("[data-inline-sample-text]")) return;
-            exampleDefinition = null;
+            const editingPattern = event.target.id === "corpus-pattern";
+            if (!editingPattern && !event.target.matches?.("[data-inline-sample-text]")) return;
+            if (!drawer()) return;
             sampleAbort?.abort();
+            sampleAbort = null;
             clearTimeout(sampleInputTimer);
-            sampleInputTimer = setTimeout(() => {
-                if (shouldAutoRunInlineSample(Boolean(drawer()?.hidden), sampleInput()?.value)) {
-                    void runInlineSample();
-                }
-            }, 300);
+            resultsEl().setAttribute("aria-busy", "false");
+            statusEl().textContent = "";
+            if (editingPattern) patternReady = false;
+            else exampleDefinition = null;
+            if (exampleDefinition === null && !sampleInput().value.trim()) resultsEl().replaceChildren();
+            drawer().querySelector("[data-sample-stale]").hidden = !resultsEl().hasChildNodes();
+            if (!editingPattern && !event.isComposing) scheduleSample();
         });
 
         document.addEventListener("click", (event) => {
@@ -610,9 +637,6 @@ if (typeof document !== "undefined") {
         render();
     })();
 
-    // Editor fold: the query workspace collapses to a one-line bar once a search
-    // is accepted, keeping the edit→run→inspect loop inside one viewport.
-    // Ctrl+Enter runs the query from anywhere; Ctrl+E folds/expands the editor.
     (function () {
         const COLLAPSED_KEY = "lingrep-web:editor-collapsed:v1";
         const workspace = () => document.querySelector("[data-query-workspace]");
@@ -647,6 +671,7 @@ if (typeof document !== "undefined") {
             if (!ws || !toggle) return;
             ws.dataset.editorCollapsed = String(collapsed);
             toggle.hidden = !collapsed;
+            if (!collapsed && persist) (ws.querySelector(".cm-content") ?? pattern())?.focus();
             toggle.setAttribute("aria-expanded", String(!collapsed));
             if (collapsed) {
                 const preview = toggle.querySelector("[data-editor-preview]");
@@ -688,18 +713,82 @@ if (typeof document !== "undefined") {
                 document.querySelector("#corpus-editor .cm-content")?.focus();
             }
         });
-        // The DOMContentLoaded listener above is registered from a `defer` script
-        // and runs before the event fires, so no missed-event guard is needed.
-
-        document.addEventListener("htmx:afterRequest", (event) => {
-            const submitted = event.detail.elt.matches?.("form[data-corpus-search]");
-            if (!submitted || !event.detail.successful) return;
-            // For a search it rejects, the server returns an alert without `#search-stream`.
-            if (!event.detail.xhr?.responseText.includes('id="search-stream"')) return;
-            const submitter = event.detail.requestConfig?.triggeringEvent?.submitter;
-            if (submitter?.closest("[data-search-scope]")) return;
-            setCollapsed(true, { persist: false });
-        });
+        const live = document.querySelector("[data-live-search]");
+        const stop = document.querySelector("[data-scan-stop]");
+        const search = form();
+        if (live && search) {
+            let pending = false;
+            let composing = false;
+            let checked = null;
+            let posting = false;
+            let stopOnArrival = false;
+            const run = () => {
+                if (!pending || composing || posting || !live.checked) return;
+                if (!checked?.trim() || checked !== pattern().value) return;
+                if (search.querySelector("[data-scope-pending]:not([hidden])")) return;
+                if (!document.querySelector(".corpus-context[data-corpus-digest]")) return;
+                pending = false;
+                search.dataset.liveSubmitting = "";
+                try {
+                    search.requestSubmit();
+                } finally {
+                    delete search.dataset.liveSubmitting;
+                }
+            };
+            pattern().addEventListener("input", () => {
+                pending = true;
+                checked = null;
+            });
+            pattern().addEventListener("pattern:valid", (event) => {
+                if (event.detail.source !== pattern().value || event.detail.reason === "submit") return;
+                checked = event.detail.source;
+                run();
+            });
+            search.addEventListener("compositionstart", () => { composing = true; });
+            search.addEventListener("compositionend", () => {
+                composing = false;
+                queueMicrotask(run);
+            });
+            search.addEventListener("submit", () => { pending = false; }, true);
+            search.addEventListener("htmx:beforeRequest", (event) => {
+                if (event.detail.elt !== search) return;
+                pending = false;
+                posting = true;
+                stopOnArrival = false;
+                const previous = document.getElementById("search-stream");
+                if (previous) window.htmx.remove(previous);
+            });
+            search.addEventListener("htmx:afterRequest", (event) => {
+                if (event.detail.elt !== search) return;
+                posting = false;
+                queueMicrotask(() => {
+                    if (stopOnArrival && !stop.hidden) stop.click();
+                    run();
+                });
+            });
+            document.addEventListener("htmx:afterSwap", (event) => {
+                if (event.target.matches?.(".corpus-context")) run();
+            });
+            const stopSearch = () => {
+                stopOnArrival = posting;
+                if (!stop.hidden) stop.click();
+            };
+            live.addEventListener("change", () => {
+                if (live.checked) run();
+                else {
+                    if (posting || !stop.hidden) pending = true;
+                    stopSearch();
+                }
+            });
+            document.addEventListener("keydown", (event) => {
+                if (event.key !== "Escape" || event.defaultPrevented || composing || event.isComposing) return;
+                if (document.querySelector("dialog[open], .cm-tooltip-autocomplete, .cm-panels .cm-search")) return;
+                if (!posting && (!pending || !live.checked) && stop.hidden) return;
+                pending = false;
+                stopSearch();
+                event.preventDefault();
+            });
+        }
 
         // Loading a query from the library must reveal it.
         document.addEventListener("lingrep-web:query-restored", () => setCollapsed(false));
@@ -707,7 +796,7 @@ if (typeof document !== "undefined") {
         document.addEventListener(
             "keydown",
             (event) => {
-                if (event.target.closest?.("[data-site-help]")) return;
+                if (event.isComposing || event.target.closest?.("[data-site-help]")) return;
                 if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
                     return;
                 }
@@ -826,6 +915,12 @@ if (typeof document !== "undefined") {
             if (event.detail?.target?.id === "results") {
                 const stream = document.getElementById("search-stream");
                 if (stream) stream.dataset.streamFinished = "true";
+                const jump = document.querySelector("[data-results-jump]");
+                if (jump) {
+                    const counts = event.detail.target.querySelectorAll("#pattern-rows .pattern-count");
+                    jump.querySelector("strong").textContent = counts.length === 1 ? counts[0].textContent : "";
+                    jump.hidden = false;
+                }
             }
         });
 

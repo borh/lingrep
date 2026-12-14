@@ -976,6 +976,7 @@ mod tests {
 
     fn reference(sentence: u64, pattern: usize) -> MatchRef {
         MatchRef {
+            basic_dependency: None,
             sentence_index: sentence,
             span: 2..4,
             pattern_key: PatternKey::new(pattern).unwrap(),

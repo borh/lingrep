@@ -43,6 +43,10 @@ export interface MatchRecord {
   readonly sentence_text?: readonly [string,string,string];
   readonly captures?: readonly { readonly name: string; readonly span: { readonly start: number; readonly end: number } }[];
   readonly graph_bindings?: readonly GraphBinding[];
+  readonly key?: readonly (
+    | {readonly kind:'scalar'; readonly name:string; readonly value:string}
+    | {readonly kind:'list'; readonly name:string; readonly values:readonly string[]}
+  )[];
   readonly tokens: readonly Token[];
   readonly left_context?: readonly Token[];
   readonly right_context?: readonly Token[];
@@ -267,8 +271,12 @@ function noteText(message: string, locale: Locale): string {
   return `${message}.`;
 }
 /** A catalog diagnostic as one located sentence in `locale`, followed by its notes; messages without a translation stay as the compiler wrote them. */
-export function diagnosticText(diagnostic: Diagnostic, locale: Locale): string {
-  const {line, column} = diagnostic.data.location ?? {};
+export function diagnosticText(diagnostic: Diagnostic, locale: Locale, source?: string): string {
+  const {line, column: reported, source_span} = diagnostic.data.location ?? {};
+  const offset = source_span && source != null ? sourceSelection(source, source_span)?.[0] : undefined;
+  const column = offset != null && source != null
+    ? [...source.slice(source.lastIndexOf('\n', offset - 1) + 1, offset)].length + 1
+    : reported;
   const message = [diagnosticMessages[diagnostic.data.message]?.[locale] ?? diagnostic.data.message, ...(diagnostic.data.related_locations ?? []).map(note => noteText(note.message, locale))].join(' ');
   if (!line) return message;
   const place = locale === 'ja' ? `${line} 行${column ? ` ${column} 文字目` : ''}` : `Line ${line}${column ? `, column ${column}` : ''}`;

@@ -650,6 +650,8 @@ impl SentenceScratch {
 
 #[derive(Debug)]
 pub(crate) struct SnapshotSink {
+    pub(crate) dependency_catalog: Option<Arc<lingrep_core::fsm::BoundCatalog>>,
+    pub(crate) examples: Arc<Vec<crate::coordinator::LiveExample>>,
     pub(crate) policy_drops: Option<lingrep_core::fsm::PolicyDropReport>,
     definition_hits: DefinitionHits,
     definition_coverage: Option<DefinitionCoverage>,
@@ -705,6 +707,8 @@ impl SnapshotSink {
             document_tally,
             observed_sentences: 0,
             matched_sentences: 0,
+            examples: Arc::default(),
+            dependency_catalog: None,
             last_ordinal: None,
             scratch: SentenceScratch::default(),
         })
@@ -987,12 +991,13 @@ impl SnapshotSink {
             return Ok(());
         }
         let captures = self.captures.intern_spans(pattern_key, matched.captures)?;
-        let reference = MatchRef {
+        let mut reference = MatchRef {
             sentence_index,
             span: matched.start..matched.end,
             pattern_key,
             captures,
             graph_bindings: matched.graph_bindings.into(),
+            basic_dependency: None,
             interpretations: matched.interpretations.into(),
             lexical: matched
                 .lexical
@@ -1006,20 +1011,20 @@ impl SnapshotSink {
                 }),
             in_chain,
         };
-        match (recording, slot) {
-            (true, Some(slot)) => {
+        if let Some(slot) = slot {
+            if recording {
                 self.result_index
                     .record(location, sentence, reference.clone(), seen, matched)?;
-                self.reservoir.insert(pattern_key, slot, reference);
             }
-            (true, None) => {
-                self.result_index
-                    .record(location, sentence, reference, seen, matched)?;
-            }
-            (false, Some(slot)) => {
-                self.reservoir.insert(pattern_key, slot, reference);
-            }
-            (false, None) => {}
+            reference.basic_dependency = self
+                .dependency_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.basic_dependency_example(sentence, matched))
+                .map(Box::new);
+            self.reservoir.insert(pattern_key, slot, reference);
+        } else if recording {
+            self.result_index
+                .record(location, sentence, reference, seen, matched)?;
         }
         Ok(())
     }
@@ -1245,6 +1250,51 @@ impl SnapshotSink {
         self.observed_sentences += 1;
         if records_emitted != 0 {
             self.matched_sentences += 1;
+            if self.examples.len() < 4
+                && let Some(record) = records.clone().next()
+                && record.end <= sentence.len()
+            {
+                use lingrep_core::token_match::{display_space_before, display_text};
+                let start = record.start;
+                let end = record.end;
+                let excerpt = |span| {
+                    let mut text = display_text(sentence, span);
+                    if let Some((offset, _)) = text.char_indices().nth(80) {
+                        text.truncate(offset);
+                        text.push('…');
+                    }
+                    text
+                };
+                let mut left = excerpt(start.saturating_sub(10)..start);
+                if start > 0 && display_space_before(sentence, start) {
+                    left.push(' ');
+                }
+                let mut right = excerpt(end..(end + 10).min(sentence.len()));
+                if end < sentence.len() && display_space_before(sentence, end) {
+                    right.insert(0, ' ');
+                }
+                let mut hit = excerpt(start..end.min(start + 32));
+                if end > start + 32 && !hit.ends_with('…') {
+                    hit.push('…');
+                }
+                let basic = self
+                    .dependency_catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.basic_dependency_example(sentence, record));
+                let dependency = crate::graph_binding_view::DependencyView::new(
+                    basic.as_ref(),
+                    record.graph_bindings,
+                    start..end,
+                    |i| excerpt(i..i + 1),
+                );
+                Arc::make_mut(&mut self.examples).push(crate::coordinator::LiveExample {
+                    dependency,
+                    pattern: record.pattern.to_owned(),
+                    left,
+                    hit,
+                    right,
+                });
+            }
         }
         self.scratch.reset();
         let counting_surfaces = self.sections.is_collecting();
@@ -1419,6 +1469,121 @@ mod tests {
             .iter()
             .map(|reference| reference.sentence_index)
             .collect()
+    }
+
+    #[test]
+    fn dependency_examples_use_the_matched_endpoint_in_live_and_retained_hits() {
+        use askama::Template;
+        use lingrep_core::corpus::conllu;
+        use lingrep_core::execution::{BoundSentenceInput, EnhancedGraphInput};
+        let sentence = conllu::Reader::new(
+            "1\t彼\t彼\tPRON\t_\t_\t3\tobj\t3:obj\t_\n\
+             2\t猫\t猫\tNOUN\t_\t_\t3\tobj\t3:obj\t_\n\
+             3\t見る\t見る\tVERB\t_\t_\t0\troot\t0:root\t_\n"
+                .as_bytes(),
+            "fixture",
+        )
+        .next()
+        .unwrap()
+        .unwrap();
+        for (source, expected) in [
+            ("p := [upos=VERB] -[obj]-> [upos=NOUN].", Some((2, 1))),
+            ("p := [upos=NOUN] <-[obj]- [upos=VERB].", Some((2, 1))),
+            (
+                "p := [upos=VERB] -[obj]-> (?<obj> [upos=NOUN]).",
+                Some((2, 1)),
+            ),
+            (
+                "p := (?<v> [upos=VERB]) where $v -[obj]-> [upos=NOUN] as $objects.",
+                Some((2, 1)),
+            ),
+            (
+                "p := (?<v> [upos=VERB]) where $v -[obj]-> [upos=NOUN].",
+                Some((2, 1)),
+            ),
+            ("p := (?<v> [upos=VERB]) where $v -[obj]-> _.", Some((2, 0))),
+            (
+                "p := (?<n> [upos=NOUN]) where (?<v> []) -[obj]-> $n.",
+                Some((2, 1)),
+            ),
+            (
+                "p := (?<n> [upos=NOUN]) (?<v> []) where $v -[obj]-> $n.",
+                Some((2, 1)),
+            ),
+            ("p := (?<v> [upos=VERB]) where not $v -[nsubj]-> _.", None),
+            (
+                "p := (?<v> [upos=VERB]) where $v -[nsubj]-> [] as $subjects.",
+                None,
+            ),
+        ] {
+            let catalog = crate::patterns::compile_web_pattern(source)
+                .unwrap()
+                .matcher;
+            let schema = conllu::token_schema();
+            let bound = catalog
+                .bind_with_projection(
+                    &schema,
+                    lingrep_core::token_match::display_surface_attributes(&schema),
+                )
+                .unwrap();
+            let input = BoundSentenceInput::new(
+                sentence.project(bound.projection()).unwrap(),
+                EnhancedGraphInput::Observation(sentence.enhanced_graph().clone()),
+            );
+            let matches = bound.find_matches_input(&input).unwrap();
+            let mut sink = sink_with_sections(1, &["p"], vec![]);
+            sink.dependency_catalog = Some(Arc::new(bound));
+            sink.push(&location(0), &input, &matches).unwrap();
+            let retained = sink.refs()[0].basic_dependency.as_deref();
+            assert_eq!(
+                retained.map(|edge| (edge.head, edge.dependent)),
+                expected,
+                "{source}"
+            );
+            let html = crate::templates::LiveResults {
+                examples: &sink.examples,
+                results: &[],
+                stopped: false,
+            }
+            .render()
+            .unwrap();
+            assert_eq!(
+                html.contains("dependency-example"),
+                expected.is_some(),
+                "{source}"
+            );
+            if let Some((_, dependent)) = expected {
+                assert_eq!(retained.unwrap().relation, "obj");
+                let edge = sink.examples[0].dependency.as_ref().unwrap();
+                assert_eq!(edge.head.text, "見る");
+                assert_eq!(
+                    edge.dependent.text,
+                    if dependent == 0 { "彼" } else { "猫" }
+                );
+                assert_eq!(
+                    edge.head.focused,
+                    matches[0].start <= 2 && matches[0].end > 2
+                );
+                assert_eq!(
+                    edge.dependent.focused,
+                    matches[0].start <= dependent && matches[0].end > dependent
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_examples_stop_at_four_matching_sentences_without_indexing() {
+        let mut sink = sink_with_sections(1, &["p"], vec![]);
+        let sentence = ["猫", "です"].map(|text| TokenInfo::default().with_orth(text));
+        for ordinal in 0..8 {
+            sink.push(&location(ordinal), &sentence.as_slice(), &[a_match("p")])
+                .unwrap();
+        }
+        assert_eq!(sink.examples.len(), 4);
+        assert_eq!(sink.examples[0].hit, "猫");
+        assert_eq!(sink.examples[0].right, "です");
+        assert!(sink.preview().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -38,18 +38,20 @@ PATTERN EXPRESSIONS
   EXPR?  EXPR*  EXPR+             optional and unbounded repetition
   EXPR{N}  EXPR{N,}  EXPR{N,M}    bounded repetition
   ^  $                             sentence start and sentence end
-  (?<name> EXPR)                  named capture
+  name:[TEST]                     name one token or graph node
+  (?<name> EXPR)                  capture the full expression span
   $name / $instance::name        local capture / direct capture of a named inclusion
   same_as($name)                  repeat the captured token span by `text`
   same_as($name, by=ATTR)         repeat it by another attribute
   preceded_by(EXPR)               require a match ending here
-  not_preceded_by(EXPR)           require no match ending here
+  !preceded_by(EXPR)              require no match ending here
   followed_by(EXPR)               require a match starting here
-  not_followed_by(EXPR)           require no match starting here
+  !followed_by(EXPR)              require no match starting here
   followed_by(EXPR, within=document)
                                   let EXPR continue into the next sentences
   followed_by(EXPR, within=KIND)  let EXPR continue within one KIND division
 
+The spellings not_preceded_by(EXPR) and not_followed_by(EXPR) also work.
 Quantifiers bind before sequence, sequence before intersection, and
 intersection before alternation. Lookarounds are zero-width and read only the
 current sentence unless written with `within=document` or `within=KIND`; a
@@ -94,18 +96,31 @@ reading of a single-token capture. The original token matches once.
 
 Use where relation(pas, $p.head -["ヲ"]-> _) to require an imported PAS edge.
 Use the capture on either side of the arrow. The other endpoint can bind a
-document span or referent with (?<peer> []). Add as $edge after the label to
+document span or referent with peer:[]. Add as $edge after the label to
 bind the edge. Layers are pas, bridging, coreference and discourse.
 Use & argument_type=O after a PAS label to require an omitted argument.
-Use where same_entity($m.head, (?<peer> [])) to bind another mention that
+Use where same_entity($m.head, peer:[]) to bind another mention that
 shares a resolved entity. Add membership=nonidentical to select pairs
 with a nonidentical membership in the shared entity.
+
+For a direct basic dependency, place the word to return on the left.
+The arrow points from head to dependent in either word order.
+
+  has_object := [upos=VERB] -[obj]-> _.
+  object := [upos=NOUN] <-[obj]- [upos=VERB].
+  pairs := [upos=VERB] -[obj]-> o:[upos=NOUN].
+
+The first returns each qualifying verb once, the second each noun object,
+and the third one match per verb and noun object pair. Name the left word
+with `verb:[upos=VERB] -[family(obj)]-> _` to use `$verb` in the key.
+Otherwise it binds `$focus`. An incoming arrow binds `$head` unless named.
+Use `where` with explicit captures for more constraints or enhanced edges.
 
 An emitting pattern may close with a `where` clause of comma-separated edge
 constraints over its named captures:
 
-  pattern sov := (?<s> [dep.rel=nsubj]) []* (?<o> [dep.rel=obj]) []*
-                 (?<v> [upos=VERB])
+  pattern sov := s:[dep.rel=nsubj] []* o:[dep.rel=obj] []*
+                 v:[upos=VERB]
     where $v -[nsubj]-> $s, $v -[obj]-> $o.
 
 `$head -[label]-> $dependent` holds when the dependent token's `dep.rel`
@@ -126,7 +141,7 @@ Either endpoint of a positive basic edge may instead be a graph-node binder,
 which binds one word anywhere in the sentence:
 
   key: [$h.lemma, $d.dep.rel, $d.lemma]
-  pattern edge := (?<d> []) where (?<h> []) -[*]-> $d.
+  pattern edge := d:[] where h:[] -[*]-> $d.
 
 Each binding is a separate match, so `edge` matches every basic edge once,
 whatever the distance or order. A root attachment or an unusable `dep.head`
@@ -139,25 +154,30 @@ can project only `text`, `lemma`, `upos`, `xpos`,
 A later edge may name the binder as `$name`, so one clause can bind every word
 of a connected subtree; the binders of basic edges bind distinct words.
 
+`next_word($a, $b)` requires two consecutive words in that order. Punctuation
+and skipped words count. Empty nodes neither qualify nor interrupt adjacency.
 `$a < $b < $c` requires each named node to precede the next in sentence order.
 Operands are one-token captures or graph-node binders of the clause. When two
 binders have the same test, relation and head, a pattern matches each pair of
 words twice, once for each assignment; `$a < $b` keeps one:
 
-  pattern two_objects := (?<v> [upos=VERB])
-    where $v -[obj]-> (?<a> [upos=NOUN]), $v -[obj]-> (?<b> [upos=NOUN]), $a < $b.
+  pattern two_objects := v:[upos=VERB]
+    where $v -[obj]-> a:[upos=NOUN], $v -[obj]-> b:[upos=NOUN], $a < $b.
 
 A range after a dependent test counts qualifying words once each:
   where $v -[*]-> [upos=NOUN]{2}    exactly two noun dependents
   where $v -[obj]-> []{1,3}         one through three direct objects
 Use {N,} for an open upper bound. Missing edge or tested attribute data
 makes a count unknown. A range filters the head once.
-Use `where $v -[*]-> [upos=NOUN] as $n` to keep every head with its count.
+Use `where count($v -[*]-> [upos=NOUN]) as $n` to keep every head with its
+count, including zero. A range goes inside the call, after the token test.
+The older spelling `where $v -[*]-> [upos=NOUN] as $n` also binds a count.
+Use `where $v -[*]-> n:[upos=NOUN]` to bind each noun instead.
 Use `key: [$n]` for a frequency table. Unknown counts leave the key unfilled.
 
 Bind occurrence measurements after the body and any where clause:
   profile := ^ []+ $ measure mean(tree(word).links.length) as $distance.
-  verb := (?<v> [upos=VERB]) measure count($v -[*]-> [upos=NOUN]) as $n.
+  verb := v:[upos=VERB] measure count($v -[*]-> [upos=NOUN]) as $n.
 Use tree(word) for basic dependencies or name a governed span layer,
 for example tree(bunsetsu) or tree(custom.layer). Span layers must partition
 the sentence and have one connected root. Bunsetsu requires a word root in
@@ -176,8 +196,8 @@ filters each reading against the published graph assignment.
 
 Use `_` when only existence matters, not the dependent's identity:
 
-  where $v -[obj|obj:*]-> _       some direct object exists
-  where not $v -[obj|obj:*]-> _   no direct object exists
+  where $v -[family(obj)]-> _       some direct object exists
+  where not $v -[family(obj)]-> _   no direct object exists
   where $v -[obj]-> [upos=PRON]   some direct object satisfies the token test
   where not $v -[obj]-> [upos=PRON]
                                       no direct object satisfies the complete test
@@ -198,7 +218,9 @@ fails the constraint rather than proving absence.
 The bracket holds one or more terms joined by `|`:
 
   -[*]->                          any present basic relation
-  -[nsubj]->                      one exact label, subtype included
+  -[nsubj]->                      exactly nsubj, excluding subtypes
+  -[family(obl)]->                obl and all its subtypes (also written obl*)
+  -[enhanced obl:před:ins]->      an exact multi-part enhanced label
   -[obl:tmod]->                   an exact subtyped label
   -[obl:*]->                      any subtype of `obl`, but not bare `obl`
   -[nsubj|csubj]->                either label
@@ -209,7 +231,7 @@ The bracket holds one or more terms joined by `|`:
 `-[*]->` matches any scalar `dep.rel` value present on the dependent token;
 it does not match a missing attribute and cannot be combined with other terms.
 `obl` and `obl:tmod` are different labels, so `-[obl:*]->` excludes the
-unsubtyped form; write `-[obl|obl:*]->` for either. A `@name`
+unsubtyped form. Write `-[family(obl)]->` for either. A `@name`
 term names a `set` declaration and resolves where `[x in @S]` resolves; a
 member that is not a well-formed relation label is a compile error. A term
 repeated in one bracket, and two positive constraints sharing a dependent capture with
@@ -242,23 +264,43 @@ definition per label when every row must be that label's own pattern count.
 `matches --raw-matches` bypasses policy, but not this matcher selection;
 `summarize` has no raw mode.
 
-Basic paths traverse one or more basic edges from ancestor to descendant:
+Use a leading + to follow basic edges from ancestor to descendant.
 
   $v -[+ *]-> $n                    any proper ancestor
   $v -[+ comp first comp:obj]-> $w  comp:obj followed by zero or more comp
   $w -[+ comp last comp:pred]-> $n  zero or more comp followed by comp:pred
 
-A positive path can bind an endpoint with (?<name> [TEST]). Only endpoints
-are published. Intermediate words have no token predicate. A negated path
-requires two bound words. Either polarity requires a complete, acyclic chain
-from the dependent to a root.
+A positive path can bind an endpoint with name:[TEST]. A negative path
+requires two bound words. A basic + path requires a complete, acyclic
+chain from the dependent to a root for either polarity.
+
+Use path(...) in a where clause to combine steps and test intermediate nodes.
+
+  $v -[path(xcomp* obj)]-> o:[]          direct or embedded object
+  $s -[path(^nsubj obj)]-> o:[]         subject to head to object
+  $v -[path(((xcomp | ccomp) [upos=VERB])* obj)]-> o:[]
+                                        test each complement for VERB
+  $v -[enhanced path(conj* obj)]-> o:[] enhanced edges throughout
+
+Read left to right. Each label, family(obj), @SET or . (any label) follows
+one edge to a dependent. Prefix a step with ^ to reach a head. [TEST] checks
+the current node without moving. Use spaces for sequence, | for alternatives
+and parentheses to group steps. Suffix ? means optional, * zero or more and
++ one or more. Inside path(...), obj* repeats exact object steps. Outside,
+-[obj*]-> matches one edge in family(obj).
+
+Every complete alternative and every iteration of * or + must cross an edge.
+A route can return to its start. Multiple routes to the same endpoints yield
+one assignment. Both basic endpoints must have valid chains to a root.
+Use named endpoints or, on the enhanced layer, basic_head(...). Omit counts,
+first, last and as $edge.
 
 Enhanced dependency graph constraints put `enhanced` first inside the label
 bracket. Either endpoint may reuse an exact-width-one surface capture or
 introduce one named graph node with an ordinary one-token predicate:
 
-  pattern elided_argument := (?<argument> [upos in {NOUN, PROPN, PRON}])
-    where (?<predicate> [node.kind=empty])
+  pattern elided_argument := argument:[upos in {NOUN, PROPN, PRON}]
+    where predicate:[node.kind=empty]
             -[enhanced nsubj|obj|obl:* as $role]-> $argument.
 
 The body must consume at least one surface token, and every connected enhanced
@@ -271,7 +313,7 @@ Introduced nodes may use `node.kind`, `node.id`, `text`, `lemma`, `upos`, and
 `basic_head($dependent)` instead derives the non-root word selected by an
 exact-width-one surface capture's scalar `dep.head`:
 
-  pattern absent := (?<dependent> [dep.head!=0])
+  pattern absent := dependent:[dep.head!=0]
     where not basic_head($dependent) -[enhanced *]-> $dependent.
 
 It is not a capture or graph binding and publishes no node identity. A missing,

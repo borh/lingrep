@@ -1853,6 +1853,7 @@ mod tests {
                     total: 1,
                 }]),
                 preview: Arc::from([]),
+                examples: Default::default(),
                 capture_catalog: Arc::from([]),
                 publication_attributes: Arc::from([]),
             }),
@@ -2022,6 +2023,7 @@ mod tests {
                 let mut occ = super::ResultOccurrence::from_reference(
                     doc,
                     MatchRef {
+                        basic_dependency: None,
                         sentence_index: doc,
                         span: 0..2,
                         pattern_key: pat0,

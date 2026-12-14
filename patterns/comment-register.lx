@@ -24,53 +24,53 @@ key: [$head.lemma]
 layer: "narration"
 pattern copular_definition :=
   ^ [upos=DET] [upos in {NOUN, PROPN, ADJ}]{0,2}
-  (?<head> [upos in {NOUN, PROPN, ADJ}]) [lemma=be].
+  head:[upos in {NOUN, PROPN, ADJ}] [lemma=be].
 
 key: [$frame.lemma]
 layer: "narration"
 pattern responsible_template :=
   [lemma=be] [upos=ADV]{0,2}
-  (?<frame> [lemma in {responsible, intended, designed, meant, used}])
+  frame:[lemma in {responsible, intended, designed, meant, used}]
   [lemma in {for, to}].
 
 key: [$verb.lemma]
 layer: "narration"
 pattern reader_address :=
-  (?<verb> [lemma in {allow, enable, let, help, permit}]) [lemma=you].
+  verb:[lemma in {allow, enable, let, help, permit}] [lemma=you].
 
 key: [$adj.lemma, $noun.lemma]
 layer: "evaluation"
 pattern evaluative_amod :=
-  (?<adj> [upos=ADJ]) []{0,3} (?<noun> [upos in {NOUN, PROPN}])
+  adj:[upos=ADJ] []{0,3} noun:[upos in {NOUN, PROPN}]
   where $noun -[amod]-> $adj.
 
 key: [$adv.lemma, $verb.lemma]
 layer: "evaluation"
 output_name: "softener_predicate"
 pattern softener_before_predicate :=
-  (?<adv> [upos=ADV]) []{0,3} (?<verb> [upos in {VERB, AUX}])
+  adv:[upos=ADV] []{0,3} verb:[upos in {VERB, AUX}]
   where $verb -[advmod]-> $adv.
 
 key: [$adv.lemma, $verb.lemma]
 layer: "evaluation"
 output_name: "softener_predicate"
 pattern softener_after_predicate :=
-  (?<verb> [upos in {VERB, AUX}]) []{0,3} (?<adv> [upos=ADV])
+  verb:[upos in {VERB, AUX}] []{0,3} adv:[upos=ADV]
   where $verb -[advmod]-> $adv.
 
 key: [$quantifier.lemma, $scope.lemma]
 layer: "evaluation"
 pattern universal_scope :=
-  (?<quantifier> [upos=DET & lemma in {all, every, any, each}])
+  quantifier:[upos=DET & lemma in {all, every, any, each}]
   [upos in {ADJ, VERB, NOUN}]{0,3}
-  (?<scope> [upos in {NOUN, PROPN}]).
+  scope:[upos in {NOUN, PROPN}].
 
 key: [$first.lemma, $second.lemma, $third.lemma]
 layer: "structure"
 pattern tricolon :=
-  (?<first> [upos in {ADJ, NOUN, VERB, ADV}]) []{0,5}
-  (?<second> [upos in {ADJ, NOUN, VERB, ADV}]) []{0,5}
-  (?<third> [upos in {ADJ, NOUN, VERB, ADV}])
+  first:[upos in {ADJ, NOUN, VERB, ADV}] []{0,5}
+  second:[upos in {ADJ, NOUN, VERB, ADV}] []{0,5}
+  third:[upos in {ADJ, NOUN, VERB, ADV}]
   where $first -[conj]-> $second, $first -[conj]-> $third.
 
 layer: "structure"

@@ -20,28 +20,28 @@ end
 finding: "endpoint_absence"
 key: [$dependent.dep.rel, $dependent.upos]
 pattern nonroot_basic_endpoint_absent :=
-  (?<dependent> [dep.head!=0 & dep.rel~/.+/])
+  dependent:[dep.head!=0 & dep.rel~/.+/]
   where not basic_head($dependent) -[enhanced *]-> $dependent.
 
 finding: "endpoint_label_pair"
 key: [$dependent.dep.rel, $enhanced_edge.rel]
 pattern basic_enhanced_endpoint_pair :=
-  (?<dependent> [dep.head!=0 & dep.rel~/.+/])
+  dependent:[dep.head!=0 & dep.rel~/.+/]
   where basic_head($dependent)
           -[enhanced * as $enhanced_edge]-> $dependent.
 
 finding: "relative_reference_replacement"
 key: [$dependent.dep.rel, $antecedent.lemma, $dependent.lemma]
 pattern relative_reference_replacement :=
-  (?<dependent> [dep.head!=0 & dep.rel~/.+/])
+  dependent:[dep.head!=0 & dep.rel~/.+/]
   where not basic_head($dependent) -[enhanced *]-> $dependent,
-        (?<antecedent> []) -[enhanced ref]-> $dependent.
+        antecedent:[] -[enhanced ref]-> $dependent.
 
 finding: "empty_node_reconstruction"
 key: [$dependent.dep.rel, $elided_head.lemma, $replacement.rel,
       $dependent.lemma]
 pattern empty_node_reconstruction :=
-  (?<dependent> [dep.head!=0 & dep.rel~/.+/])
+  dependent:[dep.head!=0 & dep.rel~/.+/]
   where not basic_head($dependent) -[enhanced *]-> $dependent,
-        (?<elided_head> [node.kind=empty])
+        elided_head:[node.kind=empty]
           -[enhanced * as $replacement]-> $dependent.

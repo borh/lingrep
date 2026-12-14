@@ -131,6 +131,35 @@ fn literals_are_checked_against_the_declared_set() {
 }
 
 #[test]
+fn dependency_sets_validate_each_segment_and_expand_families_before_analysis() {
+    for term in [
+        "obl::gen",
+        "obl:in:",
+        "obl:in:Gen",
+        "obl:in:*",
+        "obl*extra",
+        "obl**",
+    ] {
+        let source = format!("set R := {{{term}}}. p := (?<h> []) where $h -[@R]-> _.");
+        assert_eq!(
+            outcome(&source).unwrap_err().0,
+            DiagnosticCode::InvalidRelationLabel,
+            "{term}"
+        );
+    }
+    for (constraint, code) in [
+        ("$h -[@R|obl]-> _", DiagnosticCode::DuplicateRelationLabel),
+        (
+            "$h -[obl:in:gen]-> _, not $h -[@R]-> _",
+            DiagnosticCode::WhereContradictoryExistence,
+        ),
+    ] {
+        let source = format!("set R := {{obl*}}. p := (?<h> []) where {constraint}.");
+        assert_eq!(outcome(&source).unwrap_err().0, code, "{constraint}");
+    }
+}
+
+#[test]
 fn a_malformed_declaration_is_rejected() {
     for (name, source, message) in [
         (

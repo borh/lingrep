@@ -155,6 +155,7 @@ fn render_live_results(summary: &crate::coordinator::LiveSummary, stopped: bool)
         .collect::<Vec<_>>();
     rows.sort_by_key(|row| std::cmp::Reverse(row.count));
     LiveResults {
+        examples: &summary.examples,
         results: &rows,
         stopped,
     }
@@ -379,6 +380,13 @@ mod tests {
         view.live_summary = Some(crate::coordinator::LiveSummary {
             corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),
             preview: std::sync::Arc::from([]),
+            examples: Arc::new(vec![crate::coordinator::LiveExample {
+                dependency: None,
+                pattern: "noun".into(),
+                left: "前".into(),
+                hit: "<猫>".into(),
+                right: "後".into(),
+            }]),
             capture_catalog: std::sync::Arc::from([]),
             publication_attributes: std::sync::Arc::from([]),
             revision: RevisionId(1),
@@ -407,6 +415,7 @@ mod tests {
 
         assert_eq!(frame.name, "progress");
         assert!(frame.body.contains("id=\"live-results\""), "{}", frame.body);
+        assert!(frame.body.contains("前<mark>&#60;猫&#62;</mark>後"));
         assert!(frame.body.contains("12,345"), "{}", frame.body);
         assert!(
             frame.body.contains("noun &#60;unsafe&#62;"),
@@ -430,6 +439,7 @@ mod tests {
         view.live_summary = Some(crate::coordinator::LiveSummary {
             corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),
             preview: std::sync::Arc::from([]),
+            examples: Default::default(),
             capture_catalog: std::sync::Arc::from([]),
             publication_attributes: std::sync::Arc::from([]),
             revision: RevisionId(2),
@@ -456,6 +466,7 @@ mod tests {
         view.live_summary = Some(crate::coordinator::LiveSummary {
             corpus_identity: crate::corpus_runtime::CorpusIdentity::new("fixture"),
             preview: std::sync::Arc::from([]),
+            examples: Default::default(),
             capture_catalog: std::sync::Arc::from([]),
             publication_attributes: std::sync::Arc::from([]),
             revision: RevisionId(1),

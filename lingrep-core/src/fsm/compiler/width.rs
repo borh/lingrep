@@ -11,7 +11,7 @@ use super::model::{
 ///
 /// `max` is `None` when unbounded. An intersection whose operands admit no
 /// common width has `max` below `min`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Width {
     pub(crate) min: usize,
     pub(crate) max: Option<usize>,

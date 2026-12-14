@@ -24,16 +24,16 @@ set NOMINAL := {NOUN, PROPN, PRON, NUM}.
 set NOUN_ROLE := {nsubj, obj, obl}.
 
 pattern npv :=
-  (?<n> [upos in @NOMINAL & dep.rel in @NOUN_ROLE])
-  (?<p> [dep.rel=case & lemma in @CASE_PARTICLE])
-  not_followed_by([dep.rel=fixed])
-  (?<vc> (?<next> (?<v> [upos=VERB])) [upos in {AUX, SCONJ, PART, ADP, VERB}]*)
+  n:[upos in @NOMINAL & dep.rel in @NOUN_ROLE]
+  p:[dep.rel=case & lemma in @CASE_PARTICLE]
+  !followed_by([dep.rel=fixed])
+  (?<vc> (?<next> v:[upos=VERB]) [upos in {AUX, SCONJ, PART, ADP, VERB}]*)
   where $v -[@NOUN_ROLE]-> $n, $n -[case]-> $p, not $n -[*]-> $next.
 
 pattern npv_separated :=
-  (?<n> [upos in @NOMINAL & dep.rel in @NOUN_ROLE])
-  (?<p> [dep.rel=case & lemma in @CASE_PARTICLE])
-  not_followed_by([dep.rel=fixed])
-  (?<next> []) []*
-  (?<vc> (?<v> [upos=VERB]) [upos in {AUX, SCONJ, PART, ADP, VERB}]*)
+  n:[upos in @NOMINAL & dep.rel in @NOUN_ROLE]
+  p:[dep.rel=case & lemma in @CASE_PARTICLE]
+  !followed_by([dep.rel=fixed])
+  next:[] []*
+  (?<vc> v:[upos=VERB] [upos in {AUX, SCONJ, PART, ADP, VERB}]*)
   where $v -[@NOUN_ROLE]-> $n, $n -[case]-> $p, not $n -[*]-> $next.

@@ -1289,6 +1289,16 @@ mod tests {
     }
 
     #[test]
+    fn expanded_diagram_keeps_dependency_family_labels() {
+        for label in ["obj*", "comp*@pass"] {
+            let source = format!("p := [] -[{label}]-> _.");
+            let diagram = catalog(&source).diagram("p", true).unwrap();
+            let text = diagram.render_text(80, false).unwrap();
+            assert!(text.contains(label), "{text}");
+        }
+    }
+
+    #[test]
     fn standalone_svg_has_visible_constraints_and_escaped_labels() {
         let catalog = catalog("p := (?<a> [text~/<&/]) (?<v> [upos=VERB]) where $v -[obj]-> $a.");
         let svg = catalog.diagram("p", false).unwrap().render_svg(80).unwrap();

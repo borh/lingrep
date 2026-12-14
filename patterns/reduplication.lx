@@ -10,12 +10,12 @@ end
 category: "重複・強調"
 examples: ["もっともっと知りたい", "ずっとずっと待っていた"]
 counterexamples: ["もっと知りたい"]
-pattern adv_reduplication := (?<unit> [unidic.pos1=副詞]) same_as($unit, by=unidic.kana).
+pattern adv_reduplication := unit:[unidic.pos1=副詞] same_as($unit, by=unidic.kana).
 
 category: "重複・強調"
 examples: ["頑張りに頑張った", "煮詰まりに煮詰まった"]
 counterexamples: ["頑張りに行った", "泣きに泣いた", "待ちに待った成果だ"]
 pattern v_ni_v :=
-  (?<v> [unidic.pos1=動詞 & unidic.cform=連用形-一般])
+  v:[unidic.pos1=動詞 & unidic.cform=連用形-一般]
   [text=に & unidic.pos1=助詞]
   same_as($v, by=unidic.orthbase).

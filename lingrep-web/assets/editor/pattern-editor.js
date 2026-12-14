@@ -765,6 +765,11 @@ export const PATTERN_ATTRIBUTES = [
   ["unidic.lextype", "UniDic dictionary source"],
 ];
 
+const NODE_ATTRIBUTES = [
+  ["node.kind", "Word or enhanced empty node"],
+  ["node.id", "Sentence-local CoNLL-U ID"],
+];
+
 const SCHEMA_ATTRIBUTES = {
   "dep.head": "Number of the word this one attaches to (0 at the root)",
   "dep.rel": "Dependency relation to the head",
@@ -857,6 +862,34 @@ const HELP_JA = {
   "Zero-width negated lookbehind": "直前にないことを確かめる（幅ゼロ）",
   "Zero-width negated lookahead": "直後に続かないことを確かめる（幅ゼロ）",
   "Repeat a captured span, compared by a canonical schema key": "キャプチャした範囲の繰り返し（スキーマのキーで比べる）",
+  "Name a token condition for use as [@name].": "トークンの条件に名前を付け、[@名前] で参照します。",
+  "Select definitions by metadata and refer to them as %name in a policy.": "メタデータで定義を選び、policy で %名前 として参照します。",
+  "Reusable metadata for a definition": "定義に適用するメタデータのまとまり",
+  "Apply a previously declared bundle to the next definition.": "宣言済みの bundle を次の定義に適用します。",
+  "Replace a bundle value or remove it with none.": "bundle の値を上書きします。none で削除します。",
+  "Match single-token captures in any order, allowing gaps.": "1 語ずつのキャプチャを任意の順で探します。間に別の語があっても一致します。",
+  "Ignore tokens matching @test while matching this pattern.": "このパターンの照合中は @テスト に一致する語を読み飛ばします。",
+  "Match values by cosine similarity to a word vector.": "単語ベクトルのコサイン類似度で値を照合します。",
+  "Keep matches that satisfy the listed constraints.": "指定した条件をすべて満たす一致だけを残します。",
+  "Calculate values for each match and name them with as $name.": "一致ごとに値を計算し、as $名前 で名前を付けます。",
+  "test (token condition)": "テスト（トークンの条件）",
+  "group (policy subject)": "グループ（公開規則の対象）",
+  "bundle (shared metadata)": "バンドル（共通のメタデータ）",
+  "Choose which values to use for grouping matches.": "一致を集計するための値を指定します。",
+  "Name the analyzer and resource for this catalog.": "カタログで想定する解析器とリソースを指定します。",
+  "Identify a word vector file by resource name and BLAKE3 digest.": "単語ベクトルファイルのリソース名と BLAKE3 ダイジェストを指定します。",
+  "Declare the expected labels for attributes such as upos and dep.rel.": "upos や dep.rel などの属性で想定するラベルを宣言します。",
+  "Assign a role and labels to a capture on each reading.": "解釈ごとにキャプチャの役割とラベルを指定します。",
+  "Collect distinct label values by role for each reading.": "解釈ごとに役割別のラベル値を重複なく集めます。",
+  "Select among overlapping matches by rank.": "重なる一致から順位に従って選びます。",
+  "Drop a match if the specified relation holds.": "指定した関係が成り立つ一致を除きます。",
+  "Keep a match only if the specified relation holds.": "指定した関係が成り立つ一致だけを残します。",
+  "Remove matching material at the start or end of a match.": "一致の先頭または末尾から条件に合う部分を取り除きます。",
+  "Keep matches that pass the publication conditions.": "公開条件を満たす一致だけを残します。",
+  "Capture one token as $name.": "1 トークンを $name としてキャプチャします。",
+  "The second word must immediately follow the first. Punctuation and skipped words count.": "2 番目の語が最初の語の直後にあること。句読点や読み飛ばした語も数えます。",
+  "The first word.": "最初の語。",
+  "The next word.": "直後の語。",
   "Named capture group": "名前付きキャプチャ",
   "Emitting pattern declaration: pattern NAME := expression.": "一致を出力するパターンの定義: pattern 名前 := 式.",
   "Reusable definition; reference it with @NAME. Emits no matches of its own.": "再利用する部品の定義。@名前 で参照します。それ自体は一致を出力しません。",
@@ -865,14 +898,15 @@ const HELP_JA = {
   "File-level metadata values. Precedes the first annotation or declaration.": "ファイル全体のメタデータの既定値。最初の注記や定義より前に書きます。",
   "Declares — and closes — the catalog's descriptive key set.": "カタログで使う説明キーを宣言し、それ以外を使えなくします。",
   "Ordered publication program. Order is semantic.": "公開の手順。書いた順に意味があります。",
-  "Closes a `defaults`, `schema`, or `policy` block.": "`defaults`、`schema`、`policy` のブロックを閉じます。",
+  "Closes a `defaults`, `schema`, `bundle`, or `policy` block.": "`defaults`、`schema`、`bundle`、`policy` のブロックを閉じます。",
   "Membership test: [text in {ある, 有る}]. Negate with `not in`.": "値の一覧に含まれるか: [text in {ある, 有る}]。否定は `not in`。",
   "Repeats a captured span: same_as($name, by=text). The projection is any canonical schema key.": "キャプチャした範囲を繰り返します: same_as($名前, by=text)。比べる属性はスキーマの任意のキーです。",
   "Zero-width lookbehind: the expression must end at this boundary without consuming input.": "後読み（幅ゼロ）: 式がこの位置で終わること。トークンは消費しません。",
   "Zero-width lookahead: the expression must start at this boundary without consuming input.": "先読み（幅ゼロ）: 式がこの位置から始まること。トークンは消費しません。",
   "Negated zero-width lookbehind: the expression must NOT end here.": "否定の後読み（幅ゼロ）: 式がここで終わらないこと。",
   "Negated zero-width lookahead: the expression must NOT start here.": "否定の先読み（幅ゼロ）: 式がここから始まらないこと。",
-  "Compare portable surface forms, exactly as written.": "表層形を書かれたとおりに比べます。",
+  "Compare surface forms after folding spelling variants.": "表記ゆれをまとめてから表層形を比べます。",
+  "Compare the exact source text.": "原文の表記のまま比べます。",
   "Compare dictionary lemmas (inflection-insensitive).": "辞書形を比べます（活用の違いを無視）。",
   "Compare normalized forms.": "正規化形を比べます。",
   "Compare portable coarse POS tags.": "共通の品詞タグを比べます。",
@@ -883,8 +917,34 @@ const HELP_JA = {
   "same_as comparison projection: any canonical schema key.": "same_as で比べる属性。スキーマの任意のキーを使えます。",
   "named capture": "名前付きキャプチャ",
   "captured span to repeat": "繰り返すキャプチャ範囲",
-  "named capture, defined by (?<name> …)": "名前付きキャプチャ（(?<name> …) で定義）",
-  "no capture with this name in this document": "この文書にその名前のキャプチャはありません",
+  "named capture, defined by name:[] or (?<name> …)": "名前付きキャプチャ（name:[] または (?<name> …) で定義）",
+  "no capture with this name in this definition": "この定義にその名前のキャプチャはありません",
+  "Find a head with a matching dependent": "条件に合う従属語を持つ主辞を検索",
+  "Find a dependent with a matching head": "条件に合う主辞を持つ従属語を検索",
+  "Any dependency label": "任意の依存関係ラベル",
+  "Search enhanced dependencies": "拡張依存関係を検索",
+  "Follow one or more edges": "1 本以上の辺をたどる",
+  "Follow steps in order. Use ^ to go to a head and [test] to check the current node.": "順に辺をたどります。^ で主辞に移動し、[test] で現在のノードを調べます。",
+  "Follow this step zero or more times": "この辺を 0 回以上たどります",
+  "Follow this step one or more times": "この辺を 1 回以上たどります",
+  "Follow this step at most once": "この辺を 0 回または 1 回たどります",
+  "Follow an edge to its head": "辺を逆にたどって主辞に移動します",
+  "Word or enhanced empty node": "語または拡張依存関係の空ノード",
+  "Sentence-local CoNLL-U ID": "文内の CoNLL-U ID",
+  "Return once per head with a matching dependent": "条件に合う従属語があれば主辞ごとに 1 件を返します",
+  "Return the dependent and bind its head as $head": "従属語を返し、主辞を $head に束縛します",
+  "Require no matching dependent": "条件に合う従属語がない場合に一致します",
+  "Match a label and its subtypes on one edge": "1 本の辺で指定したラベルとその下位分類に一致します",
+  "Match a relation with this deep feature": "この深層素性を持つ依存関係に一致します",
+  "Match a relation without this deep feature": "この深層素性を持たない依存関係に一致します",
+  "The left word must precede the right word. Other words may intervene.": "左の語が右の語より前にあれば、間に別の語があっても一致します。",
+  "The left token of the focused search": "検索対象となる左側の語",
+  "The head of the focused token": "検索対象の語の主辞",
+  "Bind a word and return one match per assignment": "語を束縛し、割り当てごとに 1 件を返します",
+  "Count matching dependents, including zero": "該当する従属語の数を 0 件も含めて記録します",
+  "Bind the enhanced edge and its label": "拡張依存関係の辺とラベルを束縛します",
+  "Measurement for this match": "この一致の測定値",
+  "Use a captured token’s basic head": "キャプチャした語の基本依存関係の主辞を使います",
   "no such definition in this document": "この文書にその定義はありません",
   "fragment (reusable; emits no matches)": "部品（再利用する定義。一致は出力しない）",
   "fragment (emits nothing)": "部品（一致を出力しない）",
@@ -941,7 +1001,7 @@ export const PATTERN_KEY_COMPONENTS = [
 // A `schema` block CLOSES a catalog's descriptive key set, so this list is a
 // starting point rather than a guarantee — an undeclared key is refused, and
 // a compiler-owned key is an error to declare.
-export const PATTERN_METADATA_KEYS = [
+const DESCRIPTIVE_METADATA_KEYS = [
   ["role", "Declared role (e.g. helper, research)"],
   ["category", "Research category for the declaration"],
   ["source", "Provenance of the declaration"],
@@ -952,6 +1012,9 @@ export const PATTERN_METADATA_KEYS = [
   ["meidai", "命題: the propositional form covered"],
   ["status", "Authoring status (TODO, FIXME, …)"],
   ["mapping_note", "How this maps to its upstream source"],
+];
+export const PATTERN_METADATA_KEYS = [
+  ...DESCRIPTIVE_METADATA_KEYS,
   // Compiler-owned: admitted without declaration, and an error to declare.
   ["output_name", "Compiler-owned: published name for this definition"],
   ["groups", "Compiler-owned: %group membership, as a list"],
@@ -970,28 +1033,60 @@ export const PATTERN_TOP_LEVEL = [
   { label: "fragment", template: "fragment ${name} := ${}.", type: "keyword", info: "Reusable definition; emits no matches" },
   { label: "lexicon", template: "lexicon ${name} by [text, norm] := {\n  \"${term}\"\n}.", type: "keyword", info: "Inline authored-term inventory" },
   { label: "set", template: "set ${NAME} := {${}}.", type: "keyword", info: "Named value list for `in` / `not in`" },
+  { label: "test", template: "test ${name} := ${upos}=${NOUN}.", type: "keyword", info: "Name a token condition for use as [@name]." },
+  { label: "group", template: "group ${name} := ${layer} = \"${S1}\".", type: "keyword", info: "Select definitions by metadata and refer to them as %name in a policy." },
+  { label: "use", template: "use @${name}", type: "keyword", info: "Apply a previously declared bundle to the next definition." },
   { label: "defaults", template: "defaults\n  ${}\nend", type: "keyword", info: "File-level metadata values; precedes every declaration" },
   { label: "schema", template: "schema\n  ${}\nend", type: "keyword", info: "Closes the catalog's descriptive key set" },
   { label: "bundle", template: "bundle ${name}\n  ${}\nend", type: "keyword", info: "Reusable metadata for a definition" },
   { label: "policy", template: "policy\n  ${}\nend", type: "keyword", info: "Ordered publication program; one per catalog" },
+  { label: "any_order", template: "any_order(${a}:[], ${b}:[])", type: "function", info: "Match single-token captures in any order, allowing gaps." },
   { label: "preceded_by", template: "preceded_by(${})", type: "function", info: "Zero-width: expression ends here" },
   { label: "followed_by", template: "followed_by(${})", type: "function", info: "Zero-width: expression starts here" },
-  { label: "not_preceded_by", template: "not_preceded_by(${})", type: "function", info: "Zero-width negated lookbehind" },
-  { label: "not_followed_by", template: "not_followed_by(${})", type: "function", info: "Zero-width negated lookahead" },
-  { label: "same_as", template: "same_as($${name}, by=${form})", type: "function", info: "Repeat a captured span, compared by a canonical schema key" },
-  { label: "capture", detail: "(?<name> …)", template: "(?<${name}> ${})", type: "function", info: "Named capture group" },
+  { label: "!preceded_by", template: "!preceded_by(${[]})", type: "function", info: "Zero-width negated lookbehind" },
+  { label: "!followed_by", template: "!followed_by(${[]})", type: "function", info: "Zero-width negated lookahead" },
+  { label: "same_as", template: "same_as($${name}, by=${text})", type: "function", info: "Repeat a captured span, compared by a canonical schema key" },
+  { label: "capture", detail: "name:[]", template: "${name}:[${}]", type: "function", info: "Capture one token as $name." },
+  { label: "capture span", detail: "(?<name> …)", template: "(?<${name}> ${})", type: "function", info: "Named capture group" },
+  { label: "dependency", detail: "[] -[obj]-> _", template: "[upos=${VERB}] -[${obj}]-> ${_}", type: "function", info: "Find a head with a matching dependent" },
+  { label: "dependency (incoming)", detail: "[] <-[obj]- []", template: "[upos=${NOUN}] <-[${obj}]- [upos=${VERB}]", type: "function", info: "Find a dependent with a matching head" },
 ];
 
 // Documentation shown on hover. Keyword entries double as operator docs.
+const NEXT_WORD_HELP = "The second word must immediately follow the first. Punctuation and skipped words count.";
+const PATH_HELP = "Follow steps in order. Use ^ to go to a head and [test] to check the current node.";
+
 export const PATTERN_KEYWORD_DOCS = [
+  ["next_word", NEXT_WORD_HELP],
   ["pattern", "Emitting pattern declaration: pattern NAME := expression."],
   ["fragment", "Reusable definition; reference it with @NAME. Emits no matches of its own."],
   ["lexicon", "Authored-term inventory; use matches or summarize to inspect occurrences."],
   ["set", "Names a value list: set NAME := {a, b}. Reference it as [attr in @NAME]."],
+  ["test", "Name a token condition for use as [@name]."],
+  ["group", "Select definitions by metadata and refer to them as %name in a policy."],
+  ["bundle", "Reusable metadata for a definition"],
+  ["use", "Apply a previously declared bundle to the next definition."],
+  ["override", "Replace a bundle value or remove it with none."],
+  ["any_order", "Match single-token captures in any order, allowing gaps."],
+  ["skip", "Ignore tokens matching @test while matching this pattern."],
+  ["near", "Match values by cosine similarity to a word vector."],
+  ["where", "Keep matches that satisfy the listed constraints."],
+  ["measure", "Calculate values for each match and name them with as $name."],
   ["defaults", "File-level metadata values. Precedes the first annotation or declaration."],
   ["schema", "Declares — and closes — the catalog's descriptive key set."],
   ["policy", "Ordered publication program. Order is semantic."],
-  ["end", "Closes a `defaults`, `schema`, or `policy` block."],
+  ["key", "Choose which values to use for grouping matches."],
+  ["analyzer", "Name the analyzer and resource for this catalog."],
+  ["vectors", "Identify a word vector file by resource name and BLAKE3 digest."],
+  ["labels", "Declare the expected labels for attributes such as upos and dep.rel."],
+  ["interpret", "Assign a role and labels to a capture on each reading."],
+  ["classify", "Collect distinct label values by role for each reading."],
+  ["resolve", "Select among overlapping matches by rank."],
+  ["exclude", "Drop a match if the specified relation holds."],
+  ["require", "Keep a match only if the specified relation holds."],
+  ["detach", "Remove matching material at the start or end of a match."],
+  ["admit", "Keep matches that pass the publication conditions."],
+  ["end", "Closes a `defaults`, `schema`, `bundle`, or `policy` block."],
   ["in", "Membership test: [text in {ある, 有る}]. Negate with `not in`."],
   ["same_as", "Repeats a captured span: same_as($name, by=text). The projection is any canonical schema key."],
   ["preceded_by", "Zero-width lookbehind: the expression must end at this boundary without consuming input."],
@@ -1015,7 +1110,8 @@ export const PATTERN_ATTRIBUTE_EXAMPLES = {
 };
 
 export const PATTERN_BY_VALUE_DOCS = {
-  text: "Compare portable surface forms, exactly as written.",
+  text: "Compare surface forms after folding spelling variants.",
+  surface: "Compare the exact source text.",
   lemma: "Compare dictionary lemmas (inflection-insensitive).",
   norm: "Compare normalized forms.",
   upos: "Compare portable coarse POS tags.",
@@ -1027,6 +1123,14 @@ export const PATTERN_BY_VALUE_DOCS = {
 // Signature help for calls that take arguments. `params` render in order with
 // the active one emphasized; `doc` explains the call itself.
 export const PATTERN_SIGNATURES = {
+  next_word: {
+    name: "next_word",
+    params: [
+      { label: "$first", doc: "The first word." },
+      { label: "$next", doc: "The next word." },
+    ],
+    doc: NEXT_WORD_HELP,
+  },
   same_as: {
     name: "same_as",
     params: [
@@ -1039,33 +1143,35 @@ export const PATTERN_SIGNATURES = {
 
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
-// Definition references: `pattern NAME :=`, `fragment NAME :=`, `set NAME :=`,
-// or bare `NAME :=` at line start. Names may be non-ASCII (e.g. Japanese).
+function* declarationHeaders(source) {
+  const header = /(?:^[ \t]*|(?<=\.)[ \t]+)(?:bundle\s+([\p{L}\p{N}_]+)|(?:(pattern|fragment|test|set|lexicon|group)\s+)?([\p{L}\p{N}_]+)(?:\s*\(\s*([\p{L}\p{N}_]+)\s*\)|\s+by\s+\[[^\]]+\])?\s*:=)/gmu;
+  for (const match of maskLiterals(source).matchAll(header)) {
+    const [, bundle, kind, name, parameter] = match;
+    yield { name: bundle ?? name, kind: bundle ? "bundle" : kind ?? "pattern", parameter, from: match.index };
+  }
+}
+
 export function patternDefinitions(source, { includeDuplicates = false } = {}) {
   const definitions = [];
   const seen = new Set();
-  const re = /(?:^|\n)\s*(?:(pattern|fragment|set|lexicon)\s+)?([^\s:=#()[\]{},.|&@$]+)(?:\s+by\s+\[[^\]]+\])?\s*:=/g;
-  let match;
-  while ((match = re.exec(source)) !== null) {
-    const name = match[2];
-    if (!includeDuplicates) {
-      if (seen.has(name)) continue;
-      seen.add(name);
-    }
-    definitions.push({ name, kind: match[1] ?? "pattern" });
+  for (const { name, kind, parameter } of declarationHeaders(source)) {
+    const key = symbolKey(name, kind);
+    if (!includeDuplicates && seen.has(key)) continue;
+    seen.add(key);
+    definitions.push(parameter ? { name, kind, parameter } : { name, kind });
   }
   return definitions;
 }
 
-/** The name of the pattern or fragment whose `:=` line is the last at or before `offset`, or null. */
 export function definitionAtOffset(source, offset) {
-  const re = /(?:^|\n)[ \t]*(?:(pattern|fragment|set|lexicon)\s+)?([^\s:=#()[\]{},.|&@$]+)(?:\s+by\s+\[[^\]]+\])?\s*:=/g;
+  return definitionInHeaders(declarationHeaders(source), offset);
+}
+
+function definitionInHeaders(headers, offset) {
   let found = null;
-  let match;
-  while ((match = re.exec(source)) !== null) {
-    const lineStart = match.index + (match[0].startsWith("\n") ? 1 : 0);
-    if (lineStart > offset && found !== null) break;
-    found = { name: match[2], kind: match[1] ?? "pattern" };
+  for (const declaration of headers) {
+    if (declaration.from > offset && found !== null) break;
+    found = declaration;
   }
   return found && ["pattern", "fragment"].includes(found.kind) ? found.name : null;
 }
@@ -1203,17 +1309,198 @@ export function patternPreview(source, label = "Pattern") {
   return `${label}: ${picked.name}${more > 0 ? ` (+${more} more)` : ""}`;
 }
 
-export function patternCaptures(source) {
-  const names = [];
-  const seen = new Set();
-  const re = /\(\?<([^\s>]+)>/g;
-  let match;
-  while ((match = re.exec(source)) !== null) {
-    if (seen.has(match[1])) continue;
-    seen.add(match[1]);
-    names.push(match[1]);
+function localDefinition(code, pos) {
+  let start = 0;
+  let assigned = false;
+  let inPath = false;
+  for (const stop of code.matchAll(/-\[\s*(?:enhanced\s+)?path\(|\]->|\.(?=\s|$)|:=/g)) {
+    if (stop[0].startsWith("-[")) { inPath = true; continue; }
+    if (stop[0] === "]->") { inPath = false; continue; }
+    if (inPath && stop[0] === ".") continue;
+    if (stop[0] === ":=") {
+      inPath = false;
+      if (assigned && stop.index >= pos) return code.slice(start, stop.index);
+      if (assigned) start = stop.index;
+      assigned = true;
+    } else {
+      if (stop.index >= pos) return code.slice(start, stop.index);
+      start = stop.index + 1;
+      assigned = false;
+    }
+  }
+  return code.slice(start);
+}
+
+function maskLiterals(source) {
+  return source.replace(/#[^\n]*|\/(?:\\.|[^/\\])*\/|"(?:\\.|[^"\\])*"/g, text => " ".repeat(text.length));
+}
+
+// Expand only masked declaration bodies for draft analysis. Metadata such as
+// key: [...] precedes := and must never supply a binding.
+function bindingBody(local) {
+  const assignment = local.indexOf(":=");
+  const body = assignment < 0 ? local : local.slice(assignment + 2);
+  return body.replace(/(?<![\p{L}\p{N}_])([\p{L}\p{N}_]+)\s*:\s*(\[[^\]]*(?:\]|$))/gu, "(?<$1> $2)");
+}
+
+function captureBindings(source, pos, includeValues) {
+  const code = maskLiterals(source);
+  return scopedBindings(code, bindingBody(pos === undefined ? code : localDefinition(code, pos)), includeValues);
+}
+
+function scopedBindings(code, local, includeValues) {
+  const names = new Map();
+  const addCaptures = (body, prefix) => {
+    for (const [, name] of body.matchAll(/\(\?<\s*([\p{L}\p{N}_]+)\s*>/gu)) {
+      names.set(prefix + name, "named capture, defined by name:[] or (?<name> …)");
+    }
+  };
+  addCaptures(local, "");
+  const inclusions = [...local.matchAll(/@([\p{L}\p{N}_]+)::([\p{L}\p{N}_]+)/gu)];
+  if (inclusions.length) {
+    const starts = new Map();
+    for (const declaration of code.matchAll(/(?:^|\s)([\p{L}\p{N}_]+)\s*:=/gu)) {
+      starts.set(declaration[1], declaration.index + declaration[0].length);
+    }
+    for (const [, fragment, instance] of inclusions) {
+      if (starts.has(fragment)) addCaptures(bindingBody(localDefinition(code, starts.get(fragment))), instance + "::");
+    }
+  }
+  const compact = local.match(/\]\s*(\))?\s*(<)?-\[[^\]]+\]->?\s*(?:([\[_])|\(\?<)/u);
+  if (compact) {
+    const [, named, incoming, anonymous] = compact;
+    if (!named) names.set("focus", "The left token of the focused search");
+    if (incoming && anonymous) names.set("head", "The head of the focused token");
+  }
+  if (includeValues) {
+    for (const binding of local.matchAll(/\bas\s+\$([\p{L}\p{N}_]+)\s*(\]->)?/gu)) {
+      names.set(binding[1], binding[2] ? "Bind the enhanced edge and its label"
+        : /\bmeasure\s/.test(local.slice(0, binding.index)) ? "Measurement for this match"
+        : "Count matching dependents, including zero");
+    }
   }
   return names;
+}
+
+export function patternCaptures(source, pos) {
+  const inKey = pos !== undefined && /(?:^|\n)\s*key\s*:\s*\[[^\]]*$/.test(source.slice(0, pos));
+  return [...captureBindings(source, pos, inKey).keys()];
+}
+
+export function inspectionAt(check, source, pos) {
+  if (check?.source !== source || !check.inspections?.length) return null;
+  // A key precedes the declaration whose results it projects.
+  const line = source.slice(source.lastIndexOf("\n", pos - 1) + 1, pos);
+  const headers = check.headers ?? [...declarationHeaders(source)];
+  const name = /^\s*key\s*:/.test(line)
+    ? headers.find(header => header.from > pos)?.name
+    : definitionInHeaders(headers, pos);
+  return check.inspections.find(item => item.name === name) ?? null;
+}
+
+function widthText({min, max}) {
+  if (min === 1 && max === 1) return t("editor.one_token");
+  const width = max == null ? min + "+" : min === max ? min : min + "–" + max;
+  return t("editor.token_width", {width});
+}
+
+function bindingText(binding) {
+  switch (binding.kind) {
+    case "token":
+    case "span": return widthText(binding);
+    case "node": return t("editor.binding_node");
+    case "edge": return t("editor.binding_edge");
+    case "count": return t("editor.binding_count");
+    case "measure": return t("editor.binding_measure");
+  }
+}
+
+// Incomplete drafts have no compiler result. Only infer widths for simple
+// sequences of token tests. Leave unresolved references and alternatives open.
+function draftBindings(source, pos, inKey) {
+  const code = maskLiterals(source);
+  const local = bindingBody(localDefinition(code, pos));
+  const facts = new Map();
+  for (const match of local.matchAll(/\(\?<\s*([\p{L}\p{N}_]+)\s*>\s*((?:\[[^\]]*\]\s*)+)([+*?]|\{\s*(\d+)\s*(,\s*(\d*)\s*)?\})?\s*\)/gu)) {
+    const [, name, tests, repeat, lower, range, upper] = match;
+    // The quantifier applies only to the final token test.
+    const fixed = tests.match(/\[/g).length - 1;
+    const min = fixed + (lower ? Number(lower) : repeat === "*" || repeat === "?" ? 0 : 1);
+    const max = range ? (upper ? fixed + Number(upper) : null)
+      : lower ? min : repeat === "*" || repeat === "+" ? null : fixed + 1;
+    facts.set(name, {name, kind: min === 1 && max === 1 ? "token" : "span", min, max});
+  }
+  const clause = local.search(/\bwhere\s/);
+  for (const match of local.matchAll(/\(\?<\s*([\p{L}\p{N}_]+)\s*>/gu)) {
+    if ((clause < 0 || match.index < clause) && !/(?:->|<-\[[^\]]*\]-)\s*$/.test(local.slice(0, match.index))) continue;
+    facts.set(match[1], { name: match[1], kind: "node" });
+  }
+  return [...scopedBindings(code, local, inKey).keys()].map(name => facts.get(name) ?? {name});
+}
+
+export function captureChoices(source, pos, context, check) {
+  const prefix = source.slice(0, context.from);
+  const inKey = /(?:^|\n)\s*key\s*:\s*\[[^\]]*$/.test(prefix);
+  const repeat = context.kind === "same-as-arg" || /\bsame_as\s*\(\s*\$$/.test(prefix);
+  const interval = /\b(?:span|same_entity|relation)\s*\([^()]*$/.test(prefix);
+  const surface = /\b(?:alternate|count|mean|max|depth|basic_head)\s*\(\s*\(?\s*\$$/.test(prefix);
+  const bindings = inspectionAt(check, source, pos)?.bindings ?? draftBindings(source, pos, inKey);
+  // next_word and included fragments allow forward references.
+  let available;
+  if (!inKey && context.kind !== "next-word-arg" && (repeat || bindings.some(b => b.kind === "node"))) {
+    const code = maskLiterals(source);
+    available = scopedBindings(code, bindingBody(localDefinition(code.slice(0, context.from), context.from)), false);
+  }
+  const choices = bindings.filter(b => {
+    if (inKey) return true;
+    if (available && (repeat || b.kind === "node") && !available.has(b.name)) return false;
+    if (!b.kind || b.kind === "token") return true;
+    if (interval) return b.kind === "span";
+    if (repeat) return b.kind === "span" && b.min >= 1 && b.max != null && b.max <= 8;
+    return !surface && b.kind === "node";
+  });
+  return {
+    captures: choices.map(b => b.name),
+    captureInfo: new Map(choices.map(b => [b.name, bindingText(b)])),
+    countHead: choices.find(b => b.kind !== "node")?.name ?? null,
+  };
+}
+
+const PATH_START = /^\s*(enhanced\s+)?path\(/;
+
+function dependencyContext(source, start, close, pos, from, word) {
+  const arrow = source.slice(start + 2, pos);
+  const end = close - (start + 2);
+  const regular = PATH_START.test(arrow);
+  const prefix = source.slice(0, start).trimEnd();
+  const binder = prefix.match(/(?:\(\?<\s*([\p{L}\p{N}_]+)\s*>\s*\[[^\]]*\]\s*\)|([\p{L}\p{N}_]+)\s*:\s*\[[^\]]*\])$/u);
+  const compact = binder ? /(?:^|:=)\s*$/.test(prefix.slice(0, binder.index))
+    : prefix.endsWith("]") || prefix.endsWith("<");
+  const head = prefix.match(/\$([\p{L}\p{N}_:]+)$/u);
+  const binding = !!binder && !compact;
+  if (!compact && !head && !binding && !prefix.endsWith(")")) return null;
+  const counted = /\b(?:count|mean|max)\s*\(\s*\(?\s*\$[\p{L}\p{N}_:]+$/u.test(prefix);
+  if (end < 0) {
+    if (/(?:^|[\s|+(^])family\([a-z0-9_]*$/.test(arrow)) return { kind: "relation", family: true, from, word };
+    const term = arrow.match(/(?:^|[\s|+(^])([@\p{L}\p{N}_:*]*)$/u)?.[1];
+    if (term === undefined || (!regular && /\bas\s/.test(arrow))) return { kind: "none", from, word };
+    if (term.startsWith("@")) return { kind: "relation-set", from, word };
+    const beforeTerm = arrow.slice(0, arrow.length - term.length).trim();
+    const modifiers = !compact && !counted && !beforeTerm;
+    return { kind: "relation", word: term, from: pos - term.length, regular, modifiers,
+      inverse: beforeTerm.endsWith("^"), allowPath: modifiers || (!compact && !counted && beforeTerm === "enhanced"),
+      alternative: arrow.includes("|") };
+  }
+  const tail = arrow.slice(end + 1);
+  const incoming = prefix.endsWith("<");
+  if (!tail || (!incoming && tail === "-")) return { kind: "none", from, word };
+  if (!/^->?\s*\$?[\p{L}\p{N}_]*$/u.test(tail)) return null;
+  const label = arrow.slice(0, end).trim();
+  const enhanced = /^enhanced[\s*+]/.test(label);
+  const path = regular || label.includes("+");
+  const negative = /\bnot\s+(?:\$[\p{L}\p{N}_:]+|basic_head\([^)]*\))$/u.test(prefix);
+  return { kind: "endpoint", from, word, compact, incoming, counted, enhanced, path, regular, negative, binding,
+    head: head?.[1] ?? binder?.[1] ?? binder?.[2], dollar: source[from - 1] === "$" };
 }
 
 // Where is the cursor? Pure textual analysis (robust on the incomplete input
@@ -1226,18 +1513,11 @@ export function patternCompletionContext(source, pos) {
   const word = source.slice(from, pos);
   const before = source[from - 1];
 
-  if (before === "@") {
-    const lineStart = source.lastIndexOf("\n", from - 2) + 1;
-    const kind = /^\s*use\s+$/.test(source.slice(lineStart, from - 1)) ? "bundle" : "reference";
-    return { kind, from, word };
-  }
-  if (before === "%") return { kind: "group", from, word };
-  if (before === "$") return { kind: "capture", from, word };
-
   const lineStart = source.lastIndexOf("\n", Math.max(0, from - 1)) + 1;
   const keyPrefix = source.slice(lineStart, from);
   const keyList = keyPrefix.match(/^\s*key\s*:\s*\[([^\]]*)$/u);
   if (keyList) {
+    if (before === "$") return { kind: "capture", from, word };
     const current = keyList[1].split(",").at(-1).trimStart();
     if (/^\$[\p{L}\p{N}_]+\.[\p{L}\p{N}_]*$/u.test(current)) {
       return { kind: "key-capture-segment", from, word };
@@ -1255,12 +1535,15 @@ export function patternCompletionContext(source, pos) {
   let parenDepth = 0;
   let lastBoundary = -1; // last of [ ( & | , { outside comments/regex
   let lastOpenParenOwner = null; // identifier directly before the innermost unmatched (
+  let edgeStart = -1;
+  let edgeEnd = -1;
   let i = 0;
   while (i < from) {
     const ch = source[i];
     if (ch === "#") {
       const newline = source.indexOf("\n", i);
-      i = newline < 0 ? from : newline + 1;
+      if (newline < 0 || newline >= from) return { kind: "none", from, word };
+      i = newline + 1;
       continue;
     }
     if (ch === "/") {
@@ -1271,8 +1554,18 @@ export function patternCompletionContext(source, pos) {
       i = j + 1;
       continue;
     }
-    if (ch === "[") { bracketDepth++; lastBoundary = i; }
-    else if (ch === "]") { bracketDepth = Math.max(0, bracketDepth - 1); }
+    if (ch === "[") {
+      if (!bracketDepth) {
+        edgeStart = source[i - 1] === "-" ? i - 1 : -1;
+        edgeEnd = -1;
+      }
+      bracketDepth++;
+      lastBoundary = i;
+    }
+    else if (ch === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      if (!bracketDepth) edgeEnd = i;
+    }
     else if (ch === "(") {
       parenDepth++;
       lastBoundary = i;
@@ -1288,10 +1581,44 @@ export function patternCompletionContext(source, pos) {
     i++;
   }
 
+  if (edgeStart >= 0 && bracketDepth < 2) {
+    const edge = dependencyContext(source, edgeStart, edgeEnd, pos, from, word);
+    if (edge?.regular && bracketDepth && !parenDepth) return { kind: "none", from, word };
+    if (edge) return edge;
+  }
+  if (before === "@") {
+    if (/^\s*use\s+@$/.test(keyPrefix)) return { kind: "bundle", from, word };
+    const prefix = source.slice(0, from - 1);
+    const policyOperand = /\bwith\s*:\s*$/.test(prefix);
+    let kinds;
+    if (/\bin\s+$/.test(prefix)) kinds = ["set"];
+    else if (bracketDepth || /^\s*skip\s*:\s*@$/.test(keyPrefix) || /^\s*test\s+[^:=]+:=/m.test(localDefinition(prefix, from))) kinds = ["test"];
+    else if (/\b(resolve|detach)\s+$/.test(prefix)) kinds = ["pattern"];
+    else if (/\b(exclude|require|admit)\s+$/.test(prefix)) kinds = ["pattern", "lexicon"];
+    else if (policyOperand) kinds = ["pattern", "fragment", "lexicon"];
+    else kinds = ["pattern", "fragment"];
+    return { kind: "reference", kinds, from, word, policyOperand };
+  }
+  if (before === "%") return { kind: "group", from, word };
+  if (parenDepth && lastOpenParenOwner === "next_word") {
+    const args = source.slice(0, from).match(/\bnext_word\(\s*(?:\$([\p{L}\p{N}_:]+)\s*,\s*)?\$?$/u);
+    if (args) return { kind: "next-word-arg", first: args[1], dollar: before === "$", from, word };
+  }
+  if (!bracketDepth && before === "!") return { kind: "negative-assertion", from: from - 1, word: "!" + word };
+  if (before === "$") return { kind: /\bas\s+\$$/.test(keyPrefix) ? "none" : "capture", from, word };
+  if (!bracketDepth && !parenDepth) {
+    const prefix = source.slice(0, from);
+    if (/\bwhere\s+$/.test(prefix)) return { kind: "where", from, word };
+    if (/(?:,\s*|\bnot\s+)$/.test(prefix) && /\bwhere\s/.test(localDefinition(prefix, from))) {
+      return { kind: "where", from, word, negative: /\bnot\s+$/.test(prefix) };
+    }
+  }
   const segment = source.slice(lastBoundary + 1, from);
+  const guard = edgeStart >= 0 && bracketDepth === 2 && source.slice(edgeStart + 2, from).match(PATH_START);
   const assignment = segment.match(/^\s*([\p{L}\p{N}_.]+)\s*=\s*$/u);
   if (assignment && (bracketDepth > 0 || parenDepth > 0)) {
     const attribute = assignment[1].toLowerCase();
+    if (guard && attribute === "node.kind") return { kind: "node-kind", enhanced: !!guard[1], from, word };
     if (attribute === "upos") return { kind: "pos-value", from, word };
     if (attribute === "dep.rel") return { kind: "rel-value", from, word };
     if (attribute === "by") return { kind: "by-value", from, word };
@@ -1301,37 +1628,31 @@ export function patternCompletionContext(source, pos) {
     return { kind: "same-as-arg", from, word };
   }
   if (bracketDepth > 0) {
+    if (guard && segment.trim() === "") return { kind: "attribute", node: true, from, word };
     return segment.trim() === "" ? { kind: "attribute", from, word } : { kind: "none", from, word };
   }
   if (parenDepth > 0) return { kind: "none", from, word };
 
-  // Metadata keys live inside an unclosed `defaults` or `schema` block. This
-  // used to scan for a line-initial `metadata` and its `begin` — the retired
-  // block, which no longer parses, so the context could only ever fire on text
-  // the compiler rejects. `policy` is deliberately not here: it holds
-  // statements, not `key: value` annotations.
-  const lineStartBlock = /(?:^|\n)[ \t]*(defaults|schema)\b/g;
-  const lineStartEnd = /(?:^|\n)[ \t]*end\b/g;
-  const preceding = source.slice(0, from);
-  let lastBlock = -1;
-  let lastEnd = -1;
-  let m;
-  while ((m = lineStartBlock.exec(preceding)) !== null) lastBlock = m.index;
-  while ((m = lineStartEnd.exec(preceding)) !== null) lastEnd = m.index;
-  if (lastBlock > lastEnd) return { kind: "metadata-key", from, word };
+  let block;
+  for (const match of source.slice(0, from).matchAll(/^[ \t]*(defaults|schema|bundle|end)\b(?!\s*:=)/gm)) {
+    block = match[1];
+  }
+  if (block && block !== "end") return { kind: "metadata-key", block, from, word };
 
   return { kind: "top-level", from, word };
 }
 
-// `@` reaches three kinds of declaration, not two. A binary fragment-or-pattern
-// test called a set a pattern that emits matches, which is the opposite of what
-// a set does — so name the kind rather than inferring it from not being a
-// fragment. `verbose` picks the hover phrasing over the completion one.
 function describeKind(kind, verbose, locale = "en") {
   return help(describeKindText(kind, verbose), locale);
 }
 function describeKindText(kind, verbose) {
   switch (kind) {
+    case "test":
+      return "test (token condition)";
+    case "group":
+      return "group (policy subject)";
+    case "bundle":
+      return "bundle (shared metadata)";
     case "fragment":
       return verbose ? "fragment (reusable; emits no matches)" : "fragment (emits nothing)";
     case "lexicon":
@@ -1343,11 +1664,86 @@ function describeKindText(kind, verbose) {
   }
 }
 
+function familyHelp(term, locale) {
+  const base = term.replace(/:?\*$/, "");
+  if (term.endsWith(":*")) return locale === "ja" ? `${base} の下位分類のみ` : `${base} subtypes only`;
+  return locale === "ja" ? `${base} とその下位分類` : `${base} and its subtypes`;
+}
+
+function endpointHelp(context) {
+  if (context.negative) return "Require no matching dependent";
+  if (context.incoming) return "Return the dependent and bind its head as $head";
+  return "Return once per head with a matching dependent";
+}
+
 export function patternCompletionOptions(context, env = { definitions: [], captures: [] }) {
   const locale = env.locale ?? currentLocale(), attributes = patternAttributes(env.tokenKeys);
   const say = (text) => help(text, locale);
   const projection = locale === "ja" ? "キーの値: " : "key projection: ";
   switch (context.kind) {
+    case "relation-set":
+      return env.definitions.filter(d => d.kind === "set")
+        .map(d => ({ label: d.name, type: "variable", info: describeKind("set", false, locale) }));
+    case "relation": {
+      const options = attributeValueNames("dep.rel", locale)
+        .filter(([name]) => name !== "ROOT" && name !== "root")
+        .map(([label, info]) => ({ label, type: "enum", info }));
+      if (context.family) return options.filter(o => /^[a-z][a-z0-9_]*$/.test(o.label))
+        .map(o => ({ ...o, info: familyHelp(o.label, locale) }));
+      const base = context.word.match(/^[a-z][a-z0-9_]*/)?.[0];
+      if (base && options.some(o => o.label === base)) {
+        options.push({ label: `family(${base})`, type: "function", info: familyHelp(base, locale) },
+          { label: base + ":*", type: "enum", info: familyHelp(base + ":*", locale) });
+      } else {
+        options.push({ label: "family", template: "family(${obj})", type: "function",
+          info: say("Match a label and its subtypes on one edge") });
+      }
+      if (context.regular || !context.alternative) {
+        options.push({ label: context.regular ? "." : "*", type: "operator", info: say("Any dependency label") });
+      }
+      if (context.regular && !context.inverse) {
+        options.push({ label: "^", type: "operator", info: say("Follow an edge to its head") });
+      }
+      if (context.allowPath) options.push({ label: "path", type: "function",
+        template: "path(${xcomp}* ${obj})", info: say(PATH_HELP) });
+      if (context.modifiers) options.push(
+        { label: "enhanced", apply: "enhanced ", type: "keyword", info: say("Search enhanced dependencies") },
+        { label: "+", apply: "+ ", type: "operator", info: say("Follow one or more edges") },
+      );
+      return options;
+    }
+    case "next-word-arg":
+      return env.captures.filter(name => name !== context.first)
+        .map(name => ({ label: context.dollar ? name : "$" + name, type: "variable", info: env.captureInfo?.get(name) ?? say(NEXT_WORD_HELP) }));
+    case "where":
+    case "endpoint": {
+      const options = context.compact || context.counted ? [] : env.captures
+        .filter(name => context.regular || name !== context.head)
+        .map(name => ({ label: context.dollar ? name : "$" + name, type: "variable", info: env.captureInfo?.get(name) ?? say("named capture") }));
+      if (context.dollar || (context.kind === "where" && context.negative)) return options;
+      if (context.kind === "where") {
+        const [first, next] = env.captures;
+        if (next) options.push({ label: "next_word", template: "next_word($${" + first + "}, $${" + next + "})",
+          type: "function", info: say(NEXT_WORD_HELP) });
+        const head = env.countHead === undefined ? env.captures[0] : env.countHead;
+        if (!head) return options;
+        options.push({ label: "count", template: "count($${" + head + "} -[${obj}]-> []) as $${n}",
+          type: "function", info: say("Count matching dependents, including zero") });
+        return options;
+      }
+      if (!context.enhanced && !context.path && !context.binding) {
+        if (!context.counted) options.push({ label: "_", type: "keyword", info: say(endpointHelp(context)) });
+        options.push({ label: "[]", template: "[${}]", type: "function",
+          info: say(context.counted ? "Count matching dependents, including zero" : endpointHelp(context)) });
+      }
+      if (!context.negative && !context.counted && (!context.binding || context.enhanced || context.path)) {
+        options.push({ label: "name:[]", template: "${name}:[${}]", type: "function",
+          info: say("Bind a word and return one match per assignment") });
+      }
+      if (context.enhanced) options.push({ label: "basic_head", template: "basic_head($${name})", type: "function",
+        info: say("Use a captured token’s basic head") });
+      return options;
+    }
     case "key-match-attribute":
     case "key-capture-attribute":
       return attributes.map(([name, info]) => ({
@@ -1369,8 +1765,10 @@ export function patternCompletionOptions(context, env = { definitions: [], captu
           apply: `${name}.`,
         })),
       ];
+    case "node-kind":
+      return (context.enhanced ? ["word", "empty"] : ["word"]).map(label => ({ label, type: "enum" }));
     case "attribute":
-      return attributes.map(([name, info]) => ({
+      return (context.node ? [...attributes, ...NODE_ATTRIBUTES] : attributes).map(([name, info]) => ({
         label: name,
         type: "property",
         info: say(info),
@@ -1383,41 +1781,47 @@ export function patternCompletionOptions(context, env = { definitions: [], captu
       return attributes.map(([value]) => ({
         label: value,
         type: "enum",
-        info: say("same_as comparison attribute"),
+        info: say(PATTERN_BY_VALUE_DOCS[value] ?? "same_as comparison attribute"),
       }));
     case "bundle":
     case "group":
-      return [...new Set((env.symbols ?? [])
+      return [...new Set([...(env.symbols ?? []), ...(env.definitions ?? [])]
         .filter((symbol) => symbol.kind === context.kind)
         .map((symbol) => symbol.name))]
-        .map((label) => ({ label, type: "variable" }));
+        .map((label) => ({ label, type: "variable", info: describeKind(context.kind, false, locale) }));
     case "reference":
-      return env.definitions.map((definition) => ({
-        label: definition.name,
-        type: "variable",
-        info: describeKind(definition.kind, false, locale),
-      }));
+      return env.definitions
+        .filter(({ kind, parameter }) => context.kinds.includes(kind) && !(context.policyOperand && parameter))
+        .map(({ name, kind, parameter }) => ({
+          label: name,
+          type: "variable",
+          info: describeKind(kind, false, locale),
+          template: parameter ? name + "(=${" + parameter + "})" : undefined,
+        }));
     case "capture":
       return env.captures.map((name) => ({
         label: name,
         type: "variable",
-        info: say("named capture"),
+        info: env.captureInfo?.get(name) ?? say("named capture"),
       }));
     case "same-as-arg":
       return env.captures.map((name) => ({
         label: `$${name}`,
         type: "variable",
-        info: say("captured span to repeat"),
+        info: env.captureInfo?.get(name) ?? say("captured span to repeat"),
       }));
     case "metadata-key":
-      return PATTERN_METADATA_KEYS.map(([name, info]) => ({
+      return (context.block === "defaults" ? PATTERN_METADATA_KEYS : DESCRIPTIVE_METADATA_KEYS).map(([name, info]) => ({
         label: name,
         type: "property",
         info: say(info),
         apply: `${name}: `,
       }));
+    case "negative-assertion":
     case "top-level":
-      return PATTERN_TOP_LEVEL.map((entry) => ({ ...entry, info: say(entry.info) }));
+      return PATTERN_TOP_LEVEL
+        .filter(entry => context.kind !== "negative-assertion" || entry.label.startsWith("!"))
+        .map(entry => ({ ...entry, info: say(entry.info) }));
     default:
       return [];
   }
@@ -1434,7 +1838,21 @@ export function patternHoverInfo(source, pos, locale = currentLocale()) {
   const lineEnd = source.indexOf("\n", pos);
   const line = source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd);
   const offset = pos - lineStart;
-  const token = [...line.matchAll(/(?:unidic\.|dep\.|conllu\.|feat\.)?[\p{L}\p{N}_]+(?:[:-][\p{L}\p{N}_]+)*/gu)]
+  if (source[pos] === "<" && /\$[\p{L}\p{N}_:]+\s*$/u.test(source.slice(0, pos)) && /^<\s*\$/.test(source.slice(pos))) {
+    return { from: pos, to: pos + 1, title: "<",
+      detail: say("The left word must precede the right word. Other words may intervene.") };
+  }
+  const binder = line.slice(0, offset).match(/\(\?<\s*[\p{L}\p{N}_]*$/u);
+  const start = binder ? lineStart + binder.index : pos;
+  if (binder || source[pos] === "_" || source[pos] === "[") {
+    const context = patternCompletionContext(source, start);
+    if (context.kind === "endpoint" && !context.counted && !context.word) {
+      const title = binder ? source.slice(start).match(/^\(\?<[^>]*>/)?.[0] : source[pos];
+      if (title) return { from: start, to: start + title.length, title,
+        detail: say(binder ? "Bind a word and return one match per assignment" : endpointHelp(context)) };
+    }
+  }
+  const token = [...maskLiterals(line).matchAll(/!(?:preceded_by|followed_by)\b|(?:unidic\.|dep\.|conllu\.|feat\.|node\.)?[\p{L}\p{N}_]+(?:[:-][\p{L}\p{N}_]+)*/gu)]
     .find(({ 0: word, index }) => index <= offset && offset <= index + word.length);
   if (!token) return null;
   const [word] = token;
@@ -1442,28 +1860,75 @@ export function patternHoverInfo(source, pos, locale = currentLocale()) {
   const to = from + word.length;
   const inKeyProjection = /^\s*key\s*:\s*\[[^\]]*$/u.test(source.slice(lineStart, from));
 
+  if (/^\s*:\s*\[/.test(source.slice(to))) {
+    const prefix = maskLiterals(source.slice(0, from));
+    const local = localDefinition(prefix, from);
+    if (local.includes(":=")) {
+      const endpoint = patternCompletionContext(source, from).kind === "endpoint" || /\bwhere\s/.test(local);
+      return { from, to, title: word, detail: say(endpoint
+        ? "Bind a word and return one match per assignment" : "Capture one token as $name.") };
+    }
+  }
   const marker = source[from - 1];
+  const feature = source.slice(0, from).match(/[a-z0-9_*)](@!?)$/);
+  if (feature) {
+    const term = source.lastIndexOf("-[", from);
+    if (term > source.lastIndexOf("]", from) && patternCompletionContext(source, term + 2).kind === "relation") {
+      return { from: from - feature[1].length, to, title: feature[1] + word,
+        detail: say(feature[1] === "@!" ? "Match a relation without this deep feature" : "Match a relation with this deep feature") };
+    }
+  }
+  if (marker === "%") {
+    return { from: from - 1, to, title: marker + word, detail: describeKind("group", true, locale) };
+  }
   if (marker === "@") {
-    const definition = patternDefinitions(source).find((entry) => entry.name === word);
+    const kind = patternCompletionContext(source, from).kind;
+    const key = symbolKey(word, kind);
+    const definition = patternDefinitions(source).find(entry => symbolKey(entry.name, entry.kind) === key);
     return {
       from: from - 1,
       to,
-      title: `@${word}`,
+      title: marker + word,
       detail: definition
         ? describeKind(definition.kind, true, locale)
         : say("no such definition in this document"),
     };
   }
   if (marker === "$") {
-    const defined = patternCaptures(source).includes(word);
+    const names = captureBindings(source, from, true);
     return {
       from: from - 1,
       to,
       title: `$${word}`,
-      detail: defined
-        ? say("named capture, defined by (?<name> …)")
-        : say("no capture with this name in this document"),
+      detail: say(names.get(word) ?? "no capture with this name in this definition"),
     };
+  }
+
+  if (word === "count" && /^\s*\(\s*\$/.test(source.slice(to))) {
+    return { from, to, title: word, detail: say("Count matching dependents, including zero") };
+  }
+  const familyStart = source.endsWith("family(", from) ? from - "family(".length : from;
+  const family = source.slice(familyStart).match(/^family\(([a-z][a-z0-9_]*)\)/);
+  const relation = patternCompletionContext(source, familyStart);
+  const inRelation = relation.kind === "relation";
+  if (family && (inRelation || /\bset\s+\S+\s*:=\s*\{[^}]*$/u.test(source.slice(0, familyStart)))) {
+    return { from: familyStart, to: familyStart + family[0].length,
+      title: family[0], detail: familyHelp(family[1], locale) };
+  }
+  if (inRelation) {
+    if (word === "path" && source[to] === "(" && relation.allowPath) {
+      return { from, to, title: word, detail: say(PATH_HELP) };
+    }
+    if (relation.regular) {
+      const repeat = { "*": "Follow this step zero or more times", "+": "Follow this step one or more times",
+        "?": "Follow this step at most once" }[source[to]];
+      if (repeat) return { from, to: to + 1, title: word + source[to], detail: say(repeat) };
+      if (marker === "^") return { from: from - 1, to, title: "^" + word, detail: say("Follow an edge to its head") };
+    }
+    const suffix = source.slice(to).match(/^:?\*/)?.[0];
+    if (suffix) return { from, to: to + suffix.length, title: word + suffix, detail: familyHelp(word + suffix, locale) };
+    const named = attributeValueNames("dep.rel", locale).find(([label]) => label === word);
+    if (named) return { from, to, title: word, detail: named[1] };
   }
 
   if (inKeyProjection) {
@@ -1496,7 +1961,7 @@ export function patternHoverInfo(source, pos, locale = currentLocale()) {
     if (word === "by") {
       return { from, to, title: "by=", detail: say("same_as comparison projection: any canonical schema key.") };
     }
-    const attribute = PATTERN_ATTRIBUTES.find(([name]) => name === word);
+    const attribute = PATTERN_ATTRIBUTES.find(([name]) => name === word) ?? NODE_ATTRIBUTES.find(([name]) => name === word);
     if (!attribute) return null;
     const example = PATTERN_ATTRIBUTE_EXAMPLES[word];
     return {
@@ -1509,7 +1974,8 @@ export function patternHoverInfo(source, pos, locale = currentLocale()) {
 
   // Keywords and call names, but not definition names (`name :=`).
   if (!/^\s*:=/.test(source.slice(to, to + 4))) {
-    const keyword = PATTERN_KEYWORD_DOCS.find(([name]) => name === word);
+    const lookup = word.startsWith("!") ? "not_" + word.slice(1) : word;
+    const keyword = PATTERN_KEYWORD_DOCS.find(([name]) => name === lookup);
     if (keyword) return { from, to, title: word, detail: say(keyword[1]) };
   }
   return null;
@@ -1614,11 +2080,18 @@ function renderStatus(state) {
   state.status.textContent = state.submitNotice ? `${t(state.submitNotice)} ${message}` : message;
 }
 
+function setValidity(state, invalid) {
+  for (const field of [state.textarea, state.view.contentDOM]) {
+    if (invalid == null) field.removeAttribute("aria-invalid");
+    else field.setAttribute("aria-invalid", invalid);
+  }
+}
+
 function status(state, message, terminal = false, invalid = false) {
   state.statusMessage = message;
   state.status.toggleAttribute("data-invalid", invalid);
-  renderStatus(state);
   state.status.setAttribute("aria-live", terminal ? "polite" : "off");
+  renderStatus(state);
 }
 
 function submitNotice(state, key) {
@@ -1764,7 +2237,7 @@ function runNavigation(state, action) {
     return true;
   }
   const target = navigationTarget(index, state.view.state.selection.main.head, action);
-  status(state, target.message, true);
+  if (!state.status.hasAttribute("data-invalid")) status(state, target.message, true);
   if (target.from === undefined) return true;
   state.view.dispatch({
     selection: { anchor: target.from, head: target.to },
@@ -1852,6 +2325,9 @@ const PORTABLE_ATTRIBUTES = PATTERN_ATTRIBUTES.map(([key]) => key).filter((key) 
 // `preceding` is the last non-space character before the error. An error is a
 // token test only after `[` or a test operator, or when it begins with one.
 export function localSyntaxMessage(errorText, preceding = "[") {
+  if (errorText.includes("-[]")) return { key: "editor.diag_arrow_label", args: null };
+  if (errorText.includes("<-[")) return { key: errorText.includes("]->") ? "editor.diag_arrow_direction" : "editor.diag_arrow_head", args: null };
+  if (errorText.includes("count(") && errorText.includes("]->")) return { key: "editor.diag_arrow_count", args: null };
   const inTest = "[&|!(".includes(preceding || " ") || /^\s*[&|!(]/.test(errorText);
   const name = inTest && /^[\s&|!(]*([A-Za-z_][A-Za-z0-9_]*)\s*(?:!?[=~]|\s(?:not\s+)?in\b)/.exec(errorText)?.[1];
   if (!name || PORTABLE_ATTRIBUTES.includes(name)) return { key: "editor.diag_syntax_local", args: null };
@@ -1925,7 +2401,39 @@ function localValueWarnings(state) {
 
 // Instant local diagnostics from the latest tree-sitter parse: ERROR and
 // MISSING nodes, mapped onto UTF-16 document positions.
-function localSyntaxDiagnostics(state) {
+function missingToken(token) {
+  if (token === "anonymous_dependency_node") return t("editor.diag_arrow_endpoint");
+  if (token === ".") return t("editor.missing_period");
+  if (token === "]") return t("editor.missing_bracket");
+  return t("editor.diag_missing", { node: token });
+}
+
+// The parser may absorb the next declaration as a bare word or read
+// the colon in := as a compact capture. Only repair a top-level sequence.
+function missingPeriodAfter(node) {
+  const group = node.parent;
+  const colon = node.previousSibling;
+  const assignment = node.text.startsWith(":=");
+  let header;
+  if (group?.type === "named_group" && (assignment ||
+      (node.text.startsWith("=") && colon?.type === ":" && colon.endIndex === node.startIndex))) {
+    header = group;
+  } else if (assignment) {
+    header = group?.type === "pattern_definition" ? node.previousNamedSibling?.lastNamedChild
+      : node.previousNamedSibling;
+    if (header?.type !== "bare_element") return null;
+  } else return null;
+  const sequence = header.parent;
+  if (sequence?.type !== "pattern_sequence" || sequence.parent?.type !== "pattern_definition") return null;
+  let term = header.previousNamedSibling;
+  const row = header.startPosition.row;
+  if (term?.startPosition.row === row && term.type === "bare_element" &&
+      ["pattern", "fragment"].includes(term.text)) term = term.previousNamedSibling;
+  while (term?.type === "comment") term = term.previousNamedSibling;
+  return term && term.endPosition.row < row ? term.endIndex : null;
+}
+
+export function localSyntaxDiagnostics(state) {
   const tree = state.tree;
   if (!tree || !tree.rootNode.hasError) return [];
   const docLength = state.view.state.doc.length;
@@ -1936,6 +2444,12 @@ function localSyntaxDiagnostics(state) {
       if (cursor.nodeType === "ERROR" || cursor.nodeIsMissing) {
         const node = cursor.currentNode;
         // Tree-sitter node indices are already UTF-16 (CodeMirror) positions.
+        const period = node.isError ? missingPeriodAfter(node) : null;
+        if (period !== null) {
+          diagnostics.push({ from: period, to: period, severity: "error",
+            message: missingToken("."), source: "pattern (local)" });
+          continue;
+        }
         const unclosed = cursor.nodeIsMissing ? null : unclosedBracket(node.text);
         const start = node.startIndex + (unclosed?.index ?? 0);
         const end = unclosed ? start + 1 : Math.max(start + 1, node.endIndex);
@@ -1943,7 +2457,7 @@ function localSyntaxDiagnostics(state) {
           from: Math.min(start, docLength),
           to: Math.min(end, docLength),
           severity: "error",
-          message: unclosed ? t("editor.diag_unclosed", unclosed) : cursor.nodeIsMissing ? t("editor.diag_missing", { node: node.type }) : (({ key, args }) => t(key, args))(localSyntaxMessage(node.text, state.view.state.doc.sliceString(Math.max(0, start - 64), start).trimEnd().slice(-1))),
+          message: unclosed ? t("editor.diag_unclosed", unclosed) : cursor.nodeIsMissing ? missingToken(node.type) : (({ key, args }) => t(key, args))(localSyntaxMessage(node.text, state.view.state.doc.sliceString(Math.max(0, start - 64), start).trimEnd().slice(-1))),
           source: "pattern (local)",
         });
         continue; // do not descend into error subtrees
@@ -1989,6 +2503,42 @@ export function checkRequest(source, corpus, lint = false) {
   return request;
 }
 
+function renderInspection(state) {
+  const panel = state.inspection;
+  const item = state.lastCheck?.inspections?.length
+    ? inspectionAt(state.lastCheck, state.source(), state.view.state.selection.main.head) : null;
+  if (state.shownInspection === item) return;
+  state.shownInspection = item;
+  panel.hidden = !item;
+  panel.replaceChildren();
+  if (!item) return;
+  const title = document.createElement("summary");
+  title.textContent = t("editor.inspect", { name: item.name });
+  const list = document.createElement("dl");
+  const row = (label, value) => {
+    const term = document.createElement("dt");
+    const description = document.createElement("dd");
+    term.textContent = label;
+    description.textContent = value;
+    list.append(term, description);
+  };
+  row(t("editor.inspect_span"), widthText(item));
+  for (const binding of item.bindings) row("$" + binding.name, bindingText(binding));
+  if (item.attributes.length) row(t("editor.inspect_attrs"), item.attributes.join(", "));
+  panel.append(title, list);
+  if (item.bindings.some(b => b.kind === "node" || b.kind === "edge")) {
+    const note = document.createElement("p");
+    note.textContent = t("editor.inspect_assignments");
+    panel.append(note);
+  }
+}
+
+function invalidateCheck(state) {
+  state.checkController?.abort();
+  state.lastCheck = null;
+  renderInspection(state);
+}
+
 async function checkSource(state, source, reason = "input") {
   state.checkController?.abort();
   const controller = new AbortController();
@@ -2009,7 +2559,7 @@ async function checkSource(state, source, reason = "input") {
       state.keyEditSource = source;
       captureKeyPicker(state, state.keyEdits, source);
       if (state.refreshSummary) { state.refreshSummary = false; void runLiveSummary(state); }
-      state.textarea.setAttribute("aria-invalid", ariaInvalidFor(result));
+      setValidity(state, ariaInvalidFor(result));
       // Warnings arrive here, on the success path, and go through the same
       // mapping as errors so they reach the lint gutter. The caret excerpt
       // stays cleared: it is for the one diagnostic that blocked a compile,
@@ -2017,11 +2567,12 @@ async function checkSource(state, source, reason = "input") {
       const diagnostics = serverDiagnosticMapping(state, source, result.diagnostics ?? []);
       status(state, () => (source.trim() ? checkStatusLine(result, localValueWarnings(state)) : t("editor.status_empty")), true);
       state.diagnosticNode.replaceChildren();
-      state.lastCheck = { source, diagnostics };
+      state.lastCheck = { source, diagnostics, inspections: result.inspections, headers: [...declarationHeaders(source)] };
+      renderInspection(state);
       state.textarea.dispatchEvent(
         new CustomEvent("pattern:valid", {
           bubbles: true,
-          detail: { source, stats: result.stats ?? null, tokenKeys: result.token_keys ?? null },
+          detail: { source, reason, stats: result.stats ?? null, tokenKeys: result.token_keys ?? null },
         }),
       );
       return diagnostics;
@@ -2030,12 +2581,12 @@ async function checkSource(state, source, reason = "input") {
       state.keyEdits = [];
       state.keyEditSource = null;
       captureKeyPicker(state);
-      state.textarea.setAttribute("aria-invalid", "true");
+      setValidity(state, "true");
       const diagnostic = result.diagnostics?.[0];
-      status(state, () => diagnostic?.location
-        ? t("editor.status_at", { message: diagnosticMessage(diagnostic), line: diagnostic.location.line, column: diagnostic.location.column })
-        : diagnosticMessage(diagnostic), true, true);
       const excerpt = diagnosticExcerpt(source, diagnostic?.location);
+      status(state, () => diagnostic?.location
+        ? t("editor.status_at", { message: diagnosticMessage(diagnostic), line: diagnostic.location.line, column: excerpt ? [...excerpt.text.slice(0, excerpt.caretStart)].length + 1 : diagnostic.location.column })
+        : diagnosticMessage(diagnostic), true, true);
       state.diagnosticNode.replaceChildren();
       if (excerpt) {
         const code = document.createElement("code"); code.textContent = excerpt.text;
@@ -2069,6 +2620,7 @@ async function checkSource(state, source, reason = "input") {
       }
       const diagnostics = serverDiagnosticMapping(state, source, result.diagnostics ?? []);
       state.lastCheck = { source, diagnostics };
+      renderInspection(state);
       announceInvalid(state, state.diagnosticRange?.start ?? diagnostics[0]?.from ?? 0);
       return diagnostics;
     }
@@ -2093,10 +2645,10 @@ function patternLintSource(state) {
         const diagnostics = await checkSource(state, source, "input");
         if (diagnostics.length || !shouldPublish(source, state.source())) return diagnostics;
       }
-      state.textarea.setAttribute("aria-invalid", "true");
+      setValidity(state, "true");
       const first = local[0];
       const line = view.state.doc.lineAt(first.from);
-      status(state, () => t("editor.status_local_syntax", { line: line.number, column: first.from - line.from + 1, message: first.message }), true, true);
+      status(state, () => t("editor.status_local_syntax", { line: line.number, column: [...line.text.slice(0, first.from - line.from)].length + 1, message: first.message }), true, true);
       announceInvalid(state, first.from);
       return local;
     }
@@ -2112,13 +2664,14 @@ function patternCompletionSource(state) {
     const completionContext = patternCompletionContext(source, context.pos);
     if (completionContext.kind === "none") return null;
     if (!context.explicit && completionContext.word.length === 0 &&
-        !["reference", "capture", "bundle", "group"].includes(completionContext.kind)) {
+        !["reference", "capture", "bundle", "group", "relation", "relation-set", "endpoint", "where", "next-word-arg"].includes(completionContext.kind)) {
       return null;
     }
     const options = patternCompletionOptions(completionContext, {
-      definitions: patternDefinitions(source),
-      captures: patternCaptures(source),
-      symbols: ["bundle", "group"].includes(completionContext.kind)
+      definitions: patternDefinitions(completionContext.kind === "bundle" ? source.slice(0, context.pos) : source),
+      ...(["capture", "same-as-arg", "endpoint", "where", "next-word-arg"].includes(completionContext.kind)
+        ? captureChoices(source, context.pos, completionContext, state.lastCheck) : { captures: [] }),
+      symbols: completionContext.kind === "group"
         ? outlineEntries(navigationIndexFor(state))
         : [],
       tokenKeys: state.tokenKeys ?? document.querySelector("[data-token-keys]")?.dataset.tokenKeys.split(" "),
@@ -2131,10 +2684,16 @@ function patternCompletionSource(state) {
 }
 
 // Hover tooltips with field documentation, fed by patternHoverInfo.
-function patternHoverTooltip(cm) {
+function patternHoverTooltip(cm, state) {
   return cm.hoverTooltip((view, pos) => {
-    const info = patternHoverInfo(view.state.doc.toString(), pos);
+    const source = view.state.doc.toString();
+    const info = patternHoverInfo(source, pos);
     if (!info) return null;
+    if (info.title.startsWith("$")) {
+      const name = info.title.slice(1);
+      const binding = inspectionAt(state.lastCheck, source, pos)?.bindings.find(b => b.name === name);
+      if (binding) info.detail = bindingText(binding);
+    }
     return {
       pos: info.from,
       end: info.to,
@@ -2183,7 +2742,7 @@ function signatureTooltipFor(editorState) {
       const active = signature.params[argIndex];
       const doc = document.createElement("div");
       doc.className = "cm-pattern-signature-doc";
-      doc.textContent = `${signature.doc} ${active.doc}`;
+      doc.textContent = `${help(signature.doc, currentLocale())} ${help(active.doc, currentLocale())}`;
       dom.append(label, doc);
       return { dom };
     },
@@ -2245,6 +2804,59 @@ function patternTheme(cm) {
   });
 }
 
+function rewriteHint(mode) {
+  if (mode === "simplify") return t("editor.simplify_hint");
+  if (mode === "normalize") return t("editor.normalize_hint");
+  return t("editor.format_hint");
+}
+
+function previewRewrite(mode, source, proposed) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "pattern-preview";
+  const title = document.createElement("h2");
+  title.textContent = t(`editor.${mode}`);
+  dialog.setAttribute("aria-label", title.textContent);
+  const description = document.createElement("p");
+  description.textContent = rewriteHint(mode);
+  dialog.append(title, description);
+  const before = source.split("\n");
+  const after = proposed.split("\n");
+  let index = 0;
+  while (index < before.length && before[index] === after[index]) index++;
+  for (const [label, lines] of [["editor.before", before], ["editor.after", after]]) {
+    const heading = document.createElement("strong");
+    heading.textContent = t(label);
+    const code = document.createElement("pre");
+    code.tabIndex = 0;
+    const mark = document.createElement("mark");
+    mark.textContent = lines[index] ?? "";
+    code.append(lines.slice(0, index).join("\n"), index && index < lines.length ? "\n" : "", mark);
+    if (index + 1 < lines.length) code.append("\n", lines.slice(index + 1).join("\n"));
+    dialog.append(heading, code);
+  }
+  const cancel = document.createElement("button");
+  const apply = document.createElement("button");
+  cancel.type = apply.type = "button";
+  cancel.textContent = t("editor.cancel");
+  apply.textContent = t("editor.apply");
+  apply.dataset.apply = "";
+  cancel.autofocus = true;
+  cancel.onclick = () => dialog.close();
+  apply.onclick = () => dialog.close("apply");
+  dialog.append(cancel, apply);
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "apply");
+    };
+    dialog.showModal();
+    for (const mark of dialog.querySelectorAll("mark")) {
+      mark.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
 export async function formatCurrent(textarea, mode = "format") {
   const state = states.get(textarea);
   if (!state) return { status: "unavailable" };
@@ -2259,11 +2871,19 @@ export async function formatCurrent(textarea, mode = "format") {
   })
     .then((response) => response.json())
     .catch(() => ({ status: "server_error" }))
-    .then((result) => {
+    .then(async (result) => {
       if (state.formatKey !== request || !shouldPublish(source, state.source())) return result;
       if (result.status !== "formatted") {
         if (result.status !== "invalid") status(state, () => t("editor.format_failed"), true);
         return result;
+      }
+      if (mode !== "format") {
+        if (result.source === source) {
+          if (state.lastCheck?.source === source) status(state, () => t("editor.unchanged"), true);
+          return result;
+        }
+        const apply = await previewRewrite(mode, source, result.source);
+        if (!apply || state.formatKey !== request || state.source() !== source) return result;
       }
       if (result.source !== source) {
         const selection = state.view.state.selection.main;
@@ -2305,6 +2925,47 @@ function editorTools(state) {
     buttons.push([button, key]);
     tools.append(button);
   }
+  if (textarea.id !== "corpus-pattern") {
+    const jump = document.createElement("select");
+    jump.dataset.definitionJump = "";
+    const prompt = new Option();
+    jump.append(prompt);
+    jump.hidden = true;
+    const translateJump = () => {
+      prompt.text = t("editor.outline");
+      jump.setAttribute("aria-label", prompt.text);
+    };
+    translateJump();
+    onLocaleChange(translateJump);
+    let entries = [];
+    let indexedSource;
+    textarea.addEventListener("input", () => { jump.disabled = true; });
+    textarea.addEventListener("pattern:valid", (event) => {
+      jump.disabled = false;
+      if (indexedSource === event.detail.source) return;
+      indexedSource = event.detail.source;
+      entries = event.detail.stats?.definitions > 1 ? outlineEntries(navigationIndexFor(state)) : [];
+      jump.hidden = entries.length < 2;
+      jump.replaceChildren(prompt, ...entries.map(({ name, kind }) => new Option(`${name} · ${kind}`)));
+    });
+    jump.addEventListener("change", () => {
+      const entry = entries[jump.selectedIndex - 1];
+      jump.selectedIndex = 0;
+      if (entry) selectSource(textarea, entry.from, entry.to);
+    });
+    tools.append(jump);
+  }
+  const hint = document.createElement("span");
+  hint.className = "pattern-tool-hint";
+  hint.hidden = true;
+  for (const button of tools.querySelectorAll("button")) {
+    const show = () => {
+      hint.textContent = button.title;
+      hint.hidden = false;
+    };
+    button.addEventListener("focus", show);
+    button.addEventListener("blur", () => { hint.hidden = true; });
+  }
   const label = document.createElement("label");
   const lint = document.createElement("input");
   lint.type = "checkbox";
@@ -2315,9 +2976,15 @@ function editorTools(state) {
   });
   const caption = document.createElement("span");
   label.append(lint, caption);
-  tools.append(label);
+  tools.append(label, hint);
   const translate = () => {
     for (const [button, key] of buttons) button.textContent = t(key);
+    for (const button of tools.querySelectorAll("button")) {
+      const description = rewriteHint(button.dataset.mode);
+      if (button === document.activeElement) hint.textContent = description;
+      button.title = description;
+      button.setAttribute("aria-description", description);
+    }
     caption.textContent = t("editor.lint");
   };
   translate();
@@ -2348,13 +3015,17 @@ async function enhance(textarea, grammar, cm, options = {}) {
   const diagnosticNode = document.createElement("pre");
   diagnosticNode.className = "pattern-diagnostic-excerpt";
   diagnosticNode.id = `${textarea.id || "pattern"}-diagnostic`;
-  statusNode.after(diagnosticNode);
+  const inspection = document.createElement("details");
+  inspection.className = "pattern-inspection";
+  inspection.hidden = true;
+  statusNode.after(diagnosticNode, inspection);
   const parser = new grammar.Parser();
   parser.setLanguage(grammar.language);
   const state = {
     textarea,
     wrapper,
     status: statusNode,
+    inspection,
     diagnosticNode,
     parser,
     query: grammar.query,
@@ -2370,7 +3041,9 @@ async function enhance(textarea, grammar, cm, options = {}) {
   };
   if (textarea.id !== "corpus-pattern") onLocaleChange(() => {
     renderStatus(state);
-    if (state.lint) recheck(textarea);
+    state.shownInspection = null;
+    renderInspection(state);
+    if (state.lint || state.tree?.rootNode.hasError || textarea.getAttribute("aria-invalid") === "true") recheck(textarea);
   });
   if (textarea.id === "corpus-pattern") {
     const picker = document.createElement("details");
@@ -2385,7 +3058,7 @@ async function enhance(textarea, grammar, cm, options = {}) {
     state.summaryPanel = summaryPanel;
     captureKeyPicker(state);
     onLocaleChange(() => {
-      state.lastCheck = null;
+      invalidateCheck(state);
       state.relint = true;
       state.view?.dispatch({});
       renderStatus(state);
@@ -2436,6 +3109,7 @@ async function enhance(textarea, grammar, cm, options = {}) {
     parent: wrapper,
     doc: textarea.value,
     extensions: [
+      cm.EditorView.contentAttributes.of({ tabindex: "0" }),
       cm.history(),
       cm.closeBrackets(),
       cm.bracketMatching(),
@@ -2449,12 +3123,14 @@ async function enhance(textarea, grammar, cm, options = {}) {
           return due;
         },
       }),
+      cm.lineNumbers(),
       cm.lintGutter(),
-      patternHoverTooltip(cm),
+      patternHoverTooltip(cm, state),
       sampleSourceMarks(state, cm),
       cm.EditorView.updateListener.of((update) => {
         if (!update.selectionSet && !update.docChanged) return;
         state.refreshDiagram();
+        if (!update.docChanged) renderInspection(state);
         textarea.dispatchEvent(new CustomEvent("pattern:cursor", {
           bubbles: true,
           detail: { offset: update.docChanged ? null : update.state.selection.main.head },
@@ -2483,6 +3159,8 @@ async function enhance(textarea, grammar, cm, options = {}) {
       ]),
       cm.EditorView.updateListener.of((update) => {
         if (!update.docChanged) return;
+        setValidity(state, null);
+        if (state.tree) status(state, () => t("editor.status_checking"));
         if (!state.applyingTextareaInput) {
           textarea.value = update.state.doc.toString();
           textarea.dispatchEvent(new Event("input", { bubbles: true }));
@@ -2495,7 +3173,7 @@ async function enhance(textarea, grammar, cm, options = {}) {
         captureKeyPicker(state);
         renderLiveSummary(state);
         markDraftResults(state);
-        state.lastCheck = null;
+        invalidateCheck(state);
         state.diagnosticRange = null;
         diagnosticNode.replaceChildren();
       }),
@@ -2511,7 +3189,7 @@ async function enhance(textarea, grammar, cm, options = {}) {
     label.addEventListener("click", () => view.focus());
   }
 
-  if (options.describedBy) view.contentDOM.setAttribute("aria-describedby", `${options.describedBy} ${statusNode.id} ${diagnosticNode.id}`);
+  view.contentDOM.setAttribute("aria-describedby", [options.describedBy, statusNode.id, diagnosticNode.id].filter(Boolean).join(" "));
   const sync = () => {
     const value = textarea.value;
     if (value !== view.state.doc.toString()) {
@@ -2528,7 +3206,10 @@ async function enhance(textarea, grammar, cm, options = {}) {
   const tools = editorTools(state);
   view.contentDOM.addEventListener("blur", (event) => {
     if (tools.contains(event.relatedTarget)) return;
-    if (options.formatOnBlur !== false) void formatCurrent(textarea);
+    if (options.formatOnBlur !== false && !textarea.form?.querySelector("[data-live-search]")) {
+      void formatCurrent(textarea);
+    }
+    if (state.tree?.rootNode.hasError) { cm.forceLinting(view); return; }
     void checkSource(state, state.source(), "blur").then(() => cm.forceLinting(view));
   });
 }
@@ -2555,7 +3236,7 @@ export function insertAtCursor(textarea, text) {
 export function recheck(textarea) {
   const state = states.get(textarea);
   if (!state?.view) return;
-  state.lastCheck = null;
+  invalidateCheck(state);
   state.relint = true;
   state.view.dispatch({});
 }
@@ -2617,7 +3298,20 @@ function reportPlainEdits(textarea) {
   let pause;
   textarea.addEventListener("input", () => {
     clearTimeout(pause);
-    pause = setTimeout(() => {
+    pause = setTimeout(async () => {
+      if (textarea.form?.querySelector("[data-live-search]")) {
+        const source = textarea.value;
+        try {
+          const response = await fetch("api/pattern/check", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(checkRequest(source, textarea.form.elements.corpus.value)),
+          });
+          if ((await response.json()).status !== "valid" || source !== textarea.value) return;
+        } catch {
+          return;
+        }
+      }
       textarea.dispatchEvent(
         new CustomEvent("pattern:valid", {
           bubbles: true,
@@ -2648,7 +3342,7 @@ if (typeof document !== "undefined") {
   });
   document.addEventListener("htmx:confirm", async (event) => {
     const action = event.target.closest?.("[data-pattern-submit]");
-    if (!action || releasing.has(action)) return;
+    if (!action || action.hasAttribute("data-live-submitting") || releasing.has(action)) return;
     const textarea = document.getElementById(action.dataset.patternSubmit);
     if (!textarea) return;
     event.preventDefault();

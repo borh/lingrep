@@ -29,7 +29,7 @@ followed by a verb:
 
 ```pattern
 key: [$noun.text, $noun.upos, $verb.text, $verb.upos]
-pattern noun_verb := (?<noun> [upos=NOUN]) (?<verb> [upos=VERB]).
+pattern noun_verb := noun:[upos=NOUN] verb:[upos=VERB].
 ```
 
 `--top` limits ranked summary output. Minimum-frequency filtering, relative

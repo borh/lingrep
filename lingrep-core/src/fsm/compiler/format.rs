@@ -94,6 +94,7 @@ struct Leaf<'a> {
     end: usize,
     starts_statement: bool,
     needs_leading_space: bool,
+    tight_after: bool,
     is_comment: bool,
     /// Indentation to supply if this leaf opens a line and the author supplied
     /// none, in two-space units. Derived from the parse tree, which is what
@@ -160,7 +161,8 @@ fn render(root: Node<'_>, source: &str, authored: &str) -> String {
                 output.push('\n');
                 output.push_str(&indentation_for("", leaf));
             } else if leaf.needs_leading_space
-                || needs_space(previous.text, leaf.text, next, leaf.is_comment)
+                || (!previous.tight_after
+                    && needs_space(previous.text, leaf.text, next, leaf.is_comment))
             {
                 output.push(' ');
             }
@@ -254,13 +256,26 @@ fn collect_leaves<'source>(
     fallback_indent: usize,
     leaves: &mut Vec<Leaf<'source>>,
 ) {
-    if node.child_count() == 0 {
+    if node.child_count() == 0
+        || matches!(
+            node.kind(),
+            "relation_label" | "deep_relation_label" | "any_relation"
+        )
+    {
         push_leaf(node, source, fallback_indent, leaves);
         return;
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
+        let first = leaves.len();
         collect_leaves(child, source, fallback_indent, leaves);
+        if (node.kind() == "path_sequence"
+            || node.kind() == "path_choice" && child.kind() == "path_sequence")
+            && child.prev_sibling().is_some()
+            && let Some(leaf) = leaves.get_mut(first)
+        {
+            leaf.needs_leading_space = true;
+        }
     }
 }
 
@@ -293,11 +308,23 @@ fn push_leaf<'source>(
         start,
         end,
         starts_statement: false,
-        needs_leading_space: text == "{"
+        tight_after: node.kind() == "^" && node.parent().is_some_and(|p| p.kind() == "path_step")
+            || text == ":"
+                && node
+                    .parent()
+                    .is_some_and(|p| matches!(p.kind(), "named_group" | "graph_node_binding")),
+        needs_leading_space: (node.kind() == "any_relation"
             && node
                 .parent()
-                .and_then(|map| map.parent())
-                .is_some_and(|p| p.kind() == "interpret_entry"),
+                .and_then(|set| set.prev_sibling())
+                .is_some_and(|prev| {
+                    matches!(prev.kind(), "relation_kind" | "first" | "last" | "+")
+                }))
+            || text == "{"
+                && node
+                    .parent()
+                    .and_then(|map| map.parent())
+                    .is_some_and(|p| p.kind() == "interpret_entry"),
         is_comment,
         fallback_indent,
     });
@@ -311,6 +338,9 @@ fn needs_space(
 ) -> bool {
     if current_is_comment {
         return true;
+    }
+    if previous == "path(" {
+        return false;
     }
     if current == "(=" || previous == "(=" {
         return false;
@@ -334,8 +364,8 @@ fn needs_space(
     // the capture sigil on either side.
     if matches!(
         current,
-        "." | "," | ")" | "]" | "}" | "+" | "*" | "?" | "]->"
-    ) || matches!(previous, "(" | "[" | "{" | "-[")
+        "." | "," | ")" | "]" | "}" | "+" | "*" | "?" | "]->" | "]-"
+    ) || matches!(previous, "(" | "[" | "{" | "-[" | "<-[")
     {
         return false;
     }
@@ -344,6 +374,9 @@ fn needs_space(
     // spaces. The regex case is spaced and was handled above.
     if matches!(current, "=" | "!=" | "~" | "!~") || matches!(previous, "=" | "!=" | "~" | "!~") {
         return false;
+    }
+    if matches!(current, "-[" | "<-[") {
+        return true;
     }
     if current == "::" || previous == "::" {
         return false;
@@ -364,8 +397,12 @@ fn needs_space(
         return !matches!(
             previous,
             "same_as"
+                | "count"
                 | "preceded_by"
                 | "followed_by"
+                | "!preceded_by"
+                | "!followed_by"
+                | "next_word"
                 | "not_preceded_by"
                 | "not_followed_by"
                 | "segments"
@@ -809,6 +846,25 @@ p := @f(= 猫)::ending.
         );
     }
 
+    #[test]
+    fn regular_path_rewrites_preserve_step_boundaries() {
+        let source = "p := v:[] where $v -[path((xcomp | ^conj)* . [upos=VERB] obj)]-> o:[].\n";
+        assert_eq!(formatted(source), source);
+        let anchor = "p := ^ [upos=VERB].\n";
+        assert_eq!(formatted(anchor), anchor);
+        let dots = "p := a:[] where $a -[path(. ^. . obj .* | .)]-> b:[].\n";
+        assert_eq!(formatted(dots), dots);
+        for mode in [RewriteMode::Simplify, RewriteMode::Normalize] {
+            let (out, _) = rewrite_pattern_source(
+                PatternSource::named("path", source),
+                CompileLimits::default(),
+                mode,
+            )
+            .unwrap();
+            assert_eq!(out.source, source);
+        }
+    }
+
     /// A relation bracket brackets, and its delimiters are one token each.
     ///
     /// `-[` and `]->` are single tokens, so neither matched the `"(" | "["`
@@ -837,6 +893,22 @@ p := @f(= 猫)::ending.
             ),
             "the delimiters bracket; `|` keeps this file's spacing for `|`"
         );
+    }
+
+    #[test]
+    fn focused_arrows_and_counts_keep_their_delimiters() {
+        let source = concat!(
+            "p := [] <-[obj*]- [].\n",
+            "q := (?<v> []) where count($v -[obj]-> []) as $n.\n",
+            "r := (?<v> []) where $v -[enhanced * as $r]-> (?<d> []).\n",
+            "s := [] -[comp*@pass]-> _.\n",
+        );
+        let output = format_pattern_source(
+            PatternSource::named("focus.lx", source),
+            CompileLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(output.source, source);
     }
 
     /// Every sigil binds tight to the name it introduces.

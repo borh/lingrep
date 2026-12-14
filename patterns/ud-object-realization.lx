@@ -19,30 +19,30 @@ test PRONOMINAL_UPOS := upos=PRON.
 
 object_state: "present"
 key: [$verb.lemma]
-pattern with_direct_object := (?<verb> [upos=VERB])
-  where $verb -[obj|obj:*]-> _.
+pattern with_direct_object := verb:[upos=VERB]
+  -[family(obj)]-> _.
 
 object_state: "absent"
 key: [$verb.lemma]
-pattern without_direct_object := (?<verb> [upos=VERB])
-  where not $verb -[obj|obj:*]-> _.
+pattern without_direct_object := verb:[upos=VERB]
+  where not $verb -[family(obj)]-> _.
 
 object_state: "present"
 object_class: "pronominal"
 pronominal_state: "present"
 key: [$verb.lemma]
-pattern with_pronominal_direct_object := (?<verb> [upos=VERB])
-  where $verb -[obj|obj:*]-> [@PRONOMINAL_UPOS].
+pattern with_pronominal_direct_object := verb:[upos=VERB]
+  -[family(obj)]-> [@PRONOMINAL_UPOS].
 
 object_state: "present"
 pronominal_state: "absent"
 key: [$verb.lemma]
-pattern without_pronominal_direct_object := (?<verb> [upos=VERB])
-  where $verb -[obj|obj:*]-> _,
-        not $verb -[obj|obj:*]-> [@PRONOMINAL_UPOS].
+pattern without_pronominal_direct_object := verb:[upos=VERB]
+  where $verb -[family(obj)]-> _,
+        not $verb -[family(obj)]-> [@PRONOMINAL_UPOS].
 
 object_state: "present"
 object_class: "nominal"
 key: [$verb.lemma]
-pattern with_nominal_direct_object := (?<verb> [upos=VERB])
-  where $verb -[obj|obj:*]-> [upos in @NOMINAL_UPOS].
+pattern with_nominal_direct_object := verb:[upos=VERB]
+  -[family(obj)]-> [upos in @NOMINAL_UPOS].

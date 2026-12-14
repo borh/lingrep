@@ -1,6 +1,7 @@
 // Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic, clippy::panic_in_result_fn, clippy::unwrap_used)]
 
+use lingrep_core::execution::{BoundSentenceInput, EnhancedGraphInput};
 use lingrep_core::fsm::{
     Capture, CatalogPolicy, CompileLimits, Match, PatternSource, PolicyStats, ProgramStats,
     PublishedRecord, apply_policy_records, compile_catalog,
@@ -70,10 +71,15 @@ fn match_catalog(source_name: &str, source: &str, sentence: &str) -> Vec<Match> 
         .expect("fixture holds one sentence")
         .expect("fixture parses");
     assert!(reader.next().is_none(), "fixture holds one sentence");
-    let sentence = sentence
-        .project(bound.projection())
-        .expect("fixture projects to the catalog schema");
-    bound.find_matches(&sentence).expect("bound schema matches")
+    let input = BoundSentenceInput::new(
+        sentence
+            .project(bound.projection())
+            .expect("fixture projects to the catalog schema"),
+        EnhancedGraphInput::Observation(sentence.enhanced_graph().clone()),
+    );
+    bound
+        .find_matches_input(&input)
+        .expect("bound schema matches")
 }
 
 /// The publication sibling of [`match_catalog`]: the records a catalog
@@ -153,6 +159,78 @@ fn matched(pattern: &str, start: usize, end: usize, captures: &[(&str, usize, us
         graph_bindings: Box::default(),
         interpretations: Box::default(),
         lexical: None,
+    }
+}
+
+#[test]
+fn enhanced_relation_terms_select_exact_named_edges_and_whole_families() {
+    use lingrep_core::corpus::conllu::EnhancedNodeId;
+    use lingrep_core::fsm::GraphBinding;
+
+    let sentence = "1\tA\ta\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+                    2\tB\tb\tNOUN\t_\t_\t1\tobl\t1:obl|1:obl:během:gen|1:obl:in:gen|1:obl:před:ins|1:oblique\t_\n";
+    let subtypes = ["obl:během:gen", "obl:in:gen", "obl:před:ins"];
+    let family = ["obl", "obl:během:gen", "obl:in:gen", "obl:před:ins"];
+    for (term, labels) in [
+        ("obl", &["obl"][..]),
+        ("obl:in", &[]),
+        ("obl:in:gen", &["obl:in:gen"]),
+        ("obl:před:ins", &["obl:před:ins"]),
+        ("obl:během:gen", &["obl:během:gen"]),
+        ("obl:*", &subtypes),
+        ("obl*", &family),
+        ("family(obl)", &family),
+    ] {
+        let expected: Vec<_> = labels
+            .iter()
+            .map(|&relation| {
+                let mut hit = matched("p", 0, 2, &[("h", 0, 1), ("d", 1, 2)]);
+                hit.graph_bindings = Box::new([GraphBinding::Edge {
+                    name: "e".into(),
+                    head: EnhancedNodeId::Word { token_index: 0 },
+                    dependent: EnhancedNodeId::Word { token_index: 1 },
+                    relation: relation.into(),
+                }]);
+                hit
+            })
+            .collect();
+        let query =
+            |label| format!("p := (?<h> []) (?<d> []) where $h -[enhanced {label} as $e]-> $d.");
+        for form in [format!("set R := {{{term}}}. {}", query("@R")), query(term)] {
+            assert_eq!(
+                match_catalog("labels.lx", &form, sentence),
+                expected,
+                "{form}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qualified_relation_families_share_the_existing_disjunction_semantics() {
+    let query = |terms| format!("p := (?<h> []) (?<d> []) where $h -[{terms}]-> $d.");
+    for label in [
+        "comp",
+        "comp@pass",
+        "comp:aux@pass",
+        "comp:aux@caus",
+        "compound@pass",
+    ] {
+        let sentence =
+            format!("1\tA\ta\tVERB\t_\t_\t0\troot\t_\t_\n2\tB\tb\tAUX\t_\t_\t1\t{label}\t_\t_\n");
+        for suffix in ["", "@pass", "@!pass"] {
+            for family in [
+                query(format!("comp*{suffix}")),
+                query(format!("family(comp){suffix}")),
+            ] {
+                let explicit = query(format!("comp{suffix}|comp:*{suffix}"));
+                assert_eq!(
+                    match_catalog("family.lx", &family, &sentence),
+                    match_catalog("explicit.lx", &explicit, &sentence),
+                    "{label} against {family}",
+                );
+            }
+        }
     }
 }
 
@@ -1141,6 +1219,77 @@ fn one_edge_per_dependent_makes_pooled_label_counts_additive() {
 }
 
 #[test]
+fn forward_references_keep_reusable_definitions_private() {
+    let source = "bare := @verb.
+        pattern explicit := [@verbal].
+        fragment verb := [@verbal].
+        test verbal := upos in @tags.
+        set tags := {VERB, AUX}.";
+    let sentence = "1\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n";
+    assert_eq!(
+        match_catalog("forward.lx", source, sentence),
+        [matched("bare", 0, 1, &[]), matched("explicit", 0, 1, &[])]
+    );
+}
+
+#[test]
+fn projecting_link_lengths_preserves_count_keys_and_graph_assignments() {
+    let sentence = "1\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
+                    2\tme\tI\tPRON\t_\t_\t1\tobj\t_\t_\n\
+                    3\tnow\tnow\tADV\t_\t_\t1\tadvmod\t_\t_\n\
+                    4\tyou\tyou\tPRON\t_\t_\t1\tobj\t_\t_\n";
+    let query = |endpoint: &str, collection: &str| {
+        format!(
+            "key: [$n]
+        p := v:[upos=VERB] where $v -[obj]-> {endpoint}
+        measure count({collection}) as $n,
+                mean(($v -[obj]-> [upos=PRON]).length) as $distance."
+        )
+    };
+    for (input, count, mean, status) in [
+        (sentence.to_owned(), Some(2.0), Some(2.0), "ok"),
+        (sentence.replace("PRON", "NOUN"), Some(0.0), None, "empty"),
+        (sentence.replace("PRON", "_"), None, None, "unavailable"),
+        (
+            sentence.replace("1\tadvmod", "0\troot"),
+            None,
+            None,
+            "invalid_tree",
+        ),
+    ] {
+        for (endpoint, assignments) in [("d:[]", 2), ("[]", 1)] {
+            let links = query(endpoint, "$v -[obj]-> [upos=PRON]");
+            let lengths = query(endpoint, "($v -[obj]-> [upos=PRON]).length");
+            let direct = publish_over_conllu("links.lx", &links, &input);
+            assert_eq!(direct, publish_over_conllu("lengths.lx", &lengths, &input));
+            let (rows, stats) = direct;
+            assert_eq!(rows.len(), assignments);
+            assert_eq!(
+                stats.records_unkeyed,
+                if count.is_none() {
+                    assignments as u64
+                } else {
+                    0
+                }
+            );
+            for row in rows {
+                assert_eq!(
+                    measured(&row.raw),
+                    [
+                        ("distance", mean, status),
+                        ("n", count, if count.is_some() { "ok" } else { status }),
+                    ]
+                );
+                assert_eq!(
+                    row.key.map(|key| key[0].value.to_string()),
+                    count.map(|n| n.to_string())
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn measures_keep_the_verb_and_its_original_sentence_coordinates() {
     let source = "test nominal := upos=NOUN.
         key: [$distance]
@@ -1528,8 +1677,164 @@ fn basic_path_negation_requires_an_observed_chain_to_root() {
         sentence.replace("0\troot", "2\tdep"),
         sentence.replace("0\troot", "_\t_"),
     ] {
-        for edge in ["$h -[+ *]-> $d", "not $h -[+ conj]-> $d"] {
+        for edge in [
+            "$h -[+ *]-> $d",
+            "not $h -[+ conj]-> $d",
+            "$h -[path(obj)]-> $d",
+            "not $h -[path(conj)]-> $d",
+        ] {
             assert!(match_catalog("p", &pattern(edge), &malformed).is_empty());
         }
+    }
+}
+
+#[test]
+fn regular_paths_filter_each_arrival_and_preserve_complete_bindings() {
+    let text = "1\ttry\ttry\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+                2\tsee\tsee\tVERB\t_\t_\t1\txcomp\t1:xcomp\t_\n\
+                3\tme\tI\tPRON\t_\t_\t2\tobj\t2:obj\t_\n";
+    let query = |path: &str| {
+        match_catalog(
+            "p",
+            &format!(
+                "set C := {{xcomp, ccomp}}. test verb := upos=VERB. p := v:[text=try] where $v -[{path}]-> o:[upos=PRON & lemma=I]."
+            ),
+            text,
+        )
+    };
+    let expected = query("+ xcomp last obj");
+    assert_eq!(expected.len(), 1);
+    for path in [
+        "path(xcomp* obj)",
+        "path((@C [@verb])* family(obj))",
+        "path((xcomp | ccomp)+ [lemma=see] obj)",
+        "path(.? obj)",
+        "path(xcomp ^xcomp xcomp obj)",
+        "path(xcomp | xcomp obj)",
+        "enhanced path((xcomp [upos=VERB])+ obj)",
+    ] {
+        assert_eq!(query(path), expected, "{path}");
+    }
+    for path in [
+        "path(xcomp [upos=NOUN] obj)",
+        "path(obj xcomp)",
+        "path(ccomp? obj)",
+        "path(xcomp+ ^obj)",
+    ] {
+        assert!(query(path).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn regular_paths_reject_zero_hop_queries_and_nullable_loops() {
+    for path in [
+        "obj*",
+        "obj?",
+        "(obj | [upos=VERB])",
+        "(obj?)* xcomp",
+        "([])+ obj",
+    ] {
+        let source = format!("p := v:[] where $v -[path({path})]-> o:[].");
+        let error = compile_catalog(PatternSource::named("p", &source), CompileLimits::default())
+            .err()
+            .expect("nullable path");
+        assert!(
+            error.to_string().contains("consume an edge"),
+            "{path}: {error}"
+        );
+    }
+}
+
+#[test]
+fn regular_paths_publish_once_through_empty_nodes_parallel_edges_and_cycles() {
+    let text = "1\tgo\tgo\tVERB\t_\t_\t0\troot\t0:root|2:back\t_\n\
+        1.1\texpect\texpect\tVERB\t_\t_\t_\t_\t1:xcomp|1:ccomp\t_\n\
+        1.2\ttry\ttry\tVERB\t_\t_\t_\t_\t1:xcomp\t_\n\
+        2\tme\tI\tPRON\t_\t_\t1\tobj\t1.1:obj|1.2:obj\t_\n";
+    let query = |edge: &str| format!("p := h:[text=go] d:[text=me] where {edge}.");
+    let expected = match_catalog("p", &query("$h -[obj]-> $d"), text);
+    assert_eq!(expected.len(), 1);
+    for edge in [
+        "$h -[enhanced path(((xcomp | ccomp) [node.kind=empty] obj back)* . obj)]-> $d",
+        "$d -[enhanced path(^obj [lemma=try] ^xcomp)]-> $h",
+        "$h -[enhanced path(.+)]-> $h",
+        "not $h -[enhanced path(. [node.kind=word] obj)]-> $d",
+    ] {
+        assert_eq!(match_catalog("p", &query(edge), text), expected, "{edge}");
+        assert!(match_catalog("p", &query(edge), &text.replace("1.1:obj|1.2:obj", "_")).is_empty());
+    }
+}
+
+#[test]
+fn dependency_routes_replay_only_the_selected_assignment_in_traversal_order() {
+    use lingrep_core::corpus::conllu::{Reader, token_schema};
+    use lingrep_core::fsm::{Inspection, WitnessKind, compile_catalog_for_inspection};
+    let sentence = Reader::new(
+        "1\tsee\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+        1.1\tpro\tpro\tVERB\t_\t_\t_\t_\t1:conj\t_\n\
+        2\tme\tI\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n\
+        3\tyou\tyou\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n"
+            .as_bytes(),
+        "routes",
+    )
+    .next()
+    .unwrap()
+    .unwrap();
+    let source = "p := v:[text=see] where $v -[enhanced path(conj ^conj conj obj)]-> d:[], $v -[+ obj]-> $d.";
+    let bind = |witnesses| {
+        compile_catalog_for_inspection(
+            PatternSource::named("p", source),
+            CompileLimits::default(),
+            None,
+            None,
+            Inspection {
+                witnesses,
+                ..Inspection::default()
+            },
+        )
+        .unwrap()
+        .matcher
+        .bind(&token_schema())
+        .unwrap()
+    };
+    let normal = bind(false);
+    let input = BoundSentenceInput::new(
+        sentence.project(normal.projection()).unwrap(),
+        EnhancedGraphInput::Observation(sentence.enhanced_graph().clone()),
+    );
+    let matches = normal.find_matches_input(&input).unwrap();
+    let inspected = bind(true).find_matches_input(&input).unwrap();
+    assert_eq!(matches.len(), 2);
+    for (i, hit) in matches.iter().enumerate() {
+        assert!(hit.witnesses.is_empty());
+        let routes = normal.dependency_routes(&input, hit).unwrap();
+        let ids = routes
+            .iter()
+            .map(|r| r.iter().map(|n| n.spelling()).collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [format!("1 1.1 1 1.1 {}", i + 2), format!("1 {}", i + 2)]
+        );
+        let mut cli = inspected[i].clone();
+        let steps = std::mem::take(&mut cli.witnesses);
+        assert_eq!(hit, &cli);
+        let evidence = steps
+            .iter()
+            .filter(|w| w.kind == WitnessKind::Path)
+            .map(|w| (w.start, w.end))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            evidence,
+            [
+                (i + 1, i + 2),
+                (1, 1),
+                (0, 1),
+                (1, 1),
+                (0, 1),
+                (i + 1, i + 2),
+                (0, 1)
+            ]
+        );
     }
 }

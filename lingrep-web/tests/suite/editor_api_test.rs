@@ -53,6 +53,48 @@ async fn check_is_source_to_result_and_sanitizes_diagnostics() {
 }
 
 #[tokio::test]
+async fn dependency_endpoint_repairs_keep_localizable_arguments() {
+    for (source, key, args) in [
+        (
+            "p := (?<v> []) where $v -[obj]-> $o.",
+            "editor.diag_bind_or_test",
+            json!({"name":"o"}),
+        ),
+        (
+            "p := (?<v> []) where not $v -[obj]-> $o.",
+            "editor.diag_capture_word",
+            json!({"name":"o"}),
+        ),
+        (
+            "p := (?<v> []) where $v -[enhanced obj]-> $o.",
+            "editor.diag_capture_word",
+            json!({"name":"o"}),
+        ),
+        (
+            "p := (?<v> []) where $v -[+ obj]-> $o.",
+            "editor.diag_capture_word",
+            json!({"name":"o"}),
+        ),
+        (
+            "p := (?<v> []) where $o -[enhanced dep]-> (?<d> []), $v -[enhanced obj]-> (?<o> []).",
+            "editor.diag_declare_first",
+            json!({"name":"o"}),
+        ),
+        (
+            "p := (?<v> []+) where $v -[obj]-> _.",
+            "editor.diag_endpoint_width",
+            json!({"width":"1+"}),
+        ),
+    ] {
+        let (status, body) = post("/check", json!({"source": source})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let diagnostic = &body["diagnostics"][0];
+        assert_eq!(diagnostic["message_key"], key, "{body}");
+        assert_eq!(diagnostic["args"], args, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn check_returns_safe_unicode_byte_ranges_for_every_diagnostic() {
     let source = "猫 := [text=猫] @missing.";
     let (status, body) = post("/check", json!({"source": source})).await;
@@ -360,6 +402,22 @@ async fn a_corpus_sentence_is_shown_with_its_stored_tokens_until_the_form_omits_
 }
 
 #[tokio::test]
+async fn lint_keeps_brackets_in_the_suggested_dependency_anchor() {
+    for source in [
+        "p := [text in {猫}] <-[obj]- [text=見る].",
+        "p := (?<noun> [text in {猫}]) <-[obj]- [text=見る].",
+    ] {
+        let (status, body) = post("/check", json!({"source":source,"lint":true})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "valid");
+        assert_eq!(body["diagnostics"][0]["args"]["replacement"], "[text=猫]");
+        let (status, body) = post("/format", json!({"source":source,"mode":"normalize"})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["source"], source.replace(" in {猫}", "=猫") + "\n");
+    }
+}
+
+#[tokio::test]
 async fn editor_rewrites_are_opt_in_and_lint_uses_original_byte_ranges() {
     let source = "猫 := [text=猫] [upos=VERB & lemma=する].";
     for (mode, expected) in [
@@ -394,4 +452,35 @@ async fn editor_rewrites_are_opt_in_and_lint_uses_original_byte_ranges() {
     assert_eq!(removal["message_key"], "editor.diag_remove_repeat");
     assert_eq!(removal["location"]["line"], 2);
     assert_eq!(removal["location"]["column"], 7);
+}
+
+#[tokio::test]
+async fn check_scopes_widths_bindings_and_attributes_to_each_search() {
+    let source = "clause := (?<v> [upos=VERB])
+        where $v -[enhanced obj as $role]-> (?<argument> [upos=NOUN]),
+              count($v -[obj]-> []) as $objects
+        measure count(match.words[lemma=x]) as $words.
+        phrase := [] (?<v> [text=a]+).
+        fragment F := (?<v> []) | (?<v> [] []).
+        scoped := @F @F::right.";
+    let (status, body) = post("/check", json!({"source": source})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["inspections"],
+        json!([
+            {"name": "clause", "min": 1, "max": 1, "bindings": [
+                {"name": "v", "kind": "token", "min": 1, "max": 1},
+                {"name": "argument", "kind": "node"},
+                {"name": "role", "kind": "edge"},
+                {"name": "objects", "kind": "count"},
+                {"name": "words", "kind": "measure"}
+            ], "attributes": ["dep.enhanced", "dep.head", "dep.rel", "lemma", "upos"]},
+            {"name": "phrase", "min": 2, "max": null, "bindings": [
+                {"name": "v", "kind": "span", "min": 1, "max": null}
+            ], "attributes": ["text"]},
+            {"name": "scoped", "min": 2, "max": 4, "bindings": [
+                {"name": "right::v", "kind": "span", "min": 1, "max": 2}
+            ], "attributes": []}
+        ])
+    );
 }

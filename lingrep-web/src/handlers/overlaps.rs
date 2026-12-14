@@ -3,7 +3,8 @@ use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
 use std::{collections::HashMap, sync::Arc};
 
 use axum::response::{IntoResponse, Response};
-use lingrep_core::execution::SentenceAdmission;
+use lingrep_core::corpus::conllu::EnhancedNodeId;
+use lingrep_core::execution::{BoundSentenceInput, SentenceAdmission};
 use lingrep_core::execution::{
     ExecutionBatch, ExecutionLimits, SentenceBatchSource, TokenizedAdmission, explain_in_windows,
 };
@@ -42,12 +43,7 @@ pub(super) async fn inspect(
     let permit = store.coordinators.acquire_scan_permit().await;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mut compiled =
-            crate::patterns::compile_web_pattern(&snapshot.source).map_err(super::server_error)?;
-        compiled.matcher = compiled
-            .matcher
-            .with_overlaps(snapshot.run_options.overlaps);
-        let windows = ScanWindows::new(&compiled.matcher, &ready, &snapshot.admission)?;
+        let windows = ScanWindows::for_snapshot(&snapshot, &ready)?;
         let mut explanations = HashMap::new();
         references
             .into_iter()
@@ -70,6 +66,101 @@ pub(super) async fn inspect(
     .map_err(super::server_error)?
 }
 
+#[derive(Default)]
+pub(super) struct HitEvidence {
+    pub overlaps: Vec<OverlapCandidate>,
+    pub routes: Option<Vec<Vec<EnhancedNodeId>>>,
+}
+
+fn retained(
+    snapshot: &CompletedSnapshot,
+    reference: &MatchRef,
+    name: &str,
+    published: &lingrep_core::fsm::Match,
+) -> bool {
+    published.pattern == name
+        && published.start == reference.span.start
+        && published.end == reference.span.end
+        && match (&published.lexical, &reference.lexical) {
+            (None, None) => true,
+            (Some(actual), Some(saved)) => {
+                actual.term == saved.term
+                    && actual
+                        .matched_by
+                        .iter()
+                        .map(lingrep_core::token_match::AttributeKey::pattern_key)
+                        .eq(saved.matched_by.iter().map(String::as_str))
+            }
+            _ => false,
+        }
+        && published.graph_bindings == reference.graph_bindings
+        && published.interpretations == reference.interpretations
+        && published.captures.len() == reference.captures.len()
+        && published
+            .captures
+            .iter()
+            .zip(&reference.captures)
+            .all(|(cap, saved)| {
+                cap.start == saved.span.start
+                    && cap.end == saved.span.end
+                    && snapshot.capture(saved.capture_key).is_some_and(|desc| {
+                        desc.pattern_key == reference.pattern_key
+                            && cap.name == desc.name
+                            && cap.path == desc.path
+                    })
+            })
+}
+
+pub(super) async fn inspect_hit(
+    store: &RequestStore,
+    ready: &ReadyCorpus,
+    snapshot: Arc<CompletedSnapshot>,
+    reference: &MatchRef,
+) -> Result<HitEvidence, Response> {
+    let pattern = snapshot.pattern(reference.pattern_key).ok_or_else(|| {
+        super::inspection_response(super::EndpointInspectionError::UnknownPattern)
+    })?;
+    if pattern.components().is_some() {
+        return Ok(HitEvidence {
+            routes: Some(vec![]),
+            ..Default::default()
+        });
+    }
+    let name = pattern.name.clone();
+    let reference = reference.clone();
+    let ready = ready.clone();
+    let permit = store.coordinators.acquire_scan_permit().await;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let windows = ScanWindows::for_snapshot(&snapshot, &ready)?;
+        let (explanation, input) = windows.explain_limited(reference.sentence_index, None)?;
+        let selected = explanation.candidates.iter().find(|c| {
+            c.published
+                .as_ref()
+                .is_some_and(|m| retained(&snapshot, &reference, &name, m))
+        });
+        const MAX_ROUTE_NODES: usize = 512;
+        let routes = match selected {
+            Some(candidate) => windows
+                .bound
+                .dependency_routes(&input, &candidate.raw)
+                .ok()
+                .filter(|routes| routes.iter().map(Vec::len).sum::<usize>() <= MAX_ROUTE_NODES),
+            None => Some(Vec::new()),
+        };
+        Ok(HitEvidence {
+            overlaps: crate::inspection::overlapping_candidates(
+                &explanation,
+                &name,
+                reference.span,
+            ),
+            routes,
+        })
+    })
+    .await
+    .map_err(super::server_error)?
+}
+
 pub(super) fn explain_sample(
     catalog: &CompiledCatalog,
     ready: &ReadyCorpus,
@@ -80,6 +171,7 @@ pub(super) fn explain_sample(
     let windows = ScanWindows::new(catalog, ready, admission).map_err(failure)?;
     windows
         .explain_limited(ordinal, Some(8 * 1024 * 1024))
+        .map(|(explanation, _)| explanation)
         .map_err(failure)
 }
 
@@ -94,6 +186,19 @@ struct ScanWindows {
 }
 
 impl ScanWindows {
+    #[allow(clippy::result_large_err)]
+    fn for_snapshot(snapshot: &CompletedSnapshot, ready: &ReadyCorpus) -> Result<Self, Response> {
+        let compiled =
+            crate::patterns::compile_web_pattern(&snapshot.source).map_err(super::server_error)?;
+        Self::new(
+            &compiled
+                .matcher
+                .with_overlaps(snapshot.run_options.overlaps),
+            ready,
+            &snapshot.admission,
+        )
+    }
+
     #[allow(clippy::result_large_err)]
     fn new(
         catalog: &CompiledCatalog,
@@ -123,6 +228,7 @@ impl ScanWindows {
     #[allow(clippy::result_large_err)]
     fn explain(&self, ordinal: u64) -> Result<SentenceExplanation, Response> {
         self.explain_limited(ordinal, None)
+            .map(|(explanation, _)| explanation)
     }
 
     #[allow(clippy::result_large_err)]
@@ -130,7 +236,7 @@ impl ScanWindows {
         &self,
         ordinal: u64,
         byte_limit: Option<usize>,
-    ) -> Result<SentenceExplanation, Response> {
+    ) -> Result<(SentenceExplanation, BoundSentenceInput), Response> {
         let corrupt =
             || super::inspection_response(super::EndpointInspectionError::CacheCorruption);
         let count = self.ready.artifact.sentence_count();
@@ -198,7 +304,7 @@ impl ScanWindows {
                 other => super::server_error(other),
             })?;
             if let Some(explanation) = explanation {
-                return Ok(explanation);
+                return Ok((explanation, inputs.swap_remove(target)));
             }
             if byte_limit.is_some() && margin >= 512 {
                 return Err(corrupt());

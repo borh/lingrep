@@ -93,6 +93,14 @@ pub struct Witness {
     pub value: Option<CompactString>,
 }
 
+/// A basic tree edge with zero-based sentence token indices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BasicDependency {
+    pub head: usize,
+    pub dependent: usize,
+    pub relation: CompactString,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Match {
     pub witnesses: Box<[Witness]>,

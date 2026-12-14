@@ -504,6 +504,38 @@ impl RelatedDiagnosticLocation {
     }
 }
 
+/// Context needed to show a dependency repair in the reader's language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndpointRepair {
+    BindOrTest { name: String },
+    CaptureWord { name: String },
+    DeclareFirst { name: String },
+    SingleWord { width: String },
+}
+
+impl Display for EndpointRepair {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BindOrTest { name } => write!(
+                f,
+                "`${name}` is unbound. Replace it with `{name}:[]` for one match per assignment, or `_` to test existence once per body match without binding a word."
+            ),
+            Self::CaptureWord { name } => write!(
+                f,
+                "`${name}` is unbound. Use a one-word capture in the pattern, such as `{name}:[]`, or correct the name."
+            ),
+            Self::DeclareFirst { name } => write!(
+                f,
+                "Graph binding `${name}` is referenced before it is declared. Move the constraint that binds it before this use."
+            ),
+            Self::SingleWord { width } => write!(
+                f,
+                "This endpoint must capture exactly one token (inferred width {width}). Capture just the word used in the relation and keep the rest outside the capture."
+            ),
+        }
+    }
+}
+
 /// A structured lingrep patterns compiler diagnostic.
 ///
 /// Callers must use [`Self::code`] rather than matching presentation text.
@@ -514,6 +546,7 @@ pub struct Diagnostic {
     location: DiagnosticLocation,
     related_locations: Vec<RelatedDiagnosticLocation>,
     pub message: String,
+    endpoint_repair: Option<Box<EndpointRepair>>,
 }
 
 impl Diagnostic {
@@ -583,6 +616,15 @@ impl Diagnostic {
         )
     }
 
+    pub fn endpoint_repair(&self) -> Option<&EndpointRepair> {
+        self.endpoint_repair.as_deref()
+    }
+
+    pub(super) fn with_endpoint_repair(mut self, repair: EndpointRepair) -> Self {
+        self.endpoint_repair = Some(Box::new(repair));
+        self
+    }
+
     /// Returns the stable machine-readable diagnostic code.
     pub fn code(&self) -> DiagnosticCode {
         self.code
@@ -621,6 +663,7 @@ impl Diagnostic {
             severity,
             location,
             related_locations: Vec::new(),
+            endpoint_repair: None,
             message: message.into(),
         }
     }

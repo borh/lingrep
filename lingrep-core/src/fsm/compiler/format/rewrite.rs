@@ -105,6 +105,11 @@ impl<'a> Pass<'a> {
         if node.kind() == "pattern_definition" {
             self.variables.clear();
         }
+        if node.kind() == "where_clause"
+            && let Some(edit) = self.focused_arrow(node)
+        {
+            self.edits.push(edit);
+        }
         if let Some(replacement) = self.replace(node) {
             if replacement != self.text(node) {
                 self.edits.push(PatternEdit {
@@ -120,10 +125,87 @@ impl<'a> Pass<'a> {
         }
     }
 
+    fn focused_arrow(&self, clause: Node<'_>) -> Option<PatternEdit> {
+        let anchor = clause.parent()?.child_by_field_name("pattern")?;
+        let edge = clause.child_by_field_name("constraint")?;
+        let mut body = anchor.child_by_field_name("pattern")?;
+        while body.kind() == "parenthesized_pattern" {
+            body = body.named_child(0)?;
+        }
+        if anchor.kind() != "named_group"
+            || body.kind() != "node_pattern"
+            || clause.named_child_count() != 1
+            || edge.kind() != "relation_constraint"
+            || edge.child_by_field_name("label")?.kind() == "regular_path"
+            || self.text(clause).contains('#')
+            || [
+                "polarity",
+                "kind",
+                "path",
+                "count",
+                "count_binding",
+                "edge",
+                "boundary",
+            ]
+            .iter()
+            .any(|field| edge.child_by_field_name(field).is_some())
+        {
+            return None;
+        }
+        let head = edge.child_by_field_name("head")?;
+        if head.kind() != "capture_reference"
+            || self.text(head).strip_prefix('$')? != self.text(anchor.child_by_field_name("name")?)
+            || !matches!(
+                edge.child_by_field_name("dependent")?.kind(),
+                "anonymous_dependency_node" | "node_pattern" | "graph_node_binding"
+            )
+        {
+            return None;
+        }
+        Some(PatternEdit {
+            span: clause.start_byte()..edge.child_by_field_name("label")?.start_byte(),
+            replacement: "-[".into(),
+        })
+    }
+
+    fn label_families(&self, node: Node<'_>) -> Option<String> {
+        if self.text(node).contains('#') {
+            return None;
+        }
+        let mut cursor = node.walk();
+        let mut terms = node
+            .children_by_field_name("term", &mut cursor)
+            .map(|term| self.text(term))
+            .peekable();
+        let mut labels = Vec::new();
+        let mut changed = false;
+        while let Some(term) = terms.next() {
+            let base = term.strip_suffix(":*").unwrap_or(term);
+            if crate::fsm::types::is_relation_feature_name(base)
+                && terms
+                    .next_if(|next| {
+                        if base == term {
+                            next.strip_suffix(":*") == Some(base)
+                        } else {
+                            *next == base
+                        }
+                    })
+                    .is_some()
+            {
+                labels.push(format!("family({base})"));
+                changed = true;
+            } else {
+                labels.push(term.to_owned());
+            }
+        }
+        changed.then(|| labels.join(" | "))
+    }
+
     fn replace(&mut self, node: Node<'_>) -> Option<String> {
         let normalize = self.mode == RewriteMode::Normalize;
         let mut changed = normalize;
         match node.kind() {
+            "label_set" => self.label_families(node),
             "quantifier" => Some(
                 match self.text(node) {
                     "{1}" | "{1,1}" => "",
@@ -150,7 +232,7 @@ impl<'a> Pass<'a> {
                     "node_pattern" => {
                         let test = atom.named_child(0)?;
                         let predicate = self.predicate(test, &mut changed)?;
-                        if expression_position(node)
+                        if expression_position(node, self)
                             && let Term::Equality("text", word) = predicate
                             && self.bare_word(word)
                         {
@@ -303,8 +385,28 @@ impl<'a> Pass<'a> {
     }
 }
 
-fn expression_position(node: Node<'_>) -> bool {
+fn expression_position(node: Node<'_>, pass: &Pass<'_>) -> bool {
     node.parent().is_some_and(|parent| {
+        // A compact capture always needs brackets, even for one literal.
+        if parent.kind() == "named_group"
+            && parent.child(0).is_some_and(|n| n.kind() == "identifier")
+        {
+            return false;
+        }
+        let anchor = if parent.kind() == "named_group" {
+            parent
+        } else {
+            node
+        };
+        if anchor
+            .parent()
+            .and_then(|definition| definition.child_by_field_name("where"))
+            .is_some_and(|clause| {
+                clause.kind() == "focused_dependency" || pass.focused_arrow(clause).is_some()
+            })
+        {
+            return false;
+        }
         matches!(
             parent.kind(),
             "pattern_definition"
@@ -328,6 +430,92 @@ mod tests {
     use super::*;
     use crate::fsm::compile_catalog;
     use crate::token_match::{TokenAttributeIndex, TokenInfo};
+
+    #[test]
+    fn compact_bindings_keep_required_brackets_and_metadata_spacing() {
+        let source = "key:[$v.text]\np:=!preceded_by([]) v: [text=猫] a:[] where next_word($v,$a).";
+        for mode in [RewriteMode::Simplify, RewriteMode::Normalize] {
+            let out = rewrite_pattern_source(
+                PatternSource::named("compact.lx", source),
+                CompileLimits::default(),
+                mode,
+            )
+            .unwrap()
+            .0
+            .source;
+            assert_eq!(
+                out,
+                "key: [$v.text]\np := !preceded_by([]) v:[text=猫] a:[] where next_word($v, $a).\n"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_rewrites_preserve_bindings_and_literal_sets() {
+        let source = concat!(
+            "set VALUES := {obj, obj:*}.\n",
+            "a := (?<v> ([text=猫])) where $v -[obj]-> _.\n",
+            "p := (?<v> [upos=VERB]) where $v -[obj|obj:*]-> _.\n",
+            "q := (?<v> []) where not $v -[acl|acl:relcl]-> _.\n",
+            "r := (?<v> []) where count($v -[nsubj:*|nsubj]-> []) as $n.\n",
+            "s := (?<v> []) where $v -[enhanced obj|obj:*]-> (?<o> []).\n",
+            "t := (?<v> []) where $v -[obj]-> [] as $n.\n",
+            "u := (?<v> []) where $v -[obj]-> _, $v -[nsubj]-> _.\n",
+            "w := (?<v> []) where $v -[obj| # exact\n obj:*]-> _.\n",
+        );
+        for mode in [RewriteMode::Simplify, RewriteMode::Normalize] {
+            let rewrite = |text| {
+                rewrite_pattern_source(
+                    PatternSource::named("relations.lx", text),
+                    CompileLimits::default(),
+                    mode,
+                )
+                .expect("valid rewrite")
+                .0
+                .source
+            };
+            let out = rewrite(source);
+            for fragment in [
+                "{obj, obj:*}",
+                "(?<v> [text=猫]) -[obj]-> _",
+                "(?<v> [upos=VERB]) -[family(obj)]-> _",
+                "where not $v -[acl | acl:relcl]-> _",
+                "count($v -[family(nsubj)]-> []) as $n",
+                "where $v -[enhanced family(obj)]-> (?<o> [])",
+                "where $v -[obj]-> [] as $n",
+                "where $v -[obj]-> _, $v -[nsubj]-> _",
+                "# exact",
+            ] {
+                assert!(out.contains(fragment), "{fragment}: {out}");
+            }
+            assert_eq!(rewrite(&out), out);
+        }
+    }
+
+    #[test]
+    fn dependency_anchors_keep_required_brackets_when_rewritten() {
+        let source = concat!(
+            "outgoing := [text=見る] -[obj]-> [text=猫].\n",
+            "incoming := [text in {猫}] <-[obj]- _.\n",
+            "ordinary := (?<animal> [text=猫]).\n",
+        );
+        for mode in [RewriteMode::Simplify, RewriteMode::Normalize] {
+            let (after, _) = rewrite_pattern_source(
+                PatternSource::named("anchors.lx", source),
+                CompileLimits::default(),
+                mode,
+            )
+            .expect("valid rewrite");
+            assert_eq!(
+                after.source,
+                concat!(
+                    "outgoing := [text=見る] -[obj]-> [text=猫].\n",
+                    "incoming := [text=猫] <-[obj]- _.\n",
+                    "ordinary := (?<animal> 猫).\n",
+                )
+            );
+        }
+    }
 
     #[test]
     fn rewrites_keep_full_matches_and_capture_priority() {

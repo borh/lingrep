@@ -678,6 +678,24 @@ const FILTER_GROUPS = {
 function filterValue(button, group) {
   return button.dataset[group.value] ?? button.dataset[group.quickValue];
 }
+function selectRouteStep(route, index, focus) {
+  const nodes = [...route.querySelectorAll("[data-route-node]")];
+  const current = nodes[index];
+  if (!current) return;
+  for (const node of nodes) {
+    node.tabIndex = node === current ? 0 : -1;
+    if (node === current) node.setAttribute("aria-current", "step");
+    else node.removeAttribute("aria-current");
+  }
+  route.querySelector("[data-route-prev]").disabled = index === 0;
+  route.querySelector("[data-route-next]").disabled = index === nodes.length - 1;
+  route.querySelector("[data-route-position]").textContent = (index + 1) + " / " + nodes.length;
+  for (const word of route.closest(".hit-detail").querySelectorAll("[data-token-id]")) {
+    word.toggleAttribute("data-route-focus", word.dataset.tokenId === current.dataset.routeNode);
+  }
+  if (focus) current.focus();
+}
+
 const rowInteractiveSelector = [
   "button",
   "a",
@@ -882,7 +900,8 @@ class InspectorMount {
     const parts = inspectorDock(selectedRow);
     if (!parts) return;
     const ordinal = selectedRow.dataset.hitOrdinal;
-    if (window.matchMedia(WIDE_QUERY).matches) {
+    if (window.matchMedia(WIDE_QUERY).matches &&
+        !parts.explorer.closest(".workbench:has([data-editor-collapsed=false])")) {
       this.#inlineRow?.row.remove();
       if (parts.body.parentElement !== parts.dock) parts.dock.append(parts.body);
       parts.dock.hidden = false;
@@ -1654,11 +1673,12 @@ function capturePatternUi(detailBody) {
   });
 }
 
-function restorePatternUi(detailBody) {
+function restorePatternUi(detailBody, automatic) {
   const detail = detailBody.querySelector(".pattern-detail[data-pattern-id]");
   if (!detail) return;
   const saved = patternUiState.get(detail.dataset.patternId);
   if (!saved) {
+    if (automatic) return;
     requestAnimationFrame(() =>
       (detail.closest(".detail-panel") ?? detail.querySelector(".kwic-pane-header"))
         ?.scrollIntoView({ block: "start" }),
@@ -1875,7 +1895,7 @@ if (typeof document !== "undefined") {
   document.addEventListener("htmx:afterSwap", (event) => {
     if (event.detail.target?.id === "detail-body") {
       finishDetailRequest(event.detail.target);
-      restorePatternUi(event.detail.target);
+      restorePatternUi(event.detail.target, event.detail.requestConfig?.triggeringEvent?.type !== "click");
     }
     if (event.detail.target?.id === "sample-results") {
       const { target, xhr } = event.detail;
@@ -1972,6 +1992,19 @@ if (typeof document !== "undefined") {
     }
   }, true);
   document.addEventListener("click", (event) => {
+    const route = event.target.closest("[data-route]");
+    if (route) {
+      const nodes = [...route.querySelectorAll("[data-route-node]")];
+      const node = event.target.closest("[data-route-node]");
+      const move = event.target.closest("[data-route-next], [data-route-prev]");
+      if (node) selectRouteStep(route, nodes.indexOf(node), true);
+      if (move) {
+        const at = nodes.findIndex((item) => item.hasAttribute("aria-current"));
+        const next = at + (move.hasAttribute("data-route-next") ? 1 : -1);
+        selectRouteStep(route, next, next === 0 || next === nodes.length - 1);
+      }
+      return;
+    }
     const fullscreen = event.target.closest("[data-dendrogram-fullscreen]");
     if (fullscreen) {
       const view = fullscreen.closest("[data-dendrogram-view]");
@@ -2385,6 +2418,16 @@ if (typeof document !== "undefined") {
 
   document.addEventListener("keydown", (event) => {
     if (event.target.closest?.("[data-site-help]")) return;
+    const route = event.target.closest?.("[data-route]");
+    if (route && ["Home", "End", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+      const nodes = [...route.querySelectorAll("[data-route-node]")];
+      const at = nodes.findIndex((node) => node.hasAttribute("aria-current"));
+      const index = event.key === "Home" ? 0 : event.key === "End" ? nodes.length - 1
+        : at + (event.key === "ArrowLeft" ? -1 : 1);
+      event.preventDefault();
+      selectRouteStep(route, index, true);
+      return;
+    }
     const token = event.target.closest?.(".kwic-token");
     if (token && (event.key === "ArrowRight" || event.key === "ArrowLeft" || event.key === "Home" || event.key === "End")) {
       const ribbon = token.closest(".kwic-token-ribbon");
@@ -2528,6 +2571,10 @@ if (typeof document !== "undefined") {
     }
   });
 
+  const workspace = document.querySelector(".workbench [data-query-workspace]");
+  if (workspace) {
+    new MutationObserver(remountOpenInspectors).observe(workspace, { attributeFilter: ["data-editor-collapsed"] });
+  }
   if (typeof window.matchMedia === "function") {
     window
       .matchMedia(WIDE_QUERY)

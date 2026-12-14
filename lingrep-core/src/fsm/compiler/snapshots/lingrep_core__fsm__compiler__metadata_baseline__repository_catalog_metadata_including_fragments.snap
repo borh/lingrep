@@ -213,7 +213,7 @@ expression: baseline
         "pattern rareru_no_agent": {
             "construction": "\"Vられる（動作主なし）\"",
             "counterexamples": "[\"彼は先生に叱られた。\",\"私は雨に降られた。\"]",
-            "discriminator": "\"not_preceded_by(N に)\"",
+            "discriminator": "\"!preceded_by(N に)\"",
             "examples": "[\"この本はよく読まれている。\",\"ここから富士山が見られる。\",\"先生が話される。\"]",
             "frame": "\"V-mizen-AUX\"",
             "slot": "\"main_verb\"",

@@ -2,7 +2,7 @@ use super::diagnostic::DiagnosticSeverity;
 use compact_str::CompactString;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
+use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode, EndpointRepair};
 use super::limits::CompileLimits;
 use super::model::ExprTree as _;
 use super::model::{
@@ -66,7 +66,7 @@ pub(crate) fn materialize_for_inspection(
             CaptureScope::Local,
             &mut InclusionBindings::default(),
         )?;
-        let relations = state.resolve_relations(definition.relations(), &expr)?;
+        let relations = state.resolve_relations(definition, &expr)?;
         let (enhanced_relations, node_constraints, graph_bindings) = state
             .resolve_enhanced_relations(
                 definition.enhanced_relations(),
@@ -957,9 +957,10 @@ impl Materializer<'_> {
 
     fn resolve_relations(
         &mut self,
-        relations: &[super::model::BoundRelation],
+        definition: &super::model::BoundDefinition,
         expr: &ExecutionExpr,
     ) -> Result<Box<[super::model::ExecutionRelation]>, CompileError> {
+        let relations = definition.relations();
         if relations.is_empty() {
             return Ok(Box::default());
         }
@@ -977,7 +978,25 @@ impl Materializer<'_> {
                     span,
                 } => RelationTarget::Captured {
                     polarity: *polarity,
-                    capture: self.resolve_relation_operand(expr, &by_name, capture, *span)?,
+                    capture: if *polarity == super::model::RelationPolarity::Positive
+                        && relations.len() == 1
+                        && definition.enhanced_relations().is_empty()
+                        && definition.node_constraints().is_empty()
+                        && definition.key.is_none()
+                        && !by_name.contains_key(capture.as_str())
+                        && !capture.contains("::")
+                        && super::capture_key::capture_scope_hint(expr, capture).is_empty()
+                    {
+                        return Err(self.endpoint_error(
+                            *span,
+                            DiagnosticCode::WhereCaptureUndefined,
+                            EndpointRepair::BindOrTest {
+                                name: capture.to_string(),
+                            },
+                        ));
+                    } else {
+                        self.resolve_relation_operand(expr, &by_name, capture, *span)?
+                    },
                     span: *span,
                 },
                 RelationTarget::Anonymous { polarity, span } => RelationTarget::Anonymous {
@@ -1149,14 +1168,7 @@ impl Materializer<'_> {
                     if !captures.contains_key(name.as_str())
                         && !graph_bindings.contains_key(name.as_str())
                     {
-                        return Err(self.at(
-                            *span,
-                            DiagnosticCode::EnhancedGraphBindingUndefined,
-                            &format!(
-                                "undefined enhanced graph or surface binding `${name}`.{}",
-                                super::capture_key::capture_scope_hint(expr, name)
-                            ),
-                        ));
+                        return Err(self.unknown_graph_endpoint(expr, name, *span));
                     }
                     continue;
                 }
@@ -1168,14 +1180,16 @@ impl Materializer<'_> {
                         if !captures.contains_key(name.as_str())
                             && !declared_graph_nodes.contains(name.as_str()) =>
                     {
-                        return Err(self.at(
-                            *span,
-                            DiagnosticCode::EnhancedGraphBindingUndefined,
-                            &format!(
-                                "graph binding `${name}` is referenced before it is declared.{}",
-                                super::capture_key::capture_scope_hint(expr, name)
-                            ),
-                        ));
+                        if graph_bindings.contains_key(name.as_str()) {
+                            return Err(self.endpoint_error(
+                                *span,
+                                DiagnosticCode::EnhancedGraphBindingUndefined,
+                                EndpointRepair::DeclareFirst {
+                                    name: name.to_string(),
+                                },
+                            ));
+                        }
+                        return Err(self.unknown_graph_endpoint(expr, name, *span));
                     }
                     BoundEnhancedEndpoint::Reference { .. }
                     | BoundEnhancedEndpoint::BasicHead { .. } => {}
@@ -1212,21 +1226,37 @@ impl Materializer<'_> {
                     name: name.clone(),
                     predicates: predicates.clone(),
                 })
-                .ok_or_else(|| {
-                    this.at(
-                        span,
-                        DiagnosticCode::EnhancedGraphBindingUndefined,
-                        &format!(
-                            "undefined enhanced graph or surface binding `${name}`.{}",
-                            super::capture_key::capture_scope_hint(expr, name)
-                        ),
-                    )
-                })
+                .ok_or_else(|| this.unknown_graph_endpoint(expr, name, span))
         };
         let mut resolved = Vec::with_capacity(relations.len());
         for relation in relations {
             let is_path = relation.extent != super::model::RelationExtent::Edge;
-            for labels in std::iter::once(&relation.labels).chain(relation.extent.boundary()) {
+            let ops = relation.regular.as_deref().unwrap_or_default();
+            self.owned_bytes = self.owned_bytes.saturating_add(size_of_val(ops));
+            for op in ops {
+                if let super::model::PathOp::Test { predicates, .. } = op {
+                    let label = self
+                        .bound
+                        .sources
+                        .source_label(relation.label_span.source());
+                    self.owned_bytes = self
+                        .owned_bytes
+                        .saturating_add(size_of_val(predicates.as_ref()));
+                    for predicate in predicates {
+                        self.owned_bytes = self
+                            .owned_bytes
+                            .saturating_add(super::nfa::predicate_owned_bytes(predicate, &label)?);
+                    }
+                }
+            }
+            let steps = ops.iter().filter_map(|op| match op {
+                super::model::PathOp::Step { labels, .. } => Some(labels),
+                _ => None,
+            });
+            for labels in std::iter::once(&relation.labels)
+                .chain(relation.extent.boundary())
+                .chain(steps)
+            {
                 if let RelationLabels::Listed(members) = labels {
                     for label in members {
                         let bytes = if is_path {
@@ -1259,6 +1289,7 @@ impl Materializer<'_> {
                 });
             }
             resolved.push(ExecutionEnhancedRelation {
+                regular: relation.regular.clone(),
                 extent: relation.extent.clone(),
                 layer: relation.layer,
                 polarity: relation.polarity,
@@ -1396,16 +1427,63 @@ impl Materializer<'_> {
                      materialized capture; a constraint needs exactly one"
                 ),
             )),
-            None => Err(self.at(
-                span,
-                DiagnosticCode::WhereCaptureUndefined,
-                &format!(
-                    "`{clause}` operand `${name}` names no capture in this \
-                     definition's scope.{}",
-                    super::capture_key::capture_scope_hint(expr, name)
-                ),
-            )),
+            None => {
+                let hint = super::capture_key::capture_scope_hint(expr, name);
+                if hint.is_empty() && clause == "where" && !name.contains("::") {
+                    return Err(self.endpoint_error(
+                        span,
+                        DiagnosticCode::WhereCaptureUndefined,
+                        EndpointRepair::CaptureWord {
+                            name: name.to_string(),
+                        },
+                    ));
+                }
+                Err(self.at(
+                    span,
+                    DiagnosticCode::WhereCaptureUndefined,
+                    &format!("`{clause}` operand `${name}` names no capture in this definition's scope.{hint}"),
+                ))
+            }
         }
+    }
+
+    fn unknown_graph_endpoint(
+        &self,
+        expr: &ExecutionExpr,
+        name: &str,
+        span: SourceSpan,
+    ) -> CompileError {
+        let code = DiagnosticCode::EnhancedGraphBindingUndefined;
+        let hint = super::capture_key::capture_scope_hint(expr, name);
+        if hint.is_empty() && !name.contains("::") {
+            return self.endpoint_error(
+                span,
+                code,
+                EndpointRepair::CaptureWord {
+                    name: name.to_string(),
+                },
+            );
+        }
+        self.at(
+            span,
+            code,
+            &format!("undefined graph or surface binding `${name}`.{hint}"),
+        )
+    }
+
+    fn endpoint_error(
+        &self,
+        span: SourceSpan,
+        code: DiagnosticCode,
+        repair: EndpointRepair,
+    ) -> CompileError {
+        let diagnostic = self.bound.sources.diagnostic(
+            span,
+            code,
+            repair.to_string(),
+            DiagnosticSeverity::Error,
+        );
+        CompileError::from_diagnostics(vec![diagnostic.with_endpoint_repair(repair)])
     }
 
     fn limit(&self, message: &str) -> CompileError {

@@ -80,6 +80,18 @@ pub(super) fn literal_errors(
                 collect_relation_labels(labels, &mut literals);
             }
             collect_relation_labels(&relation.labels, &mut literals);
+            for op in relation.regular.as_deref().unwrap_or_default() {
+                use super::model::PathOp;
+                match op {
+                    PathOp::Step { labels, .. } => collect_relation_labels(labels, &mut literals),
+                    PathOp::Test { predicates, .. } => {
+                        for predicate in predicates {
+                            collect_predicate(predicate, &mut literals);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             for endpoint in [&relation.head, &relation.dependent] {
                 if let BoundEnhancedEndpoint::Binding { predicates, .. } = endpoint {
                     for predicate in predicates {

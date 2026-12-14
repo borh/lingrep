@@ -492,7 +492,7 @@ fn render_node<'source>(
 
     if inlined && state.standalone {
         match node.kind() {
-            "named_group" | "where_clause" | "measure_clause" => {
+            "named_group" | "where_clause" | "focused_dependency" | "measure_clause" => {
                 return Err(ExpandError::ScopedReference {
                     name: state.path.last().unwrap_or(&state.subject).to_string(),
                 });
@@ -501,11 +501,17 @@ fn render_node<'source>(
             _ => {}
         }
     }
-    if let Some(kind) = reference_kind(node) {
+    let path_step = node.kind() == "path_step";
+    let reference = if path_step {
+        node.child_by_field_name("label").unwrap_or(node)
+    } else {
+        node
+    };
+    if let Some(kind) = reference_kind(reference) {
         state.has_scoped_reference |= node.kind() == "named_pattern_reference"
             || node.child_by_field_name("argument").is_some();
         let name =
-            child_of_kind(node, "identifier").map(|identifier| slice(text, span(identifier)));
+            child_of_kind(reference, "identifier").map(|identifier| slice(text, span(identifier)));
         let Some(name) = name else {
             state.out.push_str(slice(text, span(node)));
             return Ok(());
@@ -536,8 +542,20 @@ fn render_node<'source>(
             state.references.push(name.to_owned());
         }
         state.path.push(entry.name);
-        if kind == ReferenceKind::Set && in_label_set(node) {
-            render_label_terms(entry, text, state);
+        if kind == ReferenceKind::Set && (in_label_set(node) || path_step) {
+            if path_step {
+                state.out.push('(');
+            }
+            render_label_terms(
+                entry,
+                text,
+                state,
+                path_step,
+                node.child_by_field_name("inverse").is_some(),
+            );
+            if path_step {
+                state.out.push(')');
+            }
             state.path.pop();
             return Ok(());
         }
@@ -573,7 +591,7 @@ fn render_node<'source>(
         return Ok(());
     }
 
-    if node.child_count() == 0 {
+    if node.child_count() == 0 || matches!(node.kind(), "relation_label" | "deep_relation_label") {
         state.out.push_str(slice(text, span(node)));
         return Ok(());
     }
@@ -598,7 +616,13 @@ fn in_label_set(node: Node<'_>) -> bool {
 /// module's contract is that an expansion re-compiles. The members joined by
 /// `|` do parse, and they are what `bind` expands the reference to anyway, so
 /// the text and the compiled meaning stay the same thing.
-fn render_label_terms(entry: &Entry<'_, '_>, text: &str, state: &mut Expansion<'_>) {
+fn render_label_terms(
+    entry: &Entry<'_, '_>,
+    text: &str,
+    state: &mut Expansion<'_>,
+    path: bool,
+    inverse: bool,
+) {
     let Some(members) = child_of_kind(entry.node, "value_set") else {
         return;
     };
@@ -609,7 +633,20 @@ fn render_label_terms(entry: &Entry<'_, '_>, text: &str, state: &mut Expansion<'
             state.out.push('|');
         }
         first = false;
-        state.out.push_str(slice(text, span(member)));
+        if inverse {
+            state.out.push('^');
+        }
+        let term = slice(text, span(member));
+        if path
+            && let Some(base) = term.strip_suffix('*')
+            && !base.ends_with(':')
+        {
+            state.out.push_str("family(");
+            state.out.push_str(base);
+            state.out.push(')');
+        } else {
+            state.out.push_str(term);
+        }
     }
 }
 
@@ -851,6 +888,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn regular_path_expansion_preserves_direction_and_scope() {
+        let source = "set C := {xcomp, ccomp}. p := v:[] where $v -[path(^@C+ @C obj)]-> o:[].";
+        let expanded = expansion(source, "p").expanded.unwrap();
+        assert!(
+            expanded.contains("path((^xcomp | ^ccomp)+ (xcomp | ccomp) obj)"),
+            "{expanded}"
+        );
+        compile_catalog(
+            PatternSource::named("expanded", &expanded),
+            CompileLimits::default(),
+        )
+        .unwrap();
+    }
+
     /// The one place the braces are the wrong substitution.
     ///
     /// A relation bracket holds `|`-separated terms, not a braced set, so the
@@ -990,6 +1042,40 @@ mod tests {
             matches!(error, ExpandError::ReferenceCycle { ref names } if names == &["p", "a", "b", "a"]),
             "{error}"
         );
+    }
+
+    #[test]
+    fn expansion_preserves_dependency_family_matches() {
+        use crate::corpus::conllu;
+
+        let words = "1\tI\tI\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
+                     2\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
+                     3\tit\tit\tPRON\t_\t_\t2\tobj:main\t_\t_\n";
+        let sentence = conllu::Reader::new(words.as_bytes(), "test")
+            .next()
+            .expect("one sentence")
+            .expect("valid CoNLL-U");
+        let limits = CompileLimits::default();
+        let run = |source: &str| {
+            let catalog = compile_catalog(PatternSource::named("test.lx", source), limits)
+                .expect("valid pattern")
+                .matcher;
+            let bound = catalog.bind(&conllu::token_schema()).expect("valid schema");
+            let tokens = sentence.project(bound.projection()).expect("project");
+            bound.find_matches(&tokens).expect("match")
+        };
+        for source in [
+            "p := [] <-[obj*]- [].",
+            "p := [] -[obj*|iobj]-> (?<o> []).",
+            "p := (?<v> []) where count($v -[obj*]-> []) as $n.",
+        ] {
+            let expanded =
+                normalize_expanded_pattern(PatternSource::named("test.lx", source), limits, "p")
+                    .expect("valid expansion");
+            let expected = run(source);
+            assert!(!expected.is_empty(), "{source}");
+            assert_eq!(run(&expanded), expected, "{source} expanded to {expanded}");
+        }
     }
 
     #[test]

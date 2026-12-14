@@ -131,6 +131,29 @@ test("a named inclusion links its definition name", async () => {
   assert.equal(index.references.has("left"), false);
 });
 
+test("the browser grammar accepts the dependency snippets with their default fields", async () => {
+  for (const [prefix, label, suffix = ""] of [
+    ["p := ", "dependency"],
+    ["p := ", "dependency (incoming)"],
+    ["p := (?<v> []) where ", "count"],
+    ["p := v:[] where $v -[obj]-> ", "name:[]"],
+    ["p := ", "capture"],
+    ["p := ", "any_order"],
+    ["p := [] ", "!followed_by"],
+    ["p := [] ", "!preceded_by"],
+    ["p := v:[] o:[] where ", "next_word"],
+    ["p := v:[] where $v -[", "path", "]-> o:[]"],
+    ["p := v:[] where $v -[enhanced ", "path", "]-> o:[]"],
+  ]) {
+    const context = patternCompletionContext(prefix, prefix.length);
+    const options = patternCompletionOptions(context, { captures: ["v", "o"] });
+    const snippet = options.find(option => option.label === label).template;
+    const example = prefix + snippet.replace(/\$\{([^}]*)\}/g, "$1") + suffix + ".";
+    const { tree } = await navigateSource(example);
+    assert.equal(tree.rootNode.hasError, false, example);
+  }
+});
+
 test("navigation survives a document that does not compile", async () => {
   const { index } = await navigateSource(DOES_NOT_COMPILE);
 
@@ -248,4 +271,22 @@ test("local value navigation stays in one emitting definition", async () => {
   assert.equal(navigationTarget(index, first, "next").from, second);
   assert.equal(navigationTarget(index, second, "next").from, first);
   assert.equal(navigationTarget(index, last, "definition").from, source.indexOf(variable, second + 1));
+});
+
+test("syntax recovery locates the missing period before a compact capture or comment", async () => {
+  const { localSyntaxDiagnostics } = await import("../assets/editor/pattern-editor.js");
+  async function first(source) {
+    const { tree } = await navigateSource(source);
+    const doc = { length: source.length, sliceString: (a, b) => source.slice(a, b) };
+    return localSyntaxDiagnostics({ tree, view: { state: { doc } } })[0];
+  }
+  const body = "p := 語:[text=猫]";
+  for (const tail of ["q := [].", "pattern q := v:[].", "q := 猫.", "q := @a."]) {
+    const problem = await first(body + " # note\n" + tail);
+    assert.equal(problem.from, body.length, tail);
+    assert.match(problem.message, /period/i);
+  }
+  for (const source of ["p := (n:[]\nb := []).", "p := a:[] b := [].", "p := n:[]\nb : = []."]) {
+    assert.doesNotMatch((await first(source)).message, /period/i, source);
+  }
 });

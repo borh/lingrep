@@ -1277,6 +1277,19 @@ fn unterminated_definition_points_at_the_dot_not_the_next_definition() {
 }
 
 #[test]
+fn unterminated_definition_before_a_compact_capture_or_literal() {
+    for body in ["v:[]", "猫", "@reference", "!followed_by([]) []"] {
+        assert_eq!(
+            first_recovery_diagnostic(&format!("a := n:[]\nb := {body}.")),
+            ("missing `.`".to_string(), 9..9, 1, 10),
+            "{body}"
+        );
+    }
+    let (message, ..) = first_recovery_diagnostic("a := n:[]\nb : = [].");
+    assert_eq!(message, "invalid lingrep patterns syntax");
+}
+
+#[test]
 fn unterminated_definition_keeps_a_trailing_reference_as_the_final_term() {
     // `ref` is a legitimate pattern reference ending definition `a`. Only
     // `b` is the absorbed header, so the terminator belongs after `ref`.

@@ -78,7 +78,25 @@ pub fn build_artifact_with_spans(
         sections,
         metadata,
         spans,
+        None,
     )
+}
+
+pub fn dependency_fixture(text: &str) -> (ArtifactFixture, Arc<CorpusRuntime>) {
+    use lingrep_core::corpus::conllu;
+    let sentence = conllu::Reader::new(text.as_bytes(), "fixture.conllu")
+        .next()
+        .unwrap()
+        .unwrap();
+    let fixture = build_artifact_analyzed_by(
+        &conllu::analyzer_descriptor(),
+        vec![("fixture.conllu", 0, false, vec![vec![]])],
+        vec![],
+        vec![],
+        vec![],
+        Some(sentence),
+    );
+    runtime(ready("dependency", fixture))
 }
 
 fn build_artifact_analyzed_by(
@@ -87,6 +105,7 @@ fn build_artifact_analyzed_by(
     sections: Vec<Vec<String>>,
     metadata: Vec<lingrep_core::corpus::Metadata>,
     spans: Vec<Vec<lingrep_core::token_match::SentenceSpan>>,
+    parsed: Option<lingrep_core::corpus::conllu::Sentence>,
 ) -> ArtifactFixture {
     let documents = documents
         .into_iter()
@@ -107,21 +126,27 @@ fn build_artifact_analyzed_by(
             },
         )
         .collect::<Vec<_>>();
-    let mut builder = CorpusBuilder::begin(
-        BuildConfig {
-            analysis: AnalysisInputs::new(
-                ReaderIdentity::from_bytes([1; 32]),
-                AdmissionIdentity::from_bytes([2; 32]),
-                descriptor,
-            ),
-            analyzer: lingrep_corpus::AnalyzerRecord::from_descriptor(descriptor),
-            dictionary: DictionaryFingerprint::from_bytes([3; 32]),
-            trust: lingrep_corpus::TrustClass::LocallyExecuted,
-            temp_budget: Arc::new(TempBudget::new(16 * 1024 * 1024)),
-            sentence_metadata_keys: Vec::new(),
-        },
-        &path,
-    )
+    let config = BuildConfig {
+        analysis: AnalysisInputs::new(
+            ReaderIdentity::from_bytes([1; 32]),
+            AdmissionIdentity::from_bytes([2; 32]),
+            descriptor,
+        ),
+        analyzer: lingrep_corpus::AnalyzerRecord::from_descriptor(descriptor),
+        dictionary: DictionaryFingerprint::from_bytes([3; 32]),
+        trust: lingrep_corpus::TrustClass::LocallyExecuted,
+        temp_budget: Arc::new(TempBudget::new(16 * 1024 * 1024)),
+        sentence_metadata_keys: Vec::new(),
+    };
+    let mut builder = if parsed.is_some() {
+        CorpusBuilder::begin_with_schema(
+            config,
+            &path,
+            lingrep_core::corpus::conllu::token_schema(),
+        )
+    } else {
+        CorpusBuilder::begin(config, &path)
+    }
     .unwrap();
     let observation = builder.source_observation();
     let mut sentence_ordinal = 0_u64;
@@ -165,7 +190,7 @@ fn build_artifact_analyzed_by(
                     text: String::new(),
                     words: None,
                     document_relations: None,
-                    enhanced_graph: None,
+                    enhanced_graph: parsed.as_ref().map(|s| s.enhanced_graph().clone()),
                     active_labels: sections
                         .get(sentence_ordinal as usize)
                         .cloned()
@@ -176,6 +201,15 @@ fn build_artifact_analyzed_by(
                 .unwrap()
                 .unwrap();
             match spans.get(sentence_ordinal as usize) {
+                _ if let Some(sentence) = &parsed => {
+                    let schema = lingrep_core::corpus::conllu::token_schema();
+                    let projection = schema
+                        .bind_projection(schema.keys().iter().cloned())
+                        .unwrap();
+                    pending
+                        .push_bound_sentence(sentence.project(&projection).unwrap(), &projection)
+                        .unwrap();
+                }
                 Some(spans) if !spans.is_empty() => {
                     let schema = lingrep_core::token_match::TokenSchema::unidic_morphology();
                     let projection = schema
@@ -292,6 +326,7 @@ pub fn runtime_fixture_in_language(
         Vec::new(),
         Vec::new(),
         Vec::new(),
+        None,
     );
     runtime(ready(identity, fixture))
 }

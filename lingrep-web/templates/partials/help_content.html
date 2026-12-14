@@ -31,16 +31,16 @@
   <p data-i18n="help.p3">Separate expressions with whitespace to match them in sequence. Use <code>|</code> for alternatives, parentheses for grouping, and <code>@NAME</code> to reference a declaration. Quantifiers are <code>?</code>, <code>*</code>, <code>+</code>, and <code>{n,m}</code>.</p>
 
   <h2 id="help-captures"><span data-i18n="help.h_captures">Captures and comparison</span></h2>
-  <p data-i18n="help.p4"><code>(?&lt;name&gt; ...)</code> captures a token span. <code>same_as($name, by=ATTR)</code> matches the same sequence of attribute values as that capture. <code>ATTR</code> can be any token attribute; the default is <code>text</code>.</p>
+  <p data-i18n="help.p4">Use <code>name:[]</code> for one token or <code>(?&lt;name&gt; ...)</code> for a span. <code>same_as($name, by=ATTR)</code> consumes a matching span by comparing any token attribute. The default is <code>text</code>.</p>
 
   <h2 id="help-boundaries"><span data-i18n="help.h_boundaries">Boundaries and assertions</span></h2>
-  <p data-i18n="help.p5"><code>^</code> and <code>$</code> mark sentence boundaries. <code>preceded_by(E)</code> tests whether E ends at the current position; <code>followed_by(E)</code> tests whether E starts there. Neither advances the position. <code>not_preceded_by(E)</code> and <code>not_followed_by(E)</code> negate these tests. Bodies may match variable-length or empty spans, but cannot contain captures or <code>same_as</code>.</p>
+  <p data-i18n="help.p5"><code>^</code> and <code>$</code> mark sentence boundaries. <code>preceded_by(E)</code> checks whether E ends here. <code>followed_by(E)</code> checks whether E starts here. Neither advances the position. Use <code>!preceded_by(E)</code> and <code>!followed_by(E)</code> to negate them. E may match a variable-length or empty span, but cannot contain captures or <code>same_as</code>.</p>
 
   <h2 id="help-graph"><span data-i18n="help.h_graph">Dependency graphs</span></h2>
-  <p data-i18n="help.p_graph">A where clause constrains basic dependency edges between captures. Enhanced edges use -[enhanced labels]-&gt;, may introduce a word or decimal empty node with (?&lt;name&gt; [test]), and may name the exact edge with as $edge. Every graph component requires a surface capture anchor; each complete assignment is one match.</p>
+  <p data-i18n="help.p_graph">In <code>where</code>, <code>$a &lt; $b</code> allows intervening words. <code>next_word($a, $b)</code> requires the very next word, counting punctuation and skipped words. Use <code>-[obj]-&gt;</code> for a basic edge or <code>-[enhanced obj as $edge]-&gt;</code> to name an enhanced edge. Bind an endpoint with <code>name:[test]</code>. Enhanced graphs can include empty nodes. Anchor each graph component to a surface capture. Each assignment gives one match.</p>
 
   <h2 id="help-editor"><span data-i18n="help.h_editor">Pattern editor</span></h2>
-  <p data-i18n="help.p6">The pattern editor highlights lingrep patterns syntax and checks it as you type. Hover any attribute, value, <code>@reference</code>, or <code>$capture</code> for its documentation; typing <code>same_as(</code> shows the call signature inline with the active argument underlined.</p>
+  <p data-i18n="help.p6">The editor checks patterns as you type. Hover an attribute, value, <code>@reference</code> or <code>$capture</code> for help. In <code>same_as(</code> and <code>next_word(</code>, the editor highlights the current argument. Open Inspect to see match width, bindings and attributes.</p>
   <table class="pattern-editor-keys">
     <thead><tr><th data-i18n="help.col_key">Key</th><th data-i18n="help.col_action">Action</th></tr></thead>
     <tbody>

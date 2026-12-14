@@ -18,9 +18,9 @@ key: [$predicate.lemma, $patient.lemma, $agent.lemma, $agent.dep.rel]
 layer: "dependency"
 output_name: "passive_agent_candidate"
 pattern patient_agent_predicate :=
-  (?<patient> [upos in {NOUN, PROPN, PRON} & dep.rel in @PASSIVE_SUBJECT]) []*
-  (?<agent> [upos in {NOUN, PROPN, PRON} & dep.rel in @AGENT_CANDIDATE]) []*
-  (?<predicate> [upos in {VERB, AUX}])
+  patient:[upos in {NOUN, PROPN, PRON} & dep.rel in @PASSIVE_SUBJECT] []*
+  agent:[upos in {NOUN, PROPN, PRON} & dep.rel in @AGENT_CANDIDATE] []*
+  predicate:[upos in {VERB, AUX}]
   where $predicate -[@PASSIVE_SUBJECT]-> $patient,
         $predicate -[@AGENT_CANDIDATE]-> $agent.
 
@@ -28,8 +28,8 @@ key: [$predicate.lemma, $patient.lemma, $agent.lemma, $agent.dep.rel]
 layer: "dependency"
 output_name: "passive_agent_candidate"
 pattern agent_patient_predicate :=
-  (?<agent> [upos in {NOUN, PROPN, PRON} & dep.rel in @AGENT_CANDIDATE]) []*
-  (?<patient> [upos in {NOUN, PROPN, PRON} & dep.rel in @PASSIVE_SUBJECT]) []*
-  (?<predicate> [upos in {VERB, AUX}])
+  agent:[upos in {NOUN, PROPN, PRON} & dep.rel in @AGENT_CANDIDATE] []*
+  patient:[upos in {NOUN, PROPN, PRON} & dep.rel in @PASSIVE_SUBJECT] []*
+  predicate:[upos in {VERB, AUX}]
   where $predicate -[@PASSIVE_SUBJECT]-> $patient,
         $predicate -[@AGENT_CANDIDATE]-> $agent.

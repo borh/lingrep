@@ -3,19 +3,15 @@
 {% block head %}{% include "partials/pattern_editor_assets.html" %}{% endblock %}
 {% block content %}
 <h1 class="visually-hidden" data-i18n="nav.workbench">Analysis tools</h1>
+<div class="workbench">
 <div class="query-band" data-query-band>
 <div class="band-head">
 {% include "partials/corpus_context.html" %}
 {% if corpora.len() > 1 %}
 <p class="corpus-select-status muted" role="status" data-corpus-select-status></p>
 {% endif %}
-<div id="search-status"></div>
-<button type="button" class="btn btn-secondary scan-stop" data-scan-stop hidden><span data-i18n="editor.stop">Stop</span></button>
-<div id="results-stale" role="status" aria-live="polite"></div>
-<p class="visually-hidden" role="status" data-scan-announce></p>
 </div>
-<progress class="scan-progress" data-scan-progress hidden aria-label="Corpus scan progress" data-i18n-aria-label="editor.scan_progress"></progress>
-<div class="query-workspace" data-query-workspace>
+<div class="query-workspace" data-query-workspace data-editor-collapsed="false">
 <div class="query-editor-column">
 <button type="button" class="editor-collapsed-bar" data-editor-collapsed-bar hidden
         aria-expanded="false" aria-controls="corpus-editor">
@@ -29,20 +25,11 @@
     <input type="hidden" name="corpus" value="{{ corpus_context.corpus_key }}">
     <div class="workbench-run">
       <div class="permalink-controls">
-          <button type="submit" class="btn btn-primary"><span data-i18n="editor.search">Search corpus</span></button>
+          <label class="live-toggle"><input type="checkbox" checked autocomplete="off" data-live-search> <span data-i18n="editor.live">Live search</span></label>
+          <button type="submit" class="btn btn-primary" aria-keyshortcuts="Control+Enter Meta+Enter"><span data-i18n="editor.search">Search corpus</span> <kbd>Ctrl+Enter</kbd></button>
           <button type="button" class="btn btn-secondary sample-drawer-toggle"
                   data-sample-drawer-toggle aria-expanded="false"
-                  aria-controls="inline-sample-drawer"><span data-i18n="editor.test_sample">Test on sample</span></button>
-          <details class="workbench-starter">
-            <summary data-i18n="results.start_heading">Try one pattern</summary>
-              <p data-i18n="results.start_intro">Select an example to replace the editor contents with one pattern.</p>
-              <ul>
-                <li><button type="button" class="link-button" data-starter-pattern="pattern verb := [upos=VERB]."><code>pattern verb := [upos=VERB].</code></button> <span data-i18n="results.start_tag">Every verb.</span></li>
-                <li><button type="button" class="link-button" data-starter-pattern="pattern okonau := [lemma=行う]."><code>pattern okonau := [lemma=行う].</code></button> <span data-i18n="results.start_lemma">Every form of 行う.</span></li>
-                <li><button type="button" class="link-button" data-starter-pattern="pattern noun_o_verb := [upos=NOUN] を [upos=VERB]."><code>pattern noun_o_verb := [upos=NOUN] を [upos=VERB].</code></button> <span data-i18n="results.start_sequence">A noun, を, then a verb.</span></li>
-              </ul>
-              <p class="muted" data-i18n="results.start_attributes">Tests read the attributes text, surface, lemma, norm, upos and xpos, and namespaced ones such as unidic.cform.</p>
-          </details>
+                  aria-controls="inline-sample-drawer"><span data-i18n="editor.test_sample">Live sample</span></button>
       </div>
       <details class="search-scope" data-search-scope data-imrad-labels="{{ self.imrad_labels_json() }}">
         <summary><span data-i18n="scope.title">Scope</span>: <span data-scope-summary data-i18n="scope.all">All text</span></summary>
@@ -62,6 +49,7 @@
         <p class="scope-pending" data-scope-pending hidden data-i18n="scope.pending">Changes not applied</p>
         <button type="submit" class="btn btn-secondary" data-i18n="scope.apply">Apply &amp; rerun</button>
       </details>
+      <a class="workbench-jump" href="#results" hidden data-results-jump><span data-i18n="results.col_matches">Corpus matches</span> <strong></strong></a>
     </div>
     <div>
         <label class="visually-hidden" for="corpus-pattern"><span data-i18n="editor.pattern_label">Pattern</span></label>
@@ -187,6 +175,7 @@
             </div>
         </div>
     </div>
+    <p class="stale-notice" data-sample-stale hidden data-i18n="sample.previous">Showing results for the previous pattern or sample.</p>
     <div id="inline-sample-results" class="inline-sample-results" tabindex="-1" data-inline-sample-results></div>
     {% include "partials/sample_detail.html" %}
 </section>
@@ -235,6 +224,13 @@
             data-i18n="editor.help_close">Close</button>
 </dialog>
 
+<div class="workbench-results">
+<div class="band-head">
+<div id="search-status"></div>
+<button type="button" class="btn btn-secondary scan-stop" data-scan-stop hidden><span data-i18n="editor.stop">Stop</span></button>
+<p class="visually-hidden" role="status" data-scan-announce></p>
+<progress class="scan-progress" data-scan-progress hidden aria-label="Corpus scan progress" data-i18n-aria-label="editor.scan_progress"></progress>
+</div>
 {% match link_banner %}
 {% when Some with (banner) %}
 <div class="permalink-banner alert alert-error" role="status">
@@ -254,5 +250,20 @@
 {% endmatch %}
 
 <div id="live-results"></div>
-<div id="results"><div data-idle-start hidden></div></div>
+<div id="results-stale" role="status" aria-live="polite"></div>
+<div id="results"><div data-idle-start>
+    <p class="live-hint" data-i18n="editor.live_hint">Edit a pattern to search automatically. Ctrl+Enter searches now. Esc stops a scan.</p>
+    <section class="workbench-starter">
+      <h2 data-i18n="results.start_heading">Try one pattern</h2>
+        <p data-i18n="results.start_intro">Select an example to replace the editor contents with one pattern.</p>
+        <ul>
+          <li><button type="button" class="link-button" data-starter-pattern="pattern verb := [upos=VERB]."><code>pattern verb := [upos=VERB].</code></button> <span data-i18n="results.start_tag">Every verb.</span></li>
+          <li><button type="button" class="link-button" data-starter-pattern="pattern okonau := [lemma=行う]."><code>pattern okonau := [lemma=行う].</code></button> <span data-i18n="results.start_lemma">Every form of 行う.</span></li>
+          <li><button type="button" class="link-button" data-starter-pattern="pattern noun_o_verb := [upos=NOUN] を [upos=VERB]."><code>pattern noun_o_verb := [upos=NOUN] を [upos=VERB].</code></button> <span data-i18n="results.start_sequence">A noun, を, then a verb.</span></li>
+        </ul>
+        <p class="muted" data-i18n="results.start_attributes">Tests read the attributes text, surface, lemma, norm, upos and xpos, and namespaced ones such as unidic.cform.</p>
+    </section>
+</div></div>
+</div>
+</div>
 {% endblock %}

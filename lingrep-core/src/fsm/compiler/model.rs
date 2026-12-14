@@ -675,20 +675,20 @@ impl RelationStem {
 
     fn parse(term: &str) -> Option<Self> {
         use crate::fsm::types::is_relation_feature_name;
-        let (prefix, subtype) = match term.split_once(':') {
-            None => (term, None),
-            Some((prefix, subtype)) => (prefix, Some(subtype)),
-        };
+        static SUBTYPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\A[\p{Ll}\p{Lo}\p{Lm}\p{M}0-9_]+\z")
+                .expect("relation subtype regex")
+        });
+        let (prefix, suffix) = term
+            .split_once(':')
+            .map_or((term, None), |(base, rest)| (base, Some(rest)));
         if !is_relation_feature_name(prefix) {
             return None;
         }
-        match subtype {
-            None => Some(Self::Exact(CompactString::from(term))),
-            Some("*") => Some(Self::SubtypeOf(CompactString::from(prefix))),
-            Some(subtype) if is_relation_feature_name(subtype) => {
-                Some(Self::Exact(CompactString::from(term)))
-            }
-            Some(_) => None,
+        match suffix {
+            Some("*") => Some(Self::SubtypeOf(prefix.into())),
+            Some(rest) if !rest.split(':').all(|part| SUBTYPE.is_match(part)) => None,
+            _ => Some(Self::Exact(term.into())),
         }
     }
 }
@@ -736,6 +736,25 @@ impl RelationLabel {
                     + test.feature.len()
             }
         }
+    }
+
+    pub(crate) fn parse_term(term: &str) -> Option<impl Iterator<Item = Self>> {
+        let family = term
+            .strip_prefix("family(")
+            .and_then(|rest| rest.split_once(')'))
+            .or_else(|| term.split_once('*'));
+        let (first, extra) = if let Some((base, suffix)) = family
+            && crate::fsm::types::is_relation_feature_name(base)
+            && (suffix.is_empty() || suffix.starts_with('@'))
+        {
+            (
+                Self::parse(&format!("{base}{suffix}"))?,
+                Some(Self::parse(&format!("{base}:*{suffix}"))?),
+            )
+        } else {
+            (Self::parse(term)?, None)
+        };
+        Some(std::iter::once(first).chain(extra))
     }
 
     pub(crate) fn parse(term: &str) -> Option<Self> {
@@ -936,6 +955,7 @@ pub(crate) struct NodeConstraint<T> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NodeComparison {
     SourceOrder,
+    NextWord,
     Attributes {
         keys: [AttributeKey; 2],
         equal: bool,
@@ -950,8 +970,27 @@ pub(crate) enum DependencyLayer {
     Enhanced,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PathOp<L, P> {
+    Step {
+        labels: L,
+        inverse: bool,
+        next: usize,
+    },
+    Test {
+        predicates: P,
+        next: usize,
+    },
+    Split(usize, usize),
+    Accept,
+}
+
+pub(crate) type ParsedPathOp = PathOp<(RelationLabels<ParsedLabelTerm>, SourceSpan), ParsedTest>;
+pub(crate) type BoundPath = Arc<[PathOp<RelationLabels<RelationLabel>, Box<[TokenPredicate]>>]>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedEnhancedRelation {
+    pub(crate) regular: Option<Box<[ParsedPathOp]>>,
     pub(crate) extent: RelationExtent<(RelationLabels<ParsedLabelTerm>, SourceSpan)>,
     pub(crate) layer: DependencyLayer,
     pub(crate) polarity: RelationPolarity,
@@ -981,6 +1020,7 @@ pub(crate) enum BoundEnhancedEndpoint {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundEnhancedRelation {
+    pub(crate) regular: Option<BoundPath>,
     pub(crate) extent: RelationExtent<RelationLabels<RelationLabel>>,
     pub(crate) layer: DependencyLayer,
     pub(crate) polarity: RelationPolarity,
@@ -1888,6 +1928,7 @@ pub(crate) enum ExecutionEnhancedEndpoint {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExecutionEnhancedRelation {
+    pub(crate) regular: Option<BoundPath>,
     pub(crate) extent: RelationExtent<RelationLabels<RelationLabel>>,
     pub(crate) layer: DependencyLayer,
     pub(crate) polarity: RelationPolarity,

@@ -200,7 +200,7 @@ struct SamplePage {
 /// first view shows a match, a capture and an unmatched sentence.
 const STARTER_PATTERN: &str = "\
 # A verb of thinking followed by a passive auxiliary: 考えられる, 思われる.
-pattern thought := (?<verb> [lemma in {考える, 思う}]) [lemma in {られる, れる}].
+pattern thought := verb:[lemma in {考える, 思う}] [lemma in {られる, れる}].
 ";
 
 /// Seeded from the pattern of the Analysis tools run that a match's debug link

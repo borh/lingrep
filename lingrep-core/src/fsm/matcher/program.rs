@@ -2,6 +2,7 @@ mod directed;
 mod document;
 mod interpret;
 mod measure;
+mod regular;
 
 use super::assertion::AssertionLookup;
 use super::emit::EarlierStarts;
@@ -14,8 +15,8 @@ use super::resource::{MAX_RELATION_DEPTH, MatchBudget, MatchResourceError, Outpu
 use crate::corpus::conllu::{EnhancedEdge, EnhancedGraph, EnhancedHead, EnhancedNodeId};
 use crate::fsm::compiler::model::ExprTree as _;
 use crate::fsm::compiler::model::{
-    BoundAnnotationConstraint, CaptureId, DependencyLayer, ExecutionDefinition,
-    ExecutionEnhancedEndpoint, ExecutionExpr, ExecutionGraphBindingDecl, RelationExtent,
+    BoundAnnotationConstraint, BoundPath, CaptureId, DependencyLayer, ExecutionDefinition,
+    ExecutionEnhancedEndpoint, ExecutionExpr, ExecutionGraphBindingDecl, PathOp, RelationExtent,
     RelationLabel, RelationLabels, RelationPolarity, RelationTarget, TokenPredicate,
 };
 use crate::fsm::compiler::model::{DependentRequirement, NodeComparison, NodeConstraint};
@@ -87,6 +88,7 @@ enum RuntimeRelationTarget {
 
 #[derive(Clone)]
 struct RuntimeEnhancedRelation {
+    regular: Option<BoundPath>,
     extent: RelationExtent<RelationLabels<RelationLabel>>,
     layer: RuntimeLayer,
     polarity: RelationPolarity,
@@ -105,6 +107,10 @@ struct BasicPath<'a> {
 }
 
 impl RuntimeEnhancedRelation {
+    fn positive_path(&self) -> bool {
+        self.polarity == RelationPolarity::Positive && self.extent != RelationExtent::Edge
+    }
+
     fn basic_path(&self) -> Option<BasicPath<'_>> {
         let RuntimeLayer::Basic {
             head_attribute,
@@ -349,6 +355,7 @@ impl Program {
             .enhanced_relations
             .iter()
             .map(|relation| RuntimeEnhancedRelation {
+                regular: relation.regular.clone(),
                 extent: relation.extent.clone(),
                 layer: match relation.layer {
                     DependencyLayer::Basic => RuntimeLayer::Basic {
@@ -784,7 +791,8 @@ impl Program {
                 .as_ref()
                 .is_some_and(SpanSearch::covers_all_spans);
         let graph_index = (!self.enhanced_relations.is_empty())
-            .then(|| SentenceGraphIndex::build(self, tokens, enhanced_graph));
+            .then(|| SentenceGraphIndex::build(self, tokens, enhanced_graph, budget))
+            .transpose()?;
         if !HAS_VALUES
             && !use_oracle
             && directed.is_none()
@@ -1046,6 +1054,7 @@ impl Program {
                             assignment,
                             tokens,
                             enhanced_graph,
+                            graph_index.as_ref(),
                             budget,
                         )?
                     } else {
@@ -1264,6 +1273,113 @@ impl Program {
             }
         }
         Ok(matches)
+    }
+
+    pub(super) fn basic_dependency_example(
+        &self,
+        tokens: &dyn TokenSequence,
+        record: crate::fsm::RecordView<'_>,
+        predicates: &PredicateCatalog,
+    ) -> Option<crate::fsm::BasicDependency> {
+        let capture = |id: CaptureId| {
+            let descriptor = self.captures.iter().find(|c| c.id == id)?;
+            record
+                .captures
+                .iter()
+                .find(|c| {
+                    c.path == descriptor.path && c.start < tokens.len() && c.end == c.start + 1
+                })
+                .map(|c| c.start)
+        };
+        let endpoint =
+            |node: &RuntimeEnhancedEndpoint| match node {
+                RuntimeEnhancedEndpoint::Surface(id) => capture(*id),
+                RuntimeEnhancedEndpoint::Graph { name, .. } => record
+                    .graph_bindings
+                    .iter()
+                    .find_map(|binding| match binding {
+                        GraphBinding::Node {
+                            name: bound,
+                            node: EnhancedNodeId::Word { token_index },
+                            ..
+                        } if name == bound && *token_index < tokens.len() => Some(*token_index),
+                        _ => None,
+                    }),
+                RuntimeEnhancedEndpoint::BasicHead { .. } => None,
+            };
+        let edge = |head, dependent, attribute: &AttributeLocator| {
+            let AttributeValueRef::Scalar(relation) = tokens.value_locator(dependent, attribute)?
+            else {
+                return None;
+            };
+            Some(crate::fsm::BasicDependency {
+                head,
+                dependent,
+                relation: relation.into(),
+            })
+        };
+        for relation in &self.relations {
+            let Some(head) = capture(relation.head) else {
+                continue;
+            };
+            let matches = |&index: &usize| relation_matches_token(relation, tokens, index, head);
+            let dependent = match &relation.target {
+                RuntimeRelationTarget::Captured {
+                    capture: id,
+                    polarity: RelationPolarity::Positive,
+                } => capture(*id).filter(matches),
+                RuntimeRelationTarget::Anonymous(RelationPolarity::Positive) => {
+                    (0..tokens.len()).find(matches)
+                }
+                RuntimeRelationTarget::Predicate {
+                    requirement,
+                    predicates: tests,
+                } if *requirement != DependentRequirement::Absent => {
+                    if let Some(name) = requirement.binding()
+                        && !record.graph_bindings.iter().any(|b| matches!(b, GraphBinding::Count { name: key, value: Some(n) } if key == name && *n > 0)) {
+                        continue;
+                    }
+                    let session = PredicateSession::new(predicates);
+                    (0..tokens.len()).filter(matches).find(|&index| {
+                        tests.iter().any(|(predicate, _)| {
+                            session.matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(
+                                *predicate, tokens, index,
+                            )
+                        })
+                    })
+                }
+                _ => None,
+            };
+            if let Some(dependent) = dependent {
+                return edge(head, dependent, &relation.relation_attribute);
+            }
+        }
+        self.enhanced_relations.iter().find_map(|relation| {
+            let RuntimeLayer::Basic {
+                head_attribute,
+                relation_attribute,
+            } = &relation.layer
+            else {
+                return None;
+            };
+            if relation.polarity != RelationPolarity::Positive
+                || relation.extent != RelationExtent::Edge
+            {
+                return None;
+            }
+            let head = endpoint(&relation.head)?;
+            let dependent = endpoint(&relation.dependent)?;
+            let AttributeValueRef::Scalar(parent) =
+                tokens.value_locator(dependent, head_attribute)?
+            else {
+                return None;
+            };
+            if parent.parse::<usize>().ok()? != head + 1 {
+                return None;
+            }
+            edge(head, dependent, relation_attribute)
+                .filter(|edge| relation_label_matches(&relation.labels, &edge.relation))
+        })
     }
 
     /// Whether every `where` edge holds for one accepted candidate.
@@ -1573,32 +1689,31 @@ impl Program {
         assignment: &GraphAssignment,
     ) -> bool {
         self.node_constraints.iter().all(|order| {
-            if let NodeComparison::Attributes { keys, equal } = &order.comparison {
-                let value = |index: usize| {
-                    let EnhancedNodeId::Word { token_index } = enhanced_endpoint_assignment(
-                        &order.operands[index],
-                        candidate,
-                        tokens,
-                        assignment,
-                    )?
-                    else {
-                        return None;
-                    };
-                    tokens.scalar_key(token_index, &keys[index])
-                };
-                return value(0)
-                    .zip(value(1))
-                    .is_some_and(|(left, right)| (left == right) == *equal);
+            let resolve =
+                |operand| enhanced_endpoint_assignment(operand, candidate, tokens, assignment);
+            let word = |index: usize| match resolve(&order.operands[index])? {
+                EnhancedNodeId::Word { token_index } => Some(token_index),
+                EnhancedNodeId::Empty { .. } => None,
+            };
+            match &order.comparison {
+                NodeComparison::NextWord => word(0)
+                    .zip(word(1))
+                    .is_some_and(|(a, b)| a.checked_add(1) == Some(b)),
+                NodeComparison::Attributes { keys, equal } => {
+                    let value = |index: usize| tokens.scalar_key(word(index)?, &keys[index]);
+                    value(0)
+                        .zip(value(1))
+                        .is_some_and(|(left, right)| (left == right) == *equal)
+                }
+                NodeComparison::SourceOrder => {
+                    let nodes = order
+                        .operands
+                        .iter()
+                        .map(|operand| resolve(operand).map(EnhancedNodeId::source_order_key))
+                        .collect::<Option<Vec<_>>>();
+                    nodes.is_some_and(|nodes| nodes.is_sorted_by(|before, after| before < after))
+                }
             }
-            let nodes = order
-                .operands
-                .iter()
-                .map(|operand| {
-                    enhanced_endpoint_assignment(operand, candidate, tokens, assignment)
-                        .map(EnhancedNodeId::source_order_key)
-                })
-                .collect::<Option<Vec<_>>>();
-            nodes.is_some_and(|nodes| nodes.is_sorted_by(|before, after| before < after))
         })
     }
 
@@ -1628,7 +1743,7 @@ impl Program {
             .iter()
             .filter_map(|constraint| match &constraint.comparison {
                 NodeComparison::Attributes { keys, .. } => Some(keys),
-                NodeComparison::SourceOrder => None,
+                NodeComparison::SourceOrder | NodeComparison::NextWord => None,
             })
             .flatten()
             .cloned()
@@ -1689,27 +1804,29 @@ impl Program {
         }
         if !self.enhanced_relations.is_empty() {
             for relation in &self.definition.enhanced_relations {
+                let mut project = |predicates: &[TokenPredicate]| {
+                    attributes.extend(
+                        predicates
+                            .iter()
+                            .flatten()
+                            .filter(|atom| !matches!(atom.attr.as_str(), "node.kind" | "node.id"))
+                            .map(|atom| atom.attr.clone()),
+                    );
+                };
+                for op in relation.regular.as_deref().unwrap_or_default() {
+                    if let PathOp::Test { predicates, .. } = op {
+                        project(predicates);
+                    }
+                }
                 for endpoint in [&relation.head, &relation.dependent] {
-                    match endpoint {
-                        ExecutionEnhancedEndpoint::Graph { predicates, .. } => {
-                            for predicate in predicates {
-                                attributes.extend(
-                                    predicate
-                                        .iter()
-                                        .filter(|atom| {
-                                            !matches!(atom.attr.as_str(), "node.kind" | "node.id")
-                                        })
-                                        .map(|atom| atom.attr.clone()),
-                                );
-                            }
-                        }
-                        ExecutionEnhancedEndpoint::BasicHead(_) => {
-                            attributes.push(dependency_head_key());
-                        }
-                        ExecutionEnhancedEndpoint::Surface(_) => {}
+                    if let ExecutionEnhancedEndpoint::Graph { predicates, .. } = endpoint {
+                        project(predicates);
                     }
                 }
             }
+        }
+        if self.has_basic_head_endpoints() {
+            attributes.push(dependency_head_key());
         }
         attributes.into_iter().chain(self.compared_attributes())
     }
@@ -1752,6 +1869,7 @@ impl Program {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn public_witnesses<S: TokenSequence + ?Sized>(
         &self,
         assertions: &mut impl AssertionLookup,
@@ -1759,6 +1877,7 @@ impl Program {
         assignment: &GraphAssignment,
         tokens: &S,
         graph: Option<&EnhancedGraph>,
+        graph_index: Option<&SentenceGraphIndex<'_>>,
         budget: &mut MatchBudget<'_>,
     ) -> Result<Box<[Witness]>, MatchResourceError> {
         let mut events = Vec::new();
@@ -1817,35 +1936,13 @@ impl Program {
                 value,
             });
         }
-        for (index, relation) in self.enhanced_relations.iter().enumerate() {
-            if relation.polarity != RelationPolarity::Positive
-                || relation.extent == RelationExtent::Edge
-            {
-                continue;
-            }
-            let endpoint = |node| enhanced_endpoint_assignment(node, candidate, tokens, assignment);
-            let (Some(head), Some(mut node)) =
-                (endpoint(&relation.head), endpoint(&relation.dependent))
-            else {
-                continue;
-            };
-            let basic = relation.basic_path();
-            let mut parents = BTreeMap::new();
-            if basic.is_none() {
-                let Some(graph) = graph else { continue };
-                enhanced_path_pairs(
-                    budget,
-                    &self.definition.name,
-                    graph,
-                    &relation.labels,
-                    Some(head),
-                    Some(node),
-                    Some(&mut parents),
-                    |_, _, _| Ok(()),
-                )?;
-            }
-            for step in 0..=tokens.len().max(parents.len()) {
-                budget.step(&self.definition.name)?;
+        self.visit_path_nodes(
+            tokens,
+            graph,
+            graph_index,
+            budget,
+            |node| enhanced_endpoint_assignment(node, candidate, tokens, assignment),
+            |budget, index, step, node| {
                 let mut name = format!("path.{}.{}", index + 1, step);
                 let (start, end) = match node {
                     EnhancedNodeId::Word { token_index } => (token_index, token_index + 1),
@@ -1868,21 +1965,156 @@ impl Program {
                     start,
                     end,
                 });
+                Ok(())
+            },
+        )?;
+        Ok(events.into_boxed_slice())
+    }
+
+    pub(super) fn dependency_routes<S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &S,
+        graph: Option<&EnhancedGraph>,
+        hit: &crate::fsm::Match,
+    ) -> Result<Vec<Vec<EnhancedNodeId>>, MatchResourceError> {
+        if !self
+            .enhanced_relations
+            .iter()
+            .any(RuntimeEnhancedRelation::positive_path)
+        {
+            return Ok(Vec::new());
+        }
+        let output = OutputBudget::default();
+        let mut budget = MatchBudget::with_output(&output);
+        let index = SentenceGraphIndex::build(self, tokens, graph, &mut budget)?;
+        let surface = |id: CaptureId| {
+            let desc = self.captures.get(id.index())?;
+            let cap = hit
+                .captures
+                .iter()
+                .find(|c| c.path == desc.path && c.name == desc.name)?;
+            (cap.start < tokens.len() && cap.end == cap.start + 1).then_some(cap.start)
+        };
+        let endpoint = |e: &RuntimeEnhancedEndpoint| match e {
+            RuntimeEnhancedEndpoint::Surface(id) => Some(EnhancedNodeId::Word {
+                token_index: surface(*id)?,
+            }),
+            RuntimeEnhancedEndpoint::BasicHead {
+                dependent,
+                head_attribute,
+            } => basic_head_of(surface(*dependent)?, head_attribute, tokens),
+            RuntimeEnhancedEndpoint::Graph { name, .. } => hit
+                .graph_bindings
+                .iter()
+                .find_map(|b| match b {
+                    GraphBinding::Node { name: n, node, .. } if n == name => Some(*node),
+                    _ => None,
+                })
+                .filter(|n| match n {
+                    EnhancedNodeId::Word { token_index } => *token_index < tokens.len(),
+                    EnhancedNodeId::Empty { .. } => {
+                        graph.is_some_and(|g| g.empty_nodes().iter().any(|e| e.id() == *n))
+                    }
+                }),
+        };
+        let mut routes = Vec::new();
+        self.visit_path_nodes(
+            tokens,
+            graph,
+            Some(&index),
+            &mut budget,
+            endpoint,
+            |budget, _, step, node| {
+                if step == 0 {
+                    routes.push(Vec::new());
+                }
+                budget.output.reserve(size_of::<EnhancedNodeId>() * 2)?;
+                if let Some(route) = routes.last_mut() {
+                    route.push(node);
+                }
+                Ok(())
+            },
+        )?;
+        for route in &mut routes {
+            route.reverse();
+        }
+        Ok(routes)
+    }
+
+    fn visit_path_nodes<S: TokenSequence + ?Sized>(
+        &self,
+        tokens: &S,
+        graph: Option<&EnhancedGraph>,
+        graph_index: Option<&SentenceGraphIndex<'_>>,
+        budget: &mut MatchBudget<'_>,
+        endpoint: impl Fn(&RuntimeEnhancedEndpoint) -> Option<EnhancedNodeId>,
+        mut emit: impl FnMut(
+            &mut MatchBudget<'_>,
+            usize,
+            usize,
+            EnhancedNodeId,
+        ) -> Result<(), MatchResourceError>,
+    ) -> Result<(), MatchResourceError> {
+        for (index, relation) in self.enhanced_relations.iter().enumerate() {
+            if !relation.positive_path() {
+                continue;
+            }
+            let (Some(head), Some(mut node)) =
+                (endpoint(&relation.head), endpoint(&relation.dependent))
+            else {
+                continue;
+            };
+            if let Some(ops) = &relation.regular {
+                let mut route = Vec::new();
+                graph_index
+                    .expect("index for graph relations")
+                    .regular_pairs(
+                        budget,
+                        &self.definition.name,
+                        &relation.layer,
+                        ops,
+                        tokens,
+                        graph,
+                        Some(head),
+                        Some(node),
+                        Some(&mut route),
+                        |_, _, _| Ok(()),
+                    )?;
+                for (step, node) in route.into_iter().enumerate() {
+                    emit(budget, index, step, node)?;
+                }
+                continue;
+            }
+            let basic = relation.basic_path();
+            let mut parents = BTreeMap::new();
+            if basic.is_none() {
+                let Some(graph) = graph else { continue };
+                enhanced_path_pairs(
+                    budget,
+                    &self.definition.name,
+                    graph,
+                    &relation.labels,
+                    Some(head),
+                    Some(node),
+                    Some(&mut parents),
+                    |_, _, _| Ok(()),
+                )?;
+            }
+            for step in 0..=tokens.len().max(parents.len()) {
+                budget.step(&self.definition.name)?;
+                emit(budget, index, step, node)?;
                 if node == head && step > 0 {
                     break;
                 }
                 node = if let Some(path) = &basic {
-                    let Some(AttributeValueRef::Scalar(id)) =
-                        tokens.value_locator(start, path.head_attribute)
+                    let EnhancedNodeId::Word { token_index } = node else {
+                        break;
+                    };
+                    let Some(parent) = basic_head_of(token_index, path.head_attribute, tokens)
                     else {
                         break;
                     };
-                    let Some(token_index) =
-                        id.parse::<usize>().ok().and_then(|id| id.checked_sub(1))
-                    else {
-                        break;
-                    };
-                    EnhancedNodeId::Word { token_index }
+                    parent
                 } else {
                     let Some(parent) = parents.get(&node) else {
                         break;
@@ -1891,7 +2123,7 @@ impl Program {
                 };
             }
         }
-        Ok(events.into_boxed_slice())
+        Ok(())
     }
 
     fn public_captures(
@@ -2449,6 +2681,7 @@ fn compile_enhanced_endpoint(endpoint: &ExecutionEnhancedEndpoint) -> RuntimeEnh
 }
 
 struct SentenceGraphIndex<'a> {
+    basic_rooted: Vec<bool>,
     basic_parent: Vec<Option<(usize, &'a str)>>,
     basic_by_head_offsets: Vec<u32>,
     basic_by_head_deps: Vec<u32>,
@@ -2466,8 +2699,24 @@ impl<'a> SentenceGraphIndex<'a> {
         program: &Program,
         tokens: &'a S,
         graph: Option<&'a EnhancedGraph>,
-    ) -> Self {
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<Self, MatchResourceError> {
         let n = tokens.len();
+        let regular_basic = program
+            .enhanced_relations
+            .iter()
+            .any(|r| r.regular.is_some() && matches!(r.layer, RuntimeLayer::Basic { .. }));
+        let mut basic_rooted = Vec::new();
+        let mut pending = Vec::new();
+        if regular_basic {
+            budget.work(&program.definition.name, n)?;
+            budget.allocate(
+                &program.definition.name,
+                n.saturating_mul(size_of::<usize>() + size_of::<bool>()),
+            )?;
+            basic_rooted.resize(n, false);
+            pending.reserve_exact(n);
+        }
         let mut basic_parent = Vec::new();
         let mut basic_by_head_offsets = Vec::new();
         let mut basic_by_head_deps = Vec::new();
@@ -2491,11 +2740,14 @@ impl<'a> SentenceGraphIndex<'a> {
                     (
                         Some(AttributeValueRef::Scalar(head)),
                         Some(AttributeValueRef::Scalar(label)),
-                    ) => head
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|head| (1..=n).contains(head))
-                        .map(|head| (head - 1, label)),
+                    ) => {
+                        let head = head.parse::<usize>().ok();
+                        if regular_basic && head == Some(0) && !label.is_empty() && label != "_" {
+                            pending.push(token_index);
+                        }
+                        head.filter(|head| (1..=n).contains(head))
+                            .map(|head| (head - 1, label))
+                    }
                     _ => None,
                 };
                 if let Some((head, _)) = edge {
@@ -2594,7 +2846,8 @@ impl<'a> SentenceGraphIndex<'a> {
             }
         }
 
-        Self {
+        let mut index = Self {
+            basic_rooted,
             basic_parent,
             basic_by_head_offsets,
             basic_by_head_deps,
@@ -2605,7 +2858,21 @@ impl<'a> SentenceGraphIndex<'a> {
             enh_by_dep_edges,
             enh_other_head_edges,
             enh_other_dep_edges,
+        };
+        while let Some(rooted) = pending.pop() {
+            index.basic_rooted[rooted] = true;
+            for &child in index.basic_children(rooted) {
+                budget.step(&program.definition.name)?;
+                let child = child as usize;
+                if let Some((_, label)) = index.basic_parent[child]
+                    && !label.is_empty()
+                    && label != "_"
+                {
+                    pending.push(child);
+                }
+            }
         }
+        Ok(index)
     }
 
     #[inline]
@@ -2819,100 +3086,16 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
         result
     }
 
-    if let Some(path) = relation.basic_path() {
-        let bound_dependent =
-            enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
-        let range = match bound_dependent {
-            Some(EnhancedNodeId::Word { token_index }) => token_index..token_index + 1,
-            Some(EnhancedNodeId::Empty { .. }) => 0..0,
-            None => 0..tokens.len(),
-        };
-        let bound_head =
-            enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
-        for token_index in range {
-            let dependent = EnhancedNodeId::Word { token_index };
-            basic_path_heads(
-                budget,
-                pattern,
-                &path,
-                tokens,
-                token_index,
-                |budget, head| {
-                    let head = EnhancedNodeId::Word { token_index: head };
-                    if bound_head.is_none_or(|bound| bound == head) {
-                        visit_edge(
-                            budget,
-                            pattern,
-                            relations,
-                            index,
-                            relation,
-                            candidate,
-                            tokens,
-                            graph,
-                            graph_index,
-                            assignment,
-                            out,
-                            admissible,
-                            head,
-                            dependent,
-                            None,
-                        )?;
-                    }
-                    Ok(())
-                },
-            )?;
-        }
-    } else if relation.extent == RelationExtent::Path {
-        if let Some(graph) = graph {
-            let head = enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
-            let dependent =
-                enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
-            if (head.is_none() && !matches!(relation.head, RuntimeEnhancedEndpoint::Graph { .. }))
-                || (dependent.is_none()
-                    && !matches!(relation.dependent, RuntimeEnhancedEndpoint::Graph { .. }))
-            {
-                return Ok(());
-            }
-            enhanced_path_pairs(
-                budget,
-                pattern,
-                graph,
-                &relation.labels,
-                head,
-                dependent,
-                None,
-                |budget, head, dependent| {
-                    visit_edge(
-                        budget,
-                        pattern,
-                        relations,
-                        index,
-                        relation,
-                        candidate,
-                        tokens,
-                        Some(graph),
-                        graph_index,
-                        assignment,
-                        out,
-                        admissible,
-                        head,
-                        dependent,
-                        None,
-                    )
-                },
-            )?;
-        }
-    } else {
-        let bound_head =
-            enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
-        let bound_dependent =
-            enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
-        if (bound_head.is_none() && !matches!(relation.head, RuntimeEnhancedEndpoint::Graph { .. }))
-            || (bound_dependent.is_none()
-                && !matches!(relation.dependent, RuntimeEnhancedEndpoint::Graph { .. }))
-        {
-            return Ok(());
-        }
+    let bound_head = enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
+    let bound_dependent =
+        enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
+    if (bound_head.is_none() && !matches!(relation.head, RuntimeEnhancedEndpoint::Graph { .. }))
+        || (bound_dependent.is_none()
+            && !matches!(relation.dependent, RuntimeEnhancedEndpoint::Graph { .. }))
+    {
+        return Ok(());
+    }
+    if relation.extent == RelationExtent::Edge {
         match &relation.layer {
             RuntimeLayer::Enhanced => {
                 budget.work(pattern, graph_index.enhanced_edges.len())?;
@@ -3124,6 +3307,74 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
                 }
             }
         }
+    } else {
+        let mut visit = |budget: &mut MatchBudget<'_>, head, dependent| {
+            visit_edge(
+                budget,
+                pattern,
+                relations,
+                index,
+                relation,
+                candidate,
+                tokens,
+                graph,
+                graph_index,
+                assignment,
+                out,
+                admissible,
+                head,
+                dependent,
+                None,
+            )
+        };
+        if let Some(ops) = &relation.regular {
+            graph_index.regular_pairs(
+                budget,
+                pattern,
+                &relation.layer,
+                ops,
+                tokens,
+                graph,
+                bound_head,
+                bound_dependent,
+                None,
+                visit,
+            )?;
+        } else if let Some(path) = relation.basic_path() {
+            let range = match bound_dependent {
+                Some(EnhancedNodeId::Word { token_index }) => token_index..token_index + 1,
+                Some(EnhancedNodeId::Empty { .. }) => 0..0,
+                None => 0..tokens.len(),
+            };
+            for token_index in range {
+                let dependent = EnhancedNodeId::Word { token_index };
+                basic_path_heads(
+                    budget,
+                    pattern,
+                    &path,
+                    tokens,
+                    token_index,
+                    |budget, head| {
+                        let head = EnhancedNodeId::Word { token_index: head };
+                        if bound_head.is_none_or(|bound| bound == head) {
+                            visit(budget, head, dependent)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+        } else if let Some(graph) = graph {
+            enhanced_path_pairs(
+                budget,
+                pattern,
+                graph,
+                &relation.labels,
+                bound_head,
+                bound_dependent,
+                None,
+                visit,
+            )?;
+        }
     }
     Ok(())
 }
@@ -3317,6 +3568,28 @@ fn enhanced_negative_relations_hold<S: TokenSequence + ?Sized>(
         else {
             return Ok(false);
         };
+        if let Some(ops) = &relation.regular {
+            if matches!(relation.layer, RuntimeLayer::Basic { .. })
+                && (!graph_index.rooted(head) || !graph_index.rooted(dependent))
+            {
+                return Ok(false);
+            }
+            if graph_index.regular_pairs(
+                budget,
+                pattern,
+                &relation.layer,
+                ops,
+                tokens,
+                graph,
+                Some(head),
+                Some(dependent),
+                None,
+                |_, _, _| Ok(()),
+            )? {
+                return Ok(false);
+            }
+            continue;
+        }
         if let Some(path) = relation.basic_path() {
             let (
                 EnhancedNodeId::Word { token_index: head },
@@ -3507,6 +3780,14 @@ fn derived_basic_head<S: TokenSequence + ?Sized>(
     if dependent_end != dependent_start + 1 {
         return None;
     }
+    basic_head_of(dependent_start, head_attribute, tokens)
+}
+
+fn basic_head_of<S: TokenSequence + ?Sized>(
+    dependent_start: usize,
+    head_attribute: &AttributeLocator,
+    tokens: &S,
+) -> Option<EnhancedNodeId> {
     let AttributeValueRef::Scalar(head) = tokens.value_locator(dependent_start, head_attribute)?
     else {
         return None;
@@ -3532,7 +3813,8 @@ fn graph_node_predicate_matches<S: TokenSequence + ?Sized>(
             graph.and_then(|graph| graph.empty_nodes().iter().find(|empty| empty.id() == node))
         }
     };
-    predicate.iter().zip(members).all(|(atom, members)| {
+    predicate.iter().enumerate().all(|(index, atom)| {
+        let members = members.get(index).and_then(Option::as_ref);
         let scalar_value_matches =
             |actual: &str, expected: &AttrValueType| match (expected, members) {
                 (AttrValueType::OneOf(_), Some(members)) => members.contains(actual),
@@ -4687,6 +4969,42 @@ mod tests {
         tc.target(directed.len() as f64);
     }
 
+    #[hegel::test(test_cases = 100, derandomize = true)]
+    fn forward_and_inverse_regular_paths_publish_the_same_pairs_as_transitive_closure(
+        tc: hegel::TestCase,
+    ) {
+        let sentence = draw_sentence(&tc);
+        tc.note(&sentence);
+        let read = crate::corpus::conllu::Reader::new(sentence.as_bytes(), "paths")
+            .next()
+            .unwrap()
+            .unwrap();
+        let query = |clause: String| {
+            let source = format!("p := v:[] where {clause}.");
+            let bound = compile_catalog(
+                PatternSource::named("paths.lx", &source),
+                CompileLimits::default(),
+            )
+            .unwrap()
+            .matcher
+            .bind(&crate::corpus::conllu::token_schema())
+            .unwrap();
+            let input = BoundSentenceInput::new(
+                read.project(bound.projection()).unwrap(),
+                EnhancedGraphInput::Observation(read.enhanced_graph().clone()),
+            );
+            bound.find_matches_input(&input).unwrap()
+        };
+        for layer in ["", "enhanced "] {
+            let expected = query(format!("$v -[{layer}+ *]-> d:[]"));
+            assert_eq!(
+                query(format!("$v -[{layer}path((obj | .)+)]-> d:[]")),
+                expected
+            );
+            assert_eq!(query(format!("d:[] -[{layer}path(^.+)]-> $v")), expected);
+        }
+    }
+
     const UPOS: [&str; 3] = ["VERB", "NOUN", "NOUN"];
     const LABELS: [&str; 3] = ["obj", "obj", "nmod"];
 
@@ -5186,6 +5504,21 @@ mod tests {
             assert_eq!(resource, "graph work steps");
             assert_eq!(limit, 1_000_000);
         }
+    }
+
+    #[test]
+    fn exhausting_a_negative_regular_path_search_returns_a_resource_error() {
+        let (bound, input) =
+            graph_fixture_with_clauses(1100, "$v -[obj]-> d:[], not $d -[path(^obj nmod)]-> $v");
+        assert!(matches!(
+            bound.find_matches_input(&input),
+            Err(crate::fsm::BoundExecutionError::Resource(
+                MatchResourceError::Sentence {
+                    resource: "graph work steps",
+                    ..
+                }
+            ))
+        ));
     }
 
     #[test]

@@ -298,6 +298,7 @@ pub struct LivePatternResultData<'a> {
 #[derive(Template)]
 #[template(path = "fragments/live_results.html")]
 pub struct LiveResults<'a> {
+    pub examples: &'a [crate::coordinator::LiveExample],
     pub results: &'a [LivePatternResultData<'a>],
     /// The reader stopped the scan, so these totals will not grow.
     pub stopped: bool,
@@ -370,9 +371,16 @@ impl PatternDetailFragment<'_> {
     }
 }
 
+pub struct RouteNode {
+    pub id: String,
+    pub text: String,
+}
+
 #[derive(Template)]
 #[template(path = "fragments/hit_detail.html")]
 pub struct HitDetailFragment<'a> {
+    pub routes: Option<Vec<Vec<RouteNode>>>,
+    pub dependency: Option<crate::graph_binding_view::DependencyView>,
     /// The language tag of the corpus text.
     pub lang: &'a str,
     pub overlaps: Vec<crate::inspection::OverlapCandidate>,
@@ -725,7 +733,7 @@ mod tests {
     /// The query band: what a running edit needs is inside one pinnable
     /// element, with no repeated chrome above it.
     #[test]
-    fn the_index_page_puts_the_edit_loop_in_one_band_and_drops_the_repeated_chrome() {
+    fn the_index_keeps_the_editor_separate_from_streaming_results() {
         let page = IndexPage {
             sample_analyzer_choices: Vec::new(),
             sample_vibrato_available: true,
@@ -753,21 +761,13 @@ mod tests {
             .split_once("data-query-band")
             .expect("the band exists")
             .1;
-        let band = band
-            .split_once("<div id=\"live-results\"")
-            .expect("the band closes")
-            .0;
-        for inside in [
-            "corpus-context",
-            "data-query-workspace",
-            "id=\"search-status\"",
-            "id=\"results-stale\"",
-        ] {
+        let (band, results) = band.split_once("class=\"workbench-results\"").unwrap();
+        for inside in ["corpus-context", "data-query-workspace", "data-live-search"] {
             assert!(band.contains(inside), "{inside} belongs inside the band");
         }
-        // The results are outside it, which is the whole point: the band is
-        // pinned and they scroll underneath rather than being pushed down.
-        assert!(!band.contains("id=\"results\""));
+        for id in ["search-status", "results-stale", "live-results", "results"] {
+            assert!(results.contains(&format!("id=\"{id}\"")));
+        }
         // An h1 repeating the nav brand, an h2 repeating the active nav item,
         // and a blurb restating both cost ~230px above every result.
         assert!(!html.contains("<h1>lingrep-web</h1>"));

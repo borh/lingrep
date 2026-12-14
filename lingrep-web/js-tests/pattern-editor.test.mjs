@@ -190,6 +190,147 @@ test("named captures complete after $ and inside same_as", () => {
   assert.equal(contextAt("p := (?<u> [upos=ADV]) same_as($u, by=f|").kind, "by-value");
 });
 
+function completionsAtEnd(source, locale = "en") {
+  return patternCompletionOptions(patternCompletionContext(source, source.length), {
+    definitions: patternDefinitions(source), captures: patternCaptures(source, source.length), locale,
+  });
+}
+
+test("dependency arrows offer labels and label sets while token tests retain attribute completion", async () => {
+  const { readFileSync } = await import("node:fs");
+  setValueNames(JSON.parse(readFileSync(new URL("../../lingrep-core/src/fsm/label_names.json", import.meta.url), "utf8")).sets);
+  const clause = "set CORE := {nsubj,obj}.\np := (?<v> [upos=VERB]) where $v -[";
+  for (const source of ["[upos=NOUN] <-[", "[] -[", clause + "ns", clause + "obj|", clause + "enhanced ", clause + "+ ", clause + "+ * last "]) {
+    const options = completionsAtEnd(source, "ja");
+    assert.equal(options.find(o => o.label === "nsubj")?.info, "主語", source);
+    assert.ok(!options.some(o => ["pattern", "upos", "ROOT"].includes(o.label)), source);
+  }
+  assert.deepEqual(completionsAtEnd(clause + "@").map(o => o.label), ["CORE"]);
+  assert.ok(!completionsAtEnd(clause + "ns").some(o => o.label.startsWith("ns:") || o.label === "ns*"));
+  assert.ok(!completionsAtEnd(clause + "obj|").some(o => ["*", "enhanced", "+"].includes(o.label)));
+  const prefix = clause + "obj|obl:";
+  const ctx = patternCompletionContext(prefix, prefix.length);
+  assert.equal(prefix.slice(ctx.from), "obl:");
+  const labels = completionsAtEnd(prefix).map(o => o.label);
+  assert.ok(labels.includes("obl:tmod") && labels.includes("obl:*"));
+  const terms = completionsAtEnd(clause + "obl");
+  assert.ok(terms.some(o => o.label === "family(obl)"));
+  assert.ok(!terms.some(o => o.label === "obl*"));
+  const family = completionsAtEnd(clause + "family(ob", "ja");
+  assert.match(family.find(o => o.label === "obl").info, /下位分類/);
+  assert.ok(!family.some(o => ["obl:tmod", "enhanced", "*"].includes(o.label)));
+  assert.equal(contextAt("p := [] -[obj]-> [up|").kind, "attribute");
+  assert.equal(contextAt("p := [text=/-[obj|/].").kind, "none");
+  assert.equal(contextAt("p := [] # -[obj|").kind, "none");
+});
+
+test("path completion switches between steps, node tests and named endpoints", async () => {
+  const { readFileSync } = await import("node:fs");
+  setValueNames(JSON.parse(readFileSync(new URL("../../lingrep-core/src/fsm/label_names.json", import.meta.url), "utf8")).sets);
+  const clause = "set CORE := {nsubj,obj}. p := v:[] d:[] where $v -[";
+  const labels = suffix => completionsAtEnd(clause + suffix).map(o => o.label);
+  for (const start of ["", "enhanced "]) {
+    assert.ok(labels(start).includes("path"));
+    const path = start + "path(";
+    assert.ok(labels(path).includes("."));
+    assert.ok(labels(path).includes("^") && !labels(path + "^").includes("^"));
+    assert.ok(!labels(path).some(l => ["*", "enhanced", "path"].includes(l)));
+    assert.ok(labels(path + "(conj|^ns").includes("nsubj"));
+    assert.deepEqual(labels(path + "^@"), ["CORE"]);
+    assert.ok(labels(path + "xcomp [upos=").includes("VERB"));
+    assert.ok(labels(path + "xcomp [no").includes("node.id"));
+    assert.deepEqual(labels(path + "xcomp [node.kind="), start ? ["word", "empty"] : ["word"]);
+    assert.ok(labels(path + "(xcomp [upos=VERB])* ob").includes("obj"));
+    assert.deepEqual(labels(path + "obj) "), []);
+    const endpoints = labels(path + ". [upos=VERB] obj)]-> ");
+    assert.ok(endpoints.includes("$v") && endpoints.includes("$d") && endpoints.includes("name:[]"));
+    assert.equal(endpoints.includes("basic_head"), start !== "");
+    assert.ok(!endpoints.includes("_") && !endpoints.includes("[]"));
+  }
+  for (const prefix of ["p := [] -[", "p := v:[] where count($v -[", clause + "+ ", clause + "obj|"]) {
+    assert.ok(!completionsAtEnd(prefix).some(o => o.label === "path"), prefix);
+  }
+  assert.ok(!completionsAtEnd("p := [no").some(o => o.label.startsWith("node.")));
+});
+
+test("path hints distinguish repetition from relation families", () => {
+  const arrow = "p := v:[] where $v -[";
+  assert.match(hoverAt(arrow + "pa|th(xcomp* obj)]-> d:[].").detail, /step/i);
+  assert.match(hoverAt(arrow + "path(ob|j* nmod)]-> d:[].").detail, /zero or more/i);
+  assert.match(hoverAt(arrow + "path(^ns|ubj obj)]-> d:[].").detail, /head/i);
+  assert.match(hoverAt(arrow + "enhanced path(. [node.ki|nd=empty] obj)]-> d:[].").detail, /empty node/i);
+  assert.match(hoverAt(arrow + "path(^fa|mily(obj) nmod)]-> d:[].").detail, /and its subtypes/i);
+  assert.match(hoverAt(arrow + "path(ob|j:*)]-> d:[].").detail, /subtypes only/i);
+  assert.match(hoverAt(arrow + "ob|j*]-> d:[].").detail, /and its subtypes/i);
+  assert.match(completionsAtEnd(arrow, "ja").find(o => o.label === "path").info, /主辞/);
+});
+
+test("endpoint choices respect the arrow, its polarity and the current definition", () => {
+  const clause = "a := (?<other> []). p := (?<主> []) (?<d> [text=/(?<fake>cat)/]) # (?<comment> [])\n where ";
+  const labels = (suffix) => completionsAtEnd(clause + suffix).map(o => o.label);
+  assert.deepEqual(labels("$主 -[obj]"), []);
+  assert.deepEqual(labels("$主 -[obj]-"), []);
+  assert.ok(!labels("$主 -[obj]-> _, ").includes("pattern"));
+  assert.ok(!labels("not ").includes("count"));
+  assert.deepEqual(labels("$主 -[obj]-> $"), ["d"]);
+  assert.deepEqual(labels("$主 -[obj]-> (?<one> []), $"), ["主", "d", "one"]);
+  assert.deepEqual(labels("count($主 -[obj]-> "), ["[]"]);
+  assert.ok(labels("$主 -[obj]-> ").includes("_"));
+  assert.ok(labels("$主 -[obj]-> ").includes("name:[]"));
+  for (const prefix of ["$主 -[enhanced obj]-> ", "$主 -[enhanced*]-> ", "$主 -[+ *]-> ", "(?<v> []) -[obj]-> "]) {
+    assert.ok(labels(prefix).includes("$d"));
+    assert.ok(!labels(prefix).some(label => ["_", "[]", "pattern"].includes(label)));
+  }
+  assert.ok(!labels("not $主 -[obj]-> ").includes("name:[]"));
+  assert.ok(!labels("not $主 -[enhanced obj]-> ").includes("name:[]"));
+  assert.deepEqual(completionsAtEnd("[] <-[obj]- ").map(o => o.label).sort(), ["[]", "_", "name:[]"]);
+  assert.match(completionsAtEnd(clause + "co").find(o => o.label === "count").template, /^count\(/);
+  const key = "a := (?<a> []).\nkey: [$]\nb := (?<b> []).\nc := (?<c> []).";
+  assert.deepEqual(patternCaptures(key, key.indexOf("$") + 1), ["b"]);
+  const unfinished = "fragment F := (?<name> []).\np := @F::left (?<v> []) where $\nq := (?<q> []).";
+  assert.deepEqual(patternCaptures(unfinished, unfinished.indexOf("$") + 1).sort(), ["left::name", "v"]);
+  assert.deepEqual(labels("$主 -[obj]-> [] as $"), []);
+  const project = body => patternCaptures("key: [$]\np := " + body, 7).sort();
+  assert.deepEqual(project("[] <-[obj]- [upos=VERB]."), ["focus", "head"]);
+  assert.deepEqual(project("[] <-[obj]- (?<v> [])."), ["focus", "v"]);
+  assert.deepEqual(project("(?<名詞> []) <-[family(obj)]- []."), ["head", "名詞"]);
+  assert.deepEqual(project("(?<v> []) -[obj]-> _."), ["v"]);
+  assert.deepEqual(project("(?<v> []) where count($v -[obj]-> []) as $n."), ["n", "v"]);
+});
+
+test("named anchors explain which word is returned and when a match repeats", () => {
+  const anchor = "p := (?<verb> [upos=VERB]) -[";
+  assert.ok(!completionsAtEnd(anchor).some(o => ["enhanced", "+"].includes(o.label)));
+  const options = completionsAtEnd(anchor + "family(obj)]-> ");
+  assert.deepEqual(options.map(o => o.label).sort(), ["[]", "_", "name:[]"]);
+  assert.match(options.find(o => o.label === "_").info, /once per head/i);
+  assert.match(hoverAt(anchor + "obj]-> |[].").detail, /once per head/i);
+  assert.match(hoverAt(anchor + "obj]-> (?<|noun> []).").detail, /per assignment/i);
+  assert.match(hoverAt("p := (?<n> []) <-[obj]- |_.").detail, /dependent.*\$head/i);
+  assert.match(hoverAt("p := (?<v> []) where $v -[obj]-> (?<d> []), $d |< $v.").detail, /precede/i);
+  const ja = completionsAtEnd("p := (?<n> []) <-[obj]- ", "ja");
+  assert.match(ja.find(o => o.label === "[]").info, /従属語.*\$head/);
+});
+
+test("dependency hints distinguish node binding, count binding and subtype coverage", async () => {
+  const { readFileSync } = await import("node:fs");
+  setValueNames(JSON.parse(readFileSync(new URL("../../lingrep-core/src/fsm/label_names.json", import.meta.url), "utf8")).sets);
+  assert.equal(hoverAt("p := [] -[ob|j]-> _.").detail, "Object");
+  assert.match(hoverAt("p := [] -[ob|l:*]-> _.").detail, /subtypes only/i);
+  assert.match(hoverAt("p := [] -[ob|l*]-> _.").detail, /and its subtypes/i);
+  assert.match(hoverAt("p := [] -[fa|mily(obl)]-> _.").detail, /obl and its subtypes/i);
+  assert.match(hoverAt("p := [] -[family(ob|l)]-> _.").detail, /obl and its subtypes/i);
+  assert.match(hoverAt("set A := {fa|mily(nsubj), obj}.").detail, /nsubj and its subtypes/i);
+  assert.match(hoverAt("p := [] -[family(comp)@pa|ss]-> _.").detail, /feature/i);
+  assert.match(hoverAt("p := [] -[family(comp)@!pa|ss]-> _.").detail, /without/i);
+  assert.equal(hoverAt("p := [text=/fa|mily(obj)/]."), null);
+  assert.match(hoverAt("p := (?<v> []) where $v -[obj]-> [] as $|n.").detail, /count/i);
+  assert.match(hoverAt("p := (?<v> []) where $v -[enhanced obj as $|e]-> (?<o> []).").detail, /edge/i);
+  assert.match(hoverAt("a := (?<v> []). p := [] where $|v -[obj]-> _.").detail, /no capture/i);
+  assert.match(hoverAt("p := (?<v> []) measure mean(($v -[obj]-> []).length) as $|m.").detail, /measure/i);
+  assert.match(hoverAt("p := (?<v> []) where co|unt($v -[obj]-> []) as $n.").detail, /zero/);
+});
+
 test("ordered key projections have dedicated completion contexts", () => {
   const root = contextAt("key: [up|");
   assert.equal(root.kind, "key-match-attribute");
@@ -358,7 +499,7 @@ test("signature help skips comments and regex literals", () => {
 test("stats summary reads as prose, and is absent without stats", () => {
   assert.equal(
     statsSummary({ definitions: 97, references: 84, depth: 5, expressions: 410, nfa_states: 547, transitions: 581 }),
-    "97 definitions, 84 references",
+    "97 total definitions, 84 references",
   );
   assert.equal(
     statsSummary({ definitions: 1, references: 0, depth: 1, expressions: 2, nfa_states: 3, transitions: 4 }),
@@ -420,12 +561,12 @@ test("an error keeps error severity, and an unknown severity is treated as one",
 test("the status line reports warnings alongside the stats", () => {
   assert.equal(
     checkStatusLine(validWithWarning()),
-    "Pattern is valid, 1 warning. 2 definitions, 0 references.",
+    "Pattern is valid, 1 warning. 2 total definitions, 0 references.",
   );
   const clean = { ...validWithWarning(), diagnostics: [] };
   assert.equal(
     checkStatusLine(clean),
-    "Pattern is valid. 2 definitions, 0 references.",
+    "Pattern is valid. 2 total definitions, 0 references.",
   );
   assert.equal(
     checkStatusLine(clean, [{ summary: "“VREB” is not a Universal POS tag, so this test matches no token." }]),
@@ -660,7 +801,7 @@ test("completion and hover help reads in Japanese when the page is in Japanese",
   assert.equal(info("verb := [|", "unidic.cform"), "UniDic 活用形（終止形-一般、連用形-一般など）");
   assert.equal(info("verb := [upos=|", "ADP"), "格助詞など（格・係・副助詞）");
   assert.equal(info("verb := [dep.rel=|", "nsubj"), "主語");
-  assert.equal(info("p|", "not_followed_by"), "直後に続かないことを確かめる（幅ゼロ）");
+  assert.equal(info("p|", "!followed_by"), "直後に続かないことを確かめる（幅ゼロ）");
   assert.equal(patternHoverInfo("p := [upos=VE|RB].".replace("|", ""), "p := [upos=VE".length, "ja").detail, "動詞");
   assert.equal(patternHoverInfo("p := not_followed_by([]).", 7, "ja").detail, "否定の先読み（幅ゼロ）: 式がここから始まらないこと。");
   assert.equal(info("verb := [|", "lemma") !== patternCompletionOptions(contextAt("verb := [|")).find((option) => option.label === "lemma").info, true);
@@ -772,4 +913,121 @@ test("a sample source jump requires the exact checked document", async () => {
   assert.equal(selected, "[text=猫]");
   textarea.value = source.replace("猫 :=", "犬 :=");
   assert.equal(jumpToPatternSource(textarea, source, { start: 7, end: 17 }), false);
+});
+
+test("malformed dependency arrows give a repair for the direction or label", () => {
+  assert.equal(localSyntaxMessage("where $v <-[obj]- (?<o> [])").key, "editor.diag_arrow_head");
+  assert.equal(localSyntaxMessage("<-[obj]->").key, "editor.diag_arrow_direction");
+  assert.equal(localSyntaxMessage("-[]->").key, "editor.diag_arrow_label");
+  assert.equal(localSyntaxMessage("where count($v -[obj]-> _) as $n").key, "editor.diag_arrow_count");
+});
+
+test("reference completions by declaration kind and namespace", async () => {
+  const { definitionAtOffset } = await import("../assets/editor/pattern-editor.js");
+  const catalog = [
+    'bundle shared', '  layer: "S1"', 'end',
+    'use @shared', 'shared := [].',
+    'group shared := layer = "S1".',
+    'test noun := upos=NOUN.',
+    'test hasLemma(value) := lemma=${value}.',
+    'fragment word(value) := [lemma=${value}].',
+    'set POS := {NOUN, PROPN}.',
+    'lexicon words by [text] := {"猫"}.', '',
+  ].join("\n");
+  for (const [draft, labels] of [
+    ["p := @", ["shared", "word", "p"]],
+    ["p := [!@", ["noun", "hasLemma"]],
+    ["test more := @noun & @", ["noun", "hasLemma", "more"]],
+    ["skip: @", ["noun", "hasLemma"]],
+    ["p := [upos not in @", ["POS"]],
+    ["policy\n  exclude @", ["shared", "words"]],
+    ["policy\n  resolve @", ["shared"]],
+    ["use @", ["shared"]],
+    ["policy\n  resolve %", ["shared"]],
+  ]) {
+    assert.deepEqual(completionsAtEnd(catalog + draft).map(option => option.label), labels, draft);
+  }
+  for (const [draft, kind] of [
+    ["use @shared", "bundle"], ["resolve %shared", "group"],
+    ["p := @shared", "pattern"], ["p := [@noun", "test"],
+  ]) {
+    assert.match(patternHoverInfo(catalog + draft, catalog.length + draft.length).detail, new RegExp("^" + kind));
+  }
+  assert.equal(definitionAtOffset(catalog, catalog.indexOf("group shared")), null);
+  assert.equal(definitionAtOffset(catalog, catalog.indexOf("test noun")), null);
+  assert.equal(definitionAtOffset(catalog, catalog.indexOf("fragment word")), "word");
+  assert.match(hoverAt('groups: ["literal"]\np := [].\npolicy\nresolve %li|teral').detail, /^group/);
+  const metadata = completionsAtEnd("bundle sample\n  ").map(option => option.label);
+  assert.ok(metadata.includes("layer"));
+  assert.ok(!metadata.includes("key"));
+  const line = "a := []. b := []. # c := [].";
+  assert.equal(definitionAtOffset(line, line.indexOf("b")), "b");
+  assert.deepEqual(patternDefinitions(line).map(def => def.name), ["a", "b"]);
+  assert.equal(completionsAtEnd(catalog + "p := @").find(option => option.label === "word").template, "word(=${value})");
+  assert.deepEqual(completionsAtEnd(catalog + "policy\n  require @shared with: @").map(option => option.label), ["shared", "words"]);
+});
+
+test("LX templates and keyword help in English and Japanese", () => {
+  const options = completionsAtEnd("", "ja");
+  const snippet = label => options.find(option => option.label === label);
+  assert.equal(snippet("same_as").template, "same_as($${name}, by=${text})");
+  for (const keyword of ["test", "group", "bundle", "use", "any_order"]) {
+    assert.match(snippet(keyword).info, /[ぁ-ん一-龯]/u);
+    assert.ok(snippet(keyword).template.startsWith(keyword));
+  }
+  for (const keyword of ["test", "group", "bundle", "use", "override", "where", "measure", "any_order", "near", "skip", "end",
+    "key", "analyzer", "vectors", "labels", "interpret", "classify", "resolve", "exclude", "require", "detach", "admit"]) {
+    const en = patternHoverInfo(keyword, 1, "en");
+    const ja = patternHoverInfo(keyword, 1, "ja");
+    assert.ok(en?.detail, keyword);
+    assert.match(ja.detail, /[ぁ-ん一-龯]/u, keyword);
+  }
+  const projections = completionsAtEnd("p := same_as($x, by=");
+  assert.match(projections.find(option => option.label === "text").info, /fold/i);
+  assert.match(projections.find(option => option.label === "surface").info, /exact/i);
+  assert.match(hoverAt("en|d").detail, /bundle/);
+  assert.match(hoverAt("same_as($x, by=te|xt)").detail, /fold/i);
+  assert.match(hoverAt("same_as($x, by=sur|face)").detail, /exact/i);
+});
+
+test("compact bindings keep focus, implicit head, metadata and graph roles separate", () => {
+  const project = body => patternCaptures("key: [$]\np := " + body, 7).sort();
+  assert.deepEqual(project("名詞:[upos=NOUN] <-[obj]- v:[upos=VERB]."), ["v", "名詞"]);
+  assert.deepEqual(project("名詞:[] <-[obj]- []."), ["head", "名詞"]);
+  assert.deepEqual(project("[] -[obj]-> o:[]."), ["focus", "o"]);
+  assert.deepEqual(project("v:[] where $v -[obj]-> o:[], count($v -[obj]-> []) as $n."), ["n", "o", "v"]);
+  assert.deepEqual(project("x:[text=/fake:[]/] # comment:[]\n y:[]."), ["x", "y"]);
+  assert.match(hoverAt("p := wo|rd:[] -[obj]-> _.").detail, /token/i);
+  assert.match(hoverAt("p := v:[] where $v -[obj]-> ar|g:[].").detail, /assignment/i);
+  assert.match(hoverAt("p := x:[] same_as($|x).").detail, /capture/i);
+  assert.match(hoverAt("p := v:[] -[obj]-> |[].").detail, /once per head/i);
+  assert.deepEqual(completionsAtEnd("p := v:[] where h:[] -[nsubj]-> ").map(o => o.label), ["$v"]);
+  assert.equal(contextAt("p := v:[up|").kind, "attribute");
+  assert.equal(contextAt("p := v:[] where $v -[obj]-> name:[up|").kind, "attribute");
+});
+
+test("negative assertion snippets replace the typed bang and keep legacy hover", () => {
+  for (const name of ["preceded_by", "followed_by"]) {
+    const source = "p := !" + name.slice(0, 2);
+    const context = patternCompletionContext(source, source.length);
+    assert.equal(source.slice(context.from), "!" + name.slice(0, 2));
+    const options = completionsAtEnd(source);
+    assert.deepEqual(options.map(option => option.label).sort(), ["!followed_by", "!preceded_by"]);
+    const snippet = options.find(option => option.label === "!" + name);
+    assert.equal(snippet.template, "!" + name + "(${[]})");
+    const expression = "p := !" + name + "([]) [].";
+    assert.equal(patternHoverInfo(expression, 5).title, "!" + name);
+    assert.equal(patternHoverInfo(expression, 9, "ja").detail, patternHoverInfo("p := not_" + name + "([]) [].", 9, "ja").detail);
+  }
+  assert.equal(contextAt("p := [!|").kind, "none");
+  assert.equal(hoverAt("p := [text=/!fol|lowed_by/]."), null);
+  assert.equal(hoverAt("p := [text=/nam|e:[]/]."), null);
+});
+
+test("next_word describes directed adjacency and offers a signature in a where clause", () => {
+  const source = "p := v:[] o:[] where next_word($v, $o).";
+  assert.match(patternHoverInfo(source, source.indexOf("next_word")).detail, /immediately/);
+  assert.match(patternHoverInfo(source, source.indexOf("next_word"), "ja").detail, /直後/);
+  assert.equal(signatureAt("p := v:[] o:[] where next_word($v, |").argIndex, 1);
+  assert.ok(!completionsAtEnd("p := v:[] o:[] where not ").some(o => o.label === "next_word"));
 });

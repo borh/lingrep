@@ -3829,6 +3829,10 @@ async fn the_definition_blank_is_a_menu_of_the_catalogs_definitions() -> WebDriv
             "the focused pattern editor",
         )
         .await?;
+        driver.find(By::Css("#toggle-source")).await?.click().await?;
+        observed(&driver, "return document.querySelector('#source-editor').hidden", json!(true), "hide source").await?;
+        driver.find(By::Css("#toggle-source")).await?.click().await?;
+        wait_for(&driver, "return document.querySelector('#source-editor select[data-definition-jump]')?.options.length === 3", "direct access to both definitions").await?;
         assert_no_page_errors(&driver).await
     }
     .await;
@@ -3870,13 +3874,28 @@ async fn the_question_page_searches_only_when_asked() -> WebDriverResult<()> {
         .await?;
         driver
             .execute(
-                "const source = document.querySelector('#source'); source.value = 'broken := ['; \
+                "const source = document.querySelector('#source'); source.value = 'cat := [text=猫]'; \
                  source.dispatchEvent(new Event('input')); document.querySelector('#query-form').requestSubmit();",
                 Vec::new(),
             )
             .await?;
         wait_for(&driver, "return !document.querySelector('#edit-pattern-error').hidden", "the compile failure").await?;
         observed(&driver, "return document.querySelector('#retry').hidden", json!(true), "no rerun of the broken source").await?;
+        wait_for(&driver, "return document.querySelector('.cm-lineNumbers') && document.querySelector('.pattern-editor-status').textContent.includes('column 16: Add a period') && document.querySelector('#error').hidden", "one character-based diagnosis").await?;
+        observed(&driver, "return document.querySelector('.cm-content').getAttribute('aria-invalid')", json!("true"), "the editable textbox reports the error").await?;
+        driver.execute("document.querySelector('#language').click()", Vec::new()).await?;
+        wait_for(&driver, "return document.querySelector('.pattern-editor-status').textContent.includes('ピリオド')", "the existing error in Japanese").await?;
+        driver.execute("document.querySelector('#language').click()", Vec::new()).await?;
+        driver.execute("const t = document.querySelector('#source'); t.value += '.'; t.dispatchEvent(new Event('input'));", Vec::new()).await?;
+        wait_for(&driver, "return document.querySelector('.pattern-editor-status').textContent.includes('Pattern is valid') && document.querySelector('#edit-pattern-error').hidden && document.querySelector('#error').hidden && !document.querySelector('#status-dot').classList.contains('failed')", "the corrected draft without stale errors").await?;
+        observed(&driver, "return document.querySelector('.cm-content').getAttribute('aria-invalid')", json!("false"), "the textbox clears its error").await?;
+        driver.execute("const t = document.querySelector('#source'); t.value = 'cat := (?<noun> [text=猫]).'; t.dispatchEvent(new Event('input'));", Vec::new()).await?;
+        wait_for(&driver, "return document.querySelector('.pattern-inspection summary')?.textContent === 'Inspect cat'", "the checked definition").await?;
+        driver.find(By::Css(".pattern-inspection summary")).await?.click().await?;
+        wait_for(&driver, "const panel = document.querySelector('.pattern-inspection'); return panel.open && panel.innerText.includes('$noun') && panel.innerText.includes('1 token') && panel.innerText.includes('text')", "binding width and direct attributes").await?;
+        driver.execute("document.querySelector('#language').click()", Vec::new()).await?;
+        wait_for(&driver, "return document.querySelector('.pattern-inspection').innerText.includes('1 トークン')", "the open inspection in Japanese").await?;
+        observed(&driver, "const t = document.querySelector('#source'); t.value = 'cat := ('; t.dispatchEvent(new Event('input')); return document.querySelector('.pattern-inspection').hidden", json!(true), "a new draft immediately hides old bindings").await?;
         assert_no_page_errors(&driver).await
     }
     .await;
@@ -4218,6 +4237,29 @@ async fn a_question_link_runs_its_question_and_a_truncated_link_leaves_search_en
         .await
     }
     .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn match_values_and_grouping_key_in_both_languages() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        let source = "key: [$n]\nnoun := [text in {猫, 本}] measure count(match.words[text=犬]) as $n, count(match.words[lemma=犬]) as $missing.";
+        driver.goto(limited_question(&served.base, source, true)).await?;
+        open_by_work(&driver).await?;
+        wait_for(&driver, "return document.querySelector('.work-sample-list .kwic-row')", "the first measured example").await?;
+        driver.find(By::Css(".work-sample-list .kwic-row")).await?.click().await?;
+        let values = "return [...document.querySelectorAll('#token-lab .match-values dd')].map(cell=>cell.innerText)";
+        wait_for(&driver, "return document.querySelectorAll('#token-lab .match-values dd').length===3", "two measurements and a key").await?;
+        observed(&driver, values, json!(["Required data unavailable", "0", "$n = \"0\""]), "the unavailable measurement, zero and the projected key").await?;
+        driver.execute("document.querySelector('#language').click()", Vec::new()).await?;
+        observed(&driver, values, json!(["必要なデータなし", "0", "$n = \"0\""]), "the same measured example in Japanese").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
     driver.quit().await?;
     served.server.abort();
     result

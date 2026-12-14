@@ -18,11 +18,11 @@ set WO_PHRASE_ROLE := {obj, obl, iobj, nsubj, csubj, ccomp, xcomp,
 
 role: "helper"
 fragment double_wo_dep_skeleton :=
-  (?<n1> []) [!@DW_DEP_WO]{0,5} (?<w1> [text=を & upos=ADP])
+  n1:[] [!@DW_DEP_WO]{0,5} w1:[text=を & upos=ADP]
   [!@DW_DEP_WO]{0,8}
-  (?<n2> []) [!@DW_DEP_WO]{0,5} (?<w2> [text=を & upos=ADP])
+  n2:[] [!@DW_DEP_WO]{0,5} w2:[text=を & upos=ADP]
   []*
-  (?<v> []).
+  v:[].
 
 role: "research"
 category: "重複を格調査"

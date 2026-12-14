@@ -52,10 +52,10 @@ head: "predicate"
 collocate: "accusative"
 key: [$head.lemma, $collocate.lemma, $collocate.dep.rel]
 pattern wo_predicate_dep :=
-  (?<collocate> [upos in @WO_DEP_NOMINAL])
-  (?<w> [text=を & upos=ADP])
+  collocate:[upos in @WO_DEP_NOMINAL]
+  w:[text=を & upos=ADP]
   []*
-  (?<head> [upos=VERB])
+  head:[upos=VERB]
   where $collocate -[case]-> $w, $head -[@WO_PHRASE_ROLE]-> $collocate.
 
 role: "research"
@@ -65,7 +65,7 @@ head: "predicate"
 collocate: "accusative"
 key: [$head.lemma, $collocate.lemma]
 pattern wo_predicate_bunsetsu :=
-  (?<marked> (?<collocate> [upos in @WO_DEP_NOMINAL]) (?<w> [text=を & upos=ADP]))
+  (?<marked> collocate:[upos in @WO_DEP_NOMINAL] w:[text=を & upos=ADP])
   []*
-  (?<head> [upos=VERB])
+  head:[upos=VERB]
   where span(bunsetsu, $head.head -> $marked).

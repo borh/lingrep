@@ -152,12 +152,12 @@ pattern rareru_ni_agent :=
 construction: "Vられる（動作主なし）"
 frame: "V-mizen-AUX"
 slot: "main_verb"
-discriminator: "not_preceded_by(N に)"
+discriminator: "!preceded_by(N に)"
 examples: ["この本はよく読まれている。", "ここから富士山が見られる。", "先生が話される。"]
 counterexamples: ["彼は先生に叱られた。", "私は雨に降られた。"]
 key: [$verb.norm]
 pattern rareru_no_agent :=
-  not_preceded_by(@cx_nominal @cx_ni ([@cx_agent_gap]){0,3})
+  !preceded_by(@cx_nominal @cx_ni ([@cx_agent_gap]){0,3})
   (?<verb> @cx_mizen_verb) @cx_rareru.
 
 construction: "Vせる/させる"
@@ -175,7 +175,7 @@ slot: "main_verb"
 examples: ["泳ぐことができる。", "実験を行うことができる。"]
 key: [$verb.norm]
 pattern koto_ga_dekiru :=
-  (?<verb> [unidic.pos1=動詞 & unidic.cform ~ /\A連体形/])
+  verb:[unidic.pos1=動詞 & unidic.cform ~ /\A連体形/]
   [unidic.pos1=名詞 & lemma=事]
   [unidic.orthbase=が & unidic.pos1=助詞 & unidic.pos2=格助詞]
   [unidic.pos1=動詞 & lemma=出来る].

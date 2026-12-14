@@ -45,10 +45,10 @@ verb `v`:
 
 ```bash
 ling --json matches --evidence --limit all --source-metadata @sentence.sent_id --pattern \
-  '(?<w> [text=を & upos=ADP]) where (?<n> [upos in {NOUN, PROPN, PRON, NUM}]) -[case]-> $w, (?<v> [upos=VERB]) -[obj]-> $n.' \
+  'w:[text=を & upos=ADP] where n:[upos in {NOUN, PROPN, PRON, NUM}] -[case]-> $w, v:[upos=VERB] -[obj]-> $n.' \
   UD_Japanese-GSD/ja_gsd-ud-test.conllu > ud.jsonl
 ling --json matches --evidence --limit all --source-metadata @sentence.sent_id --pattern \
-  '(?<w> [text=を & upos=ADP]) where $w -[comp]-> (?<n> [upos in {NOUN, PROPN, PRON, NUM}]), (?<v> [upos=VERB]) -[comp:obj]-> $w.' \
+  'w:[text=を & upos=ADP] where $w -[comp]-> n:[upos in {NOUN, PROPN, PRON, NUM}], v:[upos=VERB] -[comp:obj]-> $w.' \
   SUD_Japanese-GSD/ja_gsd-sud-test.conllu > sud-direct.jsonl
 ```
 
@@ -58,7 +58,7 @@ A nominal that carries a second particle, as in 何かを, has both particles as
 
 ```bash
 ling --json matches --evidence --limit all --source-metadata @sentence.sent_id --pattern \
-  '(?<w> [text=を & upos=ADP]) where $w -[comp]-> (?<p> [upos=ADP]), $p -[comp]-> (?<n> [upos in {NOUN, PROPN, PRON, NUM}]), (?<v> [upos=VERB]) -[comp:obj]-> $w.' \
+  'w:[text=を & upos=ADP] where $w -[comp]-> p:[upos=ADP], $p -[comp]-> n:[upos in {NOUN, PROPN, PRON, NUM}], v:[upos=VERB] -[comp:obj]-> $w.' \
   SUD_Japanese-GSD/ja_gsd-sud-test.conllu > sud-via.jsonl
 ```
 
@@ -153,7 +153,7 @@ result with the same UD evidence stream:
 
 ```bash
 ling --json matches --evidence --limit all --source-metadata @sentence.sent_id --pattern \
-  '(?<w> [text=を & upos=ADP]) where (?<v> [upos=VERB]) -[+ comp first comp:obj]-> $w, $w -[+ comp last comp|comp:pred]-> (?<n> [upos in {NOUN, PROPN, PRON, NUM}]).' \
+  'w:[text=を & upos=ADP] where v:[upos=VERB] -[+ comp first comp:obj]-> $w, $w -[+ comp last comp|comp:pred]-> n:[upos in {NOUN, PROPN, PRON, NUM}].' \
   SUD_Japanese-GSD/ja_gsd-sud-test.conllu > sud-path.jsonl
 python3 examples/compare_paired_treebanks.py \
   --a-conllu UD_Japanese-GSD/ja_gsd-ud-test.conllu \

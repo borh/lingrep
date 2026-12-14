@@ -131,6 +131,60 @@ async fn retained_hit_opens_its_document_and_paragraph_with_the_occurrence_highl
 }
 
 #[tokio::test]
+async fn hit_route_tracks_the_selected_graph_assignment_and_empty_node() {
+    let (_fixture, runtime) = crate::v6_support::dependency_fixture(
+        "1\tsee\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+         1.1\tpro\tpro\tVERB\t_\t_\t_\t_\t1:conj\t_\n\
+         2\tme\tI\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n\
+         3\tyou\tyou\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n",
+    );
+    for ordinal in 0..2 {
+        let html = detail_html_in(
+            runtime.clone(),
+            "p := v:[text=see] where $v -[enhanced path(conj ^conj conj obj)]-> d:[], $v -[+ obj]-> $d.",
+            &format!("/hit-detail/capture-handler/1/0/{ordinal}"),
+        ).await;
+        let ids = html
+            .split("data-route-node=\"")
+            .skip(1)
+            .map(|chunk| chunk.split('"').next().unwrap())
+            .collect::<Vec<_>>();
+        let end = if ordinal == 0 { "2" } else { "3" };
+        assert_eq!(ids, ["1", "1.1", "1", "1.1", end, "1", end], "{html}");
+    }
+    assert!(!kwic_html("p := [].").await.contains("data-route-node"));
+}
+
+#[tokio::test]
+async fn hit_route_never_displays_a_partial_path() {
+    use std::fmt::Write as _;
+    for length in [512, 513] {
+        let mut sentence = String::from("1\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n");
+        for id in 2..=length {
+            let word = if id == length { "end" } else { "mid" };
+            writeln!(
+                sentence,
+                "{id}\t{word}\t_\tNOUN\t_\t_\t{}\tobj\t_\t_",
+                id - 1
+            )
+            .unwrap();
+        }
+        let (_fixture, runtime) = crate::v6_support::dependency_fixture(&sentence);
+        let html = detail_html_in(
+            runtime,
+            "p := v:[text=see] where $v -[+ obj]-> d:[text=end].",
+            "/hit-detail/capture-handler/1/0/0",
+        )
+        .await;
+        assert_eq!(
+            html.matches("data-route-node=").count(),
+            if length == 512 { 512 } else { 0 }
+        );
+        assert_eq!(html.contains("hit.route_unavailable"), length > 512);
+    }
+}
+
+#[tokio::test]
 async fn hit_inspector_shows_overlapping_candidates_suppressed_by_policy() {
     let html = kwic_html("a := [text=食べる]. b := [text=食べる]. policy resolve patterns rank: [longest, start, end, pattern]. end").await;
     assert!(html.contains("data-overlap-warning"), "{html}");
@@ -357,6 +411,8 @@ fn outer_capture_fragment(site: OuterCaptureSite, payload: &str) -> String {
         OuterCaptureSite::Text => capture.text = payload.into(),
     }
     HitDetailFragment {
+        routes: Some(vec![]),
+        dependency: None,
         lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
@@ -389,6 +445,26 @@ fn hit_detail_renders_typed_graph_bindings() {
                 count: std::num::NonZeroU64::new(2).unwrap(),
             },
         },
+        GraphBinding::Count {
+            name: "objects".into(),
+            value: Some(0),
+        },
+        GraphBinding::Count {
+            name: "unknown_count".into(),
+            value: None,
+        },
+        GraphBinding::Measure {
+            name: "mean_empty".into(),
+            value: Measurement::Empty,
+        },
+        GraphBinding::Measure {
+            name: "no_layer".into(),
+            value: Measurement::Unavailable,
+        },
+        GraphBinding::Measure {
+            name: "cycle".into(),
+            value: Measurement::InvalidTree,
+        },
         GraphBinding::Node {
             name: "predicate".into(),
             node: EnhancedNodeId::Empty {
@@ -411,6 +487,8 @@ fn hit_detail_renders_typed_graph_bindings() {
         },
     ];
     let html = HitDetailFragment {
+        routes: Some(vec![]),
+        dependency: None,
         lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
@@ -432,6 +510,10 @@ fn hit_detail_renders_typed_graph_bindings() {
 
     assert!(html.contains("class=\"hit-graph-bindings\""));
     assert!(html.contains(r#"data-i18n="hit.graph_measure">Measurement</span> <code>1.5</code>"#));
+    assert!(html.contains(r#"data-i18n="hit.graph_count">Count</span> <code>0</code>"#));
+    for label in ["unknown", "empty", "unavailable", "invalid_tree"] {
+        assert!(html.contains(&format!(r#"data-i18n="hit.value_{label}""#)));
+    }
     assert!(html.contains("predicate"));
     assert!(html.contains("14.1"));
     assert!(html.contains("lemma"));

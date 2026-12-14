@@ -1,5 +1,7 @@
-use super::diagnostic::DiagnosticSeverity;
-use super::model::ExprTree as _;
+use super::diagnostic::{DiagnosticSeverity, EndpointRepair};
+use super::model::{ExecutionGraphBindingDecl, ExprTree as _};
+use compact_str::CompactString;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::diagnostic::{CompileError, Diagnostic, DiagnosticCode};
@@ -12,20 +14,118 @@ use super::width::{Width, execution_width, visit_execution_widths};
 
 const MAX_BACKREFERENCED_WIDTH: usize = 8;
 
+#[derive(Clone, Serialize)]
+pub struct DefinitionInspection {
+    name: CompactString,
+    #[serde(flatten)]
+    width: Width,
+    bindings: Vec<Binding>,
+    attributes: Vec<crate::token_match::AttributeKey>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Binding {
+    Token {
+        name: CompactString,
+        #[serde(flatten)]
+        width: Width,
+    },
+    Span {
+        name: CompactString,
+        #[serde(flatten)]
+        width: Width,
+    },
+    Node {
+        name: CompactString,
+    },
+    Edge {
+        name: CompactString,
+    },
+    Count {
+        name: CompactString,
+    },
+    Measure {
+        name: CompactString,
+    },
+}
+
+impl DefinitionInspection {
+    fn new(
+        definition: &ExecutionDefinition,
+        width: Width,
+        captures: Vec<(CaptureId, CompactString)>,
+        widths: &BTreeMap<CaptureId, Width>,
+    ) -> Self {
+        let mut bindings = Vec::new();
+        for (id, name) in captures {
+            let width = widths[&id];
+            bindings.push(if width == Width::ONE {
+                Binding::Token { name, width }
+            } else {
+                Binding::Span { name, width }
+            });
+        }
+        for binding in &definition.graph_bindings {
+            bindings.push(match binding {
+                ExecutionGraphBindingDecl::Node(name) => Binding::Node { name: name.clone() },
+                ExecutionGraphBindingDecl::Edge(name) => Binding::Edge { name: name.clone() },
+            });
+        }
+        for relation in &definition.relations {
+            if let RelationTarget::Predicate { requirement, .. } = &relation.target
+                && let Some(name) = requirement.binding()
+            {
+                bindings.push(Binding::Count { name: name.clone() });
+            }
+        }
+        for measure in &definition.measures {
+            bindings.push(Binding::Measure {
+                name: measure.name.clone(),
+            });
+        }
+        Self {
+            name: definition.name.clone(),
+            width,
+            bindings,
+            attributes: Vec::new(),
+        }
+    }
+
+    pub(super) fn attach_attributes(inspections: &mut [Self], analysis: &super::CatalogAnalysis) {
+        let mut by_name: BTreeMap<_, _> = inspections
+            .iter_mut()
+            .map(|item| (&item.name, &mut item.attributes))
+            .collect();
+        for site in analysis.attribute_references() {
+            if let Some(attributes) = by_name.get_mut(&site.definition) {
+                attributes.push(site.attribute.clone());
+            }
+        }
+    }
+}
+
 pub(crate) fn analyze_program(
     definitions: &mut [ExecutionDefinition],
     sources: &SourceRegistry,
-) -> Result<(), CompileError> {
+) -> Result<Vec<DefinitionInspection>, CompileError> {
+    let mut inspections = Vec::with_capacity(definitions.len());
     for definition in definitions {
-        checked_width(&definition.expr, sources)?;
+        let width = checked_width(&definition.expr, sources)?;
+        let mut captures = Vec::new();
         let mut capture_widths = BTreeMap::new();
         let mut same_as_widths = BTreeMap::new();
         visit_execution_widths(&definition.expr, &mut |node, width| match node {
-            ExecutionExpr::Capture { id, .. } => {
+            ExecutionExpr::Capture { id, lookup, .. } => {
                 capture_widths
                     .entry(*id)
                     .and_modify(|prior: &mut Width| *prior = prior.or(width))
-                    .or_insert(width);
+                    .or_insert_with(|| {
+                        if let Some(name) = lookup {
+                            captures.push((*id, name.clone()));
+                        }
+                        width
+                    });
             }
             ExecutionExpr::SameAs { .. } => {
                 same_as_widths.insert(std::ptr::from_ref(node), width);
@@ -94,57 +194,47 @@ pub(crate) fn analyze_program(
                 ));
             }
         }
-        for m in &definition.measures {
-            use super::model::MeasureSource;
-            if let MeasureSource::Depth(_, id) | MeasureSource::Links { head: id, .. } = &m.source
-                && !capture_widths
-                    .get(id)
-                    .is_some_and(|w| w.min == 1 && w.max == Some(1))
-            {
-                diagnostics.push(diagnostic(
-                    sources,
-                    m.span,
-                    DiagnosticCode::WhereCaptureNotSingleToken,
-                    "a measured dependency endpoint must capture exactly one word",
-                ));
+        let mut check_endpoint = |id: CaptureId, span| {
+            let width = capture_widths.get(&id).copied().unwrap_or(Width::UNKNOWN);
+            if width == Width::ONE {
+                return;
             }
-        }
-        for relation in &definition.relations {
-            let mut operands = vec![(relation.head, relation.head_span)];
-            if let RelationTarget::Captured { capture, span, .. } = &relation.target {
-                operands.push((*capture, *span));
-            }
-            for (capture, span) in operands {
-                let exact_one = capture_widths
-                    .get(&capture)
-                    .is_some_and(|width| width.min == 1 && width.max == Some(1));
-                if !exact_one {
-                    diagnostics.push(diagnostic(
-                        sources,
-                        span,
-                        DiagnosticCode::WhereCaptureNotSingleToken,
-                        "a `where` operand must capture statically exactly one \
-                         token: a dependency edge endpoint is a single word",
-                    ));
-                }
-            }
-        }
-        for endpoint in graph_constraint_endpoints(definition) {
-            let (capture, span) = match endpoint {
-                ExecutionEnhancedEndpoint::Surface(capture) => (*capture, definition.span),
-                ExecutionEnhancedEndpoint::BasicHead(dependent) => (*dependent, definition.span),
-                ExecutionEnhancedEndpoint::Graph { .. } => continue,
+            let width = match width.max {
+                Some(_) if width.is_empty() => "∅".to_owned(),
+                Some(max) if max == width.min => max.to_string(),
+                Some(max) => format!("{}–{max}", width.min),
+                None => format!("{}+", width.min),
             };
-            let exact_one = capture_widths
-                .get(&capture)
-                .is_some_and(|width| width.min == 1 && width.max == Some(1));
-            if !exact_one {
-                diagnostics.push(diagnostic(
+            let repair = EndpointRepair::SingleWord { width };
+            diagnostics.push(
+                diagnostic(
                     sources,
                     span,
                     DiagnosticCode::WhereCaptureNotSingleToken,
-                    "a graph-relation surface or `basic_head` endpoint, or an order operand, must derive from a capture that is statically exactly one token",
-                ));
+                    &repair.to_string(),
+                )
+                .with_endpoint_repair(repair),
+            );
+        };
+        for m in &definition.measures {
+            use super::model::MeasureSource;
+            if let MeasureSource::Depth(_, id) | MeasureSource::Links { head: id, .. } = &m.source {
+                check_endpoint(*id, m.span);
+            }
+        }
+        for relation in &definition.relations {
+            check_endpoint(relation.head, relation.head_span);
+            if let RelationTarget::Captured { capture, span, .. } = &relation.target {
+                check_endpoint(*capture, *span);
+            }
+        }
+        for endpoint in graph_constraint_endpoints(definition) {
+            match endpoint {
+                ExecutionEnhancedEndpoint::Surface(id)
+                | ExecutionEnhancedEndpoint::BasicHead(id) => {
+                    check_endpoint(*id, definition.span);
+                }
+                ExecutionEnhancedEndpoint::Graph { .. } => {}
             }
         }
         for (index, relation) in definition.relations.iter().enumerate() {
@@ -340,8 +430,14 @@ pub(crate) fn analyze_program(
         } else {
             ExecutionRoute::Dense
         };
+        inspections.push(DefinitionInspection::new(
+            definition,
+            width,
+            captures,
+            &capture_widths,
+        ));
     }
-    Ok(())
+    Ok(inspections)
 }
 
 fn graph_constraint_endpoints(

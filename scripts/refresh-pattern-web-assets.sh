@@ -47,6 +47,7 @@ grammar_revision=$(sed -n 's/.*tree-sitter-lingrep.*rev = "\([0-9a-f]*\)".*/\1/p
 jq -n -S \
   --arg grammar_revision "$grammar_revision" \
   --arg runtime_version "0.26.11" \
+  --arg codemirror "$(sha256sum "$vendor_dir/codemirror.js" | cut -d' ' -f1)" \
   --arg runtime_js "$(sha256sum "$vendor_dir/web-tree-sitter.js" | cut -d' ' -f1)" \
   --arg runtime_wasm "$(sha256sum "$vendor_dir/web-tree-sitter.wasm" | cut -d' ' -f1)" \
   --arg grammar_wasm_hash "$(sha256sum "$vendor_dir/tree-sitter-lingrep.wasm" | cut -d' ' -f1)" \
@@ -55,6 +56,7 @@ jq -n -S \
     grammar_revision: $grammar_revision,
     runtime_version: $runtime_version,
     sha256: {
+      "codemirror.js": $codemirror,
       "highlights.scm": $highlights,
       "tree-sitter-lingrep.wasm": $grammar_wasm_hash,
       "web-tree-sitter.js": $runtime_js,

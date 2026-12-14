@@ -1057,6 +1057,49 @@ async fn export_records(app: &Router, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn zero_and_unavailable_measurements_in_preview_and_jsonl() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store.clone());
+    let source = "key: [$n]\nitem := [] measure count(match.words[lemma=cat]) as $n.";
+    let id = submit(&app, source, "", Some(&identity)).await;
+    let frames = updates(&app, &id).await;
+    assert_eq!(frames.last().unwrap()["patch"]["phase"], "complete");
+    let rows: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| frame["append"]["item"].as_array())
+        .flatten()
+        .collect();
+    let records = export_records(&app, &id).await;
+    let exported: Vec<_> = records
+        .iter()
+        .filter(|r| r["type"] == "match")
+        .map(|r| &r["data"])
+        .collect();
+    assert_eq!(rows.len(), 30);
+    for (row, record) in rows.iter().zip(&exported[..rows.len()]) {
+        for field in ["sequence", "graph_bindings", "key"] {
+            assert_eq!(row.get(field), record.get(field));
+        }
+    }
+    for (row, value) in rows.iter().zip([Some(1), Some(0), None]) {
+        let status = if value.is_some() { "ok" } else { "unavailable" };
+        assert_eq!(
+            row["graph_bindings"],
+            json!([{"binding_kind":"measure","name":"n","status":status,"value":value.map(f64::from)}])
+        );
+        if let Some(n) = value {
+            assert_eq!(
+                row["key"],
+                json!([{"kind":"scalar","name":"$n","value":n.to_string()}])
+            );
+        } else {
+            assert!(row.get("key").is_none());
+        }
+    }
+    store.coordinators.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_complete_run_exports_an_oversized_example_outside_its_preview() {
     let mut sentences = vec![vec![TokenInfo::default().with_orth("cat").with_lemma("x")]; 30];
     sentences.push(vec![
