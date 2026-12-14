@@ -102,10 +102,8 @@ pub(super) fn extend_assignments(
                     assignment.estimated_bytes() + binding_bytes(bindings),
                 )?;
                 let mut joined = assignment.clone();
-                joined.document.extend(bindings.iter().cloned());
-                joined
-                    .document
-                    .sort_unstable_by(|left, right| left.name().cmp(right.name()));
+                joined.extra.extend(bindings.iter().cloned());
+                joined.extra.sort();
                 extended.push(joined);
             }
         }
@@ -212,6 +210,7 @@ pub(super) fn binding_bytes(bindings: &[GraphBinding]) -> usize {
                 GraphBinding::Document { name, value } => {
                     super::compact_string_heap_bytes(name) + value.resident_bytes()
                 }
+                GraphBinding::Count { name, .. } => super::compact_string_heap_bytes(name),
                 _ => 0,
             })
             .sum::<usize>()

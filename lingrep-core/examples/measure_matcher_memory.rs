@@ -208,10 +208,13 @@ mod supported {
         let predicate_catalog = predicate_catalog();
         for (label, source) in [
             ("empty", ""),
-            ("new-list", include_str!("../../patterns/sfe.lx")),
+            (
+                "new-list",
+                include_str!("../../patterns/discourse/sentence-final-expressions.lx"),
+            ),
             (
                 "sf-experimental",
-                include_str!("../../patterns/sf-experimental.lx"),
+                include_str!("../../patterns/discourse/sentence-final-experimental.lx"),
             ),
             ("predicate-512", predicate_catalog.as_str()),
         ] {

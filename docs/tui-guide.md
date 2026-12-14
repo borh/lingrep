@@ -13,7 +13,7 @@ commands, `explore` rejects stdin because Surface and Context rescan the input.
 
 ```bash
 ling dictionary install
-ling explore --patterns patterns/sfe.lx corpus.txt
+ling explore --patterns patterns/discourse/sentence-final-expressions.lx corpus.txt
 ```
 
 Use `--pattern` for an inline expression or catalog.
@@ -27,7 +27,7 @@ Prepared artifacts already contain analyzed tokens, so `--corpus` rejects
 
 ```bash
 ling explore \
-  --patterns patterns/sfe.lx \
+  --patterns patterns/discourse/sentence-final-expressions.lx \
   --corpus corpus.lingcorpus
 ```
 
@@ -36,7 +36,7 @@ input without a dictionary. Patterns can use the CoNLL-U token schema,
 including `dep.head` and `dep.rel`.
 
 ```bash
-ling explore --patterns patterns/psycholinguistics.lx \
+ling explore --patterns patterns/processing/reading-predictors.lx \
   lingrep/tests/fixtures/psycholinguistics.conllu
 ```
 
@@ -166,7 +166,7 @@ the TUI:
 
 ```bash
 ling doctor --dict-path "$LINGREP_DICTIONARY_PATH" \
-  --patterns patterns/sfe.lx
+  --patterns patterns/discourse/sentence-final-expressions.lx
 ```
 
 If a full corpus is slow to reopen during repeated exploration, prepare it once:
@@ -176,7 +176,7 @@ ling corpus build \
   --output corpus.lingcorpus \
   --dict-path "$LINGREP_DICTIONARY_PATH" \
   corpus.txt
-ling explore --patterns patterns/sfe.lx --corpus corpus.lingcorpus
+ling explore --patterns patterns/discourse/sentence-final-expressions.lx --corpus corpus.lingcorpus
 ```
 
 If the screen is garbled, use a Unicode-capable terminal with a valid `TERM`

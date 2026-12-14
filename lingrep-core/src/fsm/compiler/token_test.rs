@@ -6,7 +6,7 @@
 //! into branches here and hands the existing `BoundExpr::Alternation` of
 //! `BoundExpr::Token` to the existing lowerer.
 //!
-//! `patterns/sfe.lx:39` wrote that transformation by hand
+//! `patterns/discourse/sentence-final-expressions.lx:39` wrote that transformation by hand
 //! (`@形状詞 | [unidic.pos3=形状詞可能]`) before the syntax existed. This module
 //! mechanizes what the catalog author was already doing.
 //!

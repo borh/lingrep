@@ -555,7 +555,8 @@ fn a_skip_pattern_diagram_shows_the_authored_pattern_and_its_skip_test() {
 
 #[test]
 fn diagram_policy_note_is_printed_once_per_output() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/alternation.lx");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../patterns/constructions/construction-alternations.lx");
     let note = "Catalog publication policy applies separately from recognition.";
     for (format, selected, expanded) in [
         ("unicode", false, false),

@@ -503,7 +503,7 @@ fn sf_experimental_has_two_contained_definitions() {
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (name, text) = sources
         .iter()
-        .find(|(path, _)| path == "patterns/sf-experimental.lx")
+        .find(|(path, _)| path == "patterns/discourse/sentence-final-experimental.lx")
         .expect("sf-experimental.lx is tracked");
     let report = compile_catalog(PatternSource::named(name, text), CompileLimits::default())
         .expect("sf-experimental.lx compiles")

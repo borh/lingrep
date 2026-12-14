@@ -36,6 +36,7 @@ pub(crate) struct Program {
     value_slots: usize,
     variable_attributes: Box<[(AttributeLocator, usize)]>,
     relations: Box<[RuntimeRelation]>,
+    graph_filters: Box<[RuntimeRelation<usize>]>,
     enhanced_relations: Box<[RuntimeEnhancedRelation]>,
     requires_empty_node: bool,
     /// Positive enhanced relations in ascending order of label count.
@@ -64,12 +65,73 @@ enum AnchorRole {
 }
 
 #[derive(Clone)]
-struct RuntimeRelation {
-    head: CaptureId,
+struct RuntimeRelation<H = CaptureId> {
+    head: H,
     target: RuntimeRelationTarget,
     labels: RelationLabels<RelationLabel>,
     head_attribute: AttributeLocator,
     relation_attribute: AttributeLocator,
+}
+
+impl<H> RuntimeRelation<H> {
+    fn compile(
+        head: H,
+        relation: &crate::fsm::compiler::model::ExecutionRelation,
+        predicates: &mut PredicateCatalog,
+    ) -> Self {
+        Self {
+            head,
+            target: match &relation.target {
+                RelationTarget::Captured {
+                    capture, polarity, ..
+                } => RuntimeRelationTarget::Captured {
+                    capture: *capture,
+                    polarity: *polarity,
+                },
+                RelationTarget::Anonymous { polarity, .. } => {
+                    RuntimeRelationTarget::Anonymous(*polarity)
+                }
+                RelationTarget::Predicate {
+                    requirement,
+                    predicates: tests,
+                    ..
+                } => RuntimeRelationTarget::Predicate {
+                    requirement: requirement.clone(),
+                    predicates: tests
+                        .iter()
+                        .map(|predicate| {
+                            (
+                                predicates.intern(predicate),
+                                crate::fsm::scalar_attributes(predicate)
+                                    .cloned()
+                                    .map(AttributeLocator::symbolic)
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                },
+            },
+            labels: relation.labels.clone(),
+            head_attribute: AttributeLocator::symbolic(dependency_head_key()),
+            relation_attribute: AttributeLocator::symbolic(dependency_relation_key()),
+        }
+    }
+    fn bind_attributes(&mut self, projection: &BoundProjection) {
+        for attribute in [&mut self.head_attribute, &mut self.relation_attribute] {
+            let ordinal = projection
+                .ordinal_for_key(attribute.key())
+                .expect("schema binding projected every relation key");
+            attribute.bind(ordinal);
+        }
+        if let RuntimeRelationTarget::Predicate { predicates, .. } = &mut self.target {
+            for attribute in predicates.iter_mut().flat_map(|(_, scalars)| scalars) {
+                let ordinal = projection
+                    .ordinal_for_key(attribute.key())
+                    .expect("schema binding projected every predicate-target key");
+                attribute.bind(ordinal);
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -84,6 +146,85 @@ enum RuntimeRelationTarget {
         /// Each alternative with the scalar attributes it tests.
         predicates: Box<[(PredicateId, Box<[AttributeLocator]>)]>,
     },
+}
+
+impl RuntimeRelationTarget {
+    fn dependents_hold<S: TokenSequence + ?Sized>(
+        &self,
+        predicates: &PredicateSession<'_>,
+        tokens: &S,
+        usable: bool,
+        mut dependents: impl Iterator<Item = usize>,
+        counts: &mut Vec<GraphBinding>,
+    ) -> bool {
+        match self {
+            Self::Captured { .. } => false,
+            Self::Anonymous(polarity) => {
+                usable && (dependents.next().is_some() == (*polarity == RelationPolarity::Positive))
+            }
+            Self::Predicate {
+                requirement,
+                predicates: target_predicates,
+            } => {
+                let mut unknown = || {
+                    if let DependentRequirement::Measure(name) = requirement {
+                        counts.push(GraphBinding::Count {
+                            name: name.clone(),
+                            value: None,
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !usable {
+                    return unknown();
+                }
+                let mut count = 0;
+                for dependent_start in dependents {
+                    let witness = target_predicates.iter().any(|(predicate, _)| {
+                        predicates.matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(
+                            *predicate,
+                            tokens,
+                            dependent_start,
+                        )
+                    });
+                    if !witness
+                        && *requirement != DependentRequirement::Exists
+                        && target_predicates
+                            .iter()
+                            .flat_map(|(_, scalars)| scalars)
+                            .any(|attribute| {
+                                tokens.value_locator(dependent_start, attribute).is_none()
+                            })
+                    {
+                        return unknown();
+                    }
+                    if witness {
+                        match requirement {
+                            DependentRequirement::Exists => return true,
+                            DependentRequirement::Absent => return false,
+                            DependentRequirement::Count { .. }
+                            | DependentRequirement::Measure(_) => count += 1,
+                        }
+                    }
+                }
+                if let Some(name) = requirement.binding() {
+                    counts.push(GraphBinding::Count {
+                        name: name.clone(),
+                        value: Some(count),
+                    });
+                }
+                match requirement {
+                    DependentRequirement::Exists => false,
+                    DependentRequirement::Absent | DependentRequirement::Measure(_) => true,
+                    DependentRequirement::Count { min, max, .. } => {
+                        count >= *min && max.is_none_or(|upper| count <= upper)
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -233,13 +374,13 @@ struct GraphAssignment {
         compact_str::CompactString,
         (EnhancedNodeId, EnhancedNodeId, compact_str::CompactString),
     >,
-    document: Vec<GraphBinding>,
+    extra: Vec<GraphBinding>,
 }
 
 impl GraphAssignment {
     fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            .saturating_add(document::binding_bytes(&self.document))
+            .saturating_add(document::binding_bytes(&self.extra))
             .saturating_add(btree_storage_bytes::<
                 compact_str::CompactString,
                 EnhancedNodeId,
@@ -301,46 +442,19 @@ impl Program {
         collect_captures(&definition.expr, &mut captures);
         captures.sort_by_key(|capture| capture.id);
         captures.dedup_by_key(|capture| capture.id);
-        let relations: Box<[RuntimeRelation]> = definition
-            .relations
-            .iter()
-            .map(|relation| RuntimeRelation {
-                head: relation.head,
-                target: match &relation.target {
-                    RelationTarget::Captured {
-                        capture, polarity, ..
-                    } => RuntimeRelationTarget::Captured {
-                        capture: *capture,
-                        polarity: *polarity,
-                    },
-                    RelationTarget::Anonymous { polarity, .. } => {
-                        RuntimeRelationTarget::Anonymous(*polarity)
-                    }
-                    RelationTarget::Predicate {
-                        requirement,
-                        predicates: tests,
-                        ..
-                    } => RuntimeRelationTarget::Predicate {
-                        requirement: requirement.clone(),
-                        predicates: tests
-                            .iter()
-                            .map(|predicate| {
-                                (
-                                    predicates.intern(predicate),
-                                    crate::fsm::scalar_attributes(predicate)
-                                        .cloned()
-                                        .map(AttributeLocator::symbolic)
-                                        .collect(),
-                                )
-                            })
-                            .collect(),
-                    },
-                },
-                labels: relation.labels.clone(),
-                head_attribute: AttributeLocator::symbolic(dependency_head_key()),
-                relation_attribute: AttributeLocator::symbolic(dependency_relation_key()),
-            })
-            .collect();
+        let mut relations = Vec::new();
+        let mut graph_filters = Vec::new();
+        for relation in &definition.relations {
+            use crate::fsm::compiler::model::RelationHead;
+            match relation.head {
+                RelationHead::Surface(id) => {
+                    relations.push(RuntimeRelation::compile(id, relation, predicates))
+                }
+                RelationHead::Node(index) => {
+                    graph_filters.push(RuntimeRelation::compile(index, relation, predicates))
+                }
+            }
+        }
         let mut assignments = BTreeMap::new();
         count_capture_assignments(&definition.expr, false, &mut assignments);
         let mut variable_attributes = Vec::new();
@@ -494,7 +608,8 @@ impl Program {
                 .max()
                 .unwrap_or_default(),
             variable_attributes: variable_attributes.into_boxed_slice(),
-            relations,
+            relations: relations.into_boxed_slice(),
+            graph_filters: graph_filters.into_boxed_slice(),
             enhanced_relations,
             requires_empty_node,
             required_enhanced_labels,
@@ -511,7 +626,7 @@ impl Program {
 
     /// Whether this program enforces any dependency-edge constraint.
     pub(crate) fn has_relations(&self) -> bool {
-        !self.relations.is_empty()
+        !self.definition.relations.is_empty()
     }
 
     pub(crate) fn has_enhanced_relations(&self) -> bool {
@@ -537,23 +652,10 @@ impl Program {
             }
         }
         for relation in &mut self.relations {
-            for attribute in [
-                &mut relation.head_attribute,
-                &mut relation.relation_attribute,
-            ] {
-                let ordinal = projection
-                    .ordinal_for_key(attribute.key())
-                    .expect("schema binding projected every relation key");
-                attribute.bind(ordinal);
-            }
-            if let RuntimeRelationTarget::Predicate { predicates, .. } = &mut relation.target {
-                for attribute in predicates.iter_mut().flat_map(|(_, scalars)| scalars) {
-                    let ordinal = projection
-                        .ordinal_for_key(attribute.key())
-                        .expect("schema binding projected every predicate-target key");
-                    attribute.bind(ordinal);
-                }
-            }
+            relation.bind_attributes(projection);
+        }
+        for relation in &mut self.graph_filters {
+            relation.bind_attributes(projection);
         }
         for relation in &mut self.enhanced_relations {
             if let RuntimeLayer::Basic {
@@ -602,7 +704,7 @@ impl Program {
     }
 
     fn has_node_or_span_filters(&self) -> bool {
-        !self.relations.is_empty()
+        !self.definition.relations.is_empty()
             || !self.enhanced_relations.is_empty()
             || !self.node_constraints.is_empty()
             || !self.definition.annotation_constraints.is_empty()
@@ -675,27 +777,20 @@ impl Program {
         Ok(true)
     }
 
-    pub(crate) fn matches<S: TokenSequence + ?Sized, A: AssertionLookup>(
+    pub(super) fn matches<S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
         budget: &mut MatchBudget<'_>,
         predicates: &PredicateSession<'_>,
-        tokens: &S,
+        sentence: &mut EvaluatedSentence<'_, S>,
         assertions: &mut A,
-        enhanced_graph: Option<&EnhancedGraph>,
     ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
         if self.variable_attributes.is_empty()
             && !self.definition.inspection.candidates
             && !self.definition.inspection.witnesses
         {
-            self.matches_in_mode::<false, _, _>(
-                budget,
-                predicates,
-                tokens,
-                assertions,
-                enhanced_graph,
-            )
+            self.matches_in_mode::<false, _, _>(budget, predicates, sentence, assertions)
         } else {
-            self.matches_with_values(budget, predicates, tokens, assertions, enhanced_graph)
+            self.matches_with_values(budget, predicates, sentence, assertions)
         }
     }
 
@@ -704,21 +799,21 @@ impl Program {
         &self,
         budget: &mut MatchBudget<'_>,
         predicates: &PredicateSession<'_>,
-        tokens: &S,
+        sentence: &mut EvaluatedSentence<'_, S>,
         assertions: &mut A,
-        enhanced_graph: Option<&EnhancedGraph>,
     ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
-        self.matches_in_mode::<true, _, _>(budget, predicates, tokens, assertions, enhanced_graph)
+        self.matches_in_mode::<true, _, _>(budget, predicates, sentence, assertions)
     }
 
     fn matches_in_mode<const HAS_VALUES: bool, S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
         budget: &mut MatchBudget<'_>,
         predicates: &PredicateSession<'_>,
-        tokens: &S,
+        sentence: &mut EvaluatedSentence<'_, S>,
         assertions: &mut A,
-        enhanced_graph: Option<&EnhancedGraph>,
     ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
+        let tokens = sentence.tokens;
+        let enhanced_graph = sentence.graph;
         budget.output.check()?;
         if enhanced_graph.is_none() && self.has_enhanced_relations() {
             return Ok(Vec::new());
@@ -790,9 +885,29 @@ impl Program {
             && !span_search
                 .as_ref()
                 .is_some_and(SpanSearch::covers_all_spans);
-        let graph_index = (!self.enhanced_relations.is_empty())
-            .then(|| SentenceGraphIndex::build(self, tokens, enhanced_graph, budget))
-            .transpose()?;
+        let local;
+        let graph_index = if self.enhanced_relations.is_empty() {
+            None
+        } else if !use_oracle
+            && self
+                .enhanced_relations
+                .iter()
+                .all(|r| matches!(r.layer, RuntimeLayer::Basic { .. }) && r.regular.is_none())
+        {
+            if sentence.basic.is_none() {
+                sentence.basic = Some(SentenceGraphIndex::build(
+                    self,
+                    tokens,
+                    enhanced_graph,
+                    budget,
+                )?);
+            }
+            sentence.basic.as_ref()
+        } else {
+            sentence.basic = None;
+            local = SentenceGraphIndex::build(self, tokens, enhanced_graph, budget)?;
+            Some(&local)
+        };
         if !HAS_VALUES
             && !use_oracle
             && directed.is_none()
@@ -805,7 +920,7 @@ impl Program {
                 predicates,
                 tokens,
                 enhanced_graph,
-                graph_index.as_ref(),
+                graph_index,
                 alternate_projection.as_ref(),
                 check_span_constraints,
                 span_probes,
@@ -859,6 +974,7 @@ impl Program {
                         predicates,
                         &candidate,
                         tokens,
+                        graph_index,
                         &mut basic_observation_usable,
                         &mut counts,
                     )
@@ -877,11 +993,12 @@ impl Program {
                     continue;
                 }
                 let assignments = self.enhanced_assignments(
+                    predicates,
                     budget,
                     &candidate,
                     tokens,
                     enhanced_graph,
-                    graph_index.as_ref(),
+                    graph_index,
                 )?;
                 let assignments = document::extend_assignments(
                     budget,
@@ -976,7 +1093,7 @@ impl Program {
                 }
                 for assignment in assignments {
                     let graph_bytes =
-                        if self.enhanced_relations.is_empty() && assignment.document.is_empty() {
+                        if self.enhanced_relations.is_empty() && assignment.extra.is_empty() {
                             0
                         } else {
                             self.public_graph_bytes(budget, assignment, tokens, enhanced_graph)?
@@ -999,7 +1116,7 @@ impl Program {
                     budget.output.reserve_vec(&mut matches, 1)?;
                     if !assignment.nodes.is_empty()
                         || !assignment.edges.is_empty()
-                        || !assignment.document.is_empty()
+                        || !assignment.extra.is_empty()
                     {
                         budget.output.reserve(graph_bytes)?;
                     }
@@ -1028,7 +1145,7 @@ impl Program {
                                         let comparisons = other.assignments.len().saturating_mul(
                                             1 + assignment.nodes.len()
                                                 + assignment.edges.len()
-                                                + assignment.document.len(),
+                                                + assignment.extra.len(),
                                         );
                                         budget.interpretation(
                                             &self.definition.name,
@@ -1054,7 +1171,7 @@ impl Program {
                             assignment,
                             tokens,
                             enhanced_graph,
-                            graph_index.as_ref(),
+                            graph_index,
                             budget,
                         )?
                     } else {
@@ -1071,6 +1188,9 @@ impl Program {
                             .reserve(counts.iter().map(|binding| binding.name().len()).sum())?;
                         let mut bindings = graph_bindings.into_vec();
                         bindings.extend(counts.iter().cloned());
+                        if !assignment.extra.is_empty() {
+                            bindings.sort();
+                        }
                         graph_bindings = bindings.into_boxed_slice();
                     }
                     if let Some(measures) = measures {
@@ -1157,6 +1277,7 @@ impl Program {
                 predicates,
                 &candidate,
                 tokens,
+                graph_index,
                 &mut basic_observation_usable,
                 &mut counts,
             ) {
@@ -1173,8 +1294,14 @@ impl Program {
             {
                 continue;
             }
-            let assignments =
-                self.enhanced_assignments(budget, &candidate, tokens, enhanced_graph, graph_index)?;
+            let assignments = self.enhanced_assignments(
+                predicates,
+                budget,
+                &candidate,
+                tokens,
+                enhanced_graph,
+                graph_index,
+            )?;
             let assignments = document::extend_assignments(
                 budget,
                 &self.definition,
@@ -1211,7 +1338,7 @@ impl Program {
             };
             for assignment in &assignments {
                 let graph_bytes =
-                    if self.enhanced_relations.is_empty() && assignment.document.is_empty() {
+                    if self.enhanced_relations.is_empty() && assignment.extra.is_empty() {
                         0
                     } else {
                         self.public_graph_bytes(budget, assignment, tokens, enhanced_graph)?
@@ -1232,7 +1359,7 @@ impl Program {
                 budget.output.reserve_vec(&mut matches, 1)?;
                 if !assignment.nodes.is_empty()
                     || !assignment.edges.is_empty()
-                    || !assignment.document.is_empty()
+                    || !assignment.extra.is_empty()
                 {
                     budget.output.reserve(graph_bytes)?;
                 }
@@ -1248,6 +1375,9 @@ impl Program {
                         .reserve(counts.iter().map(|binding| binding.name().len()).sum())?;
                     let mut bindings = graph_bindings.into_vec();
                     bindings.extend(counts.iter().cloned());
+                    if !assignment.extra.is_empty() {
+                        bindings.sort();
+                    }
                     graph_bindings = bindings.into_boxed_slice();
                 }
                 if let Some(measures) = measures.as_ref() {
@@ -1392,28 +1522,32 @@ impl Program {
     /// resolve, and the matched label stays readable as the dependent
     /// capture's own `dep.rel`.
     ///
-    /// The HEAD parse happens here, once per check, so a formatting oddity
-    /// such as `"00"` cannot produce a string-inequality false negative. A
-    /// token missing either attribute, or carrying an unparseable HEAD, fails
-    /// the constraint: the existing three-valued attribute rule collapsed to
-    /// a filter, never a match-time diagnostic.
+    /// Both the sentence index and the fallback scan compare numeric HEAD
+    /// values, so leading zeros do not change which token a head designates.
     fn relations_hold<S: TokenSequence + ?Sized>(
         &self,
         predicates: &PredicateSession<'_>,
         candidate: &Candidate,
         tokens: &S,
+        graph_index: Option<&SentenceGraphIndex<'_>>,
         basic_observation_usable: &mut Option<bool>,
         counts: &mut Vec<GraphBinding>,
     ) -> bool {
+        #[cfg(test)]
+        let graph_index = graph_index.filter(|_| !tests::UNPRUNED_ORACLE.get());
         self.relations.iter().all(|relation| {
             let Some((head_start, _)) = candidate.slots[relation.head.index()] else {
                 return false;
             };
-            match &relation.target {
-                RuntimeRelationTarget::Captured {
-                    capture: dependent,
-                    polarity,
-                } => {
+            let basic = graph_index.filter(|index| head_start < index.basic_parent.len());
+            match (&relation.target, basic) {
+                (
+                    RuntimeRelationTarget::Captured {
+                        capture: dependent,
+                        polarity,
+                    },
+                    _,
+                ) => {
                     let Some((dependent_start, _)) = candidate.slots[dependent.index()] else {
                         return false;
                     };
@@ -1431,84 +1565,22 @@ impl Program {
                         RelationPolarity::Negative => !exists,
                     }
                 }
-                RuntimeRelationTarget::Anonymous(polarity) => {
-                    if !dependency_observation_is_usable(relation, tokens) {
-                        return false;
-                    }
-                    let exists = (0..tokens.len()).any(|dependent_start| {
-                        relation_matches_token(relation, tokens, dependent_start, head_start)
-                    });
-                    match polarity {
-                        RelationPolarity::Positive => exists,
-                        RelationPolarity::Negative => !exists,
-                    }
-                }
-                RuntimeRelationTarget::Predicate {
-                    requirement,
-                    predicates: target_predicates,
-                } => {
-                    let mut unknown = || {
-                        if let DependentRequirement::Measure(name) = requirement {
-                            counts.push(GraphBinding::Count {
-                                name: name.clone(),
-                                value: None,
-                            });
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if !*basic_observation_usable
-                        .get_or_insert_with(|| dependency_observation_is_usable(relation, tokens))
-                    {
-                        return unknown();
-                    }
-                    let mut count = 0;
-                    for dependent_start in 0..tokens.len() {
-                        if !relation_matches_token(relation, tokens, dependent_start, head_start) {
-                            continue;
-                        }
-                        let witness = target_predicates.iter().any(|(predicate, _)| {
-                            predicates.matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(
-                                *predicate,
-                                tokens,
-                                dependent_start,
-                            )
-                        });
-                        if !witness
-                            && *requirement != DependentRequirement::Exists
-                            && target_predicates
-                                .iter()
-                                .flat_map(|(_, scalars)| scalars)
-                                .any(|attribute| {
-                                    tokens.value_locator(dependent_start, attribute).is_none()
-                                })
-                        {
-                            return unknown();
-                        }
-                        if witness {
-                            match requirement {
-                                DependentRequirement::Exists => return true,
-                                DependentRequirement::Absent => return false,
-                                DependentRequirement::Count { .. }
-                                | DependentRequirement::Measure(_) => count += 1,
-                            }
-                        }
-                    }
-                    if let Some(name) = requirement.binding() {
-                        counts.push(GraphBinding::Count {
-                            name: name.clone(),
-                            value: Some(count),
-                        });
-                    }
-                    match requirement {
-                        DependentRequirement::Exists => false,
-                        DependentRequirement::Absent | DependentRequirement::Measure(_) => true,
-                        DependentRequirement::Count { min, max, .. } => {
-                            count >= *min && max.is_none_or(|upper| count <= upper)
-                        }
-                    }
-                }
+                (target, Some(index)) => target.dependents_hold(
+                    predicates,
+                    tokens,
+                    index.basic_usable,
+                    index.matching_children(head_start, &relation.labels),
+                    counts,
+                ),
+                (target, None) => target.dependents_hold(
+                    predicates,
+                    tokens,
+                    *basic_observation_usable
+                        .get_or_insert_with(|| dependency_observation_is_usable(relation, tokens)),
+                    (0..tokens.len())
+                        .filter(|&i| relation_matches_token(relation, tokens, i, head_start)),
+                    counts,
+                ),
             }
         })
     }
@@ -1556,8 +1628,51 @@ impl Program {
         Ok(bindings)
     }
 
+    fn graph_filters_hold<S: TokenSequence + ?Sized>(
+        &self,
+        predicates: &PredicateSession<'_>,
+        tokens: &S,
+        index: &SentenceGraphIndex<'_>,
+        assignment: &mut GraphAssignment,
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<bool, MatchResourceError> {
+        for filter in &self.graph_filters {
+            let ExecutionGraphBindingDecl::Node(name) =
+                &self.definition.graph_bindings[filter.head]
+            else {
+                return Ok(false);
+            };
+            let Some(&EnhancedNodeId::Word { token_index }) = assignment.nodes.get(name) else {
+                return Ok(false);
+            };
+            let children = index.basic_children(token_index);
+            budget.work(&self.definition.name, 1 + children.len())?;
+            let dependents = index.matching_children(token_index, &filter.labels);
+            if let RuntimeRelationTarget::Predicate { requirement, .. } = &filter.target
+                && let Some(binding) = requirement.binding()
+            {
+                budget.allocate(
+                    &self.definition.name,
+                    size_of::<GraphBinding>() + binding.len(),
+                )?;
+            }
+            if !filter.target.dependents_hold(
+                predicates,
+                tokens,
+                index.basic_usable,
+                dependents,
+                &mut assignment.extra,
+            ) {
+                return Ok(false);
+            }
+        }
+        assignment.extra.sort();
+        Ok(true)
+    }
+
     fn enhanced_assignments<S: TokenSequence + ?Sized>(
         &self,
+        predicates: &PredicateSession<'_>,
         budget: &mut MatchBudget<'_>,
         candidate: &Candidate,
         tokens: &S,
@@ -1602,6 +1717,22 @@ impl Program {
             self.basic_binders_are_distinct(candidate, assignment)
                 && self.node_constraints_hold(candidate, tokens, assignment)
         });
+        if !self.graph_filters.is_empty() {
+            let mut i = 0;
+            while i < assignments.len() {
+                if self.graph_filters_hold(
+                    predicates,
+                    tokens,
+                    graph_index,
+                    &mut assignments[i],
+                    budget,
+                )? {
+                    i += 1;
+                } else {
+                    assignments.swap_remove(i);
+                }
+            }
+        }
         if assignments.len() <= 1 {
             return Ok(assignments);
         }
@@ -1784,7 +1915,7 @@ impl Program {
         // relation-bearing catalog cannot bind against a schema that lacks
         // them, which `SchemaBindError::MissingKeys` reports by name before
         // any matching begins.
-        if !self.relations.is_empty() {
+        if !self.definition.relations.is_empty() {
             attributes.push(dependency_head_key());
             attributes.push(dependency_relation_key());
             for relation in &self.definition.relations {
@@ -2247,7 +2378,7 @@ impl Program {
                     })
                 }
             })
-            .chain(assignment.document.iter().cloned())
+            .chain(assignment.extra.iter().cloned())
             .collect()
     }
 }
@@ -2680,7 +2811,25 @@ fn compile_enhanced_endpoint(endpoint: &ExecutionEnhancedEndpoint) -> RuntimeEnh
     }
 }
 
+pub(super) struct EvaluatedSentence<'a, S: ?Sized> {
+    tokens: &'a S,
+    graph: Option<&'a EnhancedGraph>,
+    // Regular paths charge rootedness checks to each definition's work budget.
+    basic: Option<SentenceGraphIndex<'a>>,
+}
+
+impl<'a, S: ?Sized> EvaluatedSentence<'a, S> {
+    pub(super) fn new(tokens: &'a S, graph: Option<&'a EnhancedGraph>) -> Self {
+        Self {
+            tokens,
+            graph,
+            basic: None,
+        }
+    }
+}
+
 struct SentenceGraphIndex<'a> {
+    basic_usable: bool,
     basic_rooted: Vec<bool>,
     basic_parent: Vec<Option<(usize, &'a str)>>,
     basic_by_head_offsets: Vec<u32>,
@@ -2720,35 +2869,46 @@ impl<'a> SentenceGraphIndex<'a> {
         let mut basic_parent = Vec::new();
         let mut basic_by_head_offsets = Vec::new();
         let mut basic_by_head_deps = Vec::new();
-        if let Some(RuntimeLayer::Basic {
-            head_attribute,
-            relation_attribute,
-        }) = program
+        let mut basic_usable = true;
+        let basic_attributes = program
             .enhanced_relations
             .iter()
-            .map(|relation| &relation.layer)
-            .find(|layer| matches!(layer, RuntimeLayer::Basic { .. }))
-        {
+            .find_map(|relation| match &relation.layer {
+                RuntimeLayer::Basic {
+                    head_attribute,
+                    relation_attribute,
+                } => Some((head_attribute, relation_attribute)),
+                _ => None,
+            })
+            .or_else(|| {
+                program
+                    .graph_filters
+                    .first()
+                    .map(|filter| (&filter.head_attribute, &filter.relation_attribute))
+            });
+        if let Some((head_attribute, relation_attribute)) = basic_attributes {
             basic_parent = Vec::with_capacity(n);
             let mut head_counts = vec![0u32; n];
             let mut total_basic = 0usize;
             for token_index in 0..n {
-                let edge = match (
+                let edge = if let (
+                    Some(AttributeValueRef::Scalar(head)),
+                    Some(AttributeValueRef::Scalar(label)),
+                ) = (
                     tokens.value_locator(token_index, head_attribute),
                     tokens.value_locator(token_index, relation_attribute),
                 ) {
-                    (
-                        Some(AttributeValueRef::Scalar(head)),
-                        Some(AttributeValueRef::Scalar(label)),
-                    ) => {
-                        let head = head.parse::<usize>().ok();
-                        if regular_basic && head == Some(0) && !label.is_empty() && label != "_" {
-                            pending.push(token_index);
-                        }
-                        head.filter(|head| (1..=n).contains(head))
-                            .map(|head| (head - 1, label))
+                    let head = head.parse::<usize>().ok();
+                    basic_usable &=
+                        head.is_some_and(|id| id <= n) && !label.is_empty() && label != "_";
+                    if regular_basic && head == Some(0) && !label.is_empty() && label != "_" {
+                        pending.push(token_index);
                     }
-                    _ => None,
+                    head.filter(|head| (1..=n).contains(head))
+                        .map(|head| (head - 1, label))
+                } else {
+                    basic_usable = false;
+                    None
                 };
                 if let Some((head, _)) = edge {
                     head_counts[head] += 1;
@@ -2847,6 +3007,7 @@ impl<'a> SentenceGraphIndex<'a> {
         }
 
         let mut index = Self {
+            basic_usable,
             basic_rooted,
             basic_parent,
             basic_by_head_offsets,
@@ -2873,6 +3034,19 @@ impl<'a> SentenceGraphIndex<'a> {
             }
         }
         Ok(index)
+    }
+
+    fn matching_children<'b>(
+        &'b self,
+        head: usize,
+        labels: &'b RelationLabels<RelationLabel>,
+    ) -> impl Iterator<Item = usize> + 'b {
+        self.basic_children(head)
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| {
+                self.basic_parent[i].is_some_and(|(_, label)| relation_label_matches(labels, label))
+            })
     }
 
     #[inline]
@@ -4878,11 +5052,11 @@ mod tests {
         for (name, source) in [
             (
                 "ud-nonprojectivity.lx",
-                include_str!("../../../../patterns/ud-nonprojectivity.lx"),
+                include_str!("../../../../patterns/dependency-structure/nonprojectivity.lx"),
             ),
             (
                 "ud-subtree-profile.lx",
-                include_str!("../../../../patterns/ud-subtree-profile.lx"),
+                include_str!("../../../../patterns/dependency-structure/subtree-profiles.lx"),
             ),
         ] {
             let compiled =
@@ -4919,6 +5093,9 @@ mod tests {
             where $h -[obj]-> $a, $h -[*]-> $b, $h -[nmod]-> $c.
         pattern chain := any_order((?<a> []), (?<b> []), (?<c> []), (?<d> []))
             where $a -[*]-> $b, $b -[*]-> $c, $c -[*]-> $d.
+        pattern isolated := h:[] where parent:[] -[*]-> $h, not $h -[family(obj)]-> _.
+        pattern children := h:[] where $h -[*]-> d:[], count($h -[obj|nmod]-> [upos=NOUN]) as $k.
+        pattern mixed := h:[] where $h -[enhanced *]-> d:[], $h -[obj]-> [upos=NOUN].
     ";
 
     #[hegel::test(test_cases = 240, derandomize = true)]
@@ -5003,6 +5180,140 @@ mod tests {
             );
             assert_eq!(query(format!("d:[] -[{layer}path(^.+)]-> $v")), expected);
         }
+    }
+
+    #[hegel::test(test_cases = 200, derandomize = true)]
+    fn graph_head_filters_match_a_parent_walk_and_child_census(tc: hegel::TestCase) {
+        let sentence = draw_sentence(&tc)
+            .lines()
+            .map(|line| {
+                let mut fields = line.split('\t').collect::<Vec<_>>();
+                if !fields[0].contains('.')
+                    && tc.draw(generators::integers::<u8>().max_value(3)) == 0
+                {
+                    fields[3] = "_";
+                }
+                fields.join("\t") + "\n"
+            })
+            .collect::<String>();
+        tc.note(&sentence);
+        let expected = graph_filter_oracle(&sentence);
+        tc.target(expected.len() as f64);
+        let read = crate::corpus::conllu::Reader::new(sentence.as_bytes(), "filters")
+            .next()
+            .unwrap()
+            .unwrap();
+        for edge in [
+            "$v -[path(nmod* obj)]-> n:[text=w & lemma=w]",
+            "n:[text=w & lemma=w] -[path(^obj ^nmod*)]-> $v",
+        ] {
+            let source = format!(
+                "
+                absent := v:[] where {edge}, not $n -[obj]-> [upos=NOUN].
+                present := v:[] where $n -[obj]-> [upos=NOUN], {edge}.
+                census := v:[] where {edge}, count($n -[obj]-> [upos=NOUN]) as $k.
+            "
+            );
+            let bound = compile_catalog(
+                PatternSource::named("filters.lx", &source),
+                CompileLimits::default(),
+            )
+            .unwrap()
+            .matcher
+            .bind(&crate::corpus::conllu::token_schema())
+            .unwrap();
+            let input = BoundSentenceInput::new(
+                read.project(bound.projection()).unwrap(),
+                EnhancedGraphInput::Observation(read.enhanced_graph().clone()),
+            );
+            assert_eq!(
+                bound.find_matches_input(&input).unwrap(),
+                expected,
+                "{edge}"
+            );
+        }
+    }
+
+    fn graph_filter_oracle(sentence: &str) -> Vec<crate::fsm::Match> {
+        use crate::corpus::conllu::EnhancedNodeId;
+        use crate::fsm::{Capture, GraphBinding, GraphNodeAttribute, Match};
+        use crate::token_match::AttributeKey;
+
+        let words: Vec<_> = sentence
+            .lines()
+            .map(|line| line.split('\t').collect::<Vec<_>>())
+            .filter(|row| !row[0].contains('.'))
+            .collect();
+        let parent = |i: usize| words[i][6].parse::<usize>().unwrap().checked_sub(1);
+        let mut expected = Vec::new();
+        for (n, row) in words.iter().enumerate() {
+            if row[7] != "obj" {
+                continue;
+            }
+            let children =
+                (0..words.len()).filter(|&i| parent(i) == Some(n) && words[i][7] == "obj");
+            let missing = children.clone().any(|i| words[i][3] == "_");
+            let count = children.filter(|&i| words[i][3] == "NOUN").count();
+            let existence = match (count, missing) {
+                (0, true) => None,
+                (0, false) => Some("absent"),
+                _ => Some("present"),
+            };
+
+            let attribute = |name: &str, value: &str| GraphNodeAttribute {
+                name: AttributeKey::new(name).unwrap(),
+                value: value.into(),
+            };
+            let node = GraphBinding::Node {
+                name: "n".into(),
+                node: EnhancedNodeId::Word { token_index: n },
+                attributes: [
+                    attribute("node.kind", "word"),
+                    attribute("node.id", row[0]),
+                    attribute("text", row[1]),
+                    attribute("lemma", row[2]),
+                    attribute("upos", row[3]),
+                ]
+                .into_iter()
+                .filter(|a| a.value != "_")
+                .collect(),
+            };
+            let mut v = parent(n).unwrap();
+            loop {
+                for pattern in std::iter::once("census").chain(existence) {
+                    let mut bindings = vec![node.clone()];
+                    if pattern == "census" {
+                        bindings.push(GraphBinding::Count {
+                            name: "k".into(),
+                            value: (!missing).then_some(count),
+                        });
+                    }
+                    expected.push(Match {
+                        pattern: pattern.into(),
+                        start: v,
+                        end: v + 1,
+                        captures: Box::new([Capture {
+                            name: "v".into(),
+                            path: format!("{pattern}/v").into(),
+                            start: v,
+                            end: v + 1,
+                        }]),
+                        graph_bindings: bindings.into_boxed_slice(),
+                        witnesses: Box::default(),
+                        interpretations: Box::default(),
+                        lexical: None,
+                    });
+                }
+                if words[v][7] != "nmod" {
+                    break;
+                }
+                v = parent(v).unwrap();
+            }
+        }
+        expected.sort_by(|a, b| {
+            (a.start, &a.pattern, &a.graph_bindings).cmp(&(b.start, &b.pattern, &b.graph_bindings))
+        });
+        expected
     }
 
     const UPOS: [&str; 3] = ["VERB", "NOUN", "NOUN"];

@@ -1081,7 +1081,7 @@ mod tests {
         pattern paragraph := [] $ followed_by([], within=paragraph).";
     const CONLLU_CATALOG: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../patterns/psycholinguistics.lx"
+        "/../patterns/processing/reading-predictors.lx"
     ));
 
     #[test]

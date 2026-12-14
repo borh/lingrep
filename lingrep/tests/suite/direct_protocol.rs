@@ -279,6 +279,125 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
 }
 
 #[test]
+fn object_counts_and_summary_keys_survive_batch_and_storage_boundaries() {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("objects.conllu");
+    let artifact = directory.path().join("objects.lingcorpus");
+    let mut corpus = String::new();
+    let mut expected = Vec::new();
+    let mut totals = BTreeMap::new();
+    let numbers = ["_", "Number=Sing", "Number=Plur", "Number=Plur,Sing"];
+    for ordinal in 0..500 {
+        let number = numbers[ordinal % numbers.len()];
+        let lemma = if ordinal % 3 == 0 { "本" } else { "猫" };
+        writeln!(corpus, "# sent_id = {ordinal}").unwrap();
+        writeln!(corpus, "1\tv\tv\tVERB\t_\t_\t0\troot\t0:root\t_").unwrap();
+        writeln!(
+            corpus,
+            "2\t{lemma}\t{lemma}\tNOUN\t_\t{number}\t1\tobj\t1:obj\t_"
+        )
+        .unwrap();
+        let mut count = 0;
+        let mut id = 3;
+        let mut choices = ordinal / numbers.len();
+        for _ in 0..3 {
+            let choice = choices % 5;
+            choices /= 5;
+            let (word, head, rel) = match choice {
+                0 => continue,
+                1 => {
+                    count += 1;
+                    ("を", 2, "case")
+                }
+                2 => ("が", 2, "case"),
+                3 => ("を", 2, "mark"),
+                _ => ("を", 1, "case"),
+            };
+            writeln!(
+                corpus,
+                "{id}\t{word}\t{word}\tADP\t_\t_\t{head}\t{rel}\t{head}:{rel}\t_"
+            )
+            .unwrap();
+            id += 1;
+        }
+        corpus.push('\n');
+        if number.contains("Plur") {
+            let key = (lemma.to_string(), count.to_string());
+            *totals.entry(key.clone()).or_insert(0u64) += 1;
+            expected.push((ordinal as u64, key));
+        }
+    }
+    std::fs::write(&input, corpus).unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&input)
+        .assert()
+        .success();
+    let key = |fields: &Value| {
+        (
+            fields[0]["value"].as_str().unwrap().to_owned(),
+            fields[1]["value"].as_str().unwrap().to_owned(),
+        )
+    };
+    for layer in ["", "enhanced "] {
+        let pattern = format!(
+            "key: [$n.lemma, $k]\nobjects := v:[upos=VERB] where $v -[{layer}obj]-> n:[feat.Number has Plur], count($n -[case]-> [text=を]) as $k."
+        );
+        let run = |command: &str, prepared: bool| {
+            let mut cli = lingrep();
+            cli.args(["--json", command, "--pattern", &pattern]);
+            cli.args([
+                if command == "matches" {
+                    "--limit"
+                } else {
+                    "--top"
+                },
+                "all",
+            ]);
+            if prepared {
+                cli.args(["--workers", "3", "--batch-sentences", "17", "--corpus"])
+                    .arg(&artifact);
+            } else {
+                cli.args(["--workers", "1", "--batch-sentences", "257"])
+                    .arg(&input);
+            }
+            let output = cli.assert().success();
+            let bytes = &output.get_output().stdout;
+            validate_query_jsonl(bytes).unwrap();
+            parse_jsonl(bytes)
+                .into_iter()
+                .filter(|e| e["type"] == "match" || e["type"] == "summary")
+                .map(|e| e["data"].clone())
+                .collect::<Vec<_>>()
+        };
+        let matches = run("matches", false);
+        assert_eq!(matches, run("matches", true));
+        let keys = matches
+            .iter()
+            .map(|m| {
+                (
+                    m["corpus_sentence_ordinal"].as_u64().unwrap(),
+                    key(&m["key"]),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(keys, expected);
+        let summaries = run("summarize", false);
+        assert_eq!(summaries, run("summarize", true));
+        assert_eq!(summaries.len(), totals.len());
+        let actual = summaries
+            .iter()
+            .map(|row| (key(&row["group"]["fields"]), row["count"].as_u64().unwrap()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(actual, totals);
+    }
+}
+
+#[test]
 fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
     let directory = TempDir::new().unwrap();
     let input = directory.path().join("enhanced.conllu");
@@ -427,7 +546,7 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
     let catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("patterns/ud-dependency.lx");
+        .join("patterns/dependency-structure/basic-dependencies.lx");
     let artifact = directory.path().join("ja-gsd.lingcorpus");
 
     let direct = lingrep()
@@ -796,7 +915,7 @@ fn sudachi_portable_catalog_publishes_nonzero_context_without_unidic_fields() {
         .arg("--profile")
         .arg("morphology")
         .arg("--patterns")
-        .arg(repository.join("patterns/portable-content-words.lx"))
+        .arg(repository.join("patterns/lexicon/content-words.lx"))
         .arg("--context")
         .arg("1")
         .arg("--progress")
@@ -844,7 +963,7 @@ fn a_sudachi_artifact_is_queryable_and_agrees_with_the_direct_run() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();
-    let catalog = repository.join("patterns/portable-content-words.lx");
+    let catalog = repository.join("patterns/lexicon/content-words.lx");
     let sudachi = |mut command: assert_cmd::Command| {
         command
             .arg("--analyzer")

@@ -31,8 +31,8 @@ Capabilities:
   [sampling](docs/cli-usage-guide.md#sampling-a-corpus-with---sample), and
   reusable [prepared corpora](docs/cli-usage-guide.md#prepared-v1-corpora)
 - [N-gram](docs/ngram-analysis.md), [gravity](docs/gravity-analysis.md),
-  [collexeme](patterns/collexeme.lx), and
-  [distinctive collexeme](patterns/alternation.lx) analyses
+  [collexeme](patterns/constructions/collexemes.lx), and
+  [distinctive collexeme](patterns/constructions/construction-alternations.lx) analyses
 - Interactive [terminal explorer](docs/tui-guide.md) and
   [web interface](docs/deployment-guide.md)
 
@@ -157,6 +157,51 @@ print(Tokenizer().tokenize("猫が眠る。"))  # ['猫', 'が', '眠る', '。'
 
 On first use, `Tokenizer()` downloads UniDic CWJ if no dictionary is configured
 or installed. [Python guide](https://github.com/borh/lingrep/blob/main/docs/python-guide.md)
+
+## Pattern catalogs
+
+Choose a research question under [patterns/](patterns). Each file is a
+standalone catalog. Paths use a topic directory and a lowercase filename
+with words separated by hyphens. For an existing script, update the path
+after moving from the flat catalog layout. Pattern names are unchanged.
+
+| Topic | What to search for |
+| --- | --- |
+| [Argument structure](patterns/argument-structure) | Valency, passive agents, object realization and Japanese word order |
+| [Constructions](patterns/constructions) | Relative clauses, alternations, collexemes, correlative concord and reduplication |
+| [Dependency structure](patterns/dependency-structure) | Crossing edges, subtree shapes, enhanced arguments and propagation |
+| [Discourse](patterns/discourse) | Japanese sentence endings and English comment register |
+| [Lexicon](patterns/lexicon) | N-grams, POS distributions, content words and collocations |
+| [Processing](patterns/processing) | English agreement environments and Japanese reading predictors |
+| [Diagnostics](patterns/diagnostics) | Smoke tests and bounded counting probes |
+
+### Three searches on annotated sentences
+
+Run these on the corresponding Universal Dependencies CoNLL-U files.
+Use `--json` to inspect the words bound to each role.
+
+```sh
+ling matches --input-format conllu --patterns patterns/processing/english-agreement.lx en_ewt-ud-test.conllu
+ling matches --input-format conllu --patterns patterns/constructions/english-relative-clauses.lx en_ewt-ud-test.conllu
+ling matches --input-format conllu --patterns patterns/argument-structure/japanese-word-order.lx ja_gsd-ud-test.conllu
+```
+
+- **Agreement.** In *The key to the rooms fits*, the singular subject
+  and plural intervening noun give `verb_singular_plural`. Compare it with
+  *The key to the room fits*. The catalog separates finite verbs from
+  auxiliaries and copulas. Some carriers, including modals, have no overt
+  number contrast. These counts describe [environments for agreement
+  attraction](https://doi.org/10.1016/j.jml.2009.04.002), not error rates.
+- **Relative clauses.** Compare *the book that I read* with *the book I
+  read*. The [English UD analysis](https://universaldependencies.org/en/dep/acl-relcl.html)
+  can attach *that* as the basic object and *book* as the enhanced object.
+  A single clause can count in both series. Compare the two series by
+  sentence and clause head. Missing DEPS cannot establish a gap.
+- **Japanese word order.** Compare 彼が本を読む with 本を彼が読む.
+  The catalog orders nominal heads that depend on the same verb and checks
+  each [case particle](https://universaldependencies.org/ja/dep/case.html)
+  on its own head. In `osv_ga_wo`, the suffix lists the subject marker
+  first. A clause with an omitted argument falls outside the comparison.
 
 ## Documentation
 

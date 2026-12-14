@@ -425,7 +425,7 @@ the available annotation kinds and their coordinates.
 ### Occurrence measurements
 
 The [occurrence measurement example](../examples/occurrence-measures.lx) and
-[psycholinguistics catalog](../patterns/psycholinguistics.lx) provide reusable
+[psycholinguistics catalog](../patterns/processing/reading-predictors.lx) provide reusable
 patterns for sentence dependency complexity and Japanese reading predictors.
 Prepare the input with the required token and span annotations. See
 [occurrence measurements](pattern-language-reference.md#occurrence-measurements)
@@ -809,7 +809,7 @@ sentence. The clause applies to the whole catalog. `table` and `contrast`
 accept document metadata conditions.
 
 ```bash
-ling matches --patterns patterns/sentence-final.lx \
+ling matches --patterns patterns/discourse/sentence-final.lx \
   --where '@document.subject_area = 社会学 & (@document.year >= 2010 | @document.keywords contains 農学)' \
   corpus/
 ```
@@ -1083,7 +1083,7 @@ or `soranoha-tei` for the annotated edition.
 
 ```bash
 ling matches --input-format soranoha \
-  --patterns patterns/sentence-final.lx \
+  --patterns patterns/discourse/sentence-final.lx \
   --where '@document.ndc contains "913"' \
   --source-metadata @document.identifier --source-metadata @document.release \
   soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip

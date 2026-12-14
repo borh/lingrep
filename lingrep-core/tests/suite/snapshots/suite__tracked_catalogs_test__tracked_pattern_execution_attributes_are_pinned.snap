@@ -3,32 +3,35 @@ source: lingrep-core/tests/suite/tracked_catalogs_test.rs
 description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: observed
 ---
-patterns/alternation.lx: lemma, norm, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3
-patterns/collexeme.lx: lemma, norm, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2
-patterns/comment-register.lx: dep.head, dep.rel, feat.Tense, feat.VerbForm, lemma, text, upos
-patterns/concord.lx: lemma, text, unidic.cform, unidic.pos1, unidic.pos2
-patterns/counting.lx: unidic.orthbase, unidic.pos1, unidic.pos2
-patterns/distributions.lx: unidic.pos1, unidic.pos2, unidic.pos3, unidic.pos4, upos
-patterns/double-wo-dep.lx: dep.head, dep.rel, text, upos
-patterns/double-wo.lx: text, unidic.orthbase, unidic.pos1, unidic.pos2
-patterns/ngrams.lx: text, upos
-patterns/npv-collocation.lx: dep.head, dep.rel, lemma, text, upos
-patterns/passive-agent-dep.lx: dep.head, dep.rel, lemma, upos
-patterns/passive-oblique-realization.lx: dep.head, dep.rel, feat.Voice, lemma, upos
-patterns/portable-content-words.lx: upos
-patterns/psycholinguistics.lx: dep.head, dep.rel, lemma, surface, upos
-patterns/reduplication.lx: text, unidic.cform, unidic.kana, unidic.orthbase, unidic.pos1
-patterns/sentence-final.lx: lemma, norm, text, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3, upos
-patterns/sf-experimental.lx: lemma, text, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3, upos
-patterns/sfe.lx: lemma, text, unidic.cform, unidic.pos1, unidic.pos2, unidic.pos3, upos
-patterns/sketch-grammar.lx: lemma, norm, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3
-patterns/test-simple.lx: text
-patterns/ud-dependency.lx: dep.head, dep.rel, text, upos
-patterns/ud-enhanced-argument.lx: dep.enhanced, lemma, upos
-patterns/ud-enhanced-consistency.lx: dep.enhanced, dep.head, dep.rel, lemma, upos
-patterns/ud-enhanced-propagation.lx: dep.enhanced, lemma, upos
-patterns/ud-nonprojectivity.lx: dep.head, dep.rel, upos
-patterns/ud-object-realization.lx: dep.head, dep.rel, lemma, upos
-patterns/ud-subtree-profile.lx: dep.head, dep.rel, upos
-patterns/ud-valency.lx: dep.head, dep.rel, lemma, upos
-patterns/wo-predicate-dep.lx: dep.head, dep.rel, lemma, text, upos, xpos
+patterns/argument-structure/double-wo-dependency.lx: dep.head, dep.rel, text, upos
+patterns/argument-structure/double-wo.lx: text, unidic.orthbase, unidic.pos1, unidic.pos2
+patterns/argument-structure/japanese-word-order.lx: dep.head, dep.rel, lemma, text, upos
+patterns/argument-structure/object-realization.lx: dep.head, dep.rel, lemma, upos
+patterns/argument-structure/passive-agent-dependency.lx: dep.head, dep.rel, lemma, upos
+patterns/argument-structure/passive-oblique-realization.lx: dep.head, dep.rel, feat.Voice, lemma, upos
+patterns/argument-structure/valency.lx: dep.head, dep.rel, lemma, upos
+patterns/argument-structure/wo-predicate-dependency.lx: dep.head, dep.rel, lemma, text, upos, xpos
+patterns/constructions/collexemes.lx: lemma, norm, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2
+patterns/constructions/construction-alternations.lx: lemma, norm, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3
+patterns/constructions/correlative-concord.lx: lemma, text, unidic.cform, unidic.pos1, unidic.pos2
+patterns/constructions/english-relative-clauses.lx: dep.enhanced, dep.head, dep.rel, feat.PronType, lemma, upos
+patterns/constructions/reduplication.lx: text, unidic.cform, unidic.kana, unidic.orthbase, unidic.pos1
+patterns/dependency-structure/basic-dependencies.lx: dep.head, dep.rel, text, upos
+patterns/dependency-structure/enhanced-arguments.lx: dep.enhanced, lemma, upos
+patterns/dependency-structure/enhanced-consistency.lx: dep.enhanced, dep.head, dep.rel, lemma, upos
+patterns/dependency-structure/enhanced-propagation.lx: dep.enhanced, lemma, upos
+patterns/dependency-structure/nonprojectivity.lx: dep.head, dep.rel, upos
+patterns/dependency-structure/subtree-profiles.lx: dep.head, dep.rel, upos
+patterns/diagnostics/bounded-counting.lx: unidic.orthbase, unidic.pos1, unidic.pos2
+patterns/diagnostics/smoke-test.lx: text
+patterns/discourse/comment-register.lx: dep.head, dep.rel, feat.Tense, feat.VerbForm, lemma, text, upos
+patterns/discourse/sentence-final-experimental.lx: lemma, text, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3, upos
+patterns/discourse/sentence-final-expressions.lx: lemma, text, unidic.cform, unidic.pos1, unidic.pos2, unidic.pos3, upos
+patterns/discourse/sentence-final.lx: lemma, norm, text, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3, upos
+patterns/lexicon/content-words.lx: upos
+patterns/lexicon/ngrams.lx: text, upos
+patterns/lexicon/noun-particle-verb.lx: dep.head, dep.rel, lemma, text, upos
+patterns/lexicon/pos-distributions.lx: unidic.pos1, unidic.pos2, unidic.pos3, unidic.pos4, upos
+patterns/lexicon/sketch-grammar.lx: lemma, norm, unidic.cform, unidic.orthbase, unidic.pos1, unidic.pos2, unidic.pos3
+patterns/processing/english-agreement.lx: dep.head, dep.rel, feat.Number, feat.VerbForm, lemma, text, upos
+patterns/processing/reading-predictors.lx: dep.head, dep.rel, lemma, surface, upos

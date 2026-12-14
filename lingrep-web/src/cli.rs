@@ -170,7 +170,7 @@ pub struct Args {
     /// page. Read once at startup; an unreadable file starts an empty editor.
     /// The Sample debugger opens with this file only when the flag is given,
     /// and with a short starter pattern otherwise.
-    /// [default: patterns/sentence-final.lx]
+    /// [default: patterns/discourse/sentence-final.lx]
     #[arg(long = "patterns")]
     pub patterns: Option<PathBuf>,
 
@@ -352,7 +352,12 @@ pub fn read_default_pattern(path: &Path) -> String {
 pub fn resolve_pattern_root(args: &Args) -> PathBuf {
     args.pattern_root
         .clone()
-        .unwrap_or_else(|| crate::catalog_index::default_root(args.patterns_path()))
+        .or_else(|| {
+            args.patterns
+                .as_deref()
+                .map(crate::catalog_index::default_root)
+        })
+        .unwrap_or_else(|| PathBuf::from("patterns"))
 }
 
 impl Args {
@@ -361,7 +366,7 @@ impl Args {
     pub fn patterns_path(&self) -> &Path {
         self.patterns
             .as_deref()
-            .unwrap_or(Path::new("patterns/sentence-final.lx"))
+            .unwrap_or(Path::new("patterns/discourse/sentence-final.lx"))
     }
 }
 
@@ -473,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn patterns_defaults_to_sf_experimental_when_absent() {
+    fn patterns_defaults_to_sentence_final_when_absent() {
         // Supply --dict-path explicitly so the test is deterministic regardless
         // of whether the dev shell's LINGREP_DICTIONARY_PATH satisfies the requirement.
         let args = super::Args::try_parse_from(["lingrep-web", "--dict-path", "/tmp/d"])
@@ -481,7 +486,7 @@ mod tests {
         assert_eq!(args.patterns, None);
         assert_eq!(
             args.patterns_path(),
-            std::path::Path::new("patterns/sentence-final.lx")
+            std::path::Path::new("patterns/discourse/sentence-final.lx")
         );
     }
 

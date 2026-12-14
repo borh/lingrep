@@ -123,8 +123,7 @@ fn collect(root: &Path, current: &Path, depth: usize, found: &mut Vec<(String, A
     }
 }
 
-/// Discovery root implied by a `--patterns` path: its parent directory, so the
-/// stock default `patterns/sentence-final.lx` yields `patterns`.
+/// Discovery root implied by an explicit `--patterns` path.
 ///
 /// A bare filename has an empty parent, which would never open; the current
 /// directory is the intended meaning.
@@ -191,8 +190,8 @@ mod tests {
     #[test]
     fn default_root_is_the_parent_of_the_patterns_path() {
         assert_eq!(
-            default_root(std::path::Path::new("patterns/sentence-final.lx")),
-            std::path::PathBuf::from("patterns")
+            default_root(std::path::Path::new("custom/catalog.lx")),
+            std::path::PathBuf::from("custom")
         );
     }
 

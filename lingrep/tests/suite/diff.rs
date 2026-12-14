@@ -450,7 +450,7 @@ fn a_run_made_with_evidence_and_one_made_without_publish_equal_records() {
             .arg("--patterns")
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../patterns/psycholinguistics.lx"
+                "/../patterns/processing/reading-predictors.lx"
             ))
             .arg(fixture("psycholinguistics.conllu"))
             .output()

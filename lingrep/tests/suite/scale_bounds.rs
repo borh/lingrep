@@ -207,7 +207,7 @@ fn summarize(
 ) -> (Run, Published) {
     let catalog = directory.join("table.lx");
     fs::write(&catalog, TABLE_CATALOG).unwrap();
-    let ngrams = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/ngrams.lx");
+    let ngrams = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/lexicon/ngrams.lx");
     let table = directory.join(format!("{name}.lingtable"));
     let workers = WORKERS.to_string();
     let mut args: Vec<&std::ffi::OsStr> = vec![
@@ -418,7 +418,7 @@ fn window_summary_fits_its_merge_under_a_low_file_limit() {
         &[],
     );
     assert_success(&build.output);
-    let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/ngrams.lx");
+    let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/lexicon/ngrams.lx");
     let args = [
         "--json".as_ref(),
         "summarize".as_ref(),

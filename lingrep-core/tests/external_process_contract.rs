@@ -31,11 +31,11 @@ const STANZA_SEMANTICS_DIGEST: &str =
 // test_implementation_digest_uses_the_rust_manifest_framing.
 const SPACY_FIXTURE_IMPLEMENTATION_MANIFEST_DIGEST: &str =
     "d40fd67b4dac95a6e8901c2dbd0410bf3d7860bcd54c61c94fcb10111c96871a";
-const PORTABLE_CONTENT_WORDS: &str = include_str!("../../patterns/portable-content-words.lx");
+const PORTABLE_CONTENT_WORDS: &str = include_str!("../../patterns/lexicon/content-words.lx");
 
 fn portable_content_catalog(schema: &TokenSchema, projection: &BoundProjection) -> BoundCatalog {
     compile_catalog(
-        PatternSource::named("patterns/portable-content-words.lx", PORTABLE_CONTENT_WORDS),
+        PatternSource::named("patterns/lexicon/content-words.lx", PORTABLE_CONTENT_WORDS),
         CompileLimits::default(),
     )
     .unwrap()

@@ -240,7 +240,7 @@ fn an_intersection_composes_beneath_a_quantifier() {
 
 /// `&` composes through a fragment reference.
 ///
-/// The shape `patterns/double-wo.lx` needs: the intersection lives in a
+/// The shape `patterns/argument-structure/double-wo.lx` needs: the intersection lives in a
 /// fragment, and the emitting pattern only references it.
 #[test]
 fn an_intersection_composes_through_a_fragment_reference() {
@@ -261,7 +261,7 @@ fn an_intersection_composes_through_a_fragment_reference() {
 // This is the sharpest available test, because a careful hand analysis of the
 // same equivalence produced a *wrong* rewrite on the first attempt, and the
 // two-token string `SB` is what caught it. The classes are forced by the
-// predicates `patterns/double-wo.lx` actually uses:
+// predicates `patterns/argument-structure/double-wo.lx` actually uses:
 //
 //   N — ordinary gap token:              in gap, in nbgap, not a boundary
 //   B — `orthBase=　 & unidic.pos1=空白`:   in gap, not in nbgap, IS a boundary
@@ -278,7 +278,7 @@ fragment nbgap := [text=N].
 fragment bnd := [text=B].
 ";
 
-/// The eight branches `patterns/double-wo.lx` ships, verbatim in shape.
+/// The eight branches `patterns/argument-structure/double-wo.lx` ships, verbatim in shape.
 const SHIPPED: &str = "\
   @nbgap{0} @bnd @gap{0,7}
 | @nbgap{1} @bnd @gap{0,6}

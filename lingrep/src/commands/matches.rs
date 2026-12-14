@@ -2074,7 +2074,7 @@ mod tests {
     /// The record stream owes durability at the **logical batch seam**, not at
     /// each record, and that is where the publication win came from: a
     /// per-record flush turns every record into its own `write(2)` and defeats
-    /// the writer's buffer. Measured on `patterns/distributions.lx` over the
+    /// the writer's buffer. Measured on `patterns/lexicon/pos-distributions.lx` over the
     /// tracked corpus, per-record flushing cost 5.6s of the run's 6.0s of
     /// system time and 38% of its wall clock.
     ///

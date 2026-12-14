@@ -1,13 +1,13 @@
 # N-gram analysis with lingrep patterns
 
 The
-[`patterns/ngrams.lx`](../patterns/ngrams.lx) catalog emits overlapping token
+[`patterns/lexicon/ngrams.lx`](../patterns/lexicon/ngrams.lx) catalog emits overlapping token
 windows from one through five tokens, and `ling summarize` counts their
 ordered keys.
 
 ```bash
 ling summarize \
-  --patterns patterns/ngrams.lx \
+  --patterns patterns/lexicon/ngrams.lx \
   --dict-path "$LINGREP_DICTIONARY_PATH" \
   --tsv \
   corpus.jsonl
@@ -21,7 +21,7 @@ Each key records `text` and `upos` separately for every token position. These
 separate fields preserve token boundaries even when a value contains punctuation
 or whitespace. Key publication is all-or-nothing: if either attribute is absent on any token,
 that match contributes to `records_unkeyed` instead of emitting a partial tuple.
-Use `ling coverage --patterns patterns/ngrams.lx ...` to check attribute
+Use `ling coverage --patterns patterns/lexicon/ngrams.lx ...` to check attribute
 coverage for a corpus or analyzer.
 
 To count a linguistic selection, write a smaller catalog. For example, a noun

@@ -142,12 +142,22 @@ result. If the full release check cannot run, report it as pending.
 
 ### Matcher properties and fuzzing after parser or matcher changes
 
-Run the matcher properties to check invariants over generated inputs. After
-parser or matcher changes, run the bounded fuzzing lane for crash-safety
-when `cargo-fuzz` is available.
+Run the matcher gate to compare complete matches against independent models
+of sequence matching and dependency traversal. For prepared queries, also
+check sparse token projections and compare direct and prepared match records
+and summary counts across batch sizes.
 
 ```bash
-cargo test -p lingrep-core --test suite -- matcher_property_tests::
+./scripts/test_matcher_correctness.sh
+cargo test -p lingrep-corpus --lib sparse_block_decoding
+cargo test -p lingrep --test suite object_counts_and_summary_keys
+```
+
+With `cargo-fuzz` available, run the bounded fuzzing lane after parser or
+matcher changes. It checks the compiler for crashes and compares noun,
+verb and noun–verb matches with a direct scan.
+
+```bash
 ./ci.sh --fuzz
 ```
 

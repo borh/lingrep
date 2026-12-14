@@ -235,7 +235,7 @@ fn manifest_with(workload: Vec<crate::campaign::WorkloadInput>) -> Manifest {
         profile_evidence: Some("test".to_owned()),
         ladder_rung: LadderRung::EliminateWork,
         target: None,
-        primary_catalog: "patterns/test-simple.lx".to_owned(),
+        primary_catalog: "patterns/diagnostics/smoke-test.lx".to_owned(),
         primary_metric: Metric::Wall,
         affected_regimes: BTreeSet::new(),
         catalogs: Vec::new(),
@@ -585,7 +585,7 @@ fn a_per_catalog_corpus_mapping_is_sealed_into_the_reconstructed_command() {
         prepared_workload(dependencies),
     ];
     let mut mapping = corpus_mapping(morphology);
-    let dependency_catalog = "patterns/ud-dependency.lx";
+    let dependency_catalog = "patterns/dependency-structure/basic-dependencies.lx";
     mapping.insert(dependency_catalog.to_owned(), dependencies.to_owned());
 
     let campaign = declare_with_catalog_corpora(declaration, mapping)
@@ -809,7 +809,7 @@ fn occupancy_is_the_mean_ratio_against_the_sealed_pool() {
         exec_fingerprint: "blake3:e".to_owned(),
         input_fingerprint: "blake3:i".to_owned(),
         output_digest: "blake3:o".to_owned(),
-        catalog: "patterns/double-wo.lx".to_owned(),
+        catalog: "patterns/argument-structure/double-wo.lx".to_owned(),
         arm,
         block: 0,
         order: 0,
@@ -834,7 +834,7 @@ fn occupancy_is_the_mean_ratio_against_the_sealed_pool() {
     };
     assert_eq!(
         worker_normalized_cpu_occupancy(&campaign)
-            .get("patterns/double-wo.lx")
+            .get("patterns/argument-structure/double-wo.lx")
             .copied(),
         Some(0.5),
     );

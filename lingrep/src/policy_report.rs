@@ -12,7 +12,7 @@ use crate::terminal::RunStderr;
 /// them looking for text their file does not contain.
 ///
 /// Wide enough that a realistic statement survives whole — the longest in
-/// `patterns/sf-experimental.lx` is 85 characters — because the trailing
+/// `patterns/discourse/sentence-final-experimental.lx` is 85 characters — because the trailing
 /// `evidence:` argument is exactly what a researcher is checking when they ask
 /// why a statement selected what it did.
 ///

@@ -34,7 +34,7 @@ criterion. Do not add performance numbers to this guide.
   unit binds loopback by default and expects a reverse proxy (Caddy/Nginx) to
   terminate TLS.
 - `lingrep-corpus/`: immutable V1 prepared-corpus artifacts, identity, provenance,
-  and bounded sentence sources. N-grams are expressed by `patterns/ngrams.lx`;
+  and bounded sentence sources. N-grams are expressed by `patterns/lexicon/ngrams.lx`;
   gravity is an external analysis example over `ling` JSONL.
   `word_vectors` reads the word-vector file that answers `near` tests and
   `ling neighbors`; both binaries use it, so the two select the same values.

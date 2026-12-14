@@ -202,8 +202,15 @@ Use `_` when only existence matters, not the dependent's identity:
   where not $v -[obj]-> [upos=PRON]
                                       no direct object satisfies the complete test
 
-The anonymous form emits once per body match even when several dependents
-match. Neither `_` nor a target predicate adds a capture or result field.
+Each graph assignment survives at most once, even with several matching
+dependents. Neither `_` nor a target predicate adds a capture or result field.
+A graph-bound word can head a basic test or count, in either clause order.
+
+  where $v -[obj]-> n:[], $n -[case]-> [text=を]
+  where $v -[obj]-> n:[], count($n -[case]-> []) as $k
+
+The first keeps each object marked with を. The second counts case dependents
+per object. An enhanced empty node cannot head either test or its negation.
 
 A captured negative constraint and either anonymous polarity require every token
 in the supplied sentence to carry usable scalar `dep.head` and `dep.rel` values

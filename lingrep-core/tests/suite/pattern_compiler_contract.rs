@@ -225,7 +225,7 @@ fn a_catalog_compiled_for_a_published_name_matches_every_definition_publishing_i
 
 #[test]
 fn a_catalog_with_a_policy_compiles_whole_for_one_pattern() {
-    let source = include_str!("../../../patterns/alternation.lx");
+    let source = include_str!("../../../patterns/constructions/construction-alternations.lx");
     let whole = compile_catalog(
         PatternSource::named("alternation.lx", source),
         CompileLimits::default(),
@@ -271,7 +271,7 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
     let cases = [
         (
             "sfe",
-            include_str!("../../../patterns/sfe.lx"),
+            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
             vec![
                 token_with_attrs(&[
                     (TokenAttributeIndex::Lemma, "必要"),
@@ -286,7 +286,7 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
         ),
         (
             "sf-experimental",
-            include_str!("../../../patterns/sf-experimental.lx"),
+            include_str!("../../../patterns/discourse/sentence-final-experimental.lx"),
             vec![
                 token_with_attrs(&[
                     (TokenAttributeIndex::Orth, "する"),
@@ -318,7 +318,7 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
     insta::assert_debug_snapshot!(fingerprints);
 }
 
-/// `patterns/sfe.lx`'s `ARU` covers the polite and past tail it names.
+/// `patterns/discourse/sentence-final-expressions.lx`'s `ARU` covers the polite and past tail it names.
 ///
 /// The catalog's own `counterexamples:` pin the other half of that fragment —
 /// that `あろう` and `あれ` are excluded — but a counterexample is checked
@@ -334,7 +334,10 @@ fn repository_catalog_match_fingerprints_pin_pre_lookaround_semantics() {
 #[test]
 fn sfe_aru_consumes_the_past_tense_tail() {
     let matcher = compile_catalog(
-        PatternSource::named("patterns/sfe.lx", include_str!("../../../patterns/sfe.lx")),
+        PatternSource::named(
+            "patterns/discourse/sentence-final-expressions.lx",
+            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
+        ),
         CompileLimits::default(),
     )
     .expect("repository catalog must compile")
@@ -364,7 +367,7 @@ fn sfe_aru_consumes_the_past_tense_tail() {
 }
 
 /// The unfiltered double-を language, written independently of
-/// `patterns/double-wo.lx` so the catalog can be checked against it. Shared by
+/// `patterns/argument-structure/double-wo.lx` so the catalog can be checked against it. Shared by
 /// every test that needs the raw reference; two copies could drift apart
 /// silently.
 const RAW_DOUBLE_WO: &str = r#"
@@ -493,8 +496,8 @@ fn double_wo_catalog_partitions_exact_raw_matches() {
     .matcher;
     let catalog = compile_catalog(
         PatternSource::named(
-            "patterns/double-wo.lx",
-            include_str!("../../../patterns/double-wo.lx"),
+            "patterns/argument-structure/double-wo.lx",
+            include_str!("../../../patterns/argument-structure/double-wo.lx"),
         ),
         CompileLimits::default(),
     )
@@ -571,8 +574,8 @@ fn double_wo_classification_at_ideographic_space_not_tagged_blank() {
     .matcher;
     let catalog = compile_catalog(
         PatternSource::named(
-            "patterns/double-wo.lx",
-            include_str!("../../../patterns/double-wo.lx"),
+            "patterns/argument-structure/double-wo.lx",
+            include_str!("../../../patterns/argument-structure/double-wo.lx"),
         ),
         CompileLimits::default(),
     )
@@ -625,8 +628,8 @@ fn double_wo_fragment_boundary_reads_orth_not_orth_base() {
 
     let catalog = compile_catalog(
         PatternSource::named(
-            "patterns/double-wo.lx",
-            include_str!("../../../patterns/double-wo.lx"),
+            "patterns/argument-structure/double-wo.lx",
+            include_str!("../../../patterns/argument-structure/double-wo.lx"),
         ),
         CompileLimits::default(),
     )
@@ -698,8 +701,8 @@ fn double_wo_ideographic_space_with_a_differing_orth_base_is_classified_once() {
 
     let catalog = compile_catalog(
         PatternSource::named(
-            "patterns/double-wo.lx",
-            include_str!("../../../patterns/double-wo.lx"),
+            "patterns/argument-structure/double-wo.lx",
+            include_str!("../../../patterns/argument-structure/double-wo.lx"),
         ),
         CompileLimits::default(),
     )
@@ -746,7 +749,7 @@ fn the_double_wo_token_helper_can_distinguish_orth_from_orth_base() {
 /// A compiled fingerprint of every tracked catalog, in sorted path order.
 ///
 /// The set is discovered rather than listed. The hand-written list this
-/// replaced omitted `patterns/sfe.lx` — the one catalog that had already sat
+/// replaced omitted `patterns/discourse/sentence-final-expressions.lx` — the one catalog that had already sat
 /// broken in the tree — so the snapshot recorded six catalogs while claiming
 /// to fingerprint the repository's.
 ///
@@ -764,7 +767,7 @@ fn the_double_wo_token_helper_can_distinguish_orth_from_orth_base() {
 /// configuration last regenerated it.
 ///
 /// The outer metadata pairs were already sorted for this reason; nested maps
-/// were not, and went unnoticed until `patterns/sketch-grammar.lx` became the
+/// were not, and went unnoticed until `patterns/lexicon/sketch-grammar.lx` became the
 /// first tracked catalog to declare one (`key:`). Rebuilding through a
 /// `BTreeMap` gives sorted iteration under both map types.
 fn canonical_metadata(value: &serde_json::Value) -> serde_json::Value {
@@ -3610,7 +3613,7 @@ fn where_clause_filters_before_longest_candidate_selection() {
 #[test]
 fn double_wo_dep_candidate_matches_shared_heads_and_rejects_frames() {
     // The dependency successor to double-wo's candidate pattern
-    // (patterns/double-wo-dep.lx). Both witnesses follow recorded parses: the
+    // (patterns/argument-structure/double-wo-dependency.lx). Both witnesses follow recorded parses: the
     // genuine
     // double-を reading of 氏名を住所を備考に入力した — both nouns obj of
     // 入力, the analysis GiNZA got wrong and a correct parse surfaces as
@@ -3639,10 +3642,13 @@ fn double_wo_dep_candidate_matches_shared_heads_and_rejects_frames() {
                  10\tた\tた\tAUX\t_\t_\t8\taux\t_\t_\n";
     let (_, source) = lingrep_core::testing::catalogs::tracked_catalog_sources()
         .into_iter()
-        .find(|(name, _)| name == "patterns/double-wo-dep.lx")
+        .find(|(name, _)| name == "patterns/argument-structure/double-wo-dependency.lx")
         .expect("the successor catalog is tracked");
     let compiled = compile_catalog(
-        PatternSource::named("patterns/double-wo-dep.lx", &source),
+        PatternSource::named(
+            "patterns/argument-structure/double-wo-dependency.lx",
+            &source,
+        ),
         CompileLimits::default(),
     )
     .expect("the successor catalog compiles")
@@ -4881,10 +4887,13 @@ fn new_list_nai_matches_exact_zu_but_not_words_containing_zu() {
 #[test]
 fn sfe_exposes_the_retained_pattern_probes() {
     let matcher = compile_catalog(
-        PatternSource::named("patterns/sfe.lx", include_str!("../../../patterns/sfe.lx")),
+        PatternSource::named(
+            "patterns/discourse/sentence-final-expressions.lx",
+            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
+        ),
         CompileLimits::default(),
     )
-    .expect("patterns/sfe.lx must compile")
+    .expect("patterns/discourse/sentence-final-expressions.lx must compile")
     .matcher;
 
     assert_eq!(matcher.patterns().len(), 27);

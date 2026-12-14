@@ -1007,7 +1007,7 @@ fn check_drift_round_trips_and_keeps_the_v2_schema_string() {
                 },
                 DriftBodyData {
                     carriers: vec![DriftCarrierData {
-                        catalog: "patterns/sfe.lx".into(),
+                        catalog: "patterns/discourse/sentence-final-expressions.lx".into(),
                         kind: "pattern".into(),
                     }],
                 },

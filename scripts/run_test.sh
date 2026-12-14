@@ -7,7 +7,7 @@ dict="${LINGREP_DICTIONARY_PATH:?Set LINGREP_DICTIONARY_PATH to a Nix UniDic art
 
 cargo run --release -p lingrep -- matches \
   --dict-path "$dict" \
-  --patterns patterns/sfe.lx \
+  --patterns patterns/discourse/sentence-final-expressions.lx \
   --progress always \
   --tsv \
   lingrep/tests/fixtures/smoke.jsonl

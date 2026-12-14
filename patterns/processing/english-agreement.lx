@@ -1,0 +1,111 @@
+# English agreement environments, one record per subject and intervening noun.
+# A case-marked nmod approximates a PP inside the subject. The finite word
+# can be the predicate or its auxiliary or copula. These are exposure counts,
+# not judgments of agreement or evidence that attraction occurred.
+
+defaults
+  status: "experimental"
+end
+
+schema
+  pattern carrier: string required in {"verb", "auxiliary"}
+  pattern subject_number: string required in {"singular", "plural"}
+  pattern local_number: string required in {"singular", "plural"}
+  status: string required in {"experimental"}
+end
+
+test singular := upos=NOUN & feat.Number has Sing & !(feat.Number has Plur).
+test plural := upos=NOUN & feat.Number has Plur & !(feat.Number has Sing).
+test finite := feat.VerbForm has Fin.
+
+carrier: "verb"
+subject_number: "singular"
+local_number: "singular"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern verb_singular_singular := subject:[@singular]
+  where finite:[upos=VERB & @finite] -[nsubj]-> $subject,
+        $subject -[nmod]-> local:[@singular],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "verb"
+subject_number: "singular"
+local_number: "plural"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern verb_singular_plural := subject:[@singular]
+  where finite:[upos=VERB & @finite] -[nsubj]-> $subject,
+        $subject -[nmod]-> local:[@plural],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "verb"
+subject_number: "plural"
+local_number: "singular"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern verb_plural_singular := subject:[@plural]
+  where finite:[upos=VERB & @finite] -[nsubj]-> $subject,
+        $subject -[nmod]-> local:[@singular],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "verb"
+subject_number: "plural"
+local_number: "plural"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern verb_plural_plural := subject:[@plural]
+  where finite:[upos=VERB & @finite] -[nsubj]-> $subject,
+        $subject -[nmod]-> local:[@plural],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "auxiliary"
+subject_number: "singular"
+local_number: "singular"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern auxiliary_singular_singular := subject:[@singular]
+  where predicate:[] -[nsubj]-> $subject,
+        $predicate -[family(aux)|cop]-> finite:[upos=AUX & @finite],
+        $subject -[nmod]-> local:[@singular],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "auxiliary"
+subject_number: "singular"
+local_number: "plural"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern auxiliary_singular_plural := subject:[@singular]
+  where predicate:[] -[nsubj]-> $subject,
+        $predicate -[family(aux)|cop]-> finite:[upos=AUX & @finite],
+        $subject -[nmod]-> local:[@plural],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "auxiliary"
+subject_number: "plural"
+local_number: "singular"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern auxiliary_plural_singular := subject:[@plural]
+  where predicate:[] -[nsubj]-> $subject,
+        $predicate -[family(aux)|cop]-> finite:[upos=AUX & @finite],
+        $subject -[nmod]-> local:[@singular],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.
+
+carrier: "auxiliary"
+subject_number: "plural"
+local_number: "plural"
+key: [$subject.lemma, $local.lemma, $finite.text]
+pattern auxiliary_plural_plural := subject:[@plural]
+  where predicate:[] -[nsubj]-> $subject,
+        $predicate -[family(aux)|cop]-> finite:[upos=AUX & @finite],
+        $subject -[nmod]-> local:[@plural],
+        $local -[case]-> prep:[upos=ADP],
+        not $subject -[family(conj)]-> _,
+        $subject < $local < $finite.

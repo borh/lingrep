@@ -9,9 +9,9 @@
 #
 #   scripts/perf_campaign.sh new --dir CAMPAIGN --campaign slug \
 #       --baseline HEAD~1 --corpus artifact.vp \
-#       --catalog-corpus patterns/ud-dependency.lx=dependency-artifact.vp \
+#       --catalog-corpus patterns/dependency-structure/basic-dependencies.lx=dependency-artifact.vp \
 #       --bound memory-latency --profile-evidence "perf …, close 21.6%" \
-#       --ladder-rung representation --primary-catalog patterns/double-wo.lx \
+#       --ladder-rung representation --primary-catalog patterns/argument-structure/double-wo.lx \
 #       --affected-regime Lookaround
 #   scripts/perf_campaign.sh suite   --dir CAMPAIGN
 #   scripts/perf_campaign.sh verdict --dir CAMPAIGN
@@ -24,7 +24,7 @@
 # `suite` runs every catalog to the coverage its tier requires, which is what
 # `lingrep-perf plan --outstanding` says. Drive one catalog by hand with:
 #
-#   scripts/perf_campaign.sh run --dir CAMPAIGN --catalog patterns/double-wo.lx --blocks 8
+#   scripts/perf_campaign.sh run --dir CAMPAIGN --catalog patterns/argument-structure/double-wo.lx --blocks 8
 #
 # `run` is resumable: it appends blocks starting after the ones already
 # recorded, which is what escalating from 3 to 8 looks like.

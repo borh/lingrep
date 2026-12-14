@@ -229,7 +229,7 @@ impl Op {
 /// grammar.
 ///
 /// Sized by the catalog, not the corpus: one per authored statement, built once
-/// at bind time. `patterns/sf-experimental.lx`, the only tracked catalog that
+/// at bind time. `patterns/discourse/sentence-final-experimental.lx`, the only tracked catalog that
 /// declares a block, contributes two.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementLabel {

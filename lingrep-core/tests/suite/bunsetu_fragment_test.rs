@@ -390,7 +390,7 @@ fn wo_bunsetsu_attachment_accepts_a_particle_governed_by_an_earlier_compound_mem
     let catalog = compile_catalog(
         PatternSource::named(
             "wo-predicate-dep.lx",
-            include_str!("../../../patterns/wo-predicate-dep.lx"),
+            include_str!("../../../patterns/argument-structure/wo-predicate-dependency.lx"),
         ),
         CompileLimits::default(),
     )

@@ -714,11 +714,21 @@ impl TokenReader {
         char_offsets: bool,
         pool: Option<&rayon::ThreadPool>,
     ) -> Result<Vec<BoundTokenSentence>, CorpusError> {
-        self.decode_bound_ordinals_reusing(ordinals, projection, char_offsets, pool, &mut None)
+        if projection.schema_digest() != self.schema.digest() {
+            return Err(invalid("requested projection belongs to another schema"));
+        }
+        self.decode_bound_ordinals_reusing(
+            ordinals,
+            projection,
+            char_offsets,
+            pool,
+            &mut None,
+            None,
+        )
     }
 
-    /// Decodes like [`Self::decode_bound_ordinals`] and carries a partially read
-    /// trailing block in `last` for the next batch.
+    /// Decodes physical columns into a compatible logical projection and
+    /// keeps a partially read block in `last` for the next batch.
     fn decode_bound_ordinals_reusing(
         &self,
         ordinals: &[u64],
@@ -726,9 +736,28 @@ impl TokenReader {
         char_offsets: bool,
         pool: Option<&rayon::ThreadPool>,
         last: &mut Option<LoadedBlock>,
+        graphs: Option<&[EnhancedGraphObservation]>,
     ) -> Result<Vec<BoundTokenSentence>, CorpusError> {
-        if projection.schema_digest() != self.schema.digest() {
-            return Err(invalid("requested projection belongs to another schema"));
+        if graphs.is_some_and(|g| g.len() != ordinals.len()) {
+            return Err(invalid(
+                "graph observation count differs from sentence selection",
+            ));
+        }
+        if projection.schema_digest() != self.schema.digest()
+            && projection
+                .keys()
+                .iter()
+                .zip(projection.kinds())
+                .zip(projection.providers())
+                .any(|((key, kind), provider)| {
+                    if *provider == AttributeProvider::EnhancedGraph {
+                        graphs.is_none() || *kind != AttributeKind::StringSet
+                    } else {
+                        self.schema.kind_for_key(key) != Some(*kind)
+                    }
+                })
+        {
+            return Err(invalid("logical projection reconstruction failed"));
         }
         let mut blocks = Vec::new();
         let mut cursor = 0;
@@ -749,12 +778,12 @@ impl TokenReader {
                         .map_err(|_| invalid("block-local sentence ordinal exceeds usize"))
                 })
                 .collect::<Result<Vec<_>, CorpusError>>()?;
-            blocks.push((entry, locals));
+            blocks.push((entry, locals, start));
         }
         let incoming = last.take();
         let block_count = blocks.len();
-        let decode = |((entry, locals), cached, keep): (
-            (DirectoryEntry, Vec<usize>),
+        let decode = |((entry, locals, start), cached, keep): (
+            (DirectoryEntry, Vec<usize>, usize),
             Option<LoadedBlock>,
             bool,
         )| {
@@ -773,6 +802,7 @@ impl TokenReader {
                 char_offsets,
                 None,
                 index.as_ref(),
+                graphs.map(|g| &g[start..start + locals.len()]),
             )?;
             let loaded = if keep && (locals[locals.len() - 1] as u64 + 1) < entry.sentence_count {
                 built.or(index).map(|index| LoadedBlock {
@@ -1597,48 +1627,35 @@ impl PreparedSentenceSource {
         ordinals: Vec<u64>,
         limits: &ExecutionLimits,
     ) -> Result<Option<ExecutionBatch>, ExecutionError> {
-        let projection = self.projection.physical.clone();
-        let logical = self.projection.logical.clone();
-        let graph_requested = self.projection.graph_requested;
+        let mut graph_observations = if self.projection.graph_requested {
+            Some(
+                self.enhanced
+                    .as_ref()
+                    .expect("graph-bound source construction required a component")
+                    .observations(&ordinals)
+                    .map_err(|error| self.fail(ordinals[0], error))?,
+            )
+        } else {
+            None
+        };
+        let projection = if !self.projection.graph_requested
+            && self.projection.logical.schema_digest() == self.projection.physical.schema_digest()
+        {
+            &self.projection.physical
+        } else {
+            &self.projection.logical
+        };
         let mut decoded = self
             .reader
             .decode_bound_ordinals_reusing(
                 &ordinals,
-                &projection,
+                projection,
                 self.char_offsets,
                 self.decode_pool.as_deref(),
                 &mut self.last_block,
+                graph_observations.as_deref(),
             )
             .map_err(|error| self.fail(ordinals[0], error))?;
-        let mut graph_observations = None;
-        if graph_requested {
-            let observations = self
-                .enhanced
-                .as_ref()
-                .expect("graph-bound source construction required a component")
-                .observations(&ordinals)
-                .map_err(|error| self.fail(ordinals[0], error))?;
-            decoded = decoded
-                .into_iter()
-                .zip(&observations)
-                .map(|(physical, observation)| {
-                    merge_graph_projection(&physical, &logical, observation)
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| self.fail(ordinals[0], error))?;
-            graph_observations = Some(observations);
-        } else if logical.schema_digest() != projection.schema_digest() {
-            decoded = decoded
-                .iter()
-                .map(|sentence| sentence.project_onto_schema(self.reader.schema(), &logical))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| {
-                    self.fail(
-                        ordinals[0],
-                        invalid("logical projection reconstruction failed"),
-                    )
-                })?;
-        }
         let mut locations = Vec::with_capacity(ordinals.len());
         for ordinal in &ordinals {
             let location = self
@@ -2021,6 +2038,7 @@ impl PreparedSentenceSource {
                 char_offsets,
                 None,
                 index.as_ref(),
+                None,
             )
             .map_err(|error| BlockFailure::Corpus {
                 ordinal: first_ordinal,
@@ -2283,60 +2301,6 @@ fn push_run_documents(
         (last, locations.document_ordinal(last)?),
         documents,
     )
-}
-
-fn merge_graph_projection(
-    physical: &BoundTokenSentence,
-    logical: &BoundProjection,
-    observation: &EnhancedGraphObservation,
-) -> Result<BoundTokenSentence, CorpusError> {
-    let adjacency = observation
-        .word_adjacency_values(physical.len())
-        .map_err(|message| {
-            invalid(format!(
-                "enhanced projection reconstruction failed: {message}"
-            ))
-        })?;
-    let mut values = Vec::with_capacity(physical.len() * logical.len());
-    for (token_index, token_adjacency) in adjacency.iter().enumerate() {
-        for (key, (kind, provider)) in logical
-            .keys()
-            .iter()
-            .zip(logical.kinds().iter().zip(logical.providers()))
-        {
-            let value = if *provider == AttributeProvider::EnhancedGraph {
-                ProjectedAttributeValue::string_set(token_adjacency.iter().cloned())
-            } else {
-                match TokenSequence::value_key(physical, token_index, key) {
-                    Some(AttributeValueRef::Scalar(value)) => {
-                        ProjectedAttributeValue::scalar(value)
-                    }
-                    Some(AttributeValueRef::StringSet(value)) => {
-                        ProjectedAttributeValue::string_set(value.iter().cloned())
-                    }
-                    None => match kind {
-                        AttributeKind::Scalar => ProjectedAttributeValue::missing_scalar(),
-                        AttributeKind::StringSet => {
-                            ProjectedAttributeValue::string_set(std::iter::empty::<CompactString>())
-                        }
-                    },
-                }
-            };
-            values.push(value);
-        }
-    }
-    let offsets = (0..physical.len())
-        .map(|token| physical.char_span(token))
-        .collect::<Option<Vec<_>>>();
-    BoundTokenSentence::from_projected_attribute_values(logical, physical.len(), values)
-        .map(|sentence| sentence.with_char_offsets(offsets.map(Arc::new)))
-        .map_err(|error| {
-            invalid(format!(
-                "enhanced projection reconstruction failed: {error}"
-            ))
-        })?
-        .with_spans(physical.spans().to_vec())
-        .map_err(invalid)
 }
 
 fn bound_to_physical(
@@ -2607,6 +2571,7 @@ fn decode_block(
         char_offsets,
         max_selected_bytes,
         None,
+        None,
     )
     .map(|(sentences, _)| sentences)
 }
@@ -2861,6 +2826,7 @@ fn decode_block_indexed(
     char_offsets: bool,
     max_selected_bytes: Option<usize>,
     index: Option<&BlockIndex>,
+    graphs: Option<&[EnhancedGraphObservation]>,
 ) -> Result<(Vec<BoundTokenSentence>, Option<BlockIndex>), CorpusError> {
     let tables = block_tables(raw, entry, schema)?;
     let supports_spans = tables.supports_spans;
@@ -2876,6 +2842,9 @@ fn decode_block_indexed(
     }
     let mut requested = vec![None; schema.attributes().len()];
     for (ordinal, key) in projection.keys().iter().enumerate() {
+        if graphs.is_some() && projection.providers()[ordinal] == AttributeProvider::EnhancedGraph {
+            continue;
+        }
         let stored = schema
             .keys()
             .iter()
@@ -2928,7 +2897,9 @@ fn decode_block_indexed(
         } else {
             &[]
         };
-        let mut spans = if selected && present && char_offsets {
+        // Graph projections have always grown offsets by appending each span.
+        // Capacity affects both batch admission and the published tokenized_bytes.
+        let mut spans = if selected && present && char_offsets && graphs.is_none() {
             Vec::with_capacity(range.len())
         } else {
             Vec::new()
@@ -3202,6 +3173,8 @@ fn decode_block_indexed(
         None => vec![(0..token_count, cursor)],
     };
     for (tokens, start) in token_runs {
+        let (words, tail) = raw[start..].as_chunks::<4>();
+        let mut words = words;
         cursor = start;
         for token in tokens {
             if index.is_none() {
@@ -3216,20 +3189,29 @@ fn decode_block_indexed(
             let owner = (owner_cursor < locals.len()
                 && ranges[locals[owner_cursor]].start <= token)
                 .then_some(owner_cursor);
-            let row = all_scalar
-                .then(|| raw.get(cursor..cursor + row_bytes))
-                .flatten()
-                .map(|row| row.as_chunks::<4>().0);
-            for (stored, attribute) in schema.attributes().iter().enumerate() {
+            let attributes = schema.attributes();
+            let mut column = 0;
+            while column < attributes.len() {
+                let Some((&word, rest)) = words.split_first() else {
+                    return Err(invalid("truncated cell"));
+                };
+                words = rest;
+                let stored = column;
+                column += 1;
+                let header = u32::from_le_bytes(word);
+                // A zero header has no payload for either kind. Stop at the row
+                // boundary so that the next token still gets its own index.
+                if header == 0 {
+                    while attributes.len() - column >= 8 && words.starts_with(&[[0; 4]; 8]) {
+                        column += 8;
+                        words = &words[8..];
+                    }
+                    continue;
+                }
+                let attribute = &attributes[stored];
                 match attribute.kind() {
                     AttributeKind::Scalar => {
-                        let id = match row {
-                            Some(row) => {
-                                cursor += 4;
-                                u32::from_le_bytes(row[stored])
-                            }
-                            None => read_u32_at(raw, &mut cursor)?,
-                        };
+                        let id = header;
                         if id as usize > strings.len() {
                             return Err(invalid("invalid scalar string id"));
                         }
@@ -3242,24 +3224,20 @@ fn decode_block_indexed(
                                     + (token - start) * proj_len
                                     + projected] = builder.map_id(id, &strings);
                             } else {
-                                if id != 0 {
-                                    selected_bytes = selected_bytes
-                                        .saturating_add(strings[id as usize - 1].len());
-                                    if max_selected_bytes
-                                        .is_some_and(|limit| selected_bytes > limit)
-                                    {
-                                        return Ok((Vec::new(), None));
-                                    }
+                                selected_bytes =
+                                    selected_bytes.saturating_add(strings[id as usize - 1].len());
+                                if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
+                                    return Ok((Vec::new(), None));
                                 }
                                 selected[local_index].1.store_scalar(
                                     (token - start) * proj_len + projected,
-                                    (id != 0).then(|| inline_cache.materialize(id, &strings)),
+                                    Some(inline_cache.materialize(id, &strings)),
                                 );
                             }
                         }
                     }
                     AttributeKind::StringSet => {
-                        let count = read_u32_at(raw, &mut cursor)? as usize;
+                        let count = header as usize;
                         let selected_cell = requested[stored].zip(owner);
                         if selected_cell.is_some() {
                             selected_bytes = selected_bytes.saturating_add(
@@ -3272,7 +3250,11 @@ fn decode_block_indexed(
                         let mut set =
                             Vec::with_capacity(if selected_cell.is_some() { count } else { 0 });
                         for _ in 0..count {
-                            let id = read_u32_at(raw, &mut cursor)? as usize;
+                            let Some((&word, rest)) = words.split_first() else {
+                                return Err(invalid("truncated cell"));
+                            };
+                            words = rest;
+                            let id = u32::from_le_bytes(word) as usize;
                             if id == 0 || id > strings.len() {
                                 return Err(invalid("invalid set string id"));
                             }
@@ -3294,6 +3276,7 @@ fn decode_block_indexed(
                     }
                 }
             }
+            cursor = raw.len() - tail.len() - words.len() * 4;
         }
     }
     let built = if index.is_none() {
@@ -3312,6 +3295,25 @@ fn decode_block_indexed(
         let sentences =
             builder.finish_sentences(cells, &ranges, locals, projection, offsets, annotations)?;
         return Ok((sentences, built));
+    }
+    if let Some(graphs) = graphs {
+        let column = projection
+            .providers()
+            .iter()
+            .position(|provider| *provider == AttributeProvider::EnhancedGraph)
+            .ok_or_else(|| invalid("missing enhanced graph column"))?;
+        for ((range, cells), graph) in selected.iter_mut().zip(graphs) {
+            let adjacency = graph
+                .word_adjacency_values(range.len())
+                .map_err(|message| {
+                    invalid(format!(
+                        "enhanced projection reconstruction failed: {message}"
+                    ))
+                })?;
+            for (token, values) in adjacency.into_iter().enumerate() {
+                cells.store_set(token * proj_len + column, values)?;
+            }
+        }
     }
     let sentences = selected
         .into_iter()
@@ -4057,6 +4059,33 @@ mod tests {
             decoded[0].token(1).unwrap().value(AttributeOrdinal::new(1)),
             None
         );
+        let logical = TokenSchema::new([
+            SchemaAttribute::new("feat.Number", AttributeKind::StringSet).unwrap(),
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+        ])
+        .unwrap();
+        let target = logical
+            .bind_projection(logical.keys().iter().cloned())
+            .unwrap();
+        let expected = decoded[0].project_onto_schema(&schema, &target).unwrap();
+        assert!(
+            reader
+                .decode_bound_ordinals(&[0], &target, true, None)
+                .is_err()
+        );
+        let actual = reader
+            .decode_bound_ordinals_reusing(&[0], &target, true, None, &mut None, None)
+            .unwrap();
+        assert_eq!(actual, [expected]);
+        let wrong_kind = TokenSchema::from_keys(["feat.Number"]).unwrap();
+        let wrong = wrong_kind
+            .bind_projection(wrong_kind.keys().iter().cloned())
+            .unwrap();
+        assert!(
+            reader
+                .decode_bound_ordinals_reusing(&[0], &wrong, true, None, &mut None, None)
+                .is_err()
+        );
         let before = reader.decoded_block_count();
         assert!(reader.sentence_attributes_bounded(0, 1).unwrap().is_none());
         assert_eq!(reader.decoded_block_count(), before);
@@ -4241,7 +4270,8 @@ mod tests {
             checksum: [0; 32],
         };
         let (decoded, index) =
-            decode_block_indexed(&raw, entry, &schema, &full, &[0], false, None, None).unwrap();
+            decode_block_indexed(&raw, entry, &schema, &full, &[0], false, None, None, None)
+                .unwrap();
         assert_eq!(decoded[0].scalar_key(0, &text_key), Some("猫"));
         assert_eq!(decoded[0].scalar_key(0, &lemma_key), None);
         assert_eq!(
@@ -4257,6 +4287,7 @@ mod tests {
             false,
             None,
             index.as_ref(),
+            None,
         )
         .unwrap();
         assert_eq!(indexed[0].scalar_key(0, &text_key), Some("犬"));
@@ -4299,6 +4330,103 @@ mod tests {
             (2, long.as_str()),
         ] {
             assert_eq!(cache.materialize(id, &strings).as_str(), expected);
+        }
+    }
+
+    #[hegel::test(test_cases = 150, derandomize = true)]
+    fn sparse_block_decoding_matches_projection_of_the_original_rows(tc: hegel::TestCase) {
+        use ProjectedAttributeValue as Value;
+        use hegel::generators as g;
+
+        let gap = tc.draw(g::integers::<usize>().max_value(45));
+        let mut attributes = vec![
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("feat.Number", AttributeKind::StringSet).unwrap(),
+        ];
+        for i in 0..gap {
+            attributes.push(
+                SchemaAttribute::new(format!("conllu.gap{i}"), AttributeKind::StringSet).unwrap(),
+            );
+        }
+        attributes.push(SchemaAttribute::new("dep.rel", AttributeKind::Scalar).unwrap());
+        let schema = TokenSchema::new(attributes).unwrap();
+        let full = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let mut sentences = Vec::new();
+        let mut locals = Vec::new();
+        let size = tc.draw(g::integers::<usize>().min_value(1).max_value(6));
+        for local in 0..size {
+            let tokens = tc.draw(g::integers::<usize>().min_value(1).max_value(8));
+            let mut values = Vec::new();
+            for _ in 0..tokens {
+                let text = tc.draw(g::sampled_from(vec![
+                    "猫",
+                    "犬",
+                    "長い語形を保持するための文字列",
+                ]));
+                values.push(Value::scalar(text));
+                let number = tc.draw(g::sampled_from(vec![
+                    vec![],
+                    vec!["Sing"],
+                    vec!["Plur", "Sing", "Plur"],
+                ]));
+                values.push(Value::string_set(number));
+                values.extend((0..gap).map(|_| Value::StringSet(Vec::new())));
+                values.push(if tc.draw(g::booleans()) {
+                    Value::missing_scalar()
+                } else {
+                    Value::scalar("obj")
+                });
+            }
+            sentences.push(
+                BoundTokenSentence::from_projected_attribute_values(&full, tokens, values).unwrap(),
+            );
+            if tc.draw(g::booleans()) || (local + 1 == size && locals.is_empty()) {
+                locals.push(local);
+            }
+        }
+        let raw = encode_block(&sentences, &full).unwrap();
+        let entry = DirectoryEntry {
+            first_sentence: 0,
+            sentence_count: size as u64,
+            file_offset: 0,
+            stored_len: 0,
+            raw_len: raw.len() as u64,
+            token_count: sentences.iter().map(|s| s.len() as u64).sum(),
+            checksum: [0; 32],
+        };
+        let (_, index) =
+            decode_block_indexed(&raw, entry, &schema, &full, &[], false, None, None, None)
+                .unwrap();
+        let index = index.unwrap();
+        for mask in 1..8 {
+            let target = schema
+                .bind_projection(
+                    [0, 1, gap + 2]
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, _)| mask & (1 << i) != 0)
+                        .map(|(_, column)| schema.keys()[column].clone()),
+                )
+                .unwrap();
+            let expected = locals
+                .iter()
+                .map(|&i| sentences[i].reproject(&target).unwrap())
+                .collect::<Vec<_>>();
+            for cached in [None, Some(&index)] {
+                let (actual, _) = decode_block_indexed(
+                    &raw, entry, &schema, &target, &locals, false, None, cached, None,
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "mask {mask}, locals {locals:?}");
+                for (row, original) in actual.iter().zip(&expected) {
+                    assert_eq!(
+                        row.resident_bytes().unwrap(),
+                        original.resident_bytes().unwrap()
+                    );
+                }
+            }
         }
     }
 
@@ -4366,7 +4494,10 @@ mod tests {
         let subset = schema
             .bind_projection([AttributeKey::new("feat.Number").unwrap()])
             .unwrap();
-        for projected in [&projection, &subset] {
+        let scalars = schema
+            .bind_projection([AttributeKey::new("lemma").unwrap()])
+            .unwrap();
+        for projected in [&projection, &subset, &scalars] {
             for char_offsets in [true, false] {
                 let (_, index) = decode_block_indexed(
                     &raw,
@@ -4375,6 +4506,7 @@ mod tests {
                     projected,
                     &[],
                     char_offsets,
+                    None,
                     None,
                     None,
                 )
@@ -4396,13 +4528,26 @@ mod tests {
                         char_offsets,
                         None,
                         Some(&index),
+                        None,
                     )
                     .unwrap();
                     assert_eq!(indexed, scanned, "{locals:?}");
+                    if projected == &projection && char_offsets {
+                        for (decoded, &local) in scanned.iter().zip(&locals) {
+                            assert_eq!(decoded, &sentences[local]);
+                        }
+                    }
                     assert!(rebuilt.is_none());
                 }
             }
         }
+        let mut invalid_member = raw.clone();
+        let last = invalid_member.len() - 4;
+        invalid_member[last..].fill(0);
+        assert!(
+            decode_block(&invalid_member, entry, &schema, &scalars, &[0], false, None).is_err()
+        );
+        assert!(decode_block(&raw[..last], entry, &schema, &scalars, &[0], false, None).is_err());
     }
 
     /// `encode_block` walks each token row once, interning a value and writing

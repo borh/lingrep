@@ -74,7 +74,10 @@ fn repository_named_groups_retain_top_level_matches() {
     use TokenAttributeIndex::{CForm, Lemma, Orth, Pos};
 
     let sfe = compile_catalog(
-        PatternSource::named("patterns/sfe.lx", include_str!("../../../patterns/sfe.lx")),
+        PatternSource::named(
+            "patterns/discourse/sentence-final-expressions.lx",
+            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
+        ),
         CompileLimits::default(),
     )
     .expect("sfe catalog compiles")

@@ -1,6 +1,6 @@
 //! Every tracked lingrep patterns catalog must compile.
 //!
-//! `patterns/sfe.lx` sat broken in the tree for an unknown span of time: it
+//! `patterns/discourse/sentence-final-expressions.lx` sat broken in the tree for an unknown span of time: it
 //! carried a `(?!…)` lookahead the Rust regex crate cannot build, marked
 //! `# FIXME`, and nothing failed because no test compiled it. The catalogs that
 //! *are* covered are covered one file at a time by name, so a new or newly
@@ -419,9 +419,10 @@ fn a_regime_scoped_campaign_selects_exactly_the_catalogs_that_exercise_it() {
 
 #[test]
 fn sentence_final_identical_bodies_have_reviewed_categories() {
-    let source = std::fs::read_to_string(repository_root().join("patterns/sentence-final.lx"))
-        .expect("sentence-final catalog");
-    let input = PatternSource::named("patterns/sentence-final.lx", &source);
+    let source =
+        std::fs::read_to_string(repository_root().join("patterns/discourse/sentence-final.lx"))
+            .expect("sentence-final catalog");
+    let input = PatternSource::named("patterns/discourse/sentence-final.lx", &source);
     let compiled = compile_catalog(input, CompileLimits::default()).expect("valid catalog");
     let mut bodies: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for (name, pattern) in compiled.matcher.patterns() {

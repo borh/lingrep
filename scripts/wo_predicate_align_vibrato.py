@@ -3,7 +3,7 @@
 
 The primary comparison in ``wo_predicate_compare.py`` keeps one token set. This
 script measures the *tracked* instrument — ``sketch_wo_predicate`` in
-``patterns/sketch-grammar.lx`` over a Vibrato/UniDic analysis of the same
+``patterns/lexicon/sketch-grammar.lx`` over a Vibrato/UniDic analysis of the same
 JSONL — against ``wo_predicate_dep`` over the GiNZA CoNLL-U, so the number the
 proposal cites is about the catalog the reader can run.
 
@@ -19,8 +19,8 @@ Inputs:
 
 * ``--jsonl``       the exported ``aozora.jsonl`` (sentence texts)
 * ``--tokens-tsv``  ``ling tokenize --tsv`` over that JSONL
-* ``--vibrato-matches``  ``ling matches --json --patterns patterns/sketch-grammar.lx`` over that JSONL
-* ``--dep-matches`` ``ling matches --json --patterns patterns/wo-predicate-dep.lx`` over the CoNLL-U
+* ``--vibrato-matches``  ``ling matches --json --patterns patterns/lexicon/sketch-grammar.lx`` over that JSONL
+* ``--dep-matches`` ``ling matches --json --patterns patterns/argument-structure/wo-predicate-dependency.lx`` over the CoNLL-U
 
 Output: ``summary.json`` and ``summary.md`` under ``--out-dir`` with the same
 five classes as the primary comparison, plus the alignment failure count.

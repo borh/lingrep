@@ -31,7 +31,7 @@ const referenceSites = (index) =>
 // The navigation index includes policy operands, which add no compiler
 // expansion edges.
 test("the navigation index includes sf-experimental declarations and references", async () => {
-  const { index, tree } = await navigate("patterns/sf-experimental.lx");
+  const { index, tree } = await navigate("patterns/discourse/sentence-final-experimental.lx");
 
   assert.equal(tree.rootNode.hasError, false);
   const definitionKinds = ({ kind }) => kind !== "group" && kind !== "bundle";
@@ -47,11 +47,11 @@ test("the navigation index includes sf-experimental declarations and references"
   assert.equal(index.definitionSites.filter(definitionKinds).length, 108);
 });
 
-// Task 10 named patterns/sfe.lx's one repeated lexicon as a set (VERBAL), which is
+// Task 10 named patterns/discourse/sentence-final-expressions.lx's one repeated lexicon as a set (VERBAL), which is
 // why this catalog carries 1 more definition and 4 more reference sites than
 // the inline-literal form did.
 test("a second catalog matches too", async () => {
-  const { index } = await navigate("patterns/sfe.lx");
+  const { index } = await navigate("patterns/discourse/sentence-final-expressions.lx");
 
   assert.equal(index.definitions.size, 28);
   assert.equal(referenceSites(index), 21);
@@ -89,7 +89,7 @@ test("a second catalog matches too", async () => {
 // @DOUBLE_WO_ADVERBIAL_ANCHORS once), and 64 - 52 = 12 once the two test
 // references join them.
 test("a third catalog matches too", async () => {
-  const { index } = await navigate("patterns/double-wo.lx");
+  const { index } = await navigate("patterns/argument-structure/double-wo.lx");
 
   assert.equal(index.definitions.size, 28);
   assert.equal(referenceSites(index), 64);
@@ -105,7 +105,7 @@ test("a third catalog matches too", async () => {
 // a catalog is in for most of an editing session.
 //
 // The source is inline, not a catalog file. This test previously read
-// patterns/sfe.lx because that catalog happened not to compile, which made a
+// patterns/discourse/sentence-final-expressions.lx because that catalog happened not to compile, which made a
 // checked-in file's brokenness load-bearing: fixing the catalog would have
 // falsified the test's premise while leaving it green, and the test stood in
 // the way of the fix. What is under test is the query's behavior on a rejected
@@ -166,7 +166,7 @@ test("navigation survives a document that does not compile", async () => {
 // captures. This proves the query actually produces the outer capture, in the
 // order the index assumes.
 test("a real reference carries a hit span that starts at the @", async () => {
-  const { index, source } = await navigate("patterns/sf-experimental.lx");
+  const { index, source } = await navigate("patterns/discourse/sentence-final-experimental.lx");
   const [first] = index.references.get("KOTO");
 
   assert.equal(source.slice(first.hitFrom, first.to), "@KOTO");

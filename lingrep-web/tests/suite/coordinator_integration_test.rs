@@ -323,7 +323,7 @@ async fn a_dependency_where_clause_over_a_schema_without_edges_is_reported_as_a_
         .accept_next_revision(
             workbench.clone(),
             &slot,
-            include_str!("../../../patterns/double-wo-dep.lx").into(),
+            include_str!("../../../patterns/argument-structure/double-wo-dependency.lx").into(),
         )
         .await;
 

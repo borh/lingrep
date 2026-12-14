@@ -153,7 +153,7 @@ run.
 ## Run the sentence-final profile
 
 `./ci.sh --performance` uses the pinned Akutagawa plaintext archive and
-`patterns/sentence-final.lx` for the sentence-final CLI profile. For a
+`patterns/discourse/sentence-final.lx` for the sentence-final CLI profile. For a
 shorter CPU run, use a pinned NDC archive such as NDC 815.
 
 ```bash
@@ -281,8 +281,8 @@ differed on more lines.
 On Linux, profile one `ling` invocation with:
 
 ```bash
-just profile -- --json summarize --patterns patterns/sentence-final.lx --corpus ARTIFACT
-just profile --tokens 1509815 -- summarize --patterns patterns/sentence-final.lx \
+just profile -- --json summarize --patterns patterns/discourse/sentence-final.lx --corpus ARTIFACT
+just profile --tokens 1509815 -- summarize --patterns patterns/discourse/sentence-final.lx \
     --input-format soranoha ARCHIVE
 ```
 

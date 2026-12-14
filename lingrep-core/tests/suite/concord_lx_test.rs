@@ -1,6 +1,6 @@
 //! The 呼応 correlative-concord catalog's two-spelling measurement design.
 //!
-//! `catalog_examples.rs` discovers `patterns/concord.lx` and runs its
+//! `catalog_examples.rs` discovers `patterns/constructions/correlative-concord.lx` and runs its
 //! `examples:` claims across the whole inventory. What survives here is the
 //! one claim an annotation cannot make — the `_gap` / `_look` pairing — so
 //! that design is pinned as structure rather than remembered as prose.
@@ -10,8 +10,8 @@ use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 fn compile_fixture() -> lingrep_core::fsm::CompileOutput {
     compile_catalog(
         PatternSource::named(
-            "patterns/concord.lx",
-            include_str!("../../../patterns/concord.lx"),
+            "patterns/constructions/correlative-concord.lx",
+            include_str!("../../../patterns/constructions/correlative-concord.lx"),
         ),
         CompileLimits::default(),
     )

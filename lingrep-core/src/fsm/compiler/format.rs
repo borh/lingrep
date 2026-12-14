@@ -182,8 +182,8 @@ fn render(root: Node<'_>, source: &str, authored: &str) -> String {
 /// The author's own indentation wins whenever there is one. This formatter
 /// preserves authored line breaks and splits adjacent statements, so
 /// re-deriving indentation from a structure it declines to impose would only
-/// let it fight hand-aligned continuations, which `patterns/double-wo.lx`
-/// nests four levels deep and `patterns/sfe.lx` aligns under an opening
+/// let it fight hand-aligned continuations, which `patterns/argument-structure/double-wo.lx`
+/// nests four levels deep and `patterns/discourse/sentence-final-expressions.lx` aligns under an opening
 /// bracket. The derived level is a fallback, supplied only where the author
 /// wrote nothing: a freshly typed block body or continuation still lands
 /// indented in the browser editor.

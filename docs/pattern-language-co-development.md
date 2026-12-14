@@ -45,7 +45,7 @@ cd tree-sitter-lingrep
 # Edit grammar.js, then regenerate src/ and the browser wasm
 tree-sitter generate --abi=15
 tree-sitter build --wasm
-tree-sitter parse /path/to/lingrep/patterns/sfe.lx  # validate against a real catalog
+tree-sitter parse /path/to/lingrep/patterns/discourse/sentence-final-expressions.lx  # validate against a real catalog
 nix flake check
 
 git add grammar.js src/grammar.json src/node-types.json src/parser.c tree-sitter-lingrep.wasm
@@ -81,8 +81,8 @@ git commit -m "feat: <new construct>"
 
 ```bash
 dict_root="$(nix build .#vibrato-dictionaries --no-link --print-out-paths)"
-ling check --patterns patterns/sfe.lx
-ling matches --patterns patterns/sfe.lx \
+ling check --patterns patterns/discourse/sentence-final-expressions.lx
+ling matches --patterns patterns/discourse/sentence-final-expressions.lx \
   --dict-path "$dict_root/share/vibrato/unidic-cwj-202512.dic" \
   lingrep/tests/fixtures/smoke.jsonl
 ```

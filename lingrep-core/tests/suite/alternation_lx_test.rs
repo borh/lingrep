@@ -18,8 +18,8 @@ use lingrep_core::testing::tokenize_japanese;
 fn matcher() -> CompiledCatalog {
     compile_catalog(
         PatternSource::named(
-            "patterns/alternation.lx",
-            include_str!("../../../patterns/alternation.lx"),
+            "patterns/constructions/construction-alternations.lx",
+            include_str!("../../../patterns/constructions/construction-alternations.lx"),
         ),
         CompileLimits::default(),
     )

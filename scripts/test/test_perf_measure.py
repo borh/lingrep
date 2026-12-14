@@ -34,7 +34,7 @@ class NativeMeasurementTests(unittest.TestCase):
             (root / 'gnu-time').chmod(0o755)
             for flags in (['--blocks', '8'], ['--screen']):
                 result = subprocess.run(['bash', str(SCRIPT.with_name('perf_campaign.sh')),
-                    'run', '--dir', str(root), '--catalog', 'patterns/double-wo.lx', *flags],
+                    'run', '--dir', str(root), '--catalog', 'patterns/argument-structure/double-wo.lx', *flags],
                     capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('calibration block count is fixed', result.stderr)

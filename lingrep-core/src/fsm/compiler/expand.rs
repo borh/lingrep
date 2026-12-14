@@ -863,7 +863,7 @@ mod tests {
     ///
     /// A fragment carries the indentation of wherever it was *declared*, which
     /// means nothing where it is spliced: keeping it produced output ragged
-    /// enough to be unreadable on `patterns/double-wo.lx`, whose fragments run
+    /// enough to be unreadable on `patterns/argument-structure/double-wo.lx`, whose fragments run
     /// four hand-indented lines each.
     #[test]
     fn a_multi_line_body_is_collapsed_where_it_lands() {

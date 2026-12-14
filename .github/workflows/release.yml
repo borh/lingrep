@@ -102,7 +102,7 @@ jobs:
         run: |
           binary="target/${{ matrix.target }}/release/ling"
           "$binary" --version
-          "$binary" check --patterns patterns/sfe.lx
+          "$binary" check --patterns patterns/discourse/sentence-final-expressions.lx
           python3 scripts/smoke-release-server.py "$binary"
 
       - name: Check the binary loads only system libraries

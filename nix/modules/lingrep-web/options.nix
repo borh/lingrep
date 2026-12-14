@@ -194,7 +194,7 @@
       editorSeed = lib.mkOption {
         type = lib.types.str;
         default = "";
-        example = "patterns/patterns/sentence-final.lx";
+        example = "patterns/patterns/discourse/sentence-final.lx";
         description = ''
           Path to the editor seed file, forwarded verbatim as `--patterns`
           and so resolved against the unit's **working directory**
@@ -206,7 +206,7 @@
           `patterns/patterns/<file>.lx`. The doubled component is real.
 
           Empty (the default) means "no `--patterns` argument"; lingrep-web then
-          uses its built-in default (`patterns/sentence-final.lx`, also
+          uses its built-in default (`patterns/discourse/sentence-final.lx`, also
           working-directory-relative), which resolves inside the assembled
           root only by coincidence of naming and otherwise produces an
           "empty editor" warning at startup. Set this explicitly.

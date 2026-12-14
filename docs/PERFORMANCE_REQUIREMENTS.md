@@ -58,12 +58,12 @@ the compressed token component below 25 bytes per token.
 
 ### N-gram lingrep patterns profile
 
-Use `ling summarize --patterns patterns/ngrams.lx`. It covers orders one
+Use `ling summarize --patterns patterns/lexicon/ngrams.lx`. It covers orders one
 through five within sentence boundaries and inherits the CLI limits.
 
 #### Sentence-final lingrep patterns profile
 
-Use `ling summarize --patterns patterns/sentence-final.lx` with bounded
+Use `ling summarize --patterns patterns/discourse/sentence-final.lx` with bounded
 batches. Aim for more than 1M tokens/sec per worker end to end on text
 analyzed during the run, within the working-set budget. Long-running
 invocations report progress at least every 100K sentences.
@@ -113,7 +113,7 @@ is two.
 The guardrail suite includes every catalog in `patterns/`. The test
 `every_pattern_catalog_has_a_pinned_guardrail_role` pins the roles and
 runtime regimes. Every substantive catalog enters the equal-weight aggregate.
-The floor catalog, `test-simple.lx`, measures decode and publication
+The floor catalog, `smoke-test.lx`, measures decode and publication
 and provides a correctness smoke case.
 
 1. Choose the profile-backed primary catalog and metric before implementation.
@@ -148,7 +148,7 @@ just perf-campaign new --dir target/campaign-example --campaign example \
     --bound memory-latency --runner-up-bound work \
     --profile-evidence "$profile_evidence" \
     --ladder-rung representation \
-    --primary-catalog patterns/double-wo.lx --affected-regime Lookaround \
+    --primary-catalog patterns/argument-structure/double-wo.lx --affected-regime Lookaround \
     --workers 8 --affinity 0-7
 just perf-campaign suite   --dir target/campaign-example
 just perf-campaign verdict --dir target/campaign-example
@@ -195,13 +195,15 @@ one artifact per pinned author archive with
 
 | Archive | Size | Catalogs |
 |---|---|---|
-| `soranoha-Natsume_Soseki-000148-plaintext.zip` | 112 documents, about 2.6M tokens | `comment-register.lx`, `double-wo-dep.lx`, `npv-collocation.lx`, `passive-agent-dep.lx`, `passive-oblique-realization.lx`, `ud-dependency.lx`, `ud-object-realization.lx`, `ud-valency.lx`, `wo-predicate-dep.lx` |
-| `soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip` | 378 documents, about 1.5M tokens | `ud-nonprojectivity.lx`, `ud-subtree-profile.lx` |
+| `soranoha-Natsume_Soseki-000148-plaintext.zip` | 112 documents, about 2.6M tokens | `comment-register.lx`, `double-wo-dependency.lx`, `noun-particle-verb.lx`, `passive-agent-dependency.lx`, `passive-oblique-realization.lx`, `basic-dependencies.lx`, `object-realization.lx`, `valency.lx`, `wo-predicate-dependency.lx` |
+| `soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip` | 378 documents, about 1.5M tokens | `nonprojectivity.lx`, `subtree-profiles.lx` |
 
 #### Enhanced graphs and Japanese reading predictors
 
-Use English EWT r2.18 for the three `ud-enhanced-*` catalogs. Use Japanese
-GSD r2.18 for `psycholinguistics.lx` to include bunsetsu annotations. For
+Use English EWT r2.18 for the three `enhanced-*` catalogs,
+`english-agreement.lx` and `english-relative-clauses.lx`. Use Japanese GSD
+r2.18 for `japanese-word-order.lx` and for the bunsetsu annotations in
+`reading-predictors.lx`. For
 each treebank, concatenate the train, dev, and test files in that order. In Japanese
 GSD, keep sentences with at most 80 words to stay within the matcher’s graph
 work limit. Count only rows with an integer word ID.

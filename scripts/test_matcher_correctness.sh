@@ -14,6 +14,8 @@ cd "$repo_root"
 
 echo "▶ matcher correctness gate"
 "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --lib fsm::compiler::oracle --quiet
+"$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --lib fsm::matcher::program::tests:: --quiet
+"$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test suite -- dependency_repertoire_test:: --quiet
 "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test suite -- matcher_contract:: --quiet
 "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test suite -- span_equality_test:: --quiet
 "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test suite -- pattern_compiler_contract:: --quiet

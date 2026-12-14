@@ -14,11 +14,11 @@ use lingrep_core::token_match::{
     AttributeKey, AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
 };
 
-const CATALOG: &str = include_str!("../../../patterns/portable-content-words.lx");
+const CATALOG: &str = include_str!("../../../patterns/lexicon/content-words.lx");
 
 fn compiled_catalog() -> lingrep_core::fsm::CompiledCatalog {
     compile_catalog(
-        PatternSource::named("patterns/portable-content-words.lx", CATALOG),
+        PatternSource::named("patterns/lexicon/content-words.lx", CATALOG),
         CompileLimits::default(),
     )
     .unwrap()

@@ -1,7 +1,7 @@
 //! The reduplication catalog's two claims that an `examples:` annotation
 //! cannot state.
 //!
-//! `catalog_examples.rs` discovers `patterns/reduplication.lx` and runs its
+//! `catalog_examples.rs` discovers `patterns/constructions/reduplication.lx` and runs its
 //! claims across the whole inventory. What survives here is the one that is
 //! dictionary-backed evidence about the compiler rather than about the
 //! language: this catalog is `same_as`'s first tracked user, so its projection
@@ -15,8 +15,8 @@ use lingrep_core::token_match::TokenAttributeIndex;
 fn compile_fixture() -> lingrep_core::fsm::CompileOutput {
     compile_catalog(
         PatternSource::named(
-            "patterns/reduplication.lx",
-            include_str!("../../../patterns/reduplication.lx"),
+            "patterns/constructions/reduplication.lx",
+            include_str!("../../../patterns/constructions/reduplication.lx"),
         ),
         CompileLimits::default(),
     )

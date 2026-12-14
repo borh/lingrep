@@ -176,7 +176,7 @@ mod normalize_tests {
 
     #[test]
     fn fragment_leading_document_is_not_wrapped() {
-        // Real catalog shape (patterns/sfe.lx:9). Must NOT become `inline := fragment …`.
+        // Real catalog shape (patterns/discourse/sentence-final-expressions.lx:9). Must NOT become `inline := fragment …`.
         let src = "fragment 動詞終止形 := [upos in {VERB, AUX}]+.";
         assert_eq!(normalize_inline_pattern(src), src);
     }

@@ -149,7 +149,7 @@ fn a_promoted_catalog_can_be_driven_to_completion() {
 fn a_catalog_at_the_ladders_end_does_not_starve_the_others() {
     // The defect this pins, found by running campaign `blake3:909e124d`:
     // `escalating` was one catalog taken from the verdict, and a verdict names
-    // one thing. `patterns/collexeme.lx` was named, escalated 3 -> 8 -> 20,
+    // one thing. `patterns/constructions/collexemes.lx` was named, escalated 3 -> 8 -> 20,
     // and never resolved; `next_rung` then returned `None`, so it owed
     // nothing, nothing else was ever named, and `suite` printed "nothing
     // outstanding" with nine blocking streams still at their tier minimum.

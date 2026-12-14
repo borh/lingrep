@@ -66,13 +66,13 @@ pub(crate) fn materialize_for_inspection(
             CaptureScope::Local,
             &mut InclusionBindings::default(),
         )?;
-        let relations = state.resolve_relations(definition, &expr)?;
         let (enhanced_relations, node_constraints, graph_bindings) = state
             .resolve_enhanced_relations(
                 definition.enhanced_relations(),
                 definition.node_constraints(),
                 &expr,
             )?;
+        let relations = state.resolve_relations(definition, &expr, &graph_bindings)?;
         for relation in &relations {
             if let RelationTarget::Predicate {
                 requirement, span, ..
@@ -959,7 +959,9 @@ impl Materializer<'_> {
         &mut self,
         definition: &super::model::BoundDefinition,
         expr: &ExecutionExpr,
+        bindings: &[super::model::ExecutionGraphBindingDecl],
     ) -> Result<Box<[super::model::ExecutionRelation]>, CompileError> {
+        use super::model::{ExecutionGraphBindingDecl, RelationHead};
         let relations = definition.relations();
         if relations.is_empty() {
             return Ok(Box::default());
@@ -969,8 +971,14 @@ impl Materializer<'_> {
         let mut count_names = BTreeSet::new();
         let mut resolved = Vec::with_capacity(relations.len());
         for relation in relations {
-            let head =
-                self.resolve_relation_operand(expr, &by_name, &relation.head, relation.head_span)?;
+            let head = if !matches!(relation.target, RelationTarget::Captured { .. })
+                && let Some(index) = bindings.iter().position(|decl| {
+                    matches!(decl, ExecutionGraphBindingDecl::Node(name) if name == relation.head)
+                }) {
+                RelationHead::Node(index)
+            } else {
+                RelationHead::Surface(self.resolve_relation_operand(expr, &by_name, &relation.head, relation.head_span)?)
+            };
             let target = match &relation.target {
                 RelationTarget::Captured {
                     polarity,

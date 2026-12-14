@@ -182,7 +182,7 @@ class Psycholinguistics(unittest.TestCase):
                         "--input-format",
                         "conllu",
                         "--patterns",
-                        str(ROOT / "patterns/psycholinguistics.lx"),
+                        str(ROOT / "patterns/processing/reading-predictors.lx"),
                         str(ROOT / "lingrep/tests/fixtures/psycholinguistics.conllu"),
                     ],
                     stdout=output,

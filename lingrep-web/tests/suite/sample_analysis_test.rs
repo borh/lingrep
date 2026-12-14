@@ -103,7 +103,7 @@ fn multiple_patterns_and_empty_lines_are_handled() {
 
 #[test]
 fn sf_experimental_aro_u_is_a_modal_leaf_not_a_mono_dearu_match() {
-    let source = include_str!("../../../patterns/sf-experimental.lx");
+    let source = include_str!("../../../patterns/discourse/sentence-final-experimental.lx");
     let lines = vec![vec![
         TokenInfo::default().with_orth("もの").with_lemma("物"),
         TokenInfo::default().with_orth("で").with_lemma("だ"),

@@ -3,177 +3,195 @@ source: lingrep-perf/src/work.rs
 description: "A per-catalog pin. After a reviewed change to a catalog under patterns/ or to the matcher, regenerate every such pin with `just repin-catalogs`."
 expression: "pinned.join(\"\\n\")"
 ---
-patterns/alternation.lx
-  work: sentences=33 predicate_calls=710 predicate_evaluations=544 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=54 canonical_capture_boxes=25 canonical_capture_elements=25 published_records=23 records_unkeyed=23
-  candidates: 159/159
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=72 records_dropped=2 records_narrowed=0 captures_dropped=0
-patterns/collexeme.lx
-  work: sentences=42 predicate_calls=960 predicate_evaluations=655 row_queries=28 row_materializations=20 edge_inspections=172
-  publication: canonical_records=28 canonical_capture_boxes=28 canonical_capture_elements=28 published_records=28 records_unkeyed=28
-  candidates: 140/140
-  assertion: state_visits=588 max_frontier_states=9
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/comment-register.lx
-  work: sentences=5 predicate_calls=348 predicate_evaluations=321 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=34 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=34 records_unkeyed=0
-  candidates: 233/233
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/concord.lx
-  work: sentences=41 predicate_calls=400 predicate_evaluations=398 row_queries=24 row_materializations=24 edge_inspections=368
-  publication: canonical_records=48 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=48 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=764 max_frontier_states=8
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/counting.lx
-  work: sentences=26 predicate_calls=8073 predicate_evaluations=234 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=90 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=90 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/distributions.lx
-  work: sentences=17 predicate_calls=51 predicate_evaluations=51 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=102 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=102 records_unkeyed=102
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/double-wo-dep.lx
+patterns/argument-structure/double-wo-dependency.lx
   work: sentences=5 predicate_calls=239 predicate_evaluations=226 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=1 canonical_capture_boxes=1 canonical_capture_elements=5 published_records=1 records_unkeyed=0
   candidates: 339/339
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/double-wo.lx
+patterns/argument-structure/double-wo.lx
   work: sentences=24 predicate_calls=1235 predicate_evaluations=1100 row_queries=70 row_materializations=70 edge_inspections=1952
   publication: canonical_records=7 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=7 records_unkeyed=0
   candidates: 85/85
   assertion: state_visits=3992 max_frontier_states=22
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ngrams.lx
-  work: sentences=17 predicate_calls=226 predicate_evaluations=226 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=116 canonical_capture_boxes=65 canonical_capture_elements=175 published_records=116 records_unkeyed=116
-  candidates: 415/415
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/npv-collocation.lx
-  work: sentences=5 predicate_calls=171 predicate_evaluations=168 row_queries=14 row_materializations=4 edge_inspections=0
-  publication: canonical_records=7 canonical_capture_boxes=7 canonical_capture_elements=35 published_records=7 records_unkeyed=0
-  candidates: 187/187
-  assertion: state_visits=58 max_frontier_states=1
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/passive-agent-dep.lx
-  work: sentences=5 predicate_calls=24 predicate_evaluations=24 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+patterns/argument-structure/japanese-word-order.lx
+  work: sentences=5 predicate_calls=204 predicate_evaluations=204 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=2 canonical_capture_boxes=2 canonical_capture_elements=2 published_records=2 records_unkeyed=2
   candidates: 0/0
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/passive-oblique-realization.lx
-  work: sentences=5 predicate_calls=284 predicate_evaluations=284 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
-  candidates: 20/20
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/portable-content-words.lx
-  work: sentences=17 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=17 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=17 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/psycholinguistics.lx
-  work: sentences=5 predicate_calls=388 predicate_evaluations=388 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=54 canonical_capture_boxes=5 canonical_capture_elements=5 published_records=54 records_unkeyed=0
-  candidates: 20/20
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/reduplication.lx
-  work: sentences=21 predicate_calls=146 predicate_evaluations=146 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=4 canonical_capture_boxes=4 canonical_capture_elements=4 published_records=4 records_unkeyed=0
-  candidates: 34/34
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/sentence-final.lx
-  work: sentences=17 predicate_calls=84 predicate_evaluations=79 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=10 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=8 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=20 records_dropped=2 records_narrowed=0 captures_dropped=0
-patterns/sf-experimental.lx
-  work: sentences=132 predicate_calls=4874 predicate_evaluations=3667 row_queries=400 row_materializations=134 edge_inspections=0
-  publication: canonical_records=380 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=302 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=2536 max_frontier_states=2
-  policy: candidate_visits=1900 records_dropped=21 records_narrowed=17 captures_dropped=0
-patterns/sfe.lx
-  work: sentences=19 predicate_calls=1089 predicate_evaluations=242 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=110 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=110 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/sketch-grammar.lx
-  work: sentences=35 predicate_calls=502 predicate_evaluations=309 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=21 canonical_capture_boxes=21 canonical_capture_elements=42 published_records=21 records_unkeyed=21
-  candidates: 217/217
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/test-simple.lx
-  work: sentences=17 predicate_calls=51 predicate_evaluations=51 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=2 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=2 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-dependency.lx
-  work: sentences=5 predicate_calls=134 predicate_evaluations=130 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=20 canonical_capture_boxes=20 canonical_capture_elements=42 published_records=20 records_unkeyed=0
-  candidates: 67/67
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-enhanced-argument.lx
-  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-enhanced-consistency.lx
-  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-enhanced-propagation.lx
-  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-nonprojectivity.lx
-  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
-  candidates: 0/0
-  assertion: state_visits=0 max_frontier_states=0
-  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-object-realization.lx
+patterns/argument-structure/object-realization.lx
   work: sentences=5 predicate_calls=181 predicate_evaluations=179 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=11 canonical_capture_boxes=11 canonical_capture_elements=11 published_records=11 records_unkeyed=11
   candidates: 0/0
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-subtree-profile.lx
-  work: sentences=5 predicate_calls=181 predicate_evaluations=139 row_queries=0 row_materializations=0 edge_inspections=0
-  publication: canonical_records=31 canonical_capture_boxes=31 canonical_capture_elements=93 published_records=31 records_unkeyed=31
-  candidates: 32/32
+patterns/argument-structure/passive-agent-dependency.lx
+  work: sentences=5 predicate_calls=24 predicate_evaluations=24 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/ud-valency.lx
+patterns/argument-structure/passive-oblique-realization.lx
+  work: sentences=5 predicate_calls=284 predicate_evaluations=284 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 20/20
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/argument-structure/valency.lx
   work: sentences=5 predicate_calls=98 predicate_evaluations=96 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=8 canonical_capture_boxes=8 canonical_capture_elements=19 published_records=8 records_unkeyed=8
   candidates: 8/8
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
-patterns/wo-predicate-dep.lx
+patterns/argument-structure/wo-predicate-dependency.lx
   work: sentences=5 predicate_calls=101 predicate_evaluations=101 row_queries=0 row_materializations=0 edge_inspections=0
   publication: canonical_records=3 canonical_capture_boxes=3 canonical_capture_elements=9 published_records=3 records_unkeyed=0
   candidates: 63/63
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/constructions/collexemes.lx
+  work: sentences=42 predicate_calls=960 predicate_evaluations=655 row_queries=28 row_materializations=20 edge_inspections=172
+  publication: canonical_records=28 canonical_capture_boxes=28 canonical_capture_elements=28 published_records=28 records_unkeyed=28
+  candidates: 140/140
+  assertion: state_visits=588 max_frontier_states=9
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/constructions/construction-alternations.lx
+  work: sentences=33 predicate_calls=710 predicate_evaluations=544 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=54 canonical_capture_boxes=25 canonical_capture_elements=25 published_records=23 records_unkeyed=23
+  candidates: 159/159
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=72 records_dropped=2 records_narrowed=0 captures_dropped=0
+patterns/constructions/correlative-concord.lx
+  work: sentences=41 predicate_calls=400 predicate_evaluations=398 row_queries=24 row_materializations=24 edge_inspections=368
+  publication: canonical_records=48 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=48 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=764 max_frontier_states=8
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/constructions/english-relative-clauses.lx
+  work: sentences=5 predicate_calls=102 predicate_evaluations=102 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/constructions/reduplication.lx
+  work: sentences=21 predicate_calls=146 predicate_evaluations=146 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=4 canonical_capture_boxes=4 canonical_capture_elements=4 published_records=4 records_unkeyed=0
+  candidates: 34/34
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/dependency-structure/basic-dependencies.lx
+  work: sentences=5 predicate_calls=134 predicate_evaluations=130 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=20 canonical_capture_boxes=20 canonical_capture_elements=42 published_records=20 records_unkeyed=0
+  candidates: 67/67
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/dependency-structure/enhanced-arguments.lx
+  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/dependency-structure/enhanced-consistency.lx
+  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/dependency-structure/enhanced-propagation.lx
+  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/dependency-structure/nonprojectivity.lx
+  work: sentences=5 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/dependency-structure/subtree-profiles.lx
+  work: sentences=5 predicate_calls=181 predicate_evaluations=139 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=31 canonical_capture_boxes=31 canonical_capture_elements=93 published_records=31 records_unkeyed=31
+  candidates: 32/32
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/diagnostics/bounded-counting.lx
+  work: sentences=26 predicate_calls=8073 predicate_evaluations=234 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=90 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=90 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/diagnostics/smoke-test.lx
+  work: sentences=17 predicate_calls=51 predicate_evaluations=51 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=2 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=2 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/discourse/comment-register.lx
+  work: sentences=5 predicate_calls=348 predicate_evaluations=321 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=34 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=34 records_unkeyed=0
+  candidates: 233/233
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/discourse/sentence-final-experimental.lx
+  work: sentences=132 predicate_calls=4874 predicate_evaluations=3667 row_queries=400 row_materializations=134 edge_inspections=0
+  publication: canonical_records=380 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=302 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=2536 max_frontier_states=2
+  policy: candidate_visits=1900 records_dropped=21 records_narrowed=17 captures_dropped=0
+patterns/discourse/sentence-final-expressions.lx
+  work: sentences=19 predicate_calls=1089 predicate_evaluations=242 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=110 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=110 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/discourse/sentence-final.lx
+  work: sentences=17 predicate_calls=84 predicate_evaluations=79 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=10 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=8 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=20 records_dropped=2 records_narrowed=0 captures_dropped=0
+patterns/lexicon/content-words.lx
+  work: sentences=17 predicate_calls=0 predicate_evaluations=0 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=17 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=17 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/lexicon/ngrams.lx
+  work: sentences=17 predicate_calls=226 predicate_evaluations=226 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=116 canonical_capture_boxes=65 canonical_capture_elements=175 published_records=116 records_unkeyed=116
+  candidates: 415/415
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/lexicon/noun-particle-verb.lx
+  work: sentences=5 predicate_calls=171 predicate_evaluations=168 row_queries=14 row_materializations=4 edge_inspections=0
+  publication: canonical_records=7 canonical_capture_boxes=7 canonical_capture_elements=35 published_records=7 records_unkeyed=0
+  candidates: 187/187
+  assertion: state_visits=58 max_frontier_states=1
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/lexicon/pos-distributions.lx
+  work: sentences=17 predicate_calls=51 predicate_evaluations=51 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=102 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=102 records_unkeyed=102
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/lexicon/sketch-grammar.lx
+  work: sentences=35 predicate_calls=502 predicate_evaluations=309 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=21 canonical_capture_boxes=21 canonical_capture_elements=42 published_records=21 records_unkeyed=21
+  candidates: 217/217
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/processing/english-agreement.lx
+  work: sentences=5 predicate_calls=272 predicate_evaluations=272 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=0 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=0 records_unkeyed=0
+  candidates: 0/0
+  assertion: state_visits=0 max_frontier_states=0
+  policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
+patterns/processing/reading-predictors.lx
+  work: sentences=5 predicate_calls=388 predicate_evaluations=388 row_queries=0 row_materializations=0 edge_inspections=0
+  publication: canonical_records=54 canonical_capture_boxes=5 canonical_capture_elements=5 published_records=54 records_unkeyed=0
+  candidates: 20/20
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0

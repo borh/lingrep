@@ -6,8 +6,8 @@ const APPROXIMATED_DEFINITIONS: &[&str] = &[];
 fn compile_fixture() -> lingrep_core::fsm::CompileOutput {
     compile_catalog(
         PatternSource::named(
-            "patterns/sf-experimental.lx",
-            include_str!("../../../patterns/sf-experimental.lx"),
+            "patterns/discourse/sentence-final-experimental.lx",
+            include_str!("../../../patterns/discourse/sentence-final-experimental.lx"),
         ),
         CompileLimits::default(),
     )
@@ -265,7 +265,8 @@ fn catalog_contains_only_research_patterns() {
 #[test]
 fn the_catalog_schema_refuses_what_the_rust_assertions_refused() {
     let source = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../patterns/sf-experimental.lx"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../patterns/discourse/sentence-final-experimental.lx"),
     )
     .expect("catalog is readable");
 

@@ -12,7 +12,7 @@
 //! verifier, so a catalog may type them.
 //!
 //! Requiredness is scoped by visibility because a flat `required` is unusable
-//! for mixed catalogs: `patterns/sf-experimental.lx` carries
+//! for mixed catalogs: `patterns/discourse/sentence-final-experimental.lx` carries
 //! `layer`, `category` and `examples` on all 81 of its patterns and on none of
 //! its 17 fragments.
 

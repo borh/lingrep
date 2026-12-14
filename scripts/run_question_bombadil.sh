@@ -64,7 +64,7 @@ cat > "$scratch/corpus.conllu" <<'CORPUS'
 CORPUS
 "$ling" corpus build --output "$scratch/corpus.lingcorpus" "$scratch/corpus.conllu"
 "$ling" serve --host 127.0.0.1 --port 0 --input "$scratch/corpus.lingcorpus" \
-    --patterns patterns/portable-content-words.lx > "$output/server.log" 2>&1 &
+    --patterns patterns/lexicon/content-words.lx > "$output/server.log" 2>&1 &
 server_pid=$!
 
 url=

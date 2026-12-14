@@ -205,7 +205,8 @@ fn shipped_pos_distributions_publish_exact_typed_groups_and_equal_isolation() {
     let directory = tempfile::tempdir().unwrap();
     let corpus = directory.path().join("corpus.txt");
     fs::write(&corpus, "猫。犬。猫。\n").unwrap();
-    let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/distributions.lx");
+    let catalog =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/lexicon/pos-distributions.lx");
 
     let run = |patterns: Option<&std::path::Path>, inline: Option<&str>| {
         let mut command = lingrep();
@@ -268,7 +269,7 @@ fn shipped_ngram_catalog_counts_overlapping_windows_without_crossing_sentences()
     let directory = tempfile::tempdir().unwrap();
     let corpus = directory.path().join("ngrams.txt");
     fs::write(&corpus, "猫と犬と猫\n猫と犬と猫\n").unwrap();
-    let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/ngrams.lx");
+    let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../patterns/lexicon/ngrams.lx");
 
     let output = lingrep()
         .args(["--json", "summarize", "--patterns"])

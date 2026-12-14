@@ -1104,9 +1104,9 @@ fn lower_definition_accepts_exactly_one_definition() {
 
 #[test]
 fn lowers_real_document_to_exact_definition_catalog_and_metadata() {
-    let source = include_str!("../../../../patterns/sfe.lx");
+    let source = include_str!("../../../../patterns/discourse/sentence-final-expressions.lx");
     let program = lower_document(
-        &PatternSource::named("patterns/sfe.lx", source),
+        &PatternSource::named("patterns/discourse/sentence-final-expressions.lx", source),
         &CompileLimits::default(),
     )
     .expect("the coordinated real document must lower completely");

@@ -7,7 +7,7 @@ use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 /// The tracked catalog: match-time classification via the quadratic
 /// `not_followed_by` cascade. No policy block, so its published stream is its
 /// canonical stream.
-const DOUBLE_WO_CASCADE: &str = include_str!("../../../patterns/double-wo.lx");
+const DOUBLE_WO_CASCADE: &str = include_str!("../../../patterns/argument-structure/double-wo.lx");
 
 /// The refuted experiment variant (`patterns/double-wo-resolve.lx` while it
 /// existed): every cascade prelude removed, bucket priority restated as
@@ -257,7 +257,7 @@ fragment double_wo_malformed_body :=
 # preludes are removed and the bucket priority is restated as
 # `priority_order` metadata adjudicated by the `resolve` in the policy block
 # at the end of this file. Match-time classification becomes publication-time
-# resolution; the differential against patterns/double-wo.lx decides whether
+# resolution; the differential against patterns/argument-structure/double-wo.lx decides whether
 # the two are the same catalog.
 
 # `priority_order: 0` here is irrelevant: this bucket's language is disjoint
@@ -465,7 +465,7 @@ fn cross_start_overlap_inverts_bucket_priority() {
 /// The structural tie between the frozen [`DOUBLE_WO_RESOLVE`] constant and
 /// the live catalog: both compiled forms must declare exactly the same
 /// pattern names. A bucket added to, removed from, or renamed in
-/// `patterns/double-wo.lx` fails here rather than silently rotting the
+/// `patterns/argument-structure/double-wo.lx` fails here rather than silently rotting the
 /// constant while its doc comment claims present-tense parity; the fix is to
 /// re-derive the constant and re-run the corpus differential, not to edit
 /// this assertion.

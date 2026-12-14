@@ -287,7 +287,7 @@ pub struct PatternPolicy {
     /// `policy` block.
     ///
     /// Membership alone does nothing: a group is inert until a statement names
-    /// it, so `patterns/sf-experimental.lx` can group thirteen definitions as a
+    /// it, so `patterns/discourse/sentence-final-experimental.lx` can group thirteen definitions as a
     /// `detach` subject without contesting any of them.
     ///
     /// A list rather than one name because the two uses are independent: the
@@ -914,7 +914,7 @@ impl CatalogPolicy {
     /// Group membership, for resolving `%name`.
     ///
     /// Empty for a catalog declaring no `groups:` anywhere. Today that is every
-    /// tracked catalog but `patterns/sf-experimental.lx`, whose thirteen
+    /// tracked catalog but `patterns/discourse/sentence-final-experimental.lx`, whose thirteen
     /// copula definitions carry `groups: ["trailing_copula"]`.
     #[must_use]
     pub fn group_index(&self) -> &crate::fsm::policy_program::GroupIndex {

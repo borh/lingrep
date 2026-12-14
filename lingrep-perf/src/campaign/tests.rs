@@ -712,7 +712,7 @@ pub(crate) fn campaign_with_unresolved_guardrail() -> Campaign {
 ///
 /// `affected` sits at the ladder's last rung with an interval still straddling
 /// its ceiling — the shape campaign `blake3:909e124d` reached on
-/// `patterns/collexeme.lx`, 1.0220 across [1.0160, 1.0280] after twenty
+/// `patterns/constructions/collexemes.lx`, 1.0220 across [1.0160, 1.0280] after twenty
 /// blocks. `unaffected` screens over its ceiling and has never been promoted.
 /// A planner that takes its escalation set from the verdict names only the
 /// first, which owes nothing further, and reports the campaign complete.
@@ -982,11 +982,11 @@ fn a_guardrail_on_the_primary_catalog_also_gates_a_pending_win() {
 fn a_sealed_command_reconstructs_exactly_for_the_catalog_under_measurement() {
     let manifest = manifest();
     assert_eq!(
-        manifest.expected_argv("patterns/double-wo.lx"),
+        manifest.expected_argv("patterns/argument-structure/double-wo.lx"),
         Ok(Some(vec![
             "matches".to_owned(),
             "--patterns".to_owned(),
-            "patterns/double-wo.lx".to_owned(),
+            "patterns/argument-structure/double-wo.lx".to_owned(),
             "--corpus".to_owned(),
             "corpus.lingcorpus".to_owned(),
             "--limit".to_owned(),
@@ -1080,7 +1080,7 @@ fn a_campaign_declared_before_the_command_was_sealed_cannot_be_checked() {
     let mut manifest = manifest();
     manifest.command_template = Vec::new();
     assert_eq!(
-        manifest.expected_argv("patterns/double-wo.lx"),
+        manifest.expected_argv("patterns/argument-structure/double-wo.lx"),
         Ok(None),
         "`None` is what makes `record` skip the comparison rather than refuse \
          every archived campaign",

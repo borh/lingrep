@@ -1,6 +1,6 @@
 //! Behavioral contract for the consolidated sentence-final-expression catalog.
 //!
-//! These cases pin readings of `patterns/sfe.lx`; removing any of them makes
+//! These cases pin readings of `patterns/discourse/sentence-final-expressions.lx`; removing any of them makes
 //! the catalog narrower.
 
 use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
@@ -16,7 +16,10 @@ fn token(attributes: &[(TokenAttributeIndex, &str)]) -> TokenInfo {
 
 fn spans_for(pattern: &str, sentence: &dyn TokenSequence) -> Vec<(usize, usize)> {
     let matcher = compile_catalog(
-        PatternSource::named("patterns/sfe.lx", include_str!("../../../patterns/sfe.lx")),
+        PatternSource::named(
+            "patterns/discourse/sentence-final-expressions.lx",
+            include_str!("../../../patterns/discourse/sentence-final-expressions.lx"),
+        ),
         CompileLimits::default(),
     )
     .expect("the retained SFE catalog must compile")

@@ -1,8 +1,7 @@
 use super::assertion::AssertionLookup;
 use super::predicate::PredicateSession;
-use super::program::{Program, ProgramMatch};
+use super::program::{EvaluatedSentence, Program, ProgramMatch};
 use super::resource::{MatchBudget, MatchResourceError, OutputBudget, compact_heap_bytes};
-use crate::corpus::conllu::EnhancedGraph;
 use crate::fsm::Match;
 use crate::token_match::TokenSequence;
 
@@ -27,17 +26,14 @@ use crate::token_match::TokenSequence;
 pub(crate) struct EvaluatedPlan(pub(crate) Program);
 
 impl EvaluatedPlan {
-    pub(crate) fn try_find_matches<S: TokenSequence + ?Sized, A: AssertionLookup>(
+    pub(super) fn try_find_matches<S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
         budget: &mut MatchBudget<'_>,
         predicates: &PredicateSession<'_>,
-        tokens: &S,
+        sentence: &mut EvaluatedSentence<'_, S>,
         assertions: &mut A,
-        graph: Option<&EnhancedGraph>,
     ) -> Result<Vec<Match>, MatchResourceError> {
-        let matches = self
-            .0
-            .matches(budget, predicates, tokens, assertions, graph)?;
+        let matches = self.0.matches(budget, predicates, sentence, assertions)?;
         self.to_matches(budget.output, matches)
     }
 

@@ -70,7 +70,7 @@ test("the seeded grammar file highlights all the way to EOF", async () => {
   parser.setLanguage(language);
   const query = new Query(language, readFileSync(`${vendor}/highlights.scm`, "utf8"));
 
-  const source = readFileSync("patterns/sf-experimental.lx", "utf8");
+  const source = readFileSync("patterns/discourse/sentence-final-experimental.lx", "utf8");
   const tree = parser.parse(source);
   const spans = highlightRangesFromCaptures(
     query.captures(tree.rootNode).map(({ name, node }) => ({
@@ -127,7 +127,7 @@ test("token-test syntax is highlighted in the catalog that uses it", async () =>
   parser.setLanguage(language);
   const query = new Query(language, readFileSync(`${vendor}/highlights.scm`, "utf8"));
 
-  const source = readFileSync("patterns/double-wo.lx", "utf8");
+  const source = readFileSync("patterns/argument-structure/double-wo.lx", "utf8");
   const tree = parser.parse(source);
   const spans = highlightRangesFromCaptures(
     query.captures(tree.rootNode).map(({ name, node }) => ({

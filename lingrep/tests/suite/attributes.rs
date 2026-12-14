@@ -165,7 +165,11 @@ fn a_complemented_exclusion_is_not_reported_at_all() {
 #[test]
 fn the_double_wo_catalog_is_clean_under_the_stock_dictionary() {
     let output = run_on_text(
-        &["--json", "--patterns", "patterns/double-wo.lx"],
+        &[
+            "--json",
+            "--patterns",
+            "patterns/argument-structure/double-wo.lx",
+        ],
         &dict_path(),
     );
 

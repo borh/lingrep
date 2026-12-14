@@ -51,117 +51,358 @@ expression: baseline
     "lingrep/tests/fixtures/sentence-final.lx": {
         "pattern terminal": {},
     },
-    "patterns/alternation.lx": {
-        "fragment al_final_predicate": {
+    "patterns/argument-structure/double-wo-dependency.lx": {
+        "fragment double_wo_dep_skeleton": {
             "role": "\"helper\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
+            "source": "\"research query, 2重を格 dependency criterion\"",
             "status": "\"experimental\"",
         },
-        "fragment al_okonau": {
-            "role": "\"helper\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "fragment al_quotative_verb": {
-            "role": "\"helper\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "fragment al_sahen_noun": {
-            "role": "\"helper\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "fragment al_suru": {
-            "role": "\"helper\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "fragment al_wo": {
-            "role": "\"helper\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern cond_ba": {
-            "alternation": "\"conditional\"",
-            "examples": "[\"雨が降れば中止する。\",\"実験を行わなければならない。\"]",
-            "member": "\"ば\"",
-            "slot": "\"antecedent\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern cond_nara": {
-            "alternation": "\"conditional\"",
-            "counterexamples": "[\"学生なら分かる。\"]",
-            "examples": "[\"行くなら早いほうがいい。\"]",
-            "member": "\"なら\"",
-            "slot": "\"antecedent\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern cond_tara": {
-            "alternation": "\"conditional\"",
-            "examples": "[\"家に帰ったら電話する。\"]",
-            "member": "\"たら\"",
-            "slot": "\"antecedent\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern cond_to": {
-            "alternation": "\"conditional\"",
-            "examples": "[\"春になると花が咲く。\",\"研究を進めると分かる。\"]",
-            "member": "\"と\"",
-            "slot": "\"antecedent\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern lv_compound": {
-            "alternation": "\"light_verb\"",
-            "counterexamples": "[\"実験をする。\"]",
-            "examples": "[\"実験する。\",\"資料を検討している。\"]",
-            "member": "\"Nする\"",
-            "slot": "\"sahen_noun\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern lv_wo_okonau": {
-            "alternation": "\"light_verb\"",
-            "counterexamples": "[\"実験をする。\"]",
-            "examples": "[\"実験を行う。\",\"分析を行った。\"]",
-            "member": "\"Nを行う\"",
-            "slot": "\"sahen_noun\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern lv_wo_suru": {
-            "alternation": "\"light_verb\"",
-            "counterexamples": "[\"実験する。\"]",
-            "examples": "[\"実験をする。\",\"研究発表をする。\"]",
-            "member": "\"Nをする\"",
-            "slot": "\"sahen_noun\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern neg_nai": {
-            "alternation": "\"negation\"",
-            "counterexamples": "[\"理由を述べず終わった。\"]",
-            "examples": "[\"結果を確認しない。\",\"問題を解決できない。\"]",
-            "member": "\"ない\"",
-            "slot": "\"verb\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
-            "status": "\"experimental\"",
-        },
-        "pattern neg_zu": {
-            "alternation": "\"negation\"",
-            "counterexamples": "[\"結果を確認しない。\"]",
-            "examples": "[\"理由を述べず終わった。\",\"影響を及ぼさぬまま。\"]",
-            "member": "\"ず\"",
-            "slot": "\"verb\"",
-            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
+        "pattern double_wo_dep": {
+            "category": "\"重複を格調査\"",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 dependency criterion\"",
             "status": "\"experimental\"",
         },
     },
-    "patterns/collexeme.lx": {
+    "patterns/argument-structure/double-wo.lx": {
+        "fragment double_wo_adverbial_anchor": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_adverbial_body": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_anchor": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_directional_anchor": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_directional_body": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_directional_ni": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_focus_anchor": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_focus_body": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_fragment_boundary": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_fragment_boundary_body": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_gap": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_lexicalized_anchor": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_lexicalized_body": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_malformed_anchor": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_malformed_body": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_non_boundary_gap": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_non_boundary_suffix": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "fragment double_wo_particle": {
+            "role": "\"helper\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+        },
+        "pattern double_wo_candidate": {
+            "category": "\"重複を格調査\"",
+            "examples": "[\"氏名を住所を備考に入力した\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"未除外候補\"",
+        },
+        "pattern double_wo_exclude_adverbial_anchor": {
+            "category": "\"重複を格調査\"",
+            "examples": "[\"を対象にアンケート調査を実施\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"副詞的アンカーによる除外\"",
+        },
+        "pattern double_wo_exclude_directional_frame": {
+            "category": "\"重複を格調査\"",
+            "counterexamples": "[\"を上へ左手を下\"]",
+            "examples": "[\"を上に左手を下\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"方向・尺度フレームによる除外\"",
+        },
+        "pattern double_wo_exclude_focus_marker": {
+            "category": "\"重複を格調査\"",
+            "examples": "[\"をも世をも\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"係助詞による除外\"",
+        },
+        "pattern double_wo_exclude_fragment_boundary": {
+            "category": "\"重複を格調査\"",
+            "examples": "[\"を予防\u{3000}高血圧を抑制\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"断片境界による除外\"",
+        },
+        "pattern double_wo_exclude_lexicalized_anchor": {
+            "category": "\"重複を格調査\"",
+            "examples": "[\"を首を長くして待つ\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"語彙化アンカーによる除外\"",
+        },
+        "pattern double_wo_exclude_malformed_first_anchor": {
+            "category": "\"重複を格調査\"",
+            "examples": "[\"をり列を項目\"]",
+            "role": "\"research\"",
+            "source": "\"research query, 2重を格 exclusion classification\"",
+            "status": "\"experimental\"",
+            "subcategory": "\"解析ノイズによる除外\"",
+        },
+    },
+    "patterns/argument-structure/japanese-word-order.lx": {
+        "pattern osv_ga_wa": {
+            "object_marker": "\"は\"",
+            "status": "\"experimental\"",
+            "subject_marker": "\"が\"",
+            "word_order": "\"OSV\"",
+        },
+        "pattern osv_ga_wo": {
+            "object_marker": "\"を\"",
+            "status": "\"experimental\"",
+            "subject_marker": "\"が\"",
+            "word_order": "\"OSV\"",
+        },
+        "pattern osv_wa_wo": {
+            "object_marker": "\"を\"",
+            "status": "\"experimental\"",
+            "subject_marker": "\"は\"",
+            "word_order": "\"OSV\"",
+        },
+        "pattern sov_ga_wa": {
+            "object_marker": "\"は\"",
+            "status": "\"experimental\"",
+            "subject_marker": "\"が\"",
+            "word_order": "\"SOV\"",
+        },
+        "pattern sov_ga_wo": {
+            "object_marker": "\"を\"",
+            "status": "\"experimental\"",
+            "subject_marker": "\"が\"",
+            "word_order": "\"SOV\"",
+        },
+        "pattern sov_wa_wo": {
+            "object_marker": "\"を\"",
+            "status": "\"experimental\"",
+            "subject_marker": "\"は\"",
+            "word_order": "\"SOV\"",
+        },
+    },
+    "patterns/argument-structure/object-realization.lx": {
+        "pattern with_direct_object": {
+            "object_state": "\"present\"",
+            "status": "\"experimental\"",
+        },
+        "pattern with_nominal_direct_object": {
+            "object_class": "\"nominal\"",
+            "object_state": "\"present\"",
+            "status": "\"experimental\"",
+        },
+        "pattern with_pronominal_direct_object": {
+            "object_class": "\"pronominal\"",
+            "object_state": "\"present\"",
+            "pronominal_state": "\"present\"",
+            "status": "\"experimental\"",
+        },
+        "pattern without_direct_object": {
+            "object_state": "\"absent\"",
+            "status": "\"experimental\"",
+        },
+        "pattern without_pronominal_direct_object": {
+            "object_state": "\"present\"",
+            "pronominal_state": "\"absent\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/argument-structure/passive-agent-dependency.lx": {
+        "pattern agent_patient_predicate": {
+            "layer": "\"dependency\"",
+            "output_name": "\"passive_agent_candidate\"",
+            "status": "\"experimental\"",
+        },
+        "pattern patient_agent_predicate": {
+            "layer": "\"dependency\"",
+            "output_name": "\"passive_agent_candidate\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/argument-structure/passive-oblique-realization.lx": {
+        "pattern aux_pass_candidate_absent": {
+            "output_name": "\"passive_oblique_absent\"",
+            "passive_evidence": "\"aux_pass\"",
+            "status": "\"experimental\"",
+        },
+        "pattern aux_pass_candidate_present": {
+            "output_name": "\"passive_oblique_present\"",
+            "passive_evidence": "\"aux_pass\"",
+            "status": "\"experimental\"",
+        },
+        "pattern japanese_aux_candidate_absent": {
+            "output_name": "\"passive_oblique_absent\"",
+            "passive_evidence": "\"japanese_aux\"",
+            "status": "\"experimental\"",
+        },
+        "pattern japanese_aux_candidate_present": {
+            "output_name": "\"passive_oblique_present\"",
+            "passive_evidence": "\"japanese_aux\"",
+            "status": "\"experimental\"",
+        },
+        "pattern voice_candidate_absent": {
+            "output_name": "\"passive_oblique_absent\"",
+            "passive_evidence": "\"voice\"",
+            "status": "\"experimental\"",
+        },
+        "pattern voice_candidate_present": {
+            "output_name": "\"passive_oblique_present\"",
+            "passive_evidence": "\"voice\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/argument-structure/valency.lx": {
+        "pattern adverbial_clause_argument": {
+            "frame": "\"adverbial\"",
+            "status": "\"experimental\"",
+        },
+        "pattern clausal_complement_predicate": {
+            "frame": "\"clausal\"",
+            "status": "\"experimental\"",
+        },
+        "pattern object_subject_predicate": {
+            "frame": "\"transitive\"",
+            "output_name": "\"transitive_frame\"",
+            "status": "\"experimental\"",
+        },
+        "pattern oblique_predicate": {
+            "frame": "\"oblique\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_clause_argument": {
+            "frame": "\"relative\"",
+            "status": "\"experimental\"",
+        },
+        "pattern subject_object_predicate": {
+            "frame": "\"transitive\"",
+            "output_name": "\"transitive_frame\"",
+            "status": "\"experimental\"",
+        },
+        "pattern subject_predicate": {
+            "frame": "\"subject\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/argument-structure/wo-predicate-dependency.lx": {
+        "fragment wo_lin_gap": {
+            "role": "\"helper\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+        "fragment wo_lin_nominal": {
+            "role": "\"helper\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+        "fragment wo_lin_predicate": {
+            "role": "\"helper\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+        "fragment wo_lin_wo": {
+            "role": "\"helper\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+        "pattern wo_predicate_bunsetsu": {
+            "category": "\"ヲ格共起\"",
+            "collocate": "\"accusative\"",
+            "head": "\"predicate\"",
+            "relation": "\"noun_wo+V\"",
+            "role": "\"research\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+        "pattern wo_predicate_dep": {
+            "category": "\"ヲ格共起\"",
+            "collocate": "\"accusative\"",
+            "head": "\"predicate\"",
+            "relation": "\"noun_wo+V\"",
+            "role": "\"research\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+        "pattern wo_predicate_linear": {
+            "category": "\"ヲ格共起\"",
+            "collocate": "\"accusative\"",
+            "head": "\"predicate\"",
+            "relation": "\"noun_wo+V\"",
+            "role": "\"research\"",
+            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/constructions/collexemes.lx": {
         "fragment cx_mizen_verb": {
             "role": "\"helper\"",
             "source": "\"Stefanowitsch & Gries 2003, Collostructions; re-derived against unidic-cwj-202512\"",
@@ -313,63 +554,117 @@ expression: baseline
             "status": "\"experimental\"",
         },
     },
-    "patterns/comment-register.lx": {
-        "pattern copular_definition": {
-            "layer": "\"narration\"",
+    "patterns/constructions/construction-alternations.lx": {
+        "fragment al_final_predicate": {
+            "role": "\"helper\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern dash_aside": {
-            "layer": "\"structure\"",
+        "fragment al_okonau": {
+            "role": "\"helper\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern evaluative_amod": {
-            "layer": "\"evaluation\"",
+        "fragment al_quotative_verb": {
+            "role": "\"helper\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern gerund_opening": {
-            "layer": "\"narration\"",
+        "fragment al_sahen_noun": {
+            "role": "\"helper\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern nominalization": {
-            "layer": "\"structure\"",
+        "fragment al_suru": {
+            "role": "\"helper\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern not_x_but_y": {
-            "layer": "\"structure\"",
+        "fragment al_wo": {
+            "role": "\"helper\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern reader_address": {
-            "layer": "\"narration\"",
+        "pattern cond_ba": {
+            "alternation": "\"conditional\"",
+            "examples": "[\"雨が降れば中止する。\",\"実験を行わなければならない。\"]",
+            "member": "\"ば\"",
+            "slot": "\"antecedent\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern responsible_template": {
-            "layer": "\"narration\"",
+        "pattern cond_nara": {
+            "alternation": "\"conditional\"",
+            "counterexamples": "[\"学生なら分かる。\"]",
+            "examples": "[\"行くなら早いほうがいい。\"]",
+            "member": "\"なら\"",
+            "slot": "\"antecedent\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern softener_after_predicate": {
-            "layer": "\"evaluation\"",
-            "output_name": "\"softener_predicate\"",
+        "pattern cond_tara": {
+            "alternation": "\"conditional\"",
+            "examples": "[\"家に帰ったら電話する。\"]",
+            "member": "\"たら\"",
+            "slot": "\"antecedent\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern softener_before_predicate": {
-            "layer": "\"evaluation\"",
-            "output_name": "\"softener_predicate\"",
+        "pattern cond_to": {
+            "alternation": "\"conditional\"",
+            "examples": "[\"春になると花が咲く。\",\"研究を進めると分かる。\"]",
+            "member": "\"と\"",
+            "slot": "\"antecedent\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern token": {
-            "layer": "\"denominator\"",
+        "pattern lv_compound": {
+            "alternation": "\"light_verb\"",
+            "counterexamples": "[\"実験をする。\"]",
+            "examples": "[\"実験する。\",\"資料を検討している。\"]",
+            "member": "\"Nする\"",
+            "slot": "\"sahen_noun\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern tricolon": {
-            "layer": "\"structure\"",
+        "pattern lv_wo_okonau": {
+            "alternation": "\"light_verb\"",
+            "counterexamples": "[\"実験をする。\"]",
+            "examples": "[\"実験を行う。\",\"分析を行った。\"]",
+            "member": "\"Nを行う\"",
+            "slot": "\"sahen_noun\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
-        "pattern universal_scope": {
-            "layer": "\"evaluation\"",
+        "pattern lv_wo_suru": {
+            "alternation": "\"light_verb\"",
+            "counterexamples": "[\"実験する。\"]",
+            "examples": "[\"実験をする。\",\"研究発表をする。\"]",
+            "member": "\"Nをする\"",
+            "slot": "\"sahen_noun\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
+            "status": "\"experimental\"",
+        },
+        "pattern neg_nai": {
+            "alternation": "\"negation\"",
+            "counterexamples": "[\"理由を述べず終わった。\"]",
+            "examples": "[\"結果を確認しない。\",\"問題を解決できない。\"]",
+            "member": "\"ない\"",
+            "slot": "\"verb\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
+            "status": "\"experimental\"",
+        },
+        "pattern neg_zu": {
+            "alternation": "\"negation\"",
+            "counterexamples": "[\"結果を確認しない。\"]",
+            "examples": "[\"理由を述べず終わった。\",\"影響を及ぼさぬまま。\"]",
+            "member": "\"ず\"",
+            "slot": "\"verb\"",
+            "source": "\"Gries & Stefanowitsch 2004, Extending collostructional analysis; re-derived against unidic-cwj-202512\"",
             "status": "\"experimental\"",
         },
     },
-    "patterns/concord.lx": {
+    "patterns/constructions/correlative-concord.lx": {
         "fragment COND_PRED": {
             "role": "\"helper\"",
             "status": "\"experimental\"",
@@ -459,7 +754,176 @@ expression: baseline
             "status": "\"experimental\"",
         },
     },
-    "patterns/counting.lx": {
+    "patterns/constructions/english-relative-clauses.lx": {
+        "pattern enhanced_object": {
+            "evidence": "\"enhanced\"",
+            "role": "\"object\"",
+            "status": "\"experimental\"",
+        },
+        "pattern enhanced_oblique": {
+            "evidence": "\"enhanced\"",
+            "role": "\"oblique\"",
+            "status": "\"experimental\"",
+        },
+        "pattern enhanced_subject": {
+            "evidence": "\"enhanced\"",
+            "role": "\"subject\"",
+            "status": "\"experimental\"",
+        },
+        "pattern overt_object": {
+            "evidence": "\"overt\"",
+            "role": "\"object\"",
+            "status": "\"experimental\"",
+        },
+        "pattern overt_oblique": {
+            "evidence": "\"overt\"",
+            "role": "\"oblique\"",
+            "status": "\"experimental\"",
+        },
+        "pattern overt_subject": {
+            "evidence": "\"overt\"",
+            "role": "\"subject\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/constructions/reduplication.lx": {
+        "pattern adv_reduplication": {
+            "category": "\"重複・強調\"",
+            "counterexamples": "[\"もっと知りたい\"]",
+            "examples": "[\"もっともっと知りたい\",\"ずっとずっと待っていた\"]",
+            "status": "\"experimental\"",
+        },
+        "pattern v_ni_v": {
+            "category": "\"重複・強調\"",
+            "counterexamples": "[\"頑張りに行った\",\"泣きに泣いた\",\"待ちに待った成果だ\"]",
+            "examples": "[\"頑張りに頑張った\",\"煮詰まりに煮詰まった\"]",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/dependency-structure/basic-dependencies.lx": {
+        "pattern adjectival_predicate_subject": {
+            "layer": "\"dependency\"",
+            "status": "\"exemplar\"",
+        },
+        "pattern case_marked_nominal": {
+            "layer": "\"dependency\"",
+            "status": "\"exemplar\"",
+        },
+        "pattern genitive_modifier": {
+            "layer": "\"dependency\"",
+            "status": "\"exemplar\"",
+        },
+        "pattern scrambled_arguments": {
+            "layer": "\"dependency\"",
+            "status": "\"exemplar\"",
+        },
+        "pattern verbal_argument": {
+            "layer": "\"dependency\"",
+            "status": "\"exemplar\"",
+        },
+    },
+    "patterns/dependency-structure/enhanced-arguments.lx": {
+        "pattern elided_predicate_argument": {
+            "graph_scope": "\"empty_predicate\"",
+            "status": "\"experimental\"",
+        },
+        "pattern enhanced_argument_assignment": {
+            "graph_scope": "\"all\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/dependency-structure/enhanced-consistency.lx": {
+        "pattern basic_enhanced_endpoint_pair": {
+            "finding": "\"endpoint_label_pair\"",
+            "status": "\"experimental\"",
+        },
+        "pattern empty_node_reconstruction": {
+            "finding": "\"empty_node_reconstruction\"",
+            "status": "\"experimental\"",
+        },
+        "pattern nonroot_basic_endpoint_absent": {
+            "finding": "\"endpoint_absence\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_reference_replacement": {
+            "finding": "\"relative_reference_replacement\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/dependency-structure/enhanced-propagation.lx": {
+        "pattern controlled_subject_propagation": {
+            "phenomenon": "\"control_raising\"",
+            "status": "\"experimental\"",
+        },
+        "pattern coordinated_shared_argument": {
+            "phenomenon": "\"coordination\"",
+            "status": "\"experimental\"",
+        },
+        "pattern elided_predicate_argument": {
+            "phenomenon": "\"gapping\"",
+            "status": "\"experimental\"",
+        },
+        "pattern nested_elided_predicate_argument": {
+            "phenomenon": "\"gapping\"",
+            "status": "\"experimental\"",
+        },
+        "pattern private_conjunct_argument": {
+            "phenomenon": "\"coordination\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_antecedent_argument": {
+            "phenomenon": "\"relative_clause\"",
+            "status": "\"experimental\"",
+        },
+        "pattern relative_reference": {
+            "phenomenon": "\"relative_clause\"",
+            "status": "\"experimental\"",
+        },
+    },
+    "patterns/dependency-structure/nonprojectivity.lx": {
+        "pattern dependents_before_heads": {
+            "output_name": "\"crossing_edges\"",
+            "status": "\"experimental\"",
+            "topology": "\"crossing_edges\"",
+        },
+        "pattern first_edge_reversed": {
+            "output_name": "\"crossing_edges\"",
+            "status": "\"experimental\"",
+            "topology": "\"crossing_edges\"",
+        },
+        "pattern heads_before_dependents": {
+            "output_name": "\"crossing_edges\"",
+            "status": "\"experimental\"",
+            "topology": "\"crossing_edges\"",
+        },
+        "pattern second_edge_reversed": {
+            "output_name": "\"crossing_edges\"",
+            "status": "\"experimental\"",
+            "topology": "\"crossing_edges\"",
+        },
+    },
+    "patterns/dependency-structure/subtree-profiles.lx": {
+        "pattern dependency_chain": {
+            "status": "\"experimental\"",
+            "topology": "\"chain\"",
+        },
+        "pattern head_left_right": {
+            "output_name": "\"two_dependents\"",
+            "status": "\"experimental\"",
+            "topology": "\"fork\"",
+        },
+        "pattern left_head_right": {
+            "output_name": "\"two_dependents\"",
+            "status": "\"experimental\"",
+            "topology": "\"fork\"",
+        },
+        "pattern left_right_head": {
+            "output_name": "\"two_dependents\"",
+            "status": "\"experimental\"",
+            "topology": "\"fork\"",
+        },
+    },
+    "patterns/diagnostics/bounded-counting.lx": {
         "fragment counting_anchor": {
             "role": "\"helper\"",
             "status": "\"experimental\"",
@@ -518,482 +982,66 @@ expression: baseline
             "status": "\"experimental\"",
         },
     },
-    "patterns/distributions.lx": {
-        "pattern pos_distribution": {},
-        "pattern unidic_pos_distribution": {},
+    "patterns/diagnostics/smoke-test.lx": {
+        "pattern test_aru": {},
     },
-    "patterns/double-wo-dep.lx": {
-        "fragment double_wo_dep_skeleton": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 dependency criterion\"",
+    "patterns/discourse/comment-register.lx": {
+        "pattern copular_definition": {
+            "layer": "\"narration\"",
             "status": "\"experimental\"",
         },
-        "pattern double_wo_dep": {
-            "category": "\"重複を格調査\"",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 dependency criterion\"",
+        "pattern dash_aside": {
+            "layer": "\"structure\"",
             "status": "\"experimental\"",
         },
-    },
-    "patterns/double-wo.lx": {
-        "fragment double_wo_adverbial_anchor": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern evaluative_amod": {
+            "layer": "\"evaluation\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_adverbial_body": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern gerund_opening": {
+            "layer": "\"narration\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_anchor": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern nominalization": {
+            "layer": "\"structure\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_directional_anchor": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern not_x_but_y": {
+            "layer": "\"structure\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_directional_body": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern reader_address": {
+            "layer": "\"narration\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_directional_ni": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern responsible_template": {
+            "layer": "\"narration\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_focus_anchor": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern softener_after_predicate": {
+            "layer": "\"evaluation\"",
+            "output_name": "\"softener_predicate\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_focus_body": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern softener_before_predicate": {
+            "layer": "\"evaluation\"",
+            "output_name": "\"softener_predicate\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_fragment_boundary": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern token": {
+            "layer": "\"denominator\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_fragment_boundary_body": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
+        "pattern tricolon": {
+            "layer": "\"structure\"",
             "status": "\"experimental\"",
         },
-        "fragment double_wo_gap": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_lexicalized_anchor": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_lexicalized_body": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_malformed_anchor": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_malformed_body": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_non_boundary_gap": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_non_boundary_suffix": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "fragment double_wo_particle": {
-            "role": "\"helper\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-        },
-        "pattern double_wo_candidate": {
-            "category": "\"重複を格調査\"",
-            "examples": "[\"氏名を住所を備考に入力した\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"未除外候補\"",
-        },
-        "pattern double_wo_exclude_adverbial_anchor": {
-            "category": "\"重複を格調査\"",
-            "examples": "[\"を対象にアンケート調査を実施\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"副詞的アンカーによる除外\"",
-        },
-        "pattern double_wo_exclude_directional_frame": {
-            "category": "\"重複を格調査\"",
-            "counterexamples": "[\"を上へ左手を下\"]",
-            "examples": "[\"を上に左手を下\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"方向・尺度フレームによる除外\"",
-        },
-        "pattern double_wo_exclude_focus_marker": {
-            "category": "\"重複を格調査\"",
-            "examples": "[\"をも世をも\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"係助詞による除外\"",
-        },
-        "pattern double_wo_exclude_fragment_boundary": {
-            "category": "\"重複を格調査\"",
-            "examples": "[\"を予防\u{3000}高血圧を抑制\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"断片境界による除外\"",
-        },
-        "pattern double_wo_exclude_lexicalized_anchor": {
-            "category": "\"重複を格調査\"",
-            "examples": "[\"を首を長くして待つ\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"語彙化アンカーによる除外\"",
-        },
-        "pattern double_wo_exclude_malformed_first_anchor": {
-            "category": "\"重複を格調査\"",
-            "examples": "[\"をり列を項目\"]",
-            "role": "\"research\"",
-            "source": "\"research query, 2重を格 exclusion classification\"",
-            "status": "\"experimental\"",
-            "subcategory": "\"解析ノイズによる除外\"",
-        },
-    },
-    "patterns/ngrams.lx": {
-        "pattern bigram": {},
-        "pattern fivegram": {},
-        "pattern fourgram": {},
-        "pattern trigram": {},
-        "pattern unigram": {},
-    },
-    "patterns/npv-collocation.lx": {
-        "pattern npv": {
-            "output_name": "\"npv\"",
-            "status": "\"experimental\"",
-            "transform": "[{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[upos in {ADP, SCONJ, PART}]\"},{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[lemma in {ます, た, から, ため, たり, こと, よう, です, べし, だ}]\"},{\"attr\":\"lemma\",\"component\":\"last\",\"op\":\"substitute\",\"scope\":\"$vc\",\"table\":{\"居る\":\"いる\",\"成る\":\"なる\",\"有る\":\"ある\",\"為る\":\"する\"}},{\"op\":\"join\",\"scope\":\"$vc\"}]",
-        },
-        "pattern npv_separated": {
-            "output_name": "\"npv\"",
-            "status": "\"experimental\"",
-            "transform": "[{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[upos in {ADP, SCONJ, PART}]\"},{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[lemma in {ます, た, から, ため, たり, こと, よう, です, べし, だ}]\"},{\"attr\":\"lemma\",\"component\":\"last\",\"op\":\"substitute\",\"scope\":\"$vc\",\"table\":{\"居る\":\"いる\",\"成る\":\"なる\",\"有る\":\"ある\",\"為る\":\"する\"}},{\"op\":\"join\",\"scope\":\"$vc\"}]",
-        },
-    },
-    "patterns/passive-agent-dep.lx": {
-        "pattern agent_patient_predicate": {
-            "layer": "\"dependency\"",
-            "output_name": "\"passive_agent_candidate\"",
-            "status": "\"experimental\"",
-        },
-        "pattern patient_agent_predicate": {
-            "layer": "\"dependency\"",
-            "output_name": "\"passive_agent_candidate\"",
+        "pattern universal_scope": {
+            "layer": "\"evaluation\"",
             "status": "\"experimental\"",
         },
     },
-    "patterns/passive-oblique-realization.lx": {
-        "pattern aux_pass_candidate_absent": {
-            "output_name": "\"passive_oblique_absent\"",
-            "passive_evidence": "\"aux_pass\"",
-            "status": "\"experimental\"",
-        },
-        "pattern aux_pass_candidate_present": {
-            "output_name": "\"passive_oblique_present\"",
-            "passive_evidence": "\"aux_pass\"",
-            "status": "\"experimental\"",
-        },
-        "pattern japanese_aux_candidate_absent": {
-            "output_name": "\"passive_oblique_absent\"",
-            "passive_evidence": "\"japanese_aux\"",
-            "status": "\"experimental\"",
-        },
-        "pattern japanese_aux_candidate_present": {
-            "output_name": "\"passive_oblique_present\"",
-            "passive_evidence": "\"japanese_aux\"",
-            "status": "\"experimental\"",
-        },
-        "pattern voice_candidate_absent": {
-            "output_name": "\"passive_oblique_absent\"",
-            "passive_evidence": "\"voice\"",
-            "status": "\"experimental\"",
-        },
-        "pattern voice_candidate_present": {
-            "output_name": "\"passive_oblique_present\"",
-            "passive_evidence": "\"voice\"",
-            "status": "\"experimental\"",
-        },
-    },
-    "patterns/portable-content-words.lx": {
-        "pattern content_noun": {
-            "description": "\"Portable content nouns\"",
-        },
-        "pattern lexical_predicate": {
-            "description": "\"Portable lexical predicates\"",
-        },
-    },
-    "patterns/psycholinguistics.lx": {
-        "pattern argument_spelling_contrast": {
-            "category": "\"Spelling variation\"",
-            "status": "\"experimental\"",
-        },
-        "pattern earlier_dependent": {
-            "category": "\"Bunsetsu\"",
-            "status": "\"experimental\"",
-        },
-        "pattern hiragana_only": {
-            "category": "\"Fixation target\"",
-            "status": "\"experimental\"",
-        },
-        "pattern hiragana_token": {
-            "category": "\"Character class\"",
-            "status": "\"experimental\"",
-        },
-        "pattern kanji_initial": {
-            "category": "\"Fixation target\"",
-            "status": "\"experimental\"",
-        },
-        "pattern kanji_token": {
-            "category": "\"Character class\"",
-            "status": "\"experimental\"",
-        },
-        "pattern katakana_token": {
-            "category": "\"Character class\"",
-            "status": "\"experimental\"",
-        },
-        "pattern nominal_load": {
-            "category": "\"Syntactic complexity\"",
-            "status": "\"experimental\"",
-        },
-        "pattern noun_spelling": {
-            "category": "\"Spelling variation\"",
-            "status": "\"experimental\"",
-        },
-        "pattern object_gap_candidate": {
-            "category": "\"Relative clause\"",
-            "status": "\"experimental\"",
-        },
-        "pattern reading_bunsetsu": {
-            "category": "\"Bunsetsu\"",
-            "publish": "[\"surface\"]",
-            "status": "\"experimental\"",
-            "within_span": "{\"kind\":\"bunsetsu\",\"position\":\"whole\"}",
-        },
-        "pattern school_neighbor": {
-            "category": "\"Orthographic neighborhood\"",
-            "status": "\"experimental\"",
-        },
-        "pattern subject_gap_candidate": {
-            "category": "\"Relative clause\"",
-            "status": "\"experimental\"",
-        },
-        "pattern two_kanji_type": {
-            "category": "\"Orthographic neighborhood\"",
-            "status": "\"experimental\"",
-        },
-    },
-    "patterns/reduplication.lx": {
-        "pattern adv_reduplication": {
-            "category": "\"重複・強調\"",
-            "counterexamples": "[\"もっと知りたい\"]",
-            "examples": "[\"もっともっと知りたい\",\"ずっとずっと待っていた\"]",
-            "status": "\"experimental\"",
-        },
-        "pattern v_ni_v": {
-            "category": "\"重複・強調\"",
-            "counterexamples": "[\"頑張りに行った\",\"泣きに泣いた\",\"待ちに待った成果だ\"]",
-            "examples": "[\"頑張りに頑張った\",\"煮詰まりに煮詰まった\"]",
-            "status": "\"experimental\"",
-        },
-    },
-    "patterns/sentence-final.lx": {
-        "fragment ARU": {},
-        "fragment ASPECT_TE_ARU": {},
-        "fragment ASPECT_TE_IRU": {},
-        "fragment ASPECT_TE_OKU": {},
-        "fragment DA": {},
-        "fragment KOTO": {},
-        "fragment NAI": {},
-        "fragment RARE": {},
-        "fragment RERU": {},
-        "fragment SURU": {},
-        "fragment TRAILING_PUNCTUATION": {
-            "anchor": "{\"exclude\":\"TRAILING_PUNCTUATION\",\"name\":\"propositional_end\"}",
-            "max_nesting": "{\"depth\":0,\"divergence\":[\"これは重要である|（田中）。\"],\"witness\":[\"これは重要である|。\"]}",
-        },
-        "fragment VERB_TE": {},
-        "pattern ある": {
-            "category": "\"S0 命題内容\"",
-        },
-        "pattern かもしれない": {
-            "category": "\"S2A 可能性\"",
-        },
-        "pattern ことができる": {
-            "category": "\"S1C 評価・義務\"",
-        },
-        "pattern ことがわかる": {
-            "category": "\"S2F 確実性・確信の提示\"",
-        },
-        "pattern ことが多い": {
-            "category": "\"S2G2 観察・状況に基づく認識\"",
-        },
-        "pattern ことになる": {
-            "category": "\"S1D 名詞形式構文\"",
-        },
-        "pattern ことを示す": {
-            "category": "\"S3 談話行為\"",
-        },
-        "pattern させる": {
-            "category": "\"S1B 態\"",
-        },
-        "pattern される": {
-            "category": "\"S1B 態\"",
-        },
-        "pattern そうだ": {
-            "category": "\"S2G2 観察・状況に基づく認識\"",
-        },
-        "pattern たい": {
-            "category": "\"S2B 志向（欲求・意志）\"",
-        },
-        "pattern ためである": {
-            "category": "\"S2E 事柄から導かれる判断の提示\"",
-        },
-        "pattern だろう": {
-            "category": "\"S2C 推量判断の提示\"",
-        },
-        "pattern てある": {
-            "category": "\"S1A アスペクト・状態・内在的必然\"",
-        },
-        "pattern ている": {
-            "category": "\"S1A アスペクト・状態・内在的必然\"",
-        },
-        "pattern ておく": {
-            "category": "\"S1A アスペクト・状態・内在的必然\"",
-        },
-        "pattern てしまう": {
-            "category": "\"S2J 不明\"",
-        },
-        "pattern であろう": {
-            "category": "\"S2C 推量判断の提示\"",
-        },
-        "pattern という": {
-            "category": "\"S2G1 伝聞\"",
-        },
-        "pattern ということだ": {
-            "category": "\"S1F 判断の言い換え・再提示\"",
-        },
-        "pattern とする": {
-            "category": "\"S3 談話行為\"",
-        },
-        "pattern とみられる": {
-            "category": "\"S2G2 観察・状況に基づく認識\"",
-        },
-        "pattern と信じる": {
-            "category": "\"S2D 書き手による判断明示\"",
-        },
-        "pattern と判断される": {
-            "category": "\"S1F 判断の言い換え・再提示\"",
-        },
-        "pattern と判断できる": {
-            "category": "\"S2D 書き手による判断明示\"",
-        },
-        "pattern と思われる": {
-            "category": "\"S2E 事柄から導かれる判断の提示\"",
-        },
-        "pattern と考えて良い": {
-            "category": "\"S2D 書き手による判断明示\"",
-        },
-        "pattern と考えられる": {
-            "category": "\"S2C 推量判断の提示\"",
-        },
-        "pattern と考えられる_S1F": {
-            "category": "\"S1F 判断の言い換え・再提示\"",
-        },
-        "pattern と考える": {
-            "category": "\"S2D 書き手による判断明示\"",
-        },
-        "pattern と言える": {
-            "category": "\"S2D 書き手による判断明示\"",
-        },
-        "pattern と言える_S1F": {
-            "category": "\"S1F 判断の言い換え・再提示\"",
-        },
-        "pattern と言われる": {
-            "category": "\"S2G1 伝聞\"",
-        },
-        "pattern なければならない_S1C": {
-            "category": "\"S1C 評価・義務\"",
-        },
-        "pattern なのである": {
-            "category": "\"S2H 強調\"",
-        },
-        "pattern なる": {
-            "category": "\"S0 命題内容\"",
-        },
-        "pattern に違いない": {
-            "category": "\"S2F 確実性・確信の提示\"",
-        },
-        "pattern のだ": {
-            "category": "\"S1E 説明・提示\"",
-        },
-        "pattern のである_S1E": {
-            "category": "\"S1E 説明・提示\"",
-        },
-        "pattern のである_S2F": {
-            "category": "\"S2H 強調\"",
-        },
-        "pattern 傾向がある": {
-            "category": "\"S2G2 観察・状況に基づく認識\"",
-        },
-        "pattern 可能だ": {
-            "category": "\"S1C 評価・義務\"",
-        },
-        "pattern 必要だ": {
-            "category": "\"S1C 評価・義務\"",
-        },
-        "pattern 必要である": {
-            "category": "\"S1C 評価・義務\"",
-        },
-        "pattern 想像に難くない": {
-            "category": "\"S2F 確実性・確信の提示\"",
-        },
-        "pattern 意図する": {
-            "category": "\"S2B 志向（欲求・意志）\"",
-        },
-        "pattern 推察できる": {
-            "category": "\"S2E 事柄から導かれる判断の提示\"",
-        },
-        "pattern 行う": {
-            "category": "\"S0 命題内容\"",
-        },
-        "pattern 重要だ": {
-            "category": "\"S1C 評価・義務\"",
-        },
-    },
-    "patterns/sf-experimental.lx": {
+    "patterns/discourse/sentence-final-experimental.lx": {
         "fragment ARU": {
             "role": "\"helper\"",
             "status": "\"experimental\"",
@@ -1767,7 +1815,7 @@ expression: baseline
             "status": "\"experimental\"",
         },
     },
-    "patterns/sfe.lx": {
+    "patterns/discourse/sentence-final-expressions.lx": {
         "pattern ARU": {},
         "pattern KAKO": {},
         "pattern NAI": {},
@@ -1835,7 +1883,202 @@ expression: baseline
         "pattern 用言連用形": {},
         "pattern 終助詞": {},
     },
-    "patterns/sketch-grammar.lx": {
+    "patterns/discourse/sentence-final.lx": {
+        "fragment ARU": {},
+        "fragment ASPECT_TE_ARU": {},
+        "fragment ASPECT_TE_IRU": {},
+        "fragment ASPECT_TE_OKU": {},
+        "fragment DA": {},
+        "fragment KOTO": {},
+        "fragment NAI": {},
+        "fragment RARE": {},
+        "fragment RERU": {},
+        "fragment SURU": {},
+        "fragment TRAILING_PUNCTUATION": {
+            "anchor": "{\"exclude\":\"TRAILING_PUNCTUATION\",\"name\":\"propositional_end\"}",
+            "max_nesting": "{\"depth\":0,\"divergence\":[\"これは重要である|（田中）。\"],\"witness\":[\"これは重要である|。\"]}",
+        },
+        "fragment VERB_TE": {},
+        "pattern ある": {
+            "category": "\"S0 命題内容\"",
+        },
+        "pattern かもしれない": {
+            "category": "\"S2A 可能性\"",
+        },
+        "pattern ことができる": {
+            "category": "\"S1C 評価・義務\"",
+        },
+        "pattern ことがわかる": {
+            "category": "\"S2F 確実性・確信の提示\"",
+        },
+        "pattern ことが多い": {
+            "category": "\"S2G2 観察・状況に基づく認識\"",
+        },
+        "pattern ことになる": {
+            "category": "\"S1D 名詞形式構文\"",
+        },
+        "pattern ことを示す": {
+            "category": "\"S3 談話行為\"",
+        },
+        "pattern させる": {
+            "category": "\"S1B 態\"",
+        },
+        "pattern される": {
+            "category": "\"S1B 態\"",
+        },
+        "pattern そうだ": {
+            "category": "\"S2G2 観察・状況に基づく認識\"",
+        },
+        "pattern たい": {
+            "category": "\"S2B 志向（欲求・意志）\"",
+        },
+        "pattern ためである": {
+            "category": "\"S2E 事柄から導かれる判断の提示\"",
+        },
+        "pattern だろう": {
+            "category": "\"S2C 推量判断の提示\"",
+        },
+        "pattern てある": {
+            "category": "\"S1A アスペクト・状態・内在的必然\"",
+        },
+        "pattern ている": {
+            "category": "\"S1A アスペクト・状態・内在的必然\"",
+        },
+        "pattern ておく": {
+            "category": "\"S1A アスペクト・状態・内在的必然\"",
+        },
+        "pattern てしまう": {
+            "category": "\"S2J 不明\"",
+        },
+        "pattern であろう": {
+            "category": "\"S2C 推量判断の提示\"",
+        },
+        "pattern という": {
+            "category": "\"S2G1 伝聞\"",
+        },
+        "pattern ということだ": {
+            "category": "\"S1F 判断の言い換え・再提示\"",
+        },
+        "pattern とする": {
+            "category": "\"S3 談話行為\"",
+        },
+        "pattern とみられる": {
+            "category": "\"S2G2 観察・状況に基づく認識\"",
+        },
+        "pattern と信じる": {
+            "category": "\"S2D 書き手による判断明示\"",
+        },
+        "pattern と判断される": {
+            "category": "\"S1F 判断の言い換え・再提示\"",
+        },
+        "pattern と判断できる": {
+            "category": "\"S2D 書き手による判断明示\"",
+        },
+        "pattern と思われる": {
+            "category": "\"S2E 事柄から導かれる判断の提示\"",
+        },
+        "pattern と考えて良い": {
+            "category": "\"S2D 書き手による判断明示\"",
+        },
+        "pattern と考えられる": {
+            "category": "\"S2C 推量判断の提示\"",
+        },
+        "pattern と考えられる_S1F": {
+            "category": "\"S1F 判断の言い換え・再提示\"",
+        },
+        "pattern と考える": {
+            "category": "\"S2D 書き手による判断明示\"",
+        },
+        "pattern と言える": {
+            "category": "\"S2D 書き手による判断明示\"",
+        },
+        "pattern と言える_S1F": {
+            "category": "\"S1F 判断の言い換え・再提示\"",
+        },
+        "pattern と言われる": {
+            "category": "\"S2G1 伝聞\"",
+        },
+        "pattern なければならない_S1C": {
+            "category": "\"S1C 評価・義務\"",
+        },
+        "pattern なのである": {
+            "category": "\"S2H 強調\"",
+        },
+        "pattern なる": {
+            "category": "\"S0 命題内容\"",
+        },
+        "pattern に違いない": {
+            "category": "\"S2F 確実性・確信の提示\"",
+        },
+        "pattern のだ": {
+            "category": "\"S1E 説明・提示\"",
+        },
+        "pattern のである_S1E": {
+            "category": "\"S1E 説明・提示\"",
+        },
+        "pattern のである_S2F": {
+            "category": "\"S2H 強調\"",
+        },
+        "pattern 傾向がある": {
+            "category": "\"S2G2 観察・状況に基づく認識\"",
+        },
+        "pattern 可能だ": {
+            "category": "\"S1C 評価・義務\"",
+        },
+        "pattern 必要だ": {
+            "category": "\"S1C 評価・義務\"",
+        },
+        "pattern 必要である": {
+            "category": "\"S1C 評価・義務\"",
+        },
+        "pattern 想像に難くない": {
+            "category": "\"S2F 確実性・確信の提示\"",
+        },
+        "pattern 意図する": {
+            "category": "\"S2B 志向（欲求・意志）\"",
+        },
+        "pattern 推察できる": {
+            "category": "\"S2E 事柄から導かれる判断の提示\"",
+        },
+        "pattern 行う": {
+            "category": "\"S0 命題内容\"",
+        },
+        "pattern 重要だ": {
+            "category": "\"S1C 評価・義務\"",
+        },
+    },
+    "patterns/lexicon/content-words.lx": {
+        "pattern content_noun": {
+            "description": "\"Portable content nouns\"",
+        },
+        "pattern lexical_predicate": {
+            "description": "\"Portable lexical predicates\"",
+        },
+    },
+    "patterns/lexicon/ngrams.lx": {
+        "pattern bigram": {},
+        "pattern fivegram": {},
+        "pattern fourgram": {},
+        "pattern trigram": {},
+        "pattern unigram": {},
+    },
+    "patterns/lexicon/noun-particle-verb.lx": {
+        "pattern npv": {
+            "output_name": "\"npv\"",
+            "status": "\"experimental\"",
+            "transform": "[{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[upos in {ADP, SCONJ, PART}]\"},{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[lemma in {ます, た, から, ため, たり, こと, よう, です, べし, だ}]\"},{\"attr\":\"lemma\",\"component\":\"last\",\"op\":\"substitute\",\"scope\":\"$vc\",\"table\":{\"居る\":\"いる\",\"成る\":\"なる\",\"有る\":\"ある\",\"為る\":\"する\"}},{\"op\":\"join\",\"scope\":\"$vc\"}]",
+        },
+        "pattern npv_separated": {
+            "output_name": "\"npv\"",
+            "status": "\"experimental\"",
+            "transform": "[{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[upos in {ADP, SCONJ, PART}]\"},{\"op\":\"truncate_before\",\"scope\":\"$vc\",\"stop\":\"[lemma in {ます, た, から, ため, たり, こと, よう, です, べし, だ}]\"},{\"attr\":\"lemma\",\"component\":\"last\",\"op\":\"substitute\",\"scope\":\"$vc\",\"table\":{\"居る\":\"いる\",\"成る\":\"なる\",\"有る\":\"ある\",\"為る\":\"する\"}},{\"op\":\"join\",\"scope\":\"$vc\"}]",
+        },
+    },
+    "patterns/lexicon/pos-distributions.lx": {
+        "pattern pos_distribution": {},
+        "pattern unidic_pos_distribution": {},
+    },
+    "patterns/lexicon/sketch-grammar.lx": {
         "fragment sk_adjective_attributive": {
             "role": "\"helper\"",
             "source": "\"Srdanović Erjavec, Erjavec & Kilgarriff 2008, A Web Corpus and Word Sketches for Japanese; re-derived against unidic-cwj-202512\"",
@@ -1987,236 +2230,113 @@ expression: baseline
             "status": "\"experimental\"",
         },
     },
-    "patterns/test-simple.lx": {
-        "pattern test_aru": {},
-    },
-    "patterns/ud-dependency.lx": {
-        "pattern adjectival_predicate_subject": {
-            "layer": "\"dependency\"",
-            "status": "\"exemplar\"",
-        },
-        "pattern case_marked_nominal": {
-            "layer": "\"dependency\"",
-            "status": "\"exemplar\"",
-        },
-        "pattern genitive_modifier": {
-            "layer": "\"dependency\"",
-            "status": "\"exemplar\"",
-        },
-        "pattern scrambled_arguments": {
-            "layer": "\"dependency\"",
-            "status": "\"exemplar\"",
-        },
-        "pattern verbal_argument": {
-            "layer": "\"dependency\"",
-            "status": "\"exemplar\"",
-        },
-    },
-    "patterns/ud-enhanced-argument.lx": {
-        "pattern elided_predicate_argument": {
-            "graph_scope": "\"empty_predicate\"",
+    "patterns/processing/english-agreement.lx": {
+        "pattern auxiliary_plural_plural": {
+            "carrier": "\"auxiliary\"",
+            "local_number": "\"plural\"",
             "status": "\"experimental\"",
+            "subject_number": "\"plural\"",
         },
-        "pattern enhanced_argument_assignment": {
-            "graph_scope": "\"all\"",
+        "pattern auxiliary_plural_singular": {
+            "carrier": "\"auxiliary\"",
+            "local_number": "\"singular\"",
             "status": "\"experimental\"",
+            "subject_number": "\"plural\"",
         },
-    },
-    "patterns/ud-enhanced-consistency.lx": {
-        "pattern basic_enhanced_endpoint_pair": {
-            "finding": "\"endpoint_label_pair\"",
+        "pattern auxiliary_singular_plural": {
+            "carrier": "\"auxiliary\"",
+            "local_number": "\"plural\"",
             "status": "\"experimental\"",
+            "subject_number": "\"singular\"",
         },
-        "pattern empty_node_reconstruction": {
-            "finding": "\"empty_node_reconstruction\"",
+        "pattern auxiliary_singular_singular": {
+            "carrier": "\"auxiliary\"",
+            "local_number": "\"singular\"",
             "status": "\"experimental\"",
+            "subject_number": "\"singular\"",
         },
-        "pattern nonroot_basic_endpoint_absent": {
-            "finding": "\"endpoint_absence\"",
+        "pattern verb_plural_plural": {
+            "carrier": "\"verb\"",
+            "local_number": "\"plural\"",
             "status": "\"experimental\"",
+            "subject_number": "\"plural\"",
         },
-        "pattern relative_reference_replacement": {
-            "finding": "\"relative_reference_replacement\"",
+        "pattern verb_plural_singular": {
+            "carrier": "\"verb\"",
+            "local_number": "\"singular\"",
             "status": "\"experimental\"",
+            "subject_number": "\"plural\"",
+        },
+        "pattern verb_singular_plural": {
+            "carrier": "\"verb\"",
+            "local_number": "\"plural\"",
+            "status": "\"experimental\"",
+            "subject_number": "\"singular\"",
+        },
+        "pattern verb_singular_singular": {
+            "carrier": "\"verb\"",
+            "local_number": "\"singular\"",
+            "status": "\"experimental\"",
+            "subject_number": "\"singular\"",
         },
     },
-    "patterns/ud-enhanced-propagation.lx": {
-        "pattern controlled_subject_propagation": {
-            "phenomenon": "\"control_raising\"",
+    "patterns/processing/reading-predictors.lx": {
+        "pattern argument_spelling_contrast": {
+            "category": "\"Spelling variation\"",
             "status": "\"experimental\"",
         },
-        "pattern coordinated_shared_argument": {
-            "phenomenon": "\"coordination\"",
+        "pattern earlier_dependent": {
+            "category": "\"Bunsetsu\"",
             "status": "\"experimental\"",
         },
-        "pattern elided_predicate_argument": {
-            "phenomenon": "\"gapping\"",
+        "pattern hiragana_only": {
+            "category": "\"Fixation target\"",
             "status": "\"experimental\"",
         },
-        "pattern nested_elided_predicate_argument": {
-            "phenomenon": "\"gapping\"",
+        "pattern hiragana_token": {
+            "category": "\"Character class\"",
             "status": "\"experimental\"",
         },
-        "pattern private_conjunct_argument": {
-            "phenomenon": "\"coordination\"",
+        "pattern kanji_initial": {
+            "category": "\"Fixation target\"",
             "status": "\"experimental\"",
         },
-        "pattern relative_antecedent_argument": {
-            "phenomenon": "\"relative_clause\"",
+        "pattern kanji_token": {
+            "category": "\"Character class\"",
             "status": "\"experimental\"",
         },
-        "pattern relative_reference": {
-            "phenomenon": "\"relative_clause\"",
+        "pattern katakana_token": {
+            "category": "\"Character class\"",
             "status": "\"experimental\"",
         },
-    },
-    "patterns/ud-nonprojectivity.lx": {
-        "pattern dependents_before_heads": {
-            "output_name": "\"crossing_edges\"",
-            "status": "\"experimental\"",
-            "topology": "\"crossing_edges\"",
-        },
-        "pattern first_edge_reversed": {
-            "output_name": "\"crossing_edges\"",
-            "status": "\"experimental\"",
-            "topology": "\"crossing_edges\"",
-        },
-        "pattern heads_before_dependents": {
-            "output_name": "\"crossing_edges\"",
-            "status": "\"experimental\"",
-            "topology": "\"crossing_edges\"",
-        },
-        "pattern second_edge_reversed": {
-            "output_name": "\"crossing_edges\"",
-            "status": "\"experimental\"",
-            "topology": "\"crossing_edges\"",
-        },
-    },
-    "patterns/ud-object-realization.lx": {
-        "pattern with_direct_object": {
-            "object_state": "\"present\"",
+        "pattern nominal_load": {
+            "category": "\"Syntactic complexity\"",
             "status": "\"experimental\"",
         },
-        "pattern with_nominal_direct_object": {
-            "object_class": "\"nominal\"",
-            "object_state": "\"present\"",
+        "pattern noun_spelling": {
+            "category": "\"Spelling variation\"",
             "status": "\"experimental\"",
         },
-        "pattern with_pronominal_direct_object": {
-            "object_class": "\"pronominal\"",
-            "object_state": "\"present\"",
-            "pronominal_state": "\"present\"",
+        "pattern object_gap_candidate": {
+            "category": "\"Relative clause\"",
             "status": "\"experimental\"",
         },
-        "pattern without_direct_object": {
-            "object_state": "\"absent\"",
+        "pattern reading_bunsetsu": {
+            "category": "\"Bunsetsu\"",
+            "publish": "[\"surface\"]",
+            "status": "\"experimental\"",
+            "within_span": "{\"kind\":\"bunsetsu\",\"position\":\"whole\"}",
+        },
+        "pattern school_neighbor": {
+            "category": "\"Orthographic neighborhood\"",
             "status": "\"experimental\"",
         },
-        "pattern without_pronominal_direct_object": {
-            "object_state": "\"present\"",
-            "pronominal_state": "\"absent\"",
+        "pattern subject_gap_candidate": {
+            "category": "\"Relative clause\"",
             "status": "\"experimental\"",
         },
-    },
-    "patterns/ud-subtree-profile.lx": {
-        "pattern dependency_chain": {
-            "status": "\"experimental\"",
-            "topology": "\"chain\"",
-        },
-        "pattern head_left_right": {
-            "output_name": "\"two_dependents\"",
-            "status": "\"experimental\"",
-            "topology": "\"fork\"",
-        },
-        "pattern left_head_right": {
-            "output_name": "\"two_dependents\"",
-            "status": "\"experimental\"",
-            "topology": "\"fork\"",
-        },
-        "pattern left_right_head": {
-            "output_name": "\"two_dependents\"",
-            "status": "\"experimental\"",
-            "topology": "\"fork\"",
-        },
-    },
-    "patterns/ud-valency.lx": {
-        "pattern adverbial_clause_argument": {
-            "frame": "\"adverbial\"",
-            "status": "\"experimental\"",
-        },
-        "pattern clausal_complement_predicate": {
-            "frame": "\"clausal\"",
-            "status": "\"experimental\"",
-        },
-        "pattern object_subject_predicate": {
-            "frame": "\"transitive\"",
-            "output_name": "\"transitive_frame\"",
-            "status": "\"experimental\"",
-        },
-        "pattern oblique_predicate": {
-            "frame": "\"oblique\"",
-            "status": "\"experimental\"",
-        },
-        "pattern relative_clause_argument": {
-            "frame": "\"relative\"",
-            "status": "\"experimental\"",
-        },
-        "pattern subject_object_predicate": {
-            "frame": "\"transitive\"",
-            "output_name": "\"transitive_frame\"",
-            "status": "\"experimental\"",
-        },
-        "pattern subject_predicate": {
-            "frame": "\"subject\"",
-            "status": "\"experimental\"",
-        },
-    },
-    "patterns/wo-predicate-dep.lx": {
-        "fragment wo_lin_gap": {
-            "role": "\"helper\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
-            "status": "\"experimental\"",
-        },
-        "fragment wo_lin_nominal": {
-            "role": "\"helper\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
-            "status": "\"experimental\"",
-        },
-        "fragment wo_lin_predicate": {
-            "role": "\"helper\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
-            "status": "\"experimental\"",
-        },
-        "fragment wo_lin_wo": {
-            "role": "\"helper\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
-            "status": "\"experimental\"",
-        },
-        "pattern wo_predicate_bunsetsu": {
-            "category": "\"ヲ格共起\"",
-            "collocate": "\"accusative\"",
-            "head": "\"predicate\"",
-            "relation": "\"noun_wo+V\"",
-            "role": "\"research\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
-            "status": "\"experimental\"",
-        },
-        "pattern wo_predicate_dep": {
-            "category": "\"ヲ格共起\"",
-            "collocate": "\"accusative\"",
-            "head": "\"predicate\"",
-            "relation": "\"noun_wo+V\"",
-            "role": "\"research\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
-            "status": "\"experimental\"",
-        },
-        "pattern wo_predicate_linear": {
-            "category": "\"ヲ格共起\"",
-            "collocate": "\"accusative\"",
-            "head": "\"predicate\"",
-            "relation": "\"noun_wo+V\"",
-            "role": "\"research\"",
-            "source": "\"research query, ヲ格名詞句と述語の共起 dependency criterion\"",
+        "pattern two_kanji_type": {
+            "category": "\"Orthographic neighborhood\"",
             "status": "\"experimental\"",
         },
     },

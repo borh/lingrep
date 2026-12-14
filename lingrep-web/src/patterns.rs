@@ -453,7 +453,8 @@ mod tests {
         use lingrep_core::{fsm::Match, token_match::TokenInfo};
 
         let compiled =
-            compile_web_pattern(include_str!("../../patterns/sentence-final.lx")).unwrap();
+            compile_web_pattern(include_str!("../../patterns/discourse/sentence-final.lx"))
+                .unwrap();
         let tokens = vec![
             TokenInfo::default().with_orth("と"),
             TokenInfo::default().with_orth("考え").with_lemma("考える"),

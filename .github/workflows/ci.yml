@@ -138,4 +138,4 @@ jobs:
           set -- unpacked/ling-*/bin/ling
           test "$#" -eq 1
           "$1" --version
-          "$1" check --patterns patterns/sfe.lx
+          "$1" check --patterns patterns/discourse/sentence-final-expressions.lx

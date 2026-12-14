@@ -1121,7 +1121,7 @@ mod tests {
     fn publication_transform_wraps_between_json_fields() {
         let catalog = catalog(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../patterns/npv-collocation.lx"
+            "/../patterns/lexicon/noun-particle-verb.lx"
         )));
         let diagram = catalog.diagram("npv", false).unwrap();
         for width in 32..=160 {
@@ -1413,21 +1413,21 @@ mod tests {
                 "double-wo",
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../patterns/double-wo.lx"
+                    "/../patterns/argument-structure/double-wo.lx"
                 )),
             ),
             (
                 "sentence-final",
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../patterns/sentence-final.lx"
+                    "/../patterns/discourse/sentence-final.lx"
                 )),
             ),
             (
                 "ud-dependency",
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../patterns/ud-dependency.lx"
+                    "/../patterns/dependency-structure/basic-dependencies.lx"
                 )),
             ),
         ] {

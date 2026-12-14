@@ -2,7 +2,7 @@
 """Compare linear, token-dependency, and bunsetsu ヲ格名詞句–述語 attachments over one CoNLL-U corpus.
 
 Reads the match JSONL (``ling matches --json``) of
-``patterns/wo-predicate-dep.lx`` together with the CoNLL-U file the
+``patterns/argument-structure/wo-predicate-dependency.lx`` together with the CoNLL-U file the
 matches came from, and counts distinct (を, predicate) attachments by the arms that found them.
 The existing linear/dependency comparison classifies each を case particle:
 

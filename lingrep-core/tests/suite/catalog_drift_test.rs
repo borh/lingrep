@@ -8,13 +8,13 @@
 
 use lingrep_core::fsm::{CatalogDriftReport, PatternSource, report_catalog_drift};
 
-/// The research surfaces. The fixture catalogs (`patterns/test-simple.lx`,
+/// The research surfaces. The fixture catalogs (`patterns/diagnostics/smoke-test.lx`,
 /// `tests/fixtures/*`, `lingrep/tests/fixtures/*`) are not research surfaces
 /// and are excluded.
 const RESEARCHER_CATALOGS: [&str; 3] = [
-    "patterns/double-wo.lx",
-    "patterns/sf-experimental.lx",
-    "patterns/sfe.lx",
+    "patterns/argument-structure/double-wo.lx",
+    "patterns/discourse/sentence-final-experimental.lx",
+    "patterns/discourse/sentence-final-expressions.lx",
 ];
 
 fn researcher_catalog_sources() -> Vec<(String, String)> {

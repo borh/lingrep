@@ -29,7 +29,9 @@ use lingrep_core::execution::{
     EnhancedGraphInput, ExecutionBatch, ExecutionLimits, SentenceBatchSource,
 };
 use lingrep_core::spill::TempBudget;
-use lingrep_core::token_match::{AttributeKey, BoundTokenSentence, TokenAttributeIndex, TokenInfo};
+use lingrep_core::token_match::{
+    AttributeKey, BoundTokenSentence, TokenAttributeIndex, TokenInfo, TokenSequence,
+};
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisIdentity, AnalysisInputs, BuildConfig,
     CORPUS_ARTIFACT_FORMAT_GENERATION, CorpusArtifact, CorpusBuilder, CorpusError,
@@ -517,6 +519,24 @@ async fn enhanced_graph_component_round_trips_and_stays_lazy_for_morphology() {
     };
     assert_eq!(sentences.len(), 2);
     assert_eq!(sentences[0].value.words(), &direct);
+    let offsets = (0..direct.len())
+        .map(|token| direct.char_span(token))
+        .collect::<Option<Vec<_>>>();
+    let expected = direct.clone().with_char_offsets(offsets.map(Arc::new));
+    assert_eq!(
+        sentences[0].value.words().resident_bytes().unwrap(),
+        expected.resident_bytes().unwrap()
+    );
+    let graph_key = AttributeKey::new("dep.enhanced").unwrap();
+    for token in 0..direct.len() {
+        assert!(
+            sentences[1]
+                .value
+                .words()
+                .value_key(token, &graph_key)
+                .is_none()
+        );
+    }
     assert_eq!(
         sentences[0].value.enhanced_graph(),
         &EnhancedGraphInput::Observation(parsed.enhanced_graph().clone())

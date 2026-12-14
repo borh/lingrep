@@ -23,7 +23,7 @@ if [[ -z $full_corpus ]]; then
         soranoha-Akutagawa_Ryunosuke-000879-plaintext.zip)
 fi
 benchmark_corpus=${LINGREP_REAL_CLI_BENCH_CORPUS_PATH:-$full_corpus}
-patterns=${LINGREP_REAL_PATTERNS_PATH:-patterns/sentence-final.lx}
+patterns=${LINGREP_REAL_PATTERNS_PATH:-patterns/discourse/sentence-final.lx}
 
 cargo build --release -p lingrep
 

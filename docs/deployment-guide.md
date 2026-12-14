@@ -130,7 +130,7 @@ and catalog. The server binds by analysis identity, catalog fingerprint,
 and matcher revision. Rebuild after those inputs change.
 
 ```bash
-ling summarize --patterns patterns/collexeme.lx \
+ling summarize --patterns patterns/constructions/collexemes.lx \
   --corpus /srv/corpora/works.lingcorpus \
   --write-table /srv/tables/works.collexeme.lingtable
 ```
@@ -327,13 +327,13 @@ The module links catalog directories by basename below
 `/var/lib/lingrep-web/patterns/`. Use distinct basenames. `editorSeed`
 resolves relative to `/var/lib/lingrep-web`, so include the leading
 `patterns/`. For this repository's own directory, that gives
-`patterns/patterns/sf-experimental.lx`.
+`patterns/patterns/discourse/sentence-final-experimental.lx`.
 
 ```nix
-services.lingrep-web.patterns.editorSeed = "patterns/lingrep-patterns-default/sf-experimental.lx";
+services.lingrep-web.patterns.editorSeed = "patterns/patterns/discourse/sentence-final-experimental.lx";
 ```
 
-Without a custom seed, Analysis tools uses `patterns/sentence-final.lx` and
+Without a custom seed, Analysis tools uses `patterns/discourse/sentence-final.lx` and
 Sample uses its starter pattern. Check the log if the editor opens empty.
 
 ## Dictionary preparation

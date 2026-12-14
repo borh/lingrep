@@ -6,8 +6,8 @@ use serde_json::json;
 
 #[test]
 fn reading_predictors_preserve_word_types_span_occurrences_and_argument_witnesses() {
-    let catalog =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../patterns/psycholinguistics.lx");
+    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../patterns/processing/reading-predictors.lx");
     let output = lingrep_without_dictionary()
         .args([
             "--json",

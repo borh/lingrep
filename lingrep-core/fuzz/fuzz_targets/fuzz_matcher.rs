@@ -1,8 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use std::sync::OnceLock;
-use lingrep_core::fsm::{compile_catalog, CompileLimits, CompiledCatalog, PatternSource};
+use lingrep_core::fsm::{compile_catalog, CompileLimits, CompiledCatalog, Match, PatternSource};
 use lingrep_core::token_match::TokenInfo;
+use std::sync::OnceLock;
 
 /// Pre-built compiled matchers for fuzzing.
 /// Using OnceLock for thread-safe lazy initialization
@@ -66,5 +66,26 @@ fuzz_target!(|data: &[u8]| {
     // Generate tokens from remaining bytes
     let tokens = generate_tokens(&data[1..]);
 
-    let _ = fsm.try_find_matches(&tokens);
+    let (pattern, tags): (&str, &[u8]) = match pattern_idx {
+        0 => ("noun", &[0]),
+        1 => ("verb", &[1]),
+        _ => ("seq", &[0, 1]),
+    };
+    let input: Vec<_> = data[1..].iter().step_by(2).map(|byte| byte % 5).collect();
+    let expected = input
+        .windows(tags.len())
+        .enumerate()
+        .filter(|(_, window)| *window == tags)
+        .map(|(start, _)| Match {
+            pattern: pattern.into(),
+            start,
+            end: start + tags.len(),
+            witnesses: Box::default(),
+            captures: Box::default(),
+            graph_bindings: Box::default(),
+            interpretations: Box::default(),
+            lexical: None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(fsm.try_find_matches(&tokens).unwrap(), expected);
 });

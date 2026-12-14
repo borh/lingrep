@@ -1,6 +1,6 @@
 -- Run in DuckDB after SET VARIABLE matches = '/path/to/matches.jsonl'.
 -- Use one complete, unfiltered ling --json matches --evidence run of
--- patterns/psycholinguistics.lx. Sentence ordinals belong to that run.
+-- patterns/processing/reading-predictors.lx. Sentence ordinals belong to that run.
 CREATE TEMP VIEW events AS
 SELECT json->>'schema' AS schema_id, json->>'type' AS event, json->'data' AS d
 FROM read_ndjson_objects(getvariable('matches'));

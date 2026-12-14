@@ -341,7 +341,7 @@ both := @a & @b.
 Express a length bound over a variable-length shape with `&` rather than
 enumerating branches by hand: `( @nbgap* @bnd @gap* ) & []{1,8}` states one bound
 where multiplication through the concatenation would give an alternative per
-position in `patterns/double-wo.lx`.
+position in `patterns/argument-structure/double-wo.lx`.
 
 The compiler rejects three constructs:
 
@@ -592,7 +592,7 @@ including Unicode letters, as in `obl:před:ins`.
 
 ### What a dependency match establishes
 
-In [the relative clause searches](../patterns/psycholinguistics.lx),
+In [the relative clause searches](../patterns/processing/reading-predictors.lx),
 `not $verb -[family(nsubj)]-> _` checks for the absence of an annotated
 nominal subject on the basic layer. An omitted argument or a gapless
 adnominal clause can also pass that test. The catalog records a
@@ -602,7 +602,7 @@ patient, so the grammatical relation alone does not establish agency.
 Reusing `$argument` requires the same node. Comparing
 `$s.lemma = $o.lemma` tests lexical equality and permits different words
 with different referents. Use an entity annotation to test coreference.
-A shared argument in [enhanced dependencies](../patterns/ud-enhanced-propagation.lx)
+A shared argument in [enhanced dependencies](../patterns/dependency-structure/enhanced-propagation.lx)
 can have several governors even when only one appears in the basic tree.
 
 ### Combine constraints with where
@@ -623,7 +623,7 @@ pattern sov := s:[dep.rel=nsubj] []* o:[dep.rel=obj] []*
 When dependent identity is irrelevant, `_` tests existence without introducing a
 capture: `$v -[family(obj)]-> _` holds when some matching direct dependent exists,
 and `not $v -[family(obj)]-> _` holds when none exists. The anonymous form
-publishes at most once per body match even when several tokens witness the edge.
+keeps each matching assignment once even when several tokens witness the edge.
 Both polarities fail unless every token in the supplied sentence slice carries
 usable scalar `dep.head` and `dep.rel` values with an in-range head, so an
 incomplete parse never counts as evidence of absence. `_` binds no capture.
@@ -643,6 +643,20 @@ the positive form, a dependent missing a value is not a witness. Named tests and
 sets keep the ordinary DNF and substitution budgets. Neither polarity assigns or
 publishes the dependent, and both require the complete basic-dependency
 observation described above.
+
+A word bound by a graph edge can head a basic dependent test. For example,
+this search returns one record per object with a を marker, even if the
+object has several qualifying markers.
+
+```pattern
+pattern marked_object := v:[upos=VERB]
+  where $v -[obj]-> n:[], $n -[case]-> [text=を].
+```
+
+Use `not $n -[case]-> _` for an object with no case dependent, or
+`count($n -[case]-> []) as $k` to publish a count for each object.
+The clauses may appear in either order. An enhanced empty node cannot
+head a basic edge, even for negation or a zero count.
 
 ### Counting direct dependents
 
@@ -823,7 +837,7 @@ pattern argument_edge := d:[] where v:[upos=VERB] -[nsubj|obj]-> $d.
 | Diagnostic | Rejected input |
 |---|---|
 | `DuplicateRelationLabel` | A repeated term after expanding sets. |
-| `InvalidRelationEndpoint` | Anonymous heads, anonymous endpoints after binders or on enhanced edges or paths, `basic_head(…)` on a basic edge, or new binders at both ends of a basic edge. |
+| `InvalidRelationEndpoint` | Anonymous heads, a new binder and anonymous dependent on the same edge, anonymous endpoints on enhanced edges or paths, `basic_head(…)` on a basic edge, or new binders at both ends of a basic edge. |
 | `InvalidRelationModifier` | `as $edge` outside a positive enhanced edge, a boundary test outside a basic `+` path, or a regular path or repeated group that can succeed without traversing an edge. |
 | `InvalidQuantifier` | A count or count binding without a dependent token test, or either on a negative relation. |
 | `EnhancedGraphBindingUndefined` | A new binder in a negative relation. |
@@ -849,7 +863,7 @@ Basic dependency clauses require `dep.head` and `dep.rel` at binding
 and consult only basic edges. Declare the clause on the emitting pattern.
 Name each included instance whose captures the clause reads. Optional
 captured edges are unsupported.
-[`ud-dependency.lx`](../patterns/ud-dependency.lx)
+[`basic-dependencies.lx`](../patterns/dependency-structure/basic-dependencies.lx)
 
 ### Basic dependency paths
 
@@ -1101,10 +1115,10 @@ satisfies neither polarity.
 Unsupported features include graph-only patterns, anonymous enhanced absence,
 graph rewriting, and span or render projections for graph nodes.
 
-`patterns/ud-enhanced-argument.lx` is the introductory tracked exemplar;
-`patterns/ud-enhanced-propagation.lx` exercises multi-edge propagation,
+`patterns/dependency-structure/enhanced-arguments.lx` is the introductory tracked exemplar;
+`patterns/dependency-structure/enhanced-propagation.lx` exercises multi-edge propagation,
 reconstruction, and exact anti-edges;
-`patterns/ud-enhanced-consistency.lx` compares each non-root basic endpoint with
+`patterns/dependency-structure/enhanced-consistency.lx` compares each non-root basic endpoint with
 the complete enhanced graph and publishes compatible relative-reference and
 empty-node motifs without declaring every absence an annotation error.
 
@@ -1318,7 +1332,7 @@ capture: the record span, the sibling captures, and any capture nested inside
 are unchanged. A scope referencing a capture that the match did not bind has no
 effect. `substitute`'s `component:` selects an edge (`first` or `last`) of the
 scoped span; `span` and a `$capture` component are rejected.
-`patterns/npv-collocation.lx` is the tracked exemplar.
+`patterns/lexicon/noun-particle-verb.lx` is the tracked exemplar.
 
 A `substitute` with no later `join` is rejected unless a `key:` projects the
 written form, because no output would read the substitution.
@@ -1519,8 +1533,8 @@ carries `overlaps` when the value is not `catalog`.
 
 ### Tracked catalogs with a policy block
 
-See [`alternation.lx`](../patterns/alternation.lx) for partitioned
-resolution and [`sf-experimental.lx`](../patterns/sf-experimental.lx)
+See [`construction-alternations.lx`](../patterns/constructions/construction-alternations.lx) for partitioned
+resolution and [`sentence-final-experimental.lx`](../patterns/discourse/sentence-final-experimental.lx)
 for several `admit` rules sharing one anchor.
 
 ### Anchors

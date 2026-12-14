@@ -1878,9 +1878,7 @@ pub(crate) struct ExecutionDefinition {
     pub(crate) name: CompactString,
     pub(crate) expr: ExecutionExpr,
     pub(crate) route: ExecutionRoute,
-    /// The `where` clause's edge constraints, with operands resolved to the
-    /// capture identities of the materialized expression. Empty for a
-    /// definition without a clause.
+    /// Basic edge constraints resolved against captures and graph declarations.
     pub(crate) relations: Box<[ExecutionRelation]>,
     pub(crate) enhanced_relations: Box<[ExecutionEnhancedRelation]>,
     pub(crate) node_constraints: Box<[ExecutionNodeConstraint]>,
@@ -1907,9 +1905,16 @@ impl ExecutionDefinition {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelationHead {
+    Surface(CaptureId),
+    /// Index into the definition's canonical graph declarations.
+    Node(usize),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExecutionRelation {
-    pub(crate) head: CaptureId,
+    pub(crate) head: RelationHead,
     pub(crate) head_span: SourceSpan,
     pub(crate) labels: RelationLabels<RelationLabel>,
     pub(crate) label_span: SourceSpan,

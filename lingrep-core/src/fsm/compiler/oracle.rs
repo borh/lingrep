@@ -185,7 +185,10 @@ fn execution_oracle_with_spans<T: TokenInfoTrait>(
                 } = &relation.target
                     && let Some(name) = requirement.binding()
                 {
-                    let (head, _) = selected.slots[&relation.head];
+                    let super::model::RelationHead::Surface(id) = relation.head else {
+                        continue;
+                    };
+                    let (head, _) = selected.slots[&id];
                     let eligible = (0..tokens.len())
                         .filter(|&id| execution_relation_matches_token(relation, tokens, id, head))
                         .collect::<Vec<_>>();
@@ -308,7 +311,10 @@ fn execution_relations_hold<T: TokenInfoTrait>(
     tokens: &[T],
 ) -> bool {
     relations.iter().all(|relation| {
-        let Some(&(head_start, _)) = path.slots.get(&relation.head) else {
+        let super::model::RelationHead::Surface(id) = relation.head else {
+            return false;
+        };
+        let Some(&(head_start, _)) = path.slots.get(&id) else {
             return false;
         };
         match &relation.target {

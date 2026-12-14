@@ -1,0 +1,59 @@
+# English nominal relatives. Compare the role of a relative word in HEAD
+# with the role of the antecedent in DEPS. The two series can overlap.
+# Absence of a relative word alone cannot identify a zero relative.
+# Restrict both series to nominal antecedents and verbal clause heads.
+
+defaults
+  status: "experimental"
+end
+
+schema
+  pattern evidence: string required in {"overt", "enhanced"}
+  pattern role: string required in {"subject", "object", "oblique"}
+  status: string required in {"experimental"}
+end
+
+test nominal := upos in {NOUN, PROPN}.
+test relativizer := feat.PronType has Rel.
+
+evidence: "overt"
+role: "subject"
+key: [$noun.lemma, $clause.lemma, $relative.lemma]
+pattern overt_subject := clause:[upos=VERB]
+  where noun:[@nominal] -[acl:relcl]-> $clause,
+        $clause -[family(nsubj)]-> relative:[@relativizer].
+
+evidence: "overt"
+role: "object"
+key: [$noun.lemma, $clause.lemma, $relative.lemma]
+pattern overt_object := clause:[upos=VERB]
+  where noun:[@nominal] -[acl:relcl]-> $clause,
+        $clause -[family(obj)]-> relative:[@relativizer].
+
+evidence: "overt"
+role: "oblique"
+key: [$noun.lemma, $clause.lemma, $relative.lemma]
+pattern overt_oblique := clause:[upos=VERB]
+  where noun:[@nominal] -[acl:relcl]-> $clause,
+        $clause -[family(obl)]-> relative:[@relativizer].
+
+evidence: "enhanced"
+role: "subject"
+key: [$noun.lemma, $clause.lemma]
+pattern enhanced_subject := clause:[upos=VERB]
+  where noun:[node.kind=word & @nominal] -[enhanced acl:relcl]-> $clause,
+        $clause -[enhanced family(nsubj)]-> $noun.
+
+evidence: "enhanced"
+role: "object"
+key: [$noun.lemma, $clause.lemma]
+pattern enhanced_object := clause:[upos=VERB]
+  where noun:[node.kind=word & @nominal] -[enhanced acl:relcl]-> $clause,
+        $clause -[enhanced family(obj)]-> $noun.
+
+evidence: "enhanced"
+role: "oblique"
+key: [$noun.lemma, $clause.lemma]
+pattern enhanced_oblique := clause:[upos=VERB]
+  where noun:[node.kind=word & @nominal] -[enhanced acl:relcl]-> $clause,
+        $clause -[enhanced family(obl)]-> $noun.

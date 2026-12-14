@@ -1,7 +1,7 @@
 //! The two structural invariants of the simple-collexeme catalog that prose
 //! cannot hold on its own.
 //!
-//! `catalog_examples.rs` discovers `patterns/collexeme.lx` and runs its
+//! `catalog_examples.rs` discovers `patterns/constructions/collexemes.lx` and runs its
 //! `examples:` claims with every other tracked catalog's. This file is what
 //! remains after that sweep: the two claims an annotation cannot state.
 //!
@@ -19,8 +19,8 @@ use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo, TokenInfoTrait};
 fn matcher() -> CompiledCatalog {
     compile_catalog(
         PatternSource::named(
-            "patterns/collexeme.lx",
-            include_str!("../../../patterns/collexeme.lx"),
+            "patterns/constructions/collexemes.lx",
+            include_str!("../../../patterns/constructions/collexemes.lx"),
         ),
         CompileLimits::default(),
     )

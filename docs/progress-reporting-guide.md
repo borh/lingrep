@@ -10,7 +10,7 @@ streaming results begin.
 
 ```bash
 # Progress on stderr; stdout bytes are unchanged.
-ling matches --json --patterns patterns/sfe.lx \
+ling matches --json --patterns patterns/discourse/sentence-final-expressions.lx \
   --progress always corpus/ >matches.jsonl
 
 ling corpus build --dict-path "$LINGREP_DICTIONARY_PATH" \

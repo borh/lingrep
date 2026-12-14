@@ -236,7 +236,7 @@ fn qualified_relation_families_share_the_existing_disjunction_semantics() {
 
 #[test]
 fn passive_agent_catalog_covers_both_orders_and_requires_a_shared_predicate() {
-    let catalog = include_str!("../../../patterns/passive-agent-dep.lx");
+    let catalog = include_str!("../../../patterns/argument-structure/passive-agent-dependency.lx");
     let patient = DependencyNode {
         name: "patient",
         lemma: "作品",
@@ -282,7 +282,8 @@ fn passive_agent_catalog_covers_both_orders_and_requires_a_shared_predicate() {
 
 #[test]
 fn passive_oblique_realization_retains_every_candidate_and_absent_head() {
-    let catalog = include_str!("../../../patterns/passive-oblique-realization.lx");
+    let catalog =
+        include_str!("../../../patterns/argument-structure/passive-oblique-realization.lx");
     let first = DependencyNode {
         name: "first",
         lemma: "場所",
@@ -359,7 +360,8 @@ fn passive_oblique_realization_retains_every_candidate_and_absent_head() {
 
 #[test]
 fn passive_oblique_realization_uses_one_evidence_arm_per_predicate() {
-    let catalog = include_str!("../../../patterns/passive-oblique-realization.lx");
+    let catalog =
+        include_str!("../../../patterns/argument-structure/passive-oblique-realization.lx");
     let sentence = "1\tvoice-candidate\t場所\tNOUN\t_\t_\t2\tobl\t_\t_\n\
                     2\tvoice-predicate\t認識\tVERB\t_\tVoice=Pass\t0\troot\t_\t_\n\
                     3\tvoice-aux-pass\tbe\tAUX\t_\t_\t2\taux:pass\t_\t_\n\
@@ -391,7 +393,8 @@ fn passive_oblique_realization_uses_one_evidence_arm_per_predicate() {
 
 #[test]
 fn passive_oblique_realization_does_not_turn_missing_lemmas_into_absence() {
-    let catalog = include_str!("../../../patterns/passive-oblique-realization.lx");
+    let catalog =
+        include_str!("../../../patterns/argument-structure/passive-oblique-realization.lx");
     let sentence = "1\tcandidate\t_\tNOUN\t_\t_\t2\tobl\t_\t_\n\
                     2\tpredicate\t認識\tVERB\t_\tVoice=Pass\t0\troot\t_\t_\n";
 
@@ -403,7 +406,7 @@ fn passive_oblique_realization_does_not_turn_missing_lemmas_into_absence() {
 
 #[test]
 fn valency_catalog_covers_both_transitive_orders_without_exclusivity() {
-    let catalog = include_str!("../../../patterns/ud-valency.lx");
+    let catalog = include_str!("../../../patterns/argument-structure/valency.lx");
     let subject = DependencyNode {
         name: "subject",
         lemma: "猫",
@@ -455,7 +458,7 @@ fn valency_catalog_covers_both_transitive_orders_without_exclusivity() {
 
 #[test]
 fn valency_catalog_promotes_the_observed_relative_clause_argument_chain() {
-    let catalog = include_str!("../../../patterns/ud-valency.lx");
+    let catalog = include_str!("../../../patterns/argument-structure/valency.lx");
     let nodes = [
         DependencyNode {
             name: "argument",
@@ -501,7 +504,7 @@ fn valency_catalog_promotes_the_observed_relative_clause_argument_chain() {
 
 #[test]
 fn valency_catalog_promotes_the_observed_adverbial_clause_argument_chain() {
-    let catalog = include_str!("../../../patterns/ud-valency.lx");
+    let catalog = include_str!("../../../patterns/argument-structure/valency.lx");
     let nodes = [
         DependencyNode {
             name: "argument",
@@ -547,7 +550,7 @@ fn valency_catalog_promotes_the_observed_adverbial_clause_argument_chain() {
 
 #[test]
 fn subtree_profile_catalog_covers_every_fork_and_chain_order() {
-    let catalog = include_str!("../../../patterns/ud-subtree-profile.lx");
+    let catalog = include_str!("../../../patterns/dependency-structure/subtree-profiles.lx");
     let head = DependencyNode {
         name: "head",
         lemma: "走る",
@@ -617,7 +620,7 @@ fn subtree_profile_catalog_covers_every_fork_and_chain_order() {
 
 #[test]
 fn nonprojectivity_catalog_covers_every_direction_and_rejects_nested_edges() {
-    let catalog = include_str!("../../../patterns/ud-nonprojectivity.lx");
+    let catalog = include_str!("../../../patterns/dependency-structure/nonprojectivity.lx");
     let h1 = DependencyNode {
         name: "h1",
         lemma: "h1",
@@ -688,7 +691,7 @@ fn nonprojectivity_catalog_covers_every_direction_and_rejects_nested_edges() {
 /// occurrence table this catalog was ported against.
 #[test]
 fn npv_collocation_publishes_a_normalized_verb_over_an_unnarrowed_record() {
-    let catalog = include_str!("../../../patterns/npv-collocation.lx");
+    let catalog = include_str!("../../../patterns/lexicon/noun-particle-verb.lx");
     let sentence = dependency_sentence(&[
         DependencyNode {
             name: "談話",
@@ -801,7 +804,7 @@ fn npv_collocation_excludes_a_non_particle_neighbor_with_the_same_head() {
     assert_eq!(
         match_catalog(
             "npv-collocation.lx",
-            include_str!("../../../patterns/npv-collocation.lx"),
+            include_str!("../../../patterns/lexicon/noun-particle-verb.lx"),
             &sentence
         ),
         Vec::<Match>::new(),
@@ -850,7 +853,7 @@ fn crossing_topology_oracle(heads: &[usize]) -> Vec<Match> {
 
 #[test]
 fn nonprojectivity_matches_independent_generated_edge_topologies() {
-    let source = include_str!("../../../patterns/ud-nonprojectivity.lx");
+    let source = include_str!("../../../patterns/dependency-structure/nonprojectivity.lx");
     let output = compile_catalog(
         PatternSource::named("ud-nonprojectivity.lx", source),
         CompileLimits::default(),
@@ -1536,7 +1539,7 @@ fn subtree_profile_publishes_a_fork_nested_inside_a_longer_fork() {
     assert_eq!(
         match_catalog(
             "ud-subtree-profile.lx",
-            include_str!("../../../patterns/ud-subtree-profile.lx"),
+            include_str!("../../../patterns/dependency-structure/subtree-profiles.lx"),
             &dependency_sentence(&nodes),
         ),
         vec![
@@ -1837,4 +1840,159 @@ fn dependency_routes_replay_only_the_selected_assignment_in_traversal_order() {
             ]
         );
     }
+}
+
+#[test]
+fn agreement_interveners_attach_to_the_subject_and_precede_the_finite_word() {
+    let catalog = include_str!("../../../patterns/processing/english-agreement.lx");
+    let input = "1\tKey\tkey\tNOUN\tNN\tNumber=Sing\t4\tnsubj\t_\t_\n\
+                 2\tto\tto\tADP\tIN\t_\t3\tcase\t_\t_\n\
+                 3\trooms\troom\tNOUN\tNNS\tNumber=Plur\t1\tnmod\t_\t_\n\
+                 4\tfits\tfit\tVERB\tVBZ\tVerbForm=Fin\t0\troot\t_\t_\n";
+    let expected = match_catalog("expected.lx", "verb_singular_plural := subject:[upos=NOUN]
+        where finite:[upos=VERB] -[nsubj]-> $subject, $subject -[nmod]-> local:[upos=NOUN], $local -[case]-> prep:[upos=ADP].", input);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(match_catalog("agreement.lx", catalog, input), expected);
+    for other in [
+        input.replace("1\tnmod", "4\tobl"),
+        input.replace("Number=Plur", "_"),
+        input.replace("3\tcase", "4\tmark"),
+    ] {
+        assert!(match_catalog("agreement.lx", catalog, &other).is_empty());
+    }
+}
+
+#[test]
+fn relative_roles_distinguish_overt_words_from_enhanced_antecedents() {
+    let catalog = include_str!("../../../patterns/constructions/english-relative-clauses.lx");
+    let input = "1\tBooks\tbook\tNOUN\tNNS\t_\t0\troot\t0:root|3:obj\t_\n\
+                 2\tthat\tthat\tPRON\tWDT\tPronType=Rel\t3\tobj\t1:ref\t_\n\
+                 3\tsold\tsell\tVERB\tVBD\t_\t1\tacl:relcl\t1:acl:relcl\t_\n";
+    let expected = match_catalog("expected.lx", "overt_object := clause:[upos=VERB]
+        where noun:[upos=NOUN] -[acl:relcl]-> $clause, $clause -[obj]-> relative:[upos=PRON].
+        enhanced_object := clause:[upos=VERB] where noun:[upos=NOUN] -[enhanced acl:relcl]-> $clause,
+            $clause -[enhanced obj]-> $noun.", input);
+    assert_eq!(expected.len(), 2);
+    assert_eq!(match_catalog("relative.lx", catalog, input), expected);
+    assert!(match_catalog("relative.lx", catalog, &input.replace("acl:relcl", "acl")).is_empty());
+}
+
+#[test]
+fn japanese_argument_order_requires_the_markers_on_the_matching_arguments() {
+    let catalog = include_str!("../../../patterns/argument-structure/japanese-word-order.lx");
+    let input = "1\t本\t本\tNOUN\t_\t_\t5\tobj\t_\t_\n\
+                 2\tを\tを\tADP\t_\t_\t1\tcase\t_\t_\n\
+                 3\t彼\t彼\tPRON\t_\t_\t5\tnsubj\t_\t_\n\
+                 4\tが\tが\tADP\t_\t_\t3\tcase\t_\t_\n\
+                 5\t読む\t読む\tVERB\t_\t_\t0\troot\t_\t_\n";
+    for (order, words) in [
+        ("osv", input),
+        (
+            "sov",
+            "1\t彼\t彼\tPRON\t_\t_\t5\tnsubj\t_\t_\n\
+                 2\tが\tが\tADP\t_\t_\t1\tcase\t_\t_\n\
+                 3\t本\t本\tNOUN\t_\t_\t5\tobj\t_\t_\n\
+                 4\tを\tを\tADP\t_\t_\t3\tcase\t_\t_\n\
+                 5\t読む\t読む\tVERB\t_\t_\t0\troot\t_\t_\n",
+        ),
+    ] {
+        for (suffix, sm, om) in [
+            ("ga_wo", "が", "を"),
+            ("wa_wo", "は", "を"),
+            ("ga_wa", "が", "は"),
+        ] {
+            let sentence = words.replace('が', sm).replace('を', om);
+            let reference = format!(
+                "{order}_{suffix} := verb:[text=読む & upos=VERB]
+                where $verb -[obj]-> object:[text=本], $verb -[nsubj]-> subject:[text=彼],
+                      $object -[case]-> om:[text={om}], $subject -[case]-> sm:[text={sm}]."
+            );
+            let expected = match_catalog("expected.lx", &reference, &sentence);
+            assert_eq!(expected.len(), 1);
+            assert_eq!(match_catalog("order.lx", catalog, &sentence), expected);
+        }
+    }
+    assert!(match_catalog("order.lx", catalog, &input.replace("1\tcase", "3\tcase")).is_empty());
+}
+
+#[test]
+fn graph_head_tests_filter_each_assignment_without_publishing_witnesses() {
+    let input = "1\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
+                 2\tbooks\tbook\tNOUN\t_\t_\t1\tobj\t_\t_\n\
+                 3\tx\tx\tADP\t_\t_\t2\tcase\t_\t_\n\
+                 4\ty\ty\tADP\t_\t_\t2\tcase\t_\t_\n\
+                 5\tpeople\tperson\tNOUN\t_\t_\t1\tobj\t_\t_\n";
+    let anchor = "$v -[obj]-> n:[upos=NOUN]";
+    let query = |clause: &str, input: &str| {
+        match_catalog(
+            "graph-head.lx",
+            &format!("p := v:[upos=VERB] where {clause}."),
+            input,
+        )
+    };
+    let hits = query(anchor, input);
+    assert_eq!(hits.len(), 2);
+    for test in ["$n -[case]-> _", "$n -[case]-> [upos=ADP]"] {
+        assert_eq!(query(&format!("{test}, {anchor}"), input), hits[..1]);
+        assert_eq!(query(&format!("{anchor}, not {test}"), input), hits[1..]);
+        let incomplete = input.replace("2\tcase", "_\t_");
+        for polarity in ["", "not "] {
+            assert!(query(&format!("{anchor}, {polarity}{test}"), &incomplete).is_empty());
+        }
+    }
+    assert_eq!(
+        query(&format!("{anchor}, not $n -[case]-> [xpos=IN]"), input),
+        hits[1..]
+    );
+    assert_eq!(
+        query(&format!("{anchor}, $n -[case]-> []{{2}}"), input),
+        hits[..1]
+    );
+    let mut expected = hits;
+    for (hit, value) in expected.iter_mut().zip([2, 0]) {
+        let mut bindings = hit.graph_bindings.to_vec();
+        bindings.push(lingrep_core::fsm::GraphBinding::Count {
+            name: "args".into(),
+            value: Some(2),
+        });
+        bindings.push(lingrep_core::fsm::GraphBinding::Count {
+            name: "k".into(),
+            value: Some(value),
+        });
+        hit.graph_bindings = bindings.into_boxed_slice();
+    }
+    assert_eq!(
+        query(
+            &format!("{anchor}, count($n -[case]-> []) as $k, count($v -[obj]-> []) as $args"),
+            input
+        ),
+        expected
+    );
+}
+
+#[test]
+fn graph_head_filters_only_read_basic_children_of_word_nodes() {
+    let input = "1\tsee\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n\
+                 1.1\tpro\tpro\tPRON\t_\t_\t_\t_\t1:obj\t_\n\
+                 2\tbooks\tbook\tNOUN\t_\t_\t1\tobj\t1:obj\t_\n";
+    let anchor = "p := v:[upos=VERB] where $v -[enhanced obj]-> n:[]";
+    let query = |tail: &str| match_catalog("word-only.lx", &format!("{anchor}{tail}."), input);
+    let hits = query("");
+    assert_eq!(hits.len(), 2);
+    let words: Vec<_> = hits
+        .into_iter()
+        .filter(|hit| {
+            matches!(
+                hit.graph_bindings[0],
+                lingrep_core::fsm::GraphBinding::Node {
+                    node: lingrep_core::corpus::conllu::EnhancedNodeId::Word { .. },
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(words.len(), 1);
+    assert_eq!(query(", not $n -[case]-> _"), words);
+    assert_eq!(query(", $n -[case]-> []{0}"), words);
+    assert!(query(", $n -[case]-> _").is_empty());
 }

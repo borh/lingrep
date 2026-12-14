@@ -48,22 +48,22 @@ expect_refusal "--corpus and --input select different workload kinds" \
 expect_refusal "overrides require a default --corpus" \
     "$script" new --dir "$scratch/direct-override" --campaign x --baseline HEAD \
     --input "$scratch/input.jsonl" \
-    --catalog-corpus "patterns/ud-dependency.lx=$scratch/dependency.lingcorpus"
+    --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/dependency.lingcorpus"
 expect_refusal "takes CATALOG=ARTIFACT" \
     "$script" new --dir "$scratch/malformed" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" --catalog-corpus broken
 expect_refusal "non-empty CATALOG=ARTIFACT" \
     "$script" new --dir "$scratch/empty-catalog" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" --catalog-corpus "=$scratch/dependency.lingcorpus"
-expect_refusal "names patterns/ud-dependency.lx more than once" \
+expect_refusal "names patterns/dependency-structure/basic-dependencies.lx more than once" \
     "$script" new --dir "$scratch/duplicate" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" \
-    --catalog-corpus "patterns/ud-dependency.lx=$scratch/dependency.lingcorpus" \
-    --catalog-corpus "patterns/ud-dependency.lx=$scratch/default.lingcorpus"
+    --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/dependency.lingcorpus" \
+    --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/default.lingcorpus"
 expect_refusal "catalog corpus $scratch/missing.lingcorpus does not exist" \
     "$script" new --dir "$scratch/missing" --campaign x --baseline HEAD \
     --corpus "$scratch/default.lingcorpus" \
-    --catalog-corpus "patterns/ud-dependency.lx=$scratch/missing.lingcorpus"
+    --catalog-corpus "patterns/dependency-structure/basic-dependencies.lx=$scratch/missing.lingcorpus"
 expect_refusal "default corpus $scratch/no-default.lingcorpus does not exist" \
     "$script" new --dir "$scratch/missing-default" --campaign x --baseline HEAD \
     --corpus "$scratch/no-default.lingcorpus"
@@ -93,22 +93,22 @@ mkdir -p "$scratch/existing"
 expect_refusal "already exists" \
     "$script" new --dir "$scratch/existing" --campaign x --baseline HEAD --corpus a.vp
 
-expect_refusal "--dir is required" "$script" run --catalog patterns/sfe.lx --blocks 3
+expect_refusal "--dir is required" "$script" run --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
 expect_refusal "--blocks N or --screen is required" \
-    "$script" run --dir "$scratch/nope" --catalog patterns/sfe.lx
+    "$script" run --dir "$scratch/nope" --catalog patterns/discourse/sentence-final-expressions.lx
 expect_refusal "is not a campaign directory" \
-    "$script" run --dir "$scratch/nope" --catalog patterns/sfe.lx --blocks 3
+    "$script" run --dir "$scratch/nope" --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
 expect_refusal "--dir is required" "$script" verdict
 
 mkdir -p "$scratch/legacy"
 touch "$scratch/legacy/campaign.json"
 expect_refusal "campaign has no frozen measurement helper" \
-    "$script" run --dir "$scratch/legacy" --catalog patterns/sfe.lx --blocks 3
+    "$script" run --dir "$scratch/legacy" --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
 
 cp "$repo_root/scripts/perf_measure.py" "$scratch/legacy/measure.py"
 printf '%s\n' '{}' > "$scratch/legacy/host.json"
 expect_refusal "measurement backend changed" \
-    "$script" run --dir "$scratch/legacy" --catalog patterns/sfe.lx --blocks 3
+    "$script" run --dir "$scratch/legacy" --catalog patterns/discourse/sentence-final-expressions.lx --blocks 3
 
 # Balancing. Always starting with A leaves the first position confounded with
 # the arm, which is the one thing balancing exists to remove.

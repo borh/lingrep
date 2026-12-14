@@ -223,7 +223,9 @@ pub(crate) fn analyze_program(
             }
         }
         for relation in &definition.relations {
-            check_endpoint(relation.head, relation.head_span);
+            if let super::model::RelationHead::Surface(head) = relation.head {
+                check_endpoint(head, relation.head_span);
+            }
             if let RelationTarget::Captured { capture, span, .. } = &relation.target {
                 check_endpoint(*capture, *span);
             }
@@ -375,7 +377,9 @@ pub(crate) fn analyze_program(
             let guards = branch_guards(&definition.expr);
             let mut operands: Vec<(CaptureId, SourceSpan)> = Vec::new();
             for relation in &definition.relations {
-                operands.push((relation.head, relation.head_span));
+                if let super::model::RelationHead::Surface(head) = relation.head {
+                    operands.push((head, relation.head_span));
+                }
                 if let RelationTarget::Captured { capture, span, .. } = &relation.target {
                     operands.push((*capture, *span));
                 }

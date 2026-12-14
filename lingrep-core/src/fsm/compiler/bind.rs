@@ -1522,7 +1522,7 @@ fn bind_expr(
                 // More than one branch becomes an alternation of one-token
                 // expressions. Sound because a token test is exactly one token
                 // wide, so agreeing on a start is agreeing on the span. This is
-                // the transformation `patterns/sfe.lx:39` performs by hand.
+                // the transformation `patterns/discourse/sentence-final-expressions.lx:39` performs by hand.
                 BoundExpr::Alternation(branches.into_iter().map(token).collect())
             }
         }

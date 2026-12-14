@@ -1,0 +1,84 @@
+# Japanese preverbal argument order. Compare head positions, allowing
+# intervening material. The suffix names the subject particle first in
+# both orders. A particle must be a case dependent of its own nominal.
+# Each subject/object pair is an observation. は marks a comparison group,
+# not a claim about discourse status or a movement derivation.
+
+defaults
+  status: "experimental"
+end
+
+schema
+  pattern word_order: string required in {"SOV", "OSV"}
+  pattern subject_marker: string required in {"が", "は"}
+  pattern object_marker: string required in {"を", "は"}
+  status: string required in {"experimental"}
+end
+
+test nominal := upos in {NOUN, PROPN, PRON}.
+
+word_order: "SOV"
+subject_marker: "が"
+object_marker: "を"
+key: [$verb.lemma, $subject.lemma, $object.lemma]
+pattern sov_ga_wo := verb:[upos=VERB]
+  where $verb -[nsubj]-> subject:[@nominal],
+        $verb -[obj]-> object:[@nominal],
+        $subject -[case]-> sm:[text=が],
+        $object -[case]-> om:[text=を],
+        $subject < $object < $verb.
+
+word_order: "OSV"
+subject_marker: "が"
+object_marker: "を"
+key: [$verb.lemma, $subject.lemma, $object.lemma]
+pattern osv_ga_wo := verb:[upos=VERB]
+  where $verb -[nsubj]-> subject:[@nominal],
+        $verb -[obj]-> object:[@nominal],
+        $subject -[case]-> sm:[text=が],
+        $object -[case]-> om:[text=を],
+        $object < $subject < $verb.
+
+word_order: "SOV"
+subject_marker: "は"
+object_marker: "を"
+key: [$verb.lemma, $subject.lemma, $object.lemma]
+pattern sov_wa_wo := verb:[upos=VERB]
+  where $verb -[nsubj]-> subject:[@nominal],
+        $verb -[obj]-> object:[@nominal],
+        $subject -[case]-> sm:[text=は],
+        $object -[case]-> om:[text=を],
+        $subject < $object < $verb.
+
+word_order: "OSV"
+subject_marker: "は"
+object_marker: "を"
+key: [$verb.lemma, $subject.lemma, $object.lemma]
+pattern osv_wa_wo := verb:[upos=VERB]
+  where $verb -[nsubj]-> subject:[@nominal],
+        $verb -[obj]-> object:[@nominal],
+        $subject -[case]-> sm:[text=は],
+        $object -[case]-> om:[text=を],
+        $object < $subject < $verb.
+
+word_order: "SOV"
+subject_marker: "が"
+object_marker: "は"
+key: [$verb.lemma, $subject.lemma, $object.lemma]
+pattern sov_ga_wa := verb:[upos=VERB]
+  where $verb -[nsubj]-> subject:[@nominal],
+        $verb -[obj]-> object:[@nominal],
+        $subject -[case]-> sm:[text=が],
+        $object -[case]-> om:[text=は],
+        $subject < $object < $verb.
+
+word_order: "OSV"
+subject_marker: "が"
+object_marker: "は"
+key: [$verb.lemma, $subject.lemma, $object.lemma]
+pattern osv_ga_wa := verb:[upos=VERB]
+  where $verb -[nsubj]-> subject:[@nominal],
+        $verb -[obj]-> object:[@nominal],
+        $subject -[case]-> sm:[text=が],
+        $object -[case]-> om:[text=は],
+        $object < $subject < $verb.

@@ -106,7 +106,7 @@ fn failed_shows_the_compile_error_message() {
 
 #[test]
 fn a_sentence_whose_policy_hid_a_candidate_lists_reported_and_hidden_candidates() {
-    let source = include_str!("../../../patterns/sf-experimental.lx");
+    let source = include_str!("../../../patterns/discourse/sentence-final-experimental.lx");
     let analysis = analyze_tokens(
         source,
         &[

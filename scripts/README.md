@@ -56,7 +56,7 @@ scripts/huggingface_dataset.py OWNER/DATASET --inspect --config CONFIG
 ```bash
 scripts/huggingface_dataset.py hotchpotch/fineweb-2-edu-japanese \
   --config default --split train --text-field text --limit 1000 |
-  ling summarize --input-format jsonl --patterns patterns/sfe.lx -
+  ling summarize --input-format jsonl --patterns patterns/discourse/sentence-final-expressions.lx -
 ```
 
 Query an official Universal Dependencies treebank without retokenizing it:
@@ -82,7 +82,7 @@ use the CLI's explicit cache mode:
 scripts/huggingface_dataset.py OWNER/DATASET --config CONFIG --split train \
   --revision COMMIT --text-field text --metadata-field id \
   --output dataset.jsonl
-ling summarize --cache --patterns patterns/sfe.lx dataset.jsonl
+ling summarize --cache --patterns patterns/discourse/sentence-final-expressions.lx dataset.jsonl
 ```
 
 The output path must not already exist. A failed download leaves neither a

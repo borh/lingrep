@@ -1061,7 +1061,7 @@ mod tests {
             panic!("a path discovery did not find is an UnknownCatalog");
         };
         assert!(
-            nearest.contains(&"patterns/double-wo.lx".to_owned()),
+            nearest.contains(&"patterns/argument-structure/double-wo.lx".to_owned()),
             "the suggestion list should name the catalog with that file name: {nearest:?}"
         );
     }

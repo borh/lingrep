@@ -197,7 +197,7 @@ let
   # directory itself named `patterns`, the doubled component is real.
   #
   # We only pass it when `editorSeed` is set; otherwise lingrep-web uses its own
-  # default (`patterns/sentence-final.lx`, same working-directory rule),
+  # default (`patterns/discourse/sentence-final.lx`, same working-directory rule),
   # which lands inside the assembled root only by coincidence of naming and
   # otherwise produces an "empty editor" warning. That is the documented
   # fallback; auto-resolving "first *.lx of the first catalog" at eval time
@@ -227,12 +227,7 @@ in
         # and lingrep-web's parser would refuse to start. Checking at evaluation
         # prevents activation of a broken generation.
         assertion = lib.all (t: builtins.isString t) (
-          baseArgs
-          ++ seedArgs
-          ++ corpusArgs
-          ++ countTableArgs
-          ++ readingSidecarArgs
-          ++ metadataLabelArgs
+          baseArgs ++ seedArgs ++ corpusArgs ++ countTableArgs ++ readingSidecarArgs ++ metadataLabelArgs
         );
         message =
           "services.lingrep-web: ExecStart argument lists contain nested "

@@ -5,7 +5,7 @@
 #    the repository makes the checkout non-reproducible: `git checkout` of an
 #    older commit restores the link, not the content it pointed at, so a
 #    commit that was green when authored can fail later for reasons no diff
-#    explains. `patterns/sfe.lx` was exactly that until it was vendored.
+#    explains. `patterns/discourse/sentence-final-expressions.lx` was exactly that until it was vendored.
 #
 # 2. Fails if any tracked source still writes a regex operand with `=` or `!=`,
 # which the lingrep patterns compiler rejects. Match mode is explicit: `=`/`!=` take

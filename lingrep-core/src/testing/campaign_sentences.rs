@@ -153,9 +153,9 @@ fn needs_tokenizing(name: &str, text: &str) -> Vec<LabelledSentence> {
 /// Synthetic and stated as such: no committed corpus fixture in this crate
 /// carries basic dependencies, and a CoNLL-U-bound catalog's `examples:`
 /// cannot be tokenized into dependency structure by any packaged analyzer.
-/// Four hand-annotated sentences exercise every `patterns/ud-dependency.lx`
+/// Four hand-annotated sentences exercise every `patterns/dependency-structure/basic-dependencies.lx`
 /// pattern, including both argument orders, and a fifth carries a competing
-/// capture assignment for `patterns/double-wo-dep.lx` — the shape the other
+/// capture assignment for `patterns/argument-structure/double-wo-dependency.lx` — the shape the other
 /// four cannot express.
 pub const COMMITTED_CONLLU_SENTENCES: usize = 5;
 

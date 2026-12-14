@@ -362,24 +362,24 @@ end
 #[test]
 fn a_catalog_declaring_no_policy_is_untouched() {
     // The load-bearing guarantee: adding a policy engine must be invisible to
-    // every catalog that does not ask for one. `patterns/sfe.lx` is the
+    // every catalog that does not ask for one. `patterns/discourse/sentence-final-expressions.lx` is the
     // largest
     // tracked catalog and declares no policy key.
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (_, text) = sources
         .iter()
-        .find(|(path, _)| path == "patterns/sfe.lx")
-        .expect("patterns/sfe.lx is tracked");
+        .find(|(path, _)| path == "patterns/discourse/sentence-final-expressions.lx")
+        .expect("patterns/discourse/sentence-final-expressions.lx is tracked");
 
     let output = compile_catalog(
-        PatternSource::named("patterns/sfe.lx", text),
+        PatternSource::named("patterns/discourse/sentence-final-expressions.lx", text),
         CompileLimits::default(),
     )
-    .expect("patterns/sfe.lx compiles");
+    .expect("patterns/discourse/sentence-final-expressions.lx compiles");
 
     assert!(
         !output.matcher.catalog_policy().declared(),
-        "patterns/sfe.lx declares no result policy: {:#?}",
+        "patterns/discourse/sentence-final-expressions.lx declares no result policy: {:#?}",
         output.matcher.catalog_policy()
     );
     assert!(
@@ -403,11 +403,11 @@ fn sf_experimental_declares_its_result_policy() {
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (_, text) = sources
         .iter()
-        .find(|(path, _)| path == "patterns/sf-experimental.lx")
+        .find(|(path, _)| path == "patterns/discourse/sentence-final-experimental.lx")
         .expect("sf-experimental.lx is tracked");
 
     let output = compile_catalog(
-        PatternSource::named("patterns/sf-experimental.lx", text),
+        PatternSource::named("patterns/discourse/sentence-final-experimental.lx", text),
         CompileLimits::default(),
     )
     .expect("sf-experimental.lx compiles");
@@ -527,10 +527,10 @@ fn sf_experimental_policy() -> lingrep_core::fsm::CatalogPolicy {
     let sources = lingrep_core::testing::catalogs::tracked_catalog_sources();
     let (_, text) = sources
         .iter()
-        .find(|(path, _)| path == "patterns/sf-experimental.lx")
+        .find(|(path, _)| path == "patterns/discourse/sentence-final-experimental.lx")
         .expect("sf-experimental.lx is tracked");
     compile_catalog(
-        PatternSource::named("patterns/sf-experimental.lx", text),
+        PatternSource::named("patterns/discourse/sentence-final-experimental.lx", text),
         CompileLimits::default(),
     )
     .expect("sf-experimental.lx compiles")

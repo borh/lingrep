@@ -1075,9 +1075,10 @@ impl CompiledCatalog {
         run.observer.finish_captures(capture_timer);
 
         let evaluated_timer = run.observer.begin_phase();
+        let mut sentence = super::program::EvaluatedSentence::new(tokens, run.graph);
         for plan in &self.evaluated_plans {
             let found =
-                plan.try_find_matches(run.budget, run.predicates, tokens, assertions, run.graph)?;
+                plan.try_find_matches(run.budget, run.predicates, &mut sentence, assertions)?;
             run.observer.on_evaluated_plan(found.len());
             if matches.is_empty() {
                 // The plan already charged this buffer to the same output budget.
