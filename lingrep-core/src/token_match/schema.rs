@@ -1,3 +1,4 @@
+use crate::corpus::conllu::annotations::Annotation;
 use compact_str::CompactString;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -270,6 +271,15 @@ impl TokenSchema {
             .iter()
             .find(|attribute| attribute.key() == key)
             .map(SchemaAttribute::kind)
+            .or_else(|| self.annotation(key).map(|field| field.kind()))
+    }
+
+    fn annotation(&self, key: &AttributeKey) -> Option<Annotation> {
+        let field = Annotation::parse(key)?;
+        self.attributes
+            .iter()
+            .any(|a| a.key().as_str() == field.source() && a.kind() == AttributeKind::StringSet)
+            .then_some(field)
     }
 
     /// Returns the physical provider for one logical key.
@@ -279,6 +289,7 @@ impl TokenSchema {
             .iter()
             .find(|attribute| attribute.key() == key)
             .map(SchemaAttribute::provider)
+            .or_else(|| self.annotation(key).map(|_| AttributeProvider::Dynamic))
     }
 
     /// Resolves a set of current symbolic attributes to dense ordinals.
@@ -288,26 +299,27 @@ impl TokenSchema {
         K: Into<AttributeKey>,
     {
         let requested: BTreeSet<AttributeKey> = attributes.into_iter().map(Into::into).collect();
-        for key in &requested {
-            if !self.keys.contains(key) {
-                return Err(TokenSchemaError::UnavailableAttribute(key.clone()));
-            }
+        if requested.len() > u8::MAX as usize {
+            return Err(TokenSchemaError::TooManyKeys(requested.len()));
         }
-        let keys: Arc<[_]> = self
+        let mut keys: Vec<_> = self
             .keys
             .iter()
             .filter(|key| requested.contains(*key))
             .cloned()
             .collect();
+        let mut annotations = BTreeMap::new();
+        for key in requested.into_iter().filter(|k| !self.keys.contains(k)) {
+            let field = self
+                .annotation(&key)
+                .ok_or_else(|| TokenSchemaError::UnavailableAttribute(key.clone()))?;
+            annotations.insert(keys.len(), field);
+            keys.push(key);
+        }
+        let keys: Arc<[_]> = keys.into();
         let kinds: Box<[_]> = keys
             .iter()
-            .map(|key| {
-                self.attributes
-                    .iter()
-                    .find(|attribute| attribute.key() == key)
-                    .expect("projection keys came from this schema")
-                    .kind()
-            })
+            .map(|key| self.kind_for_key(key).expect("validated projection"))
             .collect();
         let providers: Box<[_]> = keys
             .iter()
@@ -336,6 +348,7 @@ impl TokenSchema {
             }
         }
         Ok(BoundProjection {
+            annotations,
             schema_digest: self.digest,
             keys,
             kinds,
@@ -351,6 +364,7 @@ impl TokenSchema {
 /// The ordered dense attribute subset used by one bound execution plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoundProjection {
+    annotations: BTreeMap<usize, Annotation>,
     schema_digest: TokenSchemaDigest,
     keys: Arc<[AttributeKey]>,
     kinds: Box<[AttributeKind]>,
@@ -362,6 +376,10 @@ pub struct BoundProjection {
 }
 
 impl BoundProjection {
+    pub fn annotation(&self, ordinal: usize) -> Option<&Annotation> {
+        self.annotations.get(&ordinal)
+    }
+
     /// Returns the source schema this projection was bound against.
     #[must_use]
     pub const fn schema_digest(&self) -> TokenSchemaDigest {

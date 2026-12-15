@@ -1,7 +1,7 @@
 import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places } from "./numbers.js";
-import { api, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
+import { api, copyCommand, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
 
 const PAGE = 100;
 const LINES = 50;
@@ -376,15 +376,7 @@ export function mountFrequency(root) {
     const c = e.target.closest("[data-c]")?.dataset.c;
     if (c === "copy" || c === "copy-table") {
       const code = clauseEl.querySelector("[data-c=code]");
-      const command = c === "copy-table" ? answer?.command : code.textContent;
-      if (!command) return;
-      try {
-        await navigator.clipboard.writeText(command);
-      } catch {
-        if (c === "copy-table") window.prompt(t("views.copy_table"), command);
-        else getSelection().selectAllChildren(code);
-      }
-      e.target.textContent = t("views.copied");
+      await copyCommand(e.target.closest("[data-c]"), code, (entering() ? profile : answer)?.command);
     } else if (c === "edit") {
       editing = true;
       renderClause();
@@ -393,6 +385,7 @@ export function mountFrequency(root) {
     } else if (c === "cancel") {
       editing = false;
       renderClause();
+      clauseEl.querySelector("[data-c=edit]")?.focus();
     } else if (c === "apply") {
       const text = clauseEl.querySelector("textarea").value.trim();
       editing = false;
@@ -420,7 +413,7 @@ export function mountFrequency(root) {
     const share = docs ? r.works / docs : 0;
     const pm = tokens ? (r.count * 1e6) / tokens : 0;
     const subset = answer.subset ? `<td class="fig r" title="${esc(`${num(r.count)} / ${num(answer.subset.occurrences)}`)}">${answer.subset.occurrences ? ((r.count / answer.subset.occurrences) * 100).toFixed(1) : "0.0"}%</td>` : "";
-    return `<tr${s.where == null ? ` data-i="${i}"` : ""}><td class="fig r">${num(r.rank)}</td><td class="entry-cell">${s.where == null ? `<button class="open-entry" data-i="${i}">${esc(r.text)}</button>` : esc(r.text)}${glossHtml(r.group)}</td><td class="fig r"><b>${num(r.count)}</b></td>${subset}<td class="fig r">${num(r.works)}</td><td class="spread" title="${(share * 100).toFixed(1)}%"><span><i style="width:${Math.max(1, share * 100).toFixed(1)}%"></i></span></td><td class="fig r pm" data-v="${pm}"></td></tr>`;
+    return `<tr${s.where == null ? ` data-i="${i}"` : ""}><td class="fig r">${num(r.rank)}</td><td class="entry-cell">${s.where == null ? `<button class="open-entry" data-i="${i}">${esc(r.text)}</button>` : esc(r.text)}${glossHtml(r.group)}</td><td class="fig r"><b>${num(r.count)}</b></td>${subset}<td class="fig r">${num(r.works)}</td><td class="spread" title="${share > 0 && share < 0.001 ? "&lt;0.1" : (share * 100).toFixed(1)}%"><span><i style="width:${Math.max(1, share * 100).toFixed(1)}%"></i></span></td><td class="fig r pm" data-v="${pm}"></td></tr>`;
   }
   /** The table's terms, explained in a disclosure under it: the exact-value fields when the key has them, the field names `names`, and the two rate columns. */
   function legend(names) {

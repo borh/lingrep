@@ -69,7 +69,50 @@ pub(super) async fn inspect(
 #[derive(Default)]
 pub(super) struct HitEvidence {
     pub overlaps: Vec<OverlapCandidate>,
-    pub routes: Option<Vec<Vec<EnhancedNodeId>>>,
+    pub routes: Option<Vec<Vec<RouteStep>>>,
+}
+
+pub(super) struct RouteStep {
+    pub node: EnhancedNodeId,
+    pub edge: Option<String>,
+}
+
+fn label_route(
+    nodes: Vec<EnhancedNodeId>,
+    input: &BoundSentenceInput,
+    basic: bool,
+) -> Vec<RouteStep> {
+    use lingrep_core::token_match::{AttributeKey, TokenSequence};
+    let head = AttributeKey::new("dep.head").expect("canonical head");
+    let rel = AttributeKey::new("dep.rel").expect("canonical relation");
+    let words = input.words();
+    let edge = |from, to| {
+        let (EnhancedNodeId::Word { token_index: a }, EnhancedNodeId::Word { token_index: b }) =
+            (from, to)
+        else {
+            return None;
+        };
+        let parent = |i| words.scalar_key(i, &head)?.parse::<usize>().ok();
+        if parent(a) == Some(b + 1) {
+            Some(format!("← {}", words.scalar_key(a, &rel)?))
+        } else if parent(b) == Some(a + 1) {
+            Some(format!("{} →", words.scalar_key(b, &rel)?))
+        } else {
+            None
+        }
+    };
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(i, &node)| RouteStep {
+            node,
+            edge: if basic && i > 0 {
+                edge(nodes[i - 1], node)
+            } else {
+                None
+            },
+        })
+        .collect()
 }
 
 fn retained(
@@ -154,7 +197,14 @@ pub(super) async fn inspect_hit(
                 &name,
                 reference.span,
             ),
-            routes,
+            routes: routes.map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|nodes| {
+                        label_route(nodes, &input, !windows.bound.requires_enhanced_graph())
+                    })
+                    .collect()
+            }),
         })
     })
     .await

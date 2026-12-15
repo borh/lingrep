@@ -1059,6 +1059,35 @@ impl PreparedTokenReader {
         self.reader.sentence_attributes_bounded(ordinal, limit)
     }
 
+    pub fn visit_word_projection(
+        &self,
+        keys: &[lingrep_core::token_match::AttributeKey],
+        mut visit: impl FnMut(&BoundTokenSentence) -> Result<(), CorpusError>,
+    ) -> Result<(), CorpusError> {
+        let projection = self
+            .reader
+            .schema
+            .bind_projection(keys.iter().cloned())
+            .map_err(|error| invalid(error.to_string()))?;
+        for index in 0..self.reader.block_count {
+            let entry = self.reader.directory_entry(index)?;
+            let raw = self.reader.load_block(entry)?;
+            let locals = (0..entry.sentence_count as usize).collect::<Vec<_>>();
+            for sentence in decode_block(
+                &raw,
+                entry,
+                &self.reader.schema,
+                &projection,
+                &locals,
+                false,
+                None,
+            )? {
+                visit(&sentence)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn sentence_projection_bounded(
         &self,
         ordinal: u64,
@@ -2648,9 +2677,9 @@ fn sentence_token_ranges(
     Ok(ranges)
 }
 
-enum DecodedCells {
+enum DecodedCells<'a> {
     Scalars(Vec<Option<CompactString>>),
-    Mixed(Vec<ProjectedAttributeValue>),
+    Mixed(lingrep_core::token_match::MixedTokenBuilder<'a>),
 }
 
 const INLINE_SCALAR_CACHE_ENTRIES: usize = 256;
@@ -2677,38 +2706,43 @@ impl InlineScalarCache {
     }
 }
 
-impl DecodedCells {
-    fn new(projection: &BoundProjection, tokens: usize, cells: usize) -> Self {
+impl<'a> DecodedCells<'a> {
+    fn new(
+        projection: &'a BoundProjection,
+        tokens: usize,
+        cells: usize,
+    ) -> Result<Self, CorpusError> {
         if !projection.contains_sets() {
-            return Self::Scalars(vec![None; cells]);
+            return Ok(Self::Scalars(vec![None; cells]));
         }
-        let mut values = vec![ProjectedAttributeValue::missing_scalar(); cells];
-        for ordinal in 0..projection.len() {
-            if projection.kind(AttributeOrdinal::new(ordinal as u8))
-                == Some(AttributeKind::StringSet)
-            {
-                for token in 0..tokens {
-                    values[token * projection.len() + ordinal] =
-                        ProjectedAttributeValue::StringSet(Vec::new());
+        lingrep_core::token_match::MixedTokenBuilder::new(projection, tokens)
+            .map(Self::Mixed)
+            .map_err(|_| invalid("projected cell count overflow"))
+    }
+
+    fn store_scalar(
+        &mut self,
+        index: usize,
+        value: Option<CompactString>,
+    ) -> Result<(), CorpusError> {
+        match self {
+            Self::Scalars(values) => values[index] = value,
+            Self::Mixed(values) => {
+                if !values.store_scalar(index, value) {
+                    return Err(invalid("selected scalar is absent from the projection"));
                 }
             }
         }
-        Self::Mixed(values)
-    }
-
-    fn store_scalar(&mut self, index: usize, value: Option<CompactString>) {
-        match self {
-            Self::Scalars(values) => values[index] = value,
-            Self::Mixed(values) => values[index] = ProjectedAttributeValue::Scalar(value),
-        }
+        Ok(())
     }
 
     fn store_set(&mut self, index: usize, set: Vec<CompactString>) -> Result<(), CorpusError> {
-        let Self::Mixed(values) = self else {
-            return Err(invalid("selected set is absent from the projection"));
-        };
-        values[index] = ProjectedAttributeValue::StringSet(set);
-        Ok(())
+        if let Self::Mixed(values) = self
+            && values.store_set(index, set)
+        {
+            return Ok(());
+        }
+        Err(invalid("selected set is absent from the projection"))
     }
 
     fn finish(
@@ -2720,9 +2754,7 @@ impl DecodedCells {
             Self::Scalars(values) => {
                 BoundTokenSentence::from_projected_values(projection, tokens, values)
             }
-            Self::Mixed(values) => {
-                BoundTokenSentence::from_projected_attribute_values(projection, tokens, values)
-            }
+            Self::Mixed(values) => values.finish(),
         }
         .map_err(|_| invalid("decoded values disagree with projection"))
     }
@@ -2841,16 +2873,23 @@ fn decode_block_indexed(
         return Err(invalid("sentence selection must be strictly increasing"));
     }
     let mut requested = vec![None; schema.attributes().len()];
+    let mut derived = vec![Vec::new(); schema.attributes().len()];
     for (ordinal, key) in projection.keys().iter().enumerate() {
         if graphs.is_some() && projection.providers()[ordinal] == AttributeProvider::EnhancedGraph {
             continue;
         }
+        let field = projection.annotation(ordinal);
+        let source = field.map_or(key.as_str(), |f| f.source());
         let stored = schema
             .keys()
             .iter()
-            .position(|candidate| candidate == key)
+            .position(|candidate| candidate.as_str() == source)
             .ok_or_else(|| invalid("projection key absent"))?;
-        requested[stored] = Some(ordinal);
+        if let Some(field) = field {
+            derived[stored].push((ordinal, field));
+        } else {
+            requested[stored] = Some(ordinal);
+        }
     }
     let mut selected_bytes = 0usize;
     for local in locals {
@@ -3125,19 +3164,20 @@ fn decode_block_indexed(
     // Mixed-schema blocks (such as CoNLL-U with StringSet columns) when the
     // query itself projects only scalar columns still share one string table
     // and flat u32 cell buffer across the block.
-    let mut shared_mixed = (!all_scalar && shared_scalar_eligible).then(|| {
-        let mut sentence_offsets = Vec::with_capacity(locals.len());
-        let mut offset = 0usize;
-        for &local in locals {
-            sentence_offsets.push(offset);
-            offset += ranges[local].len() * proj_len;
-        }
-        (
-            SharedScalarBuilder::new(strings.len()),
-            vec![0u32; total_selected_cells],
-            sentence_offsets,
-        )
-    });
+    let mut shared_mixed =
+        (!all_scalar && shared_scalar_eligible && derived.iter().all(Vec::is_empty)).then(|| {
+            let mut sentence_offsets = Vec::with_capacity(locals.len());
+            let mut offset = 0usize;
+            for &local in locals {
+                sentence_offsets.push(offset);
+                offset += ranges[local].len() * proj_len;
+            }
+            (
+                SharedScalarBuilder::new(strings.len()),
+                vec![0u32; total_selected_cells],
+                sentence_offsets,
+            )
+        });
 
     // The owning selected range is found by advancing a cursor rather than by
     // scanning `selected` from the start at every cell. Both orders that make
@@ -3160,7 +3200,7 @@ fn decode_block_indexed(
                     .ok_or_else(|| invalid("projected cell count overflow"))?;
                 Ok((
                     ranges[*local].clone(),
-                    DecodedCells::new(projection, ranges[*local].len(), cells),
+                    DecodedCells::new(projection, ranges[*local].len(), cells)?,
                 ))
             })
             .collect::<Result<Vec<_>, CorpusError>>()?
@@ -3232,13 +3272,14 @@ fn decode_block_indexed(
                                 selected[local_index].1.store_scalar(
                                     (token - start) * proj_len + projected,
                                     Some(inline_cache.materialize(id, &strings)),
-                                );
+                                )?;
                             }
                         }
                     }
                     AttributeKind::StringSet => {
                         let count = header as usize;
-                        let selected_cell = requested[stored].zip(owner);
+                        let selected_cell = owner
+                            .filter(|_| requested[stored].is_some() || !derived[stored].is_empty());
                         if selected_cell.is_some() {
                             selected_bytes = selected_bytes.saturating_add(
                                 count.saturating_mul(std::mem::size_of::<CompactString>()),
@@ -3267,11 +3308,38 @@ fn decode_block_indexed(
                                 set.push(CompactString::new(strings[id - 1]));
                             }
                         }
-                        if let Some((projected, local_index)) = selected_cell {
-                            let start = ranges[locals[local_index]].start;
-                            selected[local_index]
-                                .1
-                                .store_set((token - start) * proj_len + projected, set)?;
+                        if let Some(local_index) = selected_cell {
+                            let base = (token - ranges[locals[local_index]].start) * proj_len;
+                            let cells = &mut selected[local_index].1;
+                            let row =
+                                lingrep_core::corpus::conllu::annotations::AnnotationRow::new(&set);
+                            for &(ordinal, field) in &derived[stored] {
+                                let value = row.decode(field);
+                                let bytes = match &value {
+                                    ProjectedAttributeValue::Scalar(s) => {
+                                        s.as_ref().map_or(0, CompactString::len)
+                                    }
+                                    ProjectedAttributeValue::StringSet(items) => items
+                                        .iter()
+                                        .map(|v| v.len() + std::mem::size_of::<CompactString>())
+                                        .sum(),
+                                };
+                                selected_bytes = selected_bytes.saturating_add(bytes);
+                                if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
+                                    return Ok((Vec::new(), None));
+                                }
+                                match value {
+                                    ProjectedAttributeValue::Scalar(s) => {
+                                        cells.store_scalar(base + ordinal, s)?
+                                    }
+                                    ProjectedAttributeValue::StringSet(items) => {
+                                        cells.store_set(base + ordinal, items)?
+                                    }
+                                }
+                            }
+                            if let Some(projected) = requested[stored] {
+                                cells.store_set(base + projected, set)?;
+                            }
                         }
                     }
                 }

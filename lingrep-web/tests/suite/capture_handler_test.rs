@@ -21,10 +21,7 @@ use lingrep_web::graph_binding_view::GraphBindingView;
 use lingrep_web::inspection::{CaptureInspection, CaptureOrdinal};
 use lingrep_web::revision::WorkbenchId;
 use lingrep_web::state::{Config, DetailLimits, RequestStore};
-use lingrep_web::templates::{
-    CaptureInspectionFragment, HitDetailFragment, KwicCaptureData, KwicCaptureLaneData,
-    TrustedFragmentHtml,
-};
+use lingrep_web::templates::HitDetailFragment;
 use proptest::prelude::*;
 use tower::ServiceExt;
 
@@ -153,6 +150,38 @@ async fn hit_route_tracks_the_selected_graph_assignment_and_empty_node() {
         assert_eq!(ids, ["1", "1.1", "1", "1.1", end, "1", end], "{html}");
     }
     assert!(!kwic_html("p := [].").await.contains("data-route-node"));
+}
+
+#[tokio::test]
+async fn path_steps_show_basic_edge_labels_and_head_direction() {
+    let (_fixture, runtime) = crate::v6_support::dependency_fixture(
+        "1\tI\tI\tPRON\t_\t_\t2\tnsubj\t_\t_\n2\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n3\tyou\tyou\tPRON\t_\t_\t2\tobj\t_\t_\n",
+    );
+    let html = detail_html_in(
+        runtime,
+        "p := s:[text=I] [] o:[text=you] where $s -[path(^nsubj obj)]-> $o.",
+        "/hit-detail/capture-handler/1/0/0",
+    )
+    .await;
+    assert!(html.contains("← nsubj") && html.contains("obj →"), "{html}");
+}
+
+#[tokio::test]
+async fn exploration_uses_the_stored_tree_even_for_a_lexical_match() {
+    let plain = kwic_html("a := [text=食べる].").await;
+    assert!(!plain.contains("data-explore-tree"));
+    let (_fixture, runtime) = crate::v6_support::dependency_fixture(
+        "1\tI\tI\tPRON\t_\t_\t2\tnsubj\t_\t_\n2\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n",
+    );
+    let html = detail_html_in(
+        runtime,
+        "word := [upos=VERB].",
+        "/hit-detail/capture-handler/1/0/0",
+    )
+    .await;
+    assert!(html.contains("data-explore-tree="), "{html}");
+    assert!(html.contains("api/explore/capture-handler/1"), "{html}");
+    assert!(html.contains("nsubj"), "{html}");
 }
 
 #[tokio::test]
@@ -317,7 +346,9 @@ async fn kwic_renders_capture_name_path_range_and_text_equivalent() {
     assert!(html.contains("data-capture-target="));
     assert!(html.contains("aria-controls="));
     assert!(html.contains("unit"));
-    assert!(html.contains("outer/unit"));
+    assert_eq!(html.matches("outer/unit").count(), 1);
+    assert!(html.contains(r#"data-start="0" data-end="1""#));
+    assert!(!html.contains("capture-inspection"));
     assert!(html.contains("tokens 0..1"));
     assert!(html.contains("食べる"));
     assert!(html.contains("<button"));
@@ -367,9 +398,13 @@ proptest! {
                 let payload = security_payload(&prefix, delimiter, &suffix);
                 let expected = expected_html_text(&payload);
                 let capture = capture_with(site, &payload);
-                let html = CaptureInspectionFragment { capture: &capture }
-                    .render()
-                    .unwrap();
+                let html = capture_fragment(&capture);
+                let field = match site {
+                    CaptureSite::Name => format!("<strong>{expected}</strong>"),
+                    CaptureSite::Text => format!("<span lang=\"ja\">{expected}</span>"),
+                    CaptureSite::Path => format!("<code>{expected}</code>"),
+                };
+                prop_assert!(html.contains(&field));
 
                 prop_assert!(
                     !html.contains(&payload),
@@ -387,30 +422,9 @@ proptest! {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum OuterCaptureSite {
-    Name,
-    Text,
-}
-
-const OUTER_CAPTURE_SITES: [OuterCaptureSite; 2] = [OuterCaptureSite::Name, OuterCaptureSite::Text];
-
-fn outer_capture_fragment(site: OuterCaptureSite, payload: &str) -> String {
-    let mut capture = KwicCaptureData {
-        ordinal: 0,
-        name: "capture-name".into(),
-        text: "captured-text".into(),
-        start: 0,
-        end: 1,
-        grid_start: 1,
-        grid_span: 1,
-        detail_html: TrustedFragmentHtml::from_rendered(String::new()),
-    };
-    match site {
-        OuterCaptureSite::Name => capture.name = payload.into(),
-        OuterCaptureSite::Text => capture.text = payload.into(),
-    }
+fn capture_fragment(capture: &CaptureInspection) -> String {
     HitDetailFragment {
+        tree: None,
         routes: Some(vec![]),
         dependency: None,
         lang: "ja",
@@ -422,10 +436,7 @@ fn outer_capture_fragment(site: OuterCaptureSite, payload: &str) -> String {
         pattern_key: 0,
         id_prefix: "hit-capture-0-0".into(),
         tokens: Vec::new(),
-        capture_lanes: vec![KwicCaptureLaneData {
-            captures: vec![capture],
-        }],
-        captures: Vec::new(),
+        captures: std::slice::from_ref(capture),
         graph_bindings: Vec::new(),
         provenance: None,
         read: "0.0.1".into(),
@@ -487,6 +498,7 @@ fn hit_detail_renders_typed_graph_bindings() {
         },
     ];
     let html = HitDetailFragment {
+        tree: None,
         routes: Some(vec![]),
         dependency: None,
         lang: "ja",
@@ -498,8 +510,7 @@ fn hit_detail_renders_typed_graph_bindings() {
         pattern_key: 0,
         id_prefix: "hit-capture-0-0".into(),
         tokens: Vec::new(),
-        capture_lanes: Vec::new(),
-        captures: Vec::new(),
+        captures: &[],
         graph_bindings: bindings.iter().map(GraphBindingView).collect(),
         provenance: None,
         read: "0.0.1".into(),
@@ -520,54 +531,6 @@ fn hit_detail_renders_typed_graph_bindings() {
     assert!(html.contains("have"));
     assert!(html.contains("role"));
     assert!(html.contains("obl"));
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 32,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
-
-    #[test]
-    fn outer_capture_name_and_text_escape_every_html_delimiter(
-        prefix in safe_affix(),
-        suffix in safe_affix(),
-    ) {
-        for site in OUTER_CAPTURE_SITES {
-            for delimiter in HTML_SECURITY_DELIMITERS {
-                let payload = security_payload(&prefix, delimiter, &suffix);
-                let expected = expected_html_text(&payload);
-                let html = outer_capture_fragment(site, &payload);
-
-                prop_assert!(
-                    !html.contains(&payload),
-                    "raw outer capture payload survived at {site:?} for {delimiter:?}",
-                );
-                prop_assert_eq!(
-                    html.matches(&expected).count(),
-                    1,
-                    "outer escaped payload count at {:?} for {:?}",
-                    site,
-                    delimiter,
-                );
-                let expected_site = match site {
-                    OuterCaptureSite::Name => {
-                        format!("<span>{expected}</span><span lang=\"ja\">")
-                    }
-                    OuterCaptureSite::Text => {
-                        format!(
-                            "<span lang=\"ja\">{expected}</span><span data-i18n=\"hit.tokens_range\""
-                        )
-                    }
-                };
-                prop_assert!(
-                    html.contains(&expected_site),
-                    "outer escaped payload missing from {site:?}",
-                );
-            }
-        }
-    }
 }
 
 #[tokio::test]

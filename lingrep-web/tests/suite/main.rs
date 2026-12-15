@@ -23,6 +23,7 @@ mod corpus_query_e2e_test;
 mod corpus_runtime_test;
 mod corpus_set_test;
 mod corpus_source_test;
+mod dependency_exploration_test;
 mod detail_revision_test;
 mod editor_api_test;
 mod editor_asset_test;

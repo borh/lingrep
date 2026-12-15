@@ -63,6 +63,7 @@ async fn static_assets_revalidate_with_etag() {
         "/app.css",
         "/app.js",
         "/query-library.js",
+        "/dependency-explorer.js",
         "/editor-sizing.js",
         "/condition-picker.js",
         "/views.js",

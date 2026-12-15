@@ -30,6 +30,7 @@ export interface MatchRecord {
   readonly source_metadata?: {
     readonly document?: {
       readonly title?: string;
+      readonly newdoc_id?: unknown;
       readonly author?: string;
       readonly identifier?: unknown;
       readonly release?: unknown;
@@ -295,9 +296,12 @@ export function storedLocale(storage: Pick<Storage, 'getItem'> | null | undefine
   return language.toLowerCase().startsWith('ja') ? 'ja' : 'en';
 }
 
-/** The name a match's document is shown by: its metadata title, else its source name without a corpus file extension. */
+/** Prefer the document title, then its CoNLL-U ID, then the source name without its extension. */
 export function documentTitle(row: Pick<MatchRecord, 'source_name' | 'source_metadata'>): string {
-  return row.source_metadata?.document?.title ?? row.source_name.replace(/\.(conllu|jsonl|txt|md|xml)$/i, '');
+  const doc = row.source_metadata?.document;
+  if (doc?.title?.trim()) return doc.title;
+  if (typeof doc?.newdoc_id === 'string' && doc.newdoc_id.trim()) return doc.newdoc_id;
+  return row.source_name.replace(/\.(conllu|jsonl|txt|md|xml)$/i, '');
 }
 
 type DocumentMetadata = NonNullable<NonNullable<MatchRecord['source_metadata']>['document']>;

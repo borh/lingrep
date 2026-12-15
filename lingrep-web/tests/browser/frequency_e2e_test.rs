@@ -1548,6 +1548,17 @@ async fn escape_in_the_help_dialog_keeps_the_entry_open() -> WebDriverResult<()>
         "the help dialog",
     )
     .await?;
+    let address = driver.current_url().await?;
+    driver
+        .find(By::Css("#site-help a[href='#help-examples']"))
+        .await?
+        .click()
+        .await?;
+    assert_eq!(driver.current_url().await?, address);
+    assert_eq!(
+        driver.active_element().await?.attr("id").await?.as_deref(),
+        Some("help-examples")
+    );
     driver
         .action_chain()
         .send_keys(Key::Escape)
@@ -4766,7 +4777,7 @@ async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebD
             "the initial concordance from the completed search",
         )
         .await?;
-        driver.find(By::Css(".pattern-picker summary")).await?.click().await?;
+        assert!(driver.find(By::Css(".pattern-picker [data-pattern='second']")).await?.is_displayed().await?);
         driver.find(By::Css(".pattern-picker [data-pattern='second']")).await?.click().await?;
         let second_page = "return document.querySelector('#status').textContent === 'Complete' && \
              document.querySelector('[data-pattern=second]')?.getAttribute('aria-pressed') === 'true' && \
@@ -4775,6 +4786,8 @@ async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebD
         wait_for(&driver, second_page, "the second pattern's concordance").await?;
         driver.refresh().await?;
         wait_for(&driver, second_page, "the same concordance after reload").await?;
+        driver.goto(format!("{root}#{query}&focus=second")).await?;
+        wait_for(&driver, second_page, "the pattern selected in Analysis tools").await?;
         observed(
             &driver,
             "return [document.querySelector('#error').hidden, \

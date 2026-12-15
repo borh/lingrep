@@ -155,6 +155,12 @@ pub struct CorpusContextView {
 }
 
 impl CorpusContextView {
+    pub fn has_annotations(&self) -> bool {
+        crate::conllu_fields::RAW
+            .iter()
+            .all(|k| self.token_keys.iter().any(|name| name == k.as_str()))
+    }
+
     fn new(name: String, state: CorpusContextState) -> Self {
         Self {
             name,
@@ -470,16 +476,10 @@ pub async fn slot_context_view(slot: &CorpusSlot) -> CorpusContextView {
     // The key is a property of the slot, not of any readiness state, so it is
     // stamped once onto whichever of the six views the runtime produced.
     let token_keys = match slot.runtime.ready().await {
-        Some(ready) => ready.artifact.token_schema().map_or_else(
-            |_| Vec::new(),
-            |schema| {
-                schema
-                    .keys()
-                    .iter()
-                    .map(|key| key.as_str().to_owned())
-                    .collect()
-            },
-        ),
+        Some(ready) => match ready.artifact.token_schema() {
+            Ok(schema) => ready.completion_keys(&schema).await,
+            Err(_) => Vec::new(),
+        },
         None => Vec::new(),
     };
     CorpusContextView {

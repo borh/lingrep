@@ -1,3 +1,4 @@
+use askama::Template;
 use axum::{
     Router,
     extract::Path,
@@ -8,6 +9,10 @@ use axum::{
 use serde_json::Value;
 
 use crate::state::RequestStore;
+
+#[derive(Template)]
+#[template(path = "partials/help_dialog.html")]
+struct HelpDialog;
 
 const INDEX: &str = include_str!("../question-ui/index.html");
 
@@ -32,7 +37,7 @@ pub(crate) fn page(seed: Value, frequency_view: bool) -> Html<String> {
             .replace(
                 "</body>",
                 &format!(
-                    "<script id=\"question-seed\" type=\"application/json\">{json}</script></body>"
+                    "{HelpDialog}<script id=\"question-seed\" type=\"application/json\">{json}</script></body>"
                 ),
             ),
     )
@@ -115,19 +120,12 @@ pub(crate) fn site_routes(current: &str, frequency_view: bool) -> String {
         "Sample debugger",
         new_tab,
     );
-    let help_dialog = if current == "question" {
+    let help_dialog = if current == "help" {
         ""
     } else {
-        r#" data-site-help-open aria-haspopup="dialog" aria-controls="site-help""#
+        r#" target="_blank" rel="noopener" data-site-help-open aria-haspopup="dialog" aria-controls="site-help""#
     };
-    routes += &link(
-        "help",
-        "help",
-        "helpNav",
-        "nav.help",
-        "Help",
-        &format!(r#" target="_blank" rel="noopener"{help_dialog}"#),
-    );
+    routes += &link("help", "help", "helpNav", "nav.help", "Help", help_dialog);
     routes + "</nav>"
 }
 

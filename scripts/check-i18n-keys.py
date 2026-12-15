@@ -17,6 +17,7 @@ WEB = pathlib.Path(__file__).resolve().parent.parent / "lingrep-web"
 TEMPLATES = (WEB / "templates").rglob("*.html")
 JS = [
     WEB / "assets" / "results-explorer.js",
+    WEB / "assets" / "dependency-explorer.js",
     WEB / "assets" / "app.js",
     WEB / "assets" / "i18n.js",
     WEB / "assets" / "query-library.js",
@@ -36,7 +37,7 @@ PLACEHOLDER = re.compile(r"\{(\w+)\}")
 # Namespaced keys quoted anywhere in source (covers conditional t() calls and
 # the i18n-key fields populated server-side in Rust).
 NAMESPACED = re.compile(
-    r'"((?:banner|capture|corpus|detail|editor|group|hero|help|hit|inspector|library|nav|notice|reading|results|sample|status|token_inspection|views|frequency|compare|diff|picker)\.[\w]+)"'
+    r'"((?:explore\.(?:\w+\.)*\w+|(?:banner|capture|corpus|detail|editor|group|hero|help|hit|inspector|library|nav|notice|reading|results|sample|status|token_inspection|views|frequency|compare|diff|picker)\.[\w]+))"'
 )
 # Rust sources that name an i18n key directly: a key the server chooses (a
 # landing notice, a refusal banner) is emitted through `data-i18n="{{ … }}"`,

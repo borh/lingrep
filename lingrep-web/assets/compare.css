@@ -53,12 +53,8 @@ html { scrollbar-gutter: stable; }
 }
 .cmp-edit label code { font: 11px var(--font-mono); }
 
-.cmp[aria-busy] .cmp-scopes,
-.cmp[aria-busy] .cmp-wrap,
-.cmp[aria-busy] .more { opacity: 0.45; transition: opacity 0.15s 0.2s; }
-@media (prefers-reduced-motion: reduce) {
-  .cmp[aria-busy] .cmp-scopes, .cmp[aria-busy] .cmp-wrap, .cmp[aria-busy] .more { transition: none; }
-}
+.cmp[aria-busy] .cmp-count-line, .cmp[aria-busy] .cmp-figures { color: var(--text); }
+.cmp[aria-busy] .cmp-wrap { cursor: progress; }
 .cmp-count-line { margin: 1.2rem 0 0; font: 12px/1.4 var(--font-sans); color: var(--fq-soft); font-variant-numeric: tabular-nums; }
 .cmp-wrap { overflow-x: auto; }
 .cmp table.cmp-table { margin-top: 0.2rem; }

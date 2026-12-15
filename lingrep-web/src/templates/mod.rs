@@ -78,7 +78,7 @@ pub struct IndexPage {
     /// Ascending retention values the run control offers. See
     /// [`retention_offers`](crate::state::retention_offers).
     pub retained_options: Vec<usize>,
-    /// The offer selected on load: the server's configured ceiling, or the
+    /// The offer selected on load, capped at 1,000 by default, or the
     /// offer a shared link's retention maps to. See
     /// [`link_retention`](crate::state::link_retention).
     pub retained_default: usize,
@@ -372,6 +372,7 @@ impl PatternDetailFragment<'_> {
 }
 
 pub struct RouteNode {
+    pub edge: Option<String>,
     pub id: String,
     pub text: String,
 }
@@ -379,6 +380,7 @@ pub struct RouteNode {
 #[derive(Template)]
 #[template(path = "fragments/hit_detail.html")]
 pub struct HitDetailFragment<'a> {
+    pub tree: Option<String>,
     pub routes: Option<Vec<Vec<RouteNode>>>,
     pub dependency: Option<crate::graph_binding_view::DependencyView>,
     /// The language tag of the corpus text.
@@ -390,8 +392,7 @@ pub struct HitDetailFragment<'a> {
     pub pattern_key: usize,
     pub id_prefix: String,
     pub tokens: Vec<KwicTokenData>,
-    pub capture_lanes: Vec<KwicCaptureLaneData>,
-    pub captures: Vec<KwicCaptureData>,
+    pub captures: &'a [CaptureInspection],
     pub interpretations: &'a [lingrep_core::fsm::Interpretation],
     pub graph_bindings: Vec<crate::graph_binding_view::GraphBindingView<'a>>,
     pub provenance: Option<crate::provenance_view::HitProvenance>,
@@ -429,32 +430,11 @@ pub struct KwicTokenData {
     pub cform: String,
 }
 
-#[derive(Clone)]
-pub struct KwicCaptureLaneData {
-    pub captures: Vec<KwicCaptureData>,
-}
-
-#[derive(Clone)]
-pub struct KwicCaptureData {
-    pub ordinal: usize,
-    pub name: String,
-    pub text: String,
-    pub start: usize,
-    pub end: usize,
-    pub grid_start: usize,
-    pub grid_span: usize,
-    pub detail_html: TrustedFragmentHtml,
-}
-
-#[derive(Template)]
-#[template(path = "fragments/capture_inspection.html")]
-pub struct CaptureInspectionFragment<'a> {
-    pub capture: &'a CaptureInspection,
-}
-
 #[derive(Template)]
 #[template(path = "fragments/token_inspection.html")]
 pub struct TokenInspectionFragment {
+    pub annotations: Vec<(String, String)>,
+    pub raw_entries: Vec<String>,
     pub inspection: TokenInspection,
     pub total_fields: usize,
     pub surface_copy: String,
@@ -479,6 +459,8 @@ impl TokenInspectionFragment {
         Self {
             inspection,
             total_fields: TokenAttributeIndex::ALL.len(),
+            annotations: Vec::new(),
+            raw_entries: Vec::new(),
             surface_copy,
             machine_copy,
         }
@@ -504,6 +486,10 @@ impl SampleResults {
         SampleResultsFragment {
             lang: &self.lang,
             run: self.run.as_ref(),
+            refused: matches!(
+                self.run.as_ref().map(|run| &run.binding),
+                Some(SampleBinding::Refused(_))
+            ),
             view: SampleView::new(&self.analysis),
             example_definition,
         }
@@ -516,6 +502,7 @@ impl SampleResults {
 struct SampleResultsFragment<'a> {
     lang: &'a str,
     run: Option<&'a crate::sample::SampleRun>,
+    refused: bool,
     view: SampleView<'a>,
     example_definition: Option<&'a str>,
 }
@@ -752,7 +739,7 @@ mod tests {
                 Some(42),
             ),
             catalog_keys: vec![],
-            retained_options: crate::state::retention_offers(1_000),
+            retained_options: crate::state::retention_offers(10_000),
             retained_default: 1_000,
             run_controls: Default::default(),
         };
@@ -801,10 +788,9 @@ mod tests {
             html.find("data-query-library") < html.find("editor-help-dialog"),
             "the help overlay must not sit inside the query workspace"
         );
-        // Retention is a run parameter and posts with the query. The ceiling
-        // is selected, so an untouched page runs what it always ran.
         let form = band.split_once("data-corpus-search").expect("the form").1;
         assert!(form.contains("name=\"retained\""));
+        assert!(form.contains("All up to 10000"));
         assert!(form.contains("<option value=\"20\">20</option>"));
         assert!(form.contains("<option value=\"1000\" selected>1000</option>"));
         assert!(form.contains("name=\"document_reach\" value=\"true\" checked"));

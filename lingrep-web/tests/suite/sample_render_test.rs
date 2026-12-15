@@ -388,6 +388,10 @@ fn a_run_names_its_tokenizer_its_missing_attributes_and_each_failed_claim() {
     assert!(!html.contains("data-sample-claims-unchecked"));
     assert!(!html.contains("data-sample-claims-unrelaxed"));
     assert!(html.contains("data-sample-refused"));
+    assert!(!html.contains("data-sample-summary"));
+    assert!(!html.contains("data-sample-unmatched"));
+    assert!(!html.contains("data-sample-sentence"));
+    assert!(html.contains("href=\"workbench\""));
     assert!(html.contains(r#"data-sample-claims="hold""#));
     assert!(html.contains("data-sample-claims-vacuous"));
     assert!(html.contains(r#"<code>v</code> <span lang="ja">&#60;丁&#62;</span>"#));

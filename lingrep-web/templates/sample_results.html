@@ -18,7 +18,8 @@
   </ul>
   {% endif %}
   {% when SampleBinding::Refused with (reason) %}
-  <p class="sample-run-warning" data-sample-refused><span data-i18n="sample.binding_refused">The catalog cannot run with the sample token schema.</span> <span lang="en">{{ reason }}</span></p>
+  <p class="sample-run-warning" role="alert" data-sample-refused><span data-i18n="sample.binding_refused">Cannot evaluate this pattern with the selected analysis.</span> <span lang="en">{{ reason }}</span></p>
+  {% if !run.stored %}<a href="workbench" data-i18n="sample.recover">Search the corpus and open a match to debug its stored analysis.</a><span role="status"></span>{% endif %}
   {% endmatch %}
   {% match run.claims %}
   {% when SampleClaims::Undeclared %}
@@ -66,6 +67,7 @@
   </section>
   {% endmatch %}
 {% when None %}{% endmatch %}
+{% if !refused %}
 {% match view.notice %}
 {% when SampleNotice::Failed with (message) %}
   <div class="error" role="status"><span data-i18n="sample.error">The sample could not be analyzed:</span> <span lang="en">{{ message }}</span></div>
@@ -172,4 +174,5 @@
   {% endfor %}
   {% endfor %}
 {% endmatch %}
+{% endif %}
 </section>

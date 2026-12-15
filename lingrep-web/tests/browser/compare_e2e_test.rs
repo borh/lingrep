@@ -453,6 +453,14 @@ async fn the_compare_page_states_identical_and_empty_scopes() -> WebDriverResult
         wait_for(&driver, SETTLED, "rows").await?;
         let shown = page(&driver).await?;
         assert_eq!(shown["relation"], relation);
+        assert_eq!(
+            driver
+                .find(By::Css("table.cmp-table"))
+                .await?
+                .is_displayed()
+                .await?,
+            relation != "identical"
+        );
         let text = driver
             .execute(
                 "return document.querySelector('.cmp-relation').textContent",
@@ -473,6 +481,15 @@ async fn the_compare_page_states_identical_and_empty_scopes() -> WebDriverResult
             .json()
             .clone();
         assert_eq!(overflow, json!(true), "the page fits 420 px");
+        let selected = driver.execute(
+            r#"Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+               const copy = document.querySelector('[data-c="copy"]');
+               copy.closest("details").open = true;
+               copy.click();
+               return [copy.innerText, getSelection().toString() === document.querySelector('[data-c="code"]').textContent];"#,
+            Vec::new(),
+        ).await?;
+        assert_eq!(selected.json(), &json!(["Selected for manual copy", true]));
     }
     assert_eq!(*served.statuses.lock().unwrap(), Vec::<String>::new());
     driver.quit().await?;
@@ -961,6 +978,14 @@ async fn a_locale_switch_during_a_request_keeps_the_more_button_disabled() -> We
                 "the table in the other language",
             )
             .await?;
+            if language == "en" {
+                observed(
+                    &driver,
+                    "return document.querySelector('.cmp-count-line').textContent",
+                    json!("Ranking entries…"),
+                    "pending ranking survives translation",
+                ).await?;
+            }
             observed(
                 &driver,
                 "document.querySelector('[data-cmp-table] .more').click(); const held = __held.length; __release(); return held;",

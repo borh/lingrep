@@ -1,5 +1,23 @@
 import { t } from "./i18n.js";
 
+export async function copyCommand(button, code, tableCommand) {
+  const table = button.dataset.c === "copy-table";
+  const command = table ? tableCommand : code.textContent;
+  if (!command) return;
+  try {
+    await navigator.clipboard.writeText(command);
+    button.textContent = t("views.copied");
+  } catch {
+    if (table) {
+      button.textContent = t("views.copy_table");
+      window.prompt(t("views.copy_table"), command);
+    } else {
+      getSelection().selectAllChildren(code);
+      button.textContent = t("views.selected");
+    }
+  }
+}
+
 export const esc = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -174,6 +192,8 @@ export function redrawKeepingFocus(container, selectorFor, draw) {
 
 /** Names the corpus `key` in the page's corpus line: by its display name, or by the key when no table counts it. Without a key the line is hidden. */
 export function showCorpus(root, meta, key) {
+  root.querySelector(".fq-head").hidden = !meta.pairs.length;
+  root.querySelector("[data-table-setup]").hidden = !!meta.pairs.length;
   const line = root.querySelector("[data-corpus-line]");
   const name = meta.pairs.find((pair) => pair.corpus === key)?.corpus_name ?? key ?? "";
   line.querySelector(".corpus-context-name > :last-child").textContent = name;

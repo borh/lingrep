@@ -12,6 +12,18 @@ pub struct ProvenanceField {
     pub values: Box<[String]>,
 }
 
+impl ProvenanceField {
+    pub(crate) fn is_web_url(&self, value: &str) -> bool {
+        matches!(
+            self.key.as_str(),
+            "url" | "source_url" | "source_edition_url"
+        ) && value.parse::<axum::http::Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("http" | "https"))
+                && uri.host().is_some_and(|host| !host.is_empty())
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvenanceDivision {
     pub source_id: Option<String>,
@@ -32,6 +44,24 @@ pub struct HitProvenance {
 }
 
 impl HitProvenance {
+    pub(crate) fn compact(&self) -> bool {
+        self.divisions.is_empty()
+            && self.document.len() + self.sentence.len() + self.sections.len() <= 2
+            && self.document.iter().chain(&self.sentence).all(
+                |field| matches!(field.values.as_ref(), [value] if value.chars().count() <= 40),
+            )
+    }
+
+    pub(crate) fn value(&self, key: &str) -> Option<&str> {
+        self.document
+            .iter()
+            .find(|field| field.key == key)?
+            .values
+            .first()
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+
     #[must_use]
     pub fn from_sentence(provenance: &SentenceProvenance) -> Self {
         Self {

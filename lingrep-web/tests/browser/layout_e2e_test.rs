@@ -250,6 +250,27 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
             vec![],
         )
         .await?;
+    assert!(
+        driver
+            .find(By::Css("[data-retained-select]"))
+            .await?
+            .is_displayed()
+            .await?
+    );
+    for tool in ["inspect", "diagram", "compare", "options"] {
+        driver
+            .find(By::Id(format!("tab-{tool}")))
+            .await?
+            .click()
+            .await?;
+        assert!(
+            driver
+                .find(By::Id(format!("tools-{tool}")))
+                .await?
+                .is_displayed()
+                .await?
+        );
+    }
     driver
         .find(By::Css("[data-search-scope] summary"))
         .await?
@@ -642,11 +663,13 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
     .await
     .unwrap();
     let hit = HitDetailFragment {
+        tree: None,
         routes: Some(vec![
             ["1", "1.1", "1", "2"]
                 .into_iter()
                 .zip(["見た", "", "見た", "映画"])
                 .map(|(id, text)| lingrep_web::templates::RouteNode {
+                    edge: None,
                     id: id.into(),
                     text: text.into(),
                 })
@@ -673,8 +696,7 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
                 cform: String::new(),
             })
             .collect(),
-        capture_lanes: Vec::new(),
-        captures: Vec::new(),
+        captures: &[],
         graph_bindings: Vec::new(),
         provenance: None,
         read: "0.0.1".into(),
@@ -701,6 +723,197 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
         }),
     };
     (artifact, fixture)
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn exploration_preserves_the_original_search_and_applies_one_editor_change()
+-> WebDriverResult<()> {
+    use lingrep_web::state::{Config, DetailLimits, RequestStore};
+    let (artifact, _) = reading_support::dependency_fixture(
+        "1\tWe\twe\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
+         2\tsee\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
+         3\tdogs\tdog\tNOUN\tNNS\tNumber=Plur|Person[psor]=3\t2\tobj\t_\tLang=en\n\
+         4\tin\tin\tADP\t_\t_\t5\tcase\t_\t_\n\
+         5\tparks\tpark\tNOUN\t_\t_\t2\tobl\t_\t_\n",
+    );
+    let runtime = std::sync::Arc::new(
+        lingrep_web::corpus_runtime::CorpusRuntime::open(
+            &artifact.path,
+            RequestStore::default().context.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+    let store = RequestStore::with_runtime(
+        Config {
+            dict_path: None,
+            corpora: Vec::new(),
+            input_format: None,
+            markdown: lingrep_core::corpus::MarkdownReaderConfig::new(
+                lingrep_core::corpus::SectionPolicy::default(),
+            ),
+            max_record_bytes: lingrep_core::execution::DEFAULT_MAX_INPUT_RECORD_BYTES,
+            detail_limits: DetailLimits { max_kwic: 10 },
+        },
+        runtime,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = FixtureServer {
+        address: format!("http://{}", listener.local_addr().unwrap()),
+        task: tokio::spawn(async move {
+            axum::serve(listener, lingrep_web::app_router(store))
+                .await
+                .unwrap();
+        }),
+    };
+    let mut capabilities = DesiredCapabilities::chrome();
+    capabilities.add_arg("--headless")?;
+    capabilities.add_arg("--no-sandbox")?;
+    capabilities.add_arg("--disable-dev-shm-usage")?;
+    let driver = crate::session(crate::chromedriver_url().await, capabilities).await?;
+    driver.set_window_rect(0, 0, 1366, 900).await?;
+    let source = "explore := s:[upos=VERB] where $s -[obj]-> h:[].";
+    let query = lingrep_web::permalink::encode_query_only(source, "default", None, None).unwrap();
+    driver
+        .goto(format!("{}/workbench{query}", fixture.address))
+        .await?;
+    wait_for_enhanced_editor(&driver).await?;
+    wait_for_selector(&driver, "#pattern-rows .pattern-count").await?;
+    let extra_rows: Vec<String> = driver.execute(
+        r#"return [...document.querySelectorAll('.workbench-results .band-head, #results-stale')]
+            .filter(node => node.getBoundingClientRect().height > 1).map(node => node.innerText)"#,
+        vec![],
+    ).await?.convert()?;
+    assert!(
+        extra_rows.is_empty(),
+        "extra rows after a successful run {extra_rows:?}"
+    );
+    for selector in [
+        "#pattern-rows .pattern-count",
+        ".kwic-row",
+        ".hit-detail:has([data-token-id='3'][data-graph-binding='$h']) [data-explore-tree]",
+        "#de-sentence [data-word='2']",
+        "#de-filters [data-key='xpos']",
+        "#de-filters [data-key='feat.Number']",
+        "#de-filters [data-key='feat.Person[psor]']",
+        "#de-filters [data-key='misc.lang']",
+        "#dependency-explorer:has(#de-pin:enabled) #de-sentence [data-word='2'][aria-current]",
+        "#de-tree:not(:has([data-bound='n1'])) [data-word='2']",
+        "#de-tree [data-remove='n2']",
+        "#de-reset",
+        "#de-choices [data-rel='obl']",
+        "#de-choices [data-rel='case']",
+        "#de-trail button:first-child",
+        "#de-choices [data-rel='obj']",
+        "#de-trail button:nth-child(3)",
+        "#de-remove",
+        "#de-confirm [value='remove']",
+    ] {
+        driver
+            .query(By::Css(selector))
+            .wait(Duration::from_secs(10), Duration::from_millis(40))
+            .and_clickable()
+            .first()
+            .await?
+            .click()
+            .await?;
+    }
+    wait_for_selector(&driver, "#de-pin:enabled").await?;
+    let draft = driver
+        .find(By::Id("de-lx"))
+        .await?
+        .prop("textContent")
+        .await?
+        .unwrap();
+    assert_eq!(
+        draft,
+        "explore2 := start:[upos=VERB]\n  where $start -[obl]-> n1:[],\n        $start -[obj]-> n3:[]."
+    );
+    let editor = driver.find(By::Id("corpus-pattern")).await?;
+    assert_eq!(editor.prop("value").await?.as_deref(), Some(source));
+    driver.find(By::Id("de-apply")).await?.click().await?;
+    assert_eq!(
+        editor.prop("value").await?.unwrap(),
+        format!("{source}\n\n{draft}")
+    );
+    driver
+        .action_chain()
+        .key_down(crate::MOD)
+        .send_keys("z")
+        .key_up(crate::MOD)
+        .perform()
+        .await?;
+    assert_eq!(editor.prop("value").await?.as_deref(), Some(source));
+    for selector in [
+        "[data-annotations]",
+        "details[data-key='feat.Person[psor]'] summary",
+        ".annotation-value button",
+    ] {
+        driver
+            .query(By::Css(selector))
+            .wait(Duration::from_secs(10), Duration::from_millis(40))
+            .and_clickable()
+            .first()
+            .await?
+            .click()
+            .await?;
+    }
+    assert_eq!(
+        editor.prop("value").await?.unwrap(),
+        format!("{source}\n\nexplore2 := [feat.Person[psor] has 3].")
+    );
+    let scope = serde_urlencoded::to_string([("s", r#"{"document":0}"#)]).unwrap();
+    driver
+        .goto(format!("{}/workbench{query}&{scope}", fixture.address))
+        .await?;
+    wait_for_enhanced_editor(&driver).await?;
+    wait_for_selector(&driver, ".kwic-row").await?;
+    crate::resize(&driver, 390, 844).await?;
+    driver
+        .find(By::Css("[data-corpus-search] button[type=submit]"))
+        .await?
+        .click()
+        .await?;
+    wait_for_selector(&driver, "body:has([data-editor-collapsed=true]) .kwic-row").await?;
+    let first_visible: bool = driver.execute(
+        "const row = document.querySelector('.kwic-row').getBoundingClientRect(); return row.top >= 0 && row.bottom <= innerHeight",
+        vec![],
+    ).await?.convert()?;
+    assert!(first_visible, "the first result must fit on the screen");
+    driver
+        .find(By::Css("[data-editor-collapsed-bar]"))
+        .await?
+        .click()
+        .await?;
+    wait_for_selector(&driver, "[data-editor-collapsed=false] .cm-content").await?;
+    let scope: String = driver
+        .find(By::Css("[data-search-scope-value]"))
+        .await?
+        .prop("value")
+        .await?
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&scope).unwrap()["document"],
+        0
+    );
+    driver
+        .find(By::Css("nav.routes [data-t=questionNav]"))
+        .await?
+        .click()
+        .await?;
+    wait_for_selector(&driver, "#result-panels .kwic-row").await?;
+    assert_eq!(
+        driver
+            .find(By::Id("source"))
+            .await?
+            .prop("value")
+            .await?
+            .unwrap()
+            .trim(),
+        source
+    );
+    driver.quit().await
 }
 
 #[tokio::test]
@@ -1221,7 +1434,12 @@ fn fixture_html() -> String {
         .expect("writing to String cannot fail");
     }
     let tokens = (0..200)
-        .map(|index| format!(r#"<button class="kwic-token">語{index}</button>"#))
+        .map(|index| {
+            format!(
+                r#"<button class="kwic-token" data-token-id="{}">語{index}</button>"#,
+                index + 1
+            )
+        })
         .collect::<String>();
     let density = r#"<div class="corpus-context-sections"><details class="corpus-analysis-scope"><summary><span>Sections:</span> <span class="scope-count">28</span></summary><div class="section-scope-form"><div class="scope-options"><span class="corpus-section">section_00 <small>0.1k</small></span><span class="corpus-section">section_01 <small>7.1k</small></span><span class="corpus-section">section_02 <small>14.1k</small></span><span class="corpus-section">section_03 <small>21.1k</small></span><span class="corpus-section">section_04 <small>28.1k</small></span><span class="corpus-section">section_05 <small>35.1k</small></span><span class="corpus-section">section_06 <small>42.1k</small></span><span class="corpus-section">section_07 <small>49.1k</small></span><span class="corpus-section">section_08 <small>56.1k</small></span><span class="corpus-section">section_09 <small>63.1k</small></span><span class="corpus-section">section_10 <small>70.1k</small></span><span class="corpus-section">section_11 <small>77.1k</small></span><span class="corpus-section">section_12 <small>84.1k</small></span><span class="corpus-section">section_13 <small>91.1k</small></span><span class="corpus-section">section_14 <small>98.1k</small></span><span class="corpus-section">section_15 <small>105.1k</small></span><span class="corpus-section">section_16 <small>112.1k</small></span><span class="corpus-section">section_17 <small>119.1k</small></span><span class="corpus-section">section_18 <small>126.1k</small></span><span class="corpus-section">section_19 <small>133.1k</small></span><span class="corpus-section">data <small>3.4k</small></span><span class="corpus-section">unknown <small>1.6k</small></span><span class="corpus-section">appendix <small>989</small></span><span class="corpus-section">future_work <small>552</small></span><span class="corpus-section">hypotheses <small>435</small></span><span class="corpus-section">quote <small>31</small></span><span class="corpus-section">subtitle <small>7</small></span><span class="corpus-section">title <small>1</small></span></div></div></details></div>
 <section class="token-inspection">
@@ -1238,7 +1456,7 @@ fn fixture_html() -> String {
 </section>"#;
 
     format!(
-        r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/app.css"></head><body><main><section class="results-explorer"><div class="pattern-rail"></div><section class="pattern-detail" data-retained-count="1000" data-pattern-id="0"><div class="pattern-detail-summary"><h2>fixture</h2><p>1000 corpus matches</p></div><button type="button" class="surface-filter" data-variation="1" aria-pressed="false"><span lang="ja">variation one</span></button><section class="fixture-controls"><div class="kwic-token-ribbon">{tokens}</div><button class="hit-capture-item" data-capture-target="fixture-capture">capture {}</button><div id="fixture-capture"><section class="capture-inspection" hidden>detail</section></div></section>{density}<div class="kwic-region"><header class="kwic-pane-header"><div class="kwic-filter-bar"><span class="kwic-pane-pattern">fixture</span><p class="kwic-filter-status" role="status" aria-live="polite"></p><button type="button" class="filter-chip" data-clear-surface-filter hidden>Clear surface filter</button></div><nav class="kwic-pager" data-kwic-pager><button class="btn btn-secondary" data-page-previous>Previous</button><span data-page-status></span><button class="btn btn-secondary" data-page-next>Next</button><label>Rows<select data-page-size><option>50</option><option selected>100</option><option>250</option><option>500</option><option>1000</option></select></label><label>Sort<select data-kwic-sort><option value="original">Retained order</option><option value="match">Matched text</option><option value="left">Left context</option><option value="right">Right context</option></select></label><select data-kwic-sort-direction aria-label="Sort direction"><option value="ascending">Ascending</option><option value="descending">Descending</option></select></nav></header><div class="kwic-container"><table class="kwic-concordance" role="grid" data-hit-grid data-kwic-pagination><thead><tr><th>#</th><th>Sentence</th></tr></thead><tbody>{rows}</tbody></table></div></div></section><aside class="inspector-dock" id="inspector-dock" hidden aria-label="Match inspector"><header class="inspector-dock-header"><h2 class="inspector-dock-title" data-inspector-title>Match inspector</h2><button type="button" class="inspector-dock-close" data-inspector-close aria-label="Close inspector">×</button></header><div id="inspector-body" class="inspector-dock-body" aria-live="polite" aria-busy="false"></div></aside></section></main><script>window.hitSelectCount=0;window.layoutInitializedAt=-1;const measurementObserver=new MutationObserver((records)=>{{if(records.some((record)=>record.attributeName==='data-overflow')){{window.layoutInitializedAt=performance.now();measurementObserver.disconnect();}}}});measurementObserver.observe(document.querySelector('[data-hit-grid]'),{{attributes:true,subtree:true,attributeFilter:['data-overflow']}});for(const row of document.querySelectorAll('.kwic-row')){{row.addEventListener('hit-select',()=>{{window.hitSelectCount+=1;const inspector=document.getElementById('inspector-body');inspector.innerHTML=`<article class="hit-detail" data-reference-ordinal="${{row.dataset.hitOrdinal}}"><p>Retained hit</p></article>`;document.dispatchEvent(new CustomEvent('htmx:afterSwap',{{detail:{{target:inspector}}}}));}});}}</script><script type="module" src="/assets/results-explorer.js"></script></body></html>"#,
+        r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/app.css"></head><body><main><section class="results-explorer"><div class="pattern-rail"></div><section class="pattern-detail" data-retained-count="1000" data-pattern-id="0"><div class="pattern-detail-summary"><h2>fixture</h2><p>1000 corpus matches</p></div><button type="button" class="surface-filter" data-variation="1" aria-pressed="false"><span lang="ja">variation one</span></button><section class="fixture-controls hit-detail"><div class="kwic-token-ribbon" id="fixture-capture">{tokens}</div><div class="hit-capture-list"><button class="capture-selector hit-capture-item" data-capture-target="fixture-capture" data-start="1" data-end="2" aria-pressed="false"><strong>capture</strong><span>{}</span><span>tokens 1..2</span><code>p/capture</code></button></div></section>{density}<div class="kwic-region"><header class="kwic-pane-header"><div class="kwic-filter-bar"><span class="kwic-pane-pattern">fixture</span><p class="kwic-filter-status" role="status" aria-live="polite"></p><button type="button" class="filter-chip" data-clear-surface-filter hidden>Clear surface filter</button></div><nav class="kwic-pager" data-kwic-pager><button class="btn btn-secondary" data-page-previous>Previous</button><span data-page-status></span><button class="btn btn-secondary" data-page-next>Next</button><label>Rows<select data-page-size><option>50</option><option selected>100</option><option>250</option><option>500</option><option>1000</option></select></label><label>Sort<select data-kwic-sort><option value="original">Retained order</option><option value="match">Matched text</option><option value="left">Left context</option><option value="right">Right context</option></select></label><select data-kwic-sort-direction aria-label="Sort direction"><option value="ascending">Ascending</option><option value="descending">Descending</option></select></nav></header><div class="kwic-container"><table class="kwic-concordance" role="grid" data-hit-grid data-kwic-pagination><thead><tr><th>#</th><th>Sentence</th></tr></thead><tbody>{rows}</tbody></table></div></div></section><aside class="inspector-dock" id="inspector-dock" hidden aria-label="Match inspector"><header class="inspector-dock-header"><h2 class="inspector-dock-title" data-inspector-title>Match inspector</h2><button type="button" class="inspector-dock-close" data-inspector-close aria-label="Close inspector">×</button></header><div id="inspector-body" class="inspector-dock-body" aria-live="polite" aria-busy="false"></div></aside></section></main><script>window.hitSelectCount=0;window.layoutInitializedAt=-1;const measurementObserver=new MutationObserver((records)=>{{if(records.some((record)=>record.attributeName==='data-overflow')){{window.layoutInitializedAt=performance.now();measurementObserver.disconnect();}}}});measurementObserver.observe(document.querySelector('[data-hit-grid]'),{{attributes:true,subtree:true,attributeFilter:['data-overflow']}});for(const row of document.querySelectorAll('.kwic-row')){{row.addEventListener('hit-select',()=>{{window.hitSelectCount+=1;const inspector=document.getElementById('inspector-body');inspector.innerHTML=`<article class="hit-detail" data-reference-ordinal="${{row.dataset.hitOrdinal}}"><p>Retained hit</p></article>`;document.dispatchEvent(new CustomEvent('htmx:afterSwap',{{detail:{{target:inspector}}}}));}});}}</script><script type="module" src="/assets/results-explorer.js"></script></body></html>"#,
         "unbroken".repeat(80),
     )
 }
@@ -2417,6 +2635,11 @@ return {
             vec![],
         )
         .await?;
+    let captured = driver
+        .find_all(By::Css(".kwic-token[data-captured]"))
+        .await?;
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].text().await?, "語1");
     let untouched_count: u64 = driver
         .execute("return window.hitSelectCount", vec![])
         .await?
@@ -4314,13 +4537,14 @@ fn provenance_fixture_html() -> String {
     );
     for ordinal in 0..2 {
         html.push_str(&HitDetailFragment {
+        tree: None,
         routes:Some(vec![]),
         dependency: None,
         lang: "ja",
         interpretations: &[],
         overlaps: Vec::new(),
             reference_ordinal: ordinal, workbench_id: "wb", revision: 1, pattern_key: 0,
-            id_prefix: format!("provenance-{ordinal}"), tokens: Vec::new(), capture_lanes: Vec::new(), captures: Vec::new(), graph_bindings: Vec::new(),
+            id_prefix: format!("provenance-{ordinal}"), tokens: Vec::new(), captures: &[], graph_bindings: Vec::new(),
             provenance: Some(HitProvenance {
                 source: "fixture.jsonl".into(),
                 document: metadata_fields(Some(r#"{"speaker":"document"}"#)),
@@ -4350,6 +4574,12 @@ async fn provenance_grains_render_separately_and_escape_metadata() -> WebDriverR
     driver
         .goto(format!("{}/provenance", fixture.address))
         .await?;
+    for summary in driver
+        .find_all(By::Css(".metadata-details summary"))
+        .await?
+    {
+        summary.click().await?;
+    }
     let groups = driver.find_all(By::Css(".provenance-group")).await?;
     assert_eq!(groups.len(), 5);
     for (index, expected) in [
@@ -4689,7 +4919,14 @@ window.swapPattern = id => {
   document.dispatchEvent(new CustomEvent('htmx:beforeRequest', {detail: {elt: selector}}));
   body.innerHTML = freshDetail;
   body.querySelector('.pattern-detail').dataset.patternId = id;
-  document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {target: body}}));
+  document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {
+    target: body, requestConfig: {triggeringEvent: {type: 'click'}}
+  }}));
+};
+window.switchAt = (id, y, done) => {
+  scrollTo(0, y);
+  swapPattern(id);
+  requestAnimationFrame(() => requestAnimationFrame(() => done(scrollY)));
 };
 window.disconnectedMeasurements = 0;
 window.disconnectedResizeObservers = new Set();
@@ -4725,16 +4962,22 @@ direction.value = 'descending'; direction.dispatchEvent(new Event('change', {bub
         )
         .await?;
     driver.set_window_rect(0, 0, 1440, 900).await?;
-    driver
-        .execute("swapPattern('1'); failHit(3)", vec![])
-        .await?;
+    let first: i64 = driver
+        .execute_async("switchAt('1', 120, arguments[0]); failHit(3)", vec![])
+        .await?
+        .convert()?;
+    assert_eq!(first, 120, "first visit scrolled to the concordance");
     assert!(driver.execute("return pendingHits[3].aborted && !deliverHit(3) && disconnectedMeasurements === 1 && disconnectedResizeObservers.size === 2 && !document.querySelector('.kwic-row[aria-selected=\"true\"]')", vec![]).await?.convert::<bool>()?);
-    driver.execute("swapPattern('0')", vec![]).await?;
+    let revisit: i64 = driver
+        .execute_async("switchAt('0', 240, arguments[0])", vec![])
+        .await?
+        .convert()?;
+    assert_eq!(revisit, 240, "revisit restored a previous page position");
     assert!(driver.execute("return document.querySelector('[data-kwic-sort-direction]').value === 'descending' && [...document.querySelectorAll('.kwic-row')].find(row => !row.hidden).dataset.hitOrdinal === '899' && pendingHits.at(-1).row.dataset.hitOrdinal === '899' && disconnectedMeasurements === 2 && disconnectedResizeObservers.size === 3", vec![]).await?.convert::<bool>()?);
     driver
         .execute("deliverHit(pendingHits.length - 1)", vec![])
         .await?;
-    assert!(driver.execute("return document.querySelector('.hit-detail').dataset.referenceOrdinal === '899' && document.querySelector('#inspector-body').getAttribute('aria-busy') === 'false'", vec![]).await?.convert::<bool>()?);
+    assert!(driver.execute("return document.querySelector('#inspector-body .hit-detail').dataset.referenceOrdinal === '899' && document.querySelector('#inspector-body').getAttribute('aria-busy') === 'false'", vec![]).await?.convert::<bool>()?);
     driver.execute("document.querySelector('[data-inspector-close]').click(); selectHit('898'); failHit(pendingHits.length - 1)", vec![]).await?;
     assert!(driver.execute("return document.querySelector('[data-retry-hit]').dataset.retryHit === '898' && document.querySelector('.kwic-row[aria-selected=\"true\"]').dataset.hitOrdinal === '898' && document.querySelector('#inspector-body').getAttribute('aria-busy') === 'false'", vec![]).await?.convert::<bool>()?);
     driver.quit().await

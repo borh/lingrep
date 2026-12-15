@@ -414,7 +414,7 @@ async fn a_link_carries_the_retention_the_sender_was_reading() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("data-autorun"));
     assert!(html.contains(r#"<option value="50" selected>"#), "{html}");
-    assert!(!html.contains(r#"<option value="100" selected>"#));
+    assert!(!html.contains(r#"<option value="100" selected"#));
 }
 
 /// A link from a server with a higher ceiling lands on this server's own
@@ -431,7 +431,8 @@ async fn a_retention_above_the_offers_lands_on_the_ceiling() {
     );
     let foreign = lingrep_web::permalink::encode(SEEDED, "default", None, Some(5_000)).unwrap();
     let (_, html) = get_index(store.clone(), &foreign).await;
-    assert!(html.contains(r#"<option value="100" selected>"#), "{html}");
+    assert!(html.contains(r#"<option value="100" selected"#), "{html}");
+    assert!(html.contains(">All up to 100</option>"));
     let (_, body) = post_permalink(&store, SEEDED, None).await;
     assert!(!body["path"].as_str().unwrap().contains("&r="));
 }

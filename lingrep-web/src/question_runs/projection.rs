@@ -50,11 +50,14 @@ pub(super) fn document_field(metadata: Option<&Value>, key: &str) -> String {
 pub(super) fn document_labels(provenance: Option<&SentenceProvenance>) -> (String, String) {
     let metadata = document_metadata(provenance);
     let source_name = provenance.map_or("", |p| &*p.location.source_name);
+    let title = document_field(metadata.as_ref(), "title");
+    let title = if title.trim().is_empty() {
+        document_field(metadata.as_ref(), "newdoc_id")
+    } else {
+        title
+    };
     (
-        crate::document_label::document_title(
-            document_field(metadata.as_ref(), "title"),
-            source_name,
-        ),
+        crate::document_label::document_title(title, source_name),
         document_field(metadata.as_ref(), "author"),
     )
 }
@@ -253,7 +256,7 @@ pub(super) async fn project_occurrences_with_provenance(
     let schema = ready.artifact.token_schema().map_err(unavailable)?;
     let attributes: Arc<[_]> = publication_attributes
         .iter()
-        .filter(|key| schema.keys().contains(key))
+        .filter(|key| schema.kind_for_key(key).is_some())
         .cloned()
         .collect();
     let mut unique_sentences: Vec<u64> = occurrences
@@ -472,7 +475,15 @@ fn projected_document_metadata(metadata_json: Option<&str>) -> serde_json::Map<S
     let mut document = serde_json::Map::new();
     if let Some(metadata) = metadata_json.and_then(|text| serde_json::from_str::<Value>(text).ok())
     {
-        for key in ["title", "author", "identifier", "release", "url", "doi"] {
+        for key in [
+            "title",
+            "newdoc_id",
+            "author",
+            "identifier",
+            "release",
+            "url",
+            "doi",
+        ] {
             if let Some(value) = metadata.get(key) {
                 document.insert(key.into(), value.clone());
             }

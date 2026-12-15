@@ -87,6 +87,16 @@ impl GraphBindingView<'_> {
         self.0.name()
     }
 
+    pub fn word_id(&self) -> Option<usize> {
+        match self.0 {
+            GraphBinding::Node {
+                node: EnhancedNodeId::Word { token_index },
+                ..
+            } => Some(token_index + 1),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self.0 {
             GraphBinding::Node { .. } => "node",

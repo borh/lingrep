@@ -21,7 +21,33 @@ struct SelectedCorpus {
 }
 
 pub fn routes() -> Router<RequestStore> {
-    Router::new().route("/corpus-context", get(corpus_context_partial))
+    Router::new()
+        .route("/corpus-context", get(corpus_context_partial))
+        .route("/annotations", get(annotations))
+}
+
+async fn annotations(
+    State(store): State<RequestStore>,
+    Query(selected): Query<SelectedCorpus>,
+) -> Response {
+    use axum::http::StatusCode;
+    let Some(slot) = store.corpora.resolve(selected.k.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(ready) = slot.runtime.ready().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !ready.artifact.token_schema().is_ok_and(|schema| {
+        crate::conllu_fields::RAW
+            .iter()
+            .all(|key| schema.keys().contains(key))
+    }) {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    match ready.annotations(&store).await {
+        Ok(result) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(&*result)).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 async fn corpus_context_partial(

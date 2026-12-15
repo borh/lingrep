@@ -2,7 +2,7 @@ import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places, significant } from "./numbers.js";
 import { hashHolds, shortForms, validConditions } from "./frequency.js";
-import { api, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
+import { api, copyCommand, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
 
 const PAGE = 100;
 const SCOPES = ["where", "versus"];
@@ -165,7 +165,8 @@ export function mountCompare(root) {
     };
     const notes = [t(RELATION[answer.relation], { documents: num(answer.shared.documents), tokens: num(answer.shared.tokens) })];
     for (const scope of SCOPES) if (!answer[scope].tokens) notes.push(t("compare.empty_scope", { scope: t(ROLE[scope]) }));
-    notes.push(t("compare.caution"));
+    if (answer.relation === "identical") notes.push(t(dims().length ? "compare.choose" : "compare.no_fields"));
+    else notes.push(t("compare.caution"));
     scopesEl.innerHTML = `<ul class="cmp-figures">${SCOPES.map(line).join("")}</ul><p class="cmp-relation" data-relation="${esc(answer.relation)}">${notes.map(esc).join(" ")}</p>`;
   }
 
@@ -184,21 +185,14 @@ export function mountCompare(root) {
     const command = recompute || answer?.command;
     const reuse = recompute && answer?.command ? `<button data-c="copy-table">${esc(t("views.copy_table"))}</button>` : "";
     const context = recompute ? "views.recompute_context" : command ? "views.command_context" : "views.command_unavailable";
-    clauseEl.innerHTML = `<div class="clause">${command ? `<code data-c="code">${commandHtml(command)}</code><button data-c="copy">${esc(t("views.copy"))}</button>${reuse}` : ""}<button data-c="edit">${esc(t("compare.edit"))}</button>${raw ? `<button data-c="blanks">${esc(t("views.use_controls"))}</button>` : ""}</div>${answer ? `<p>${esc(t(context))}</p>` : ""}`;
+    const expanded = clauseEl.querySelector("details")?.open;
+    clauseEl.innerHTML = `<details class="fq-machinery"${expanded ? " open" : ""}><summary>${esc(t("results.cli_arguments"))}</summary><div class="clause">${command ? `<code data-c="code">${commandHtml(command)}</code><button data-c="copy">${esc(t("views.copy"))}</button>${reuse}` : ""}</div>${answer ? `<p>${esc(t(context))}</p>` : ""}</details><button class="btn" data-c="edit">${esc(t("compare.edit"))}</button>${raw ? `<button class="btn" data-c="blanks">${esc(t("views.use_controls"))}</button>` : ""}`;
   }
   clauseEl.addEventListener("click", async (e) => {
     const c = e.target.closest("[data-c]")?.dataset.c;
     if (c === "copy" || c === "copy-table") {
       const code = clauseEl.querySelector("[data-c=code]");
-      const command = c === "copy-table" ? answer?.command : code.textContent;
-      if (!command) return;
-      try {
-        await navigator.clipboard.writeText(command);
-      } catch {
-        if (c === "copy-table") window.prompt(t("views.copy_table"), command);
-        else getSelection().selectAllChildren(code);
-      }
-      e.target.textContent = t("views.copied");
+      await copyCommand(e.target.closest("[data-c]"), code, answer?.command);
     } else if (c === "edit") {
       editing = true;
       renderClause();
@@ -206,6 +200,7 @@ export function mountCompare(root) {
     } else if (c === "cancel") {
       editing = false;
       renderClause();
+      clauseEl.querySelector("[data-c=edit]")?.focus();
     } else if (c === "apply") {
       const text = (scope) => clauseEl.querySelector(`textarea[data-c="${scope}"]`).value.trim() || null;
       const where = text("where"), versus = text("versus");
@@ -254,7 +249,12 @@ export function mountCompare(root) {
         return `<tr><td class="fig r">${num(r.rank)}</td><td class="entry-cell">${esc(r.text)}${n ? `<small>${esc(n)}</small>` : ""}</td>${side(r, "where", 0)}${side(r, "versus", 1)}${ratioCell(r, extent)}<td class="fig r cmp-g2">${fmt(r.g2, g2places)}</td></tr>`;
       })
       .join("");
-    tableEl.innerHTML = `<p class="cmp-count-line">${esc(t("compare.entries", { n: num(answer.entries), shown: num(answer.rows.length) }))}</p><div class="cmp-wrap"><table class="freq cmp-table"><thead><tr><th rowspan="2" class="r">${esc(t("views.head_rank"))}</th><th rowspan="2">${esc(t("views.head_entry"))}</th>${group("where")}${group("versus")}<th rowspan="2" class="cmp-ratio-head"><span data-scope="where">${esc(t(ROLE.where))}</span>${esc(t("compare.head_ratio"))}<span data-scope="versus">${esc(t(ROLE.versus))}</span></th><th rowspan="2" class="r">${esc(t("compare.head_g2"))}</th></tr><tr>${sub}${sub}</tr></thead><tbody>${rows}</tbody></table></div><button class="more"${answer.rows.length >= answer.entries ? " hidden" : ""}${paging.pending || root.hasAttribute("aria-busy") ? " disabled" : ""}>${esc(t("views.more", { n: PAGE }))}</button>`;
+    const identical = answer.relation === "identical";
+    const expanded = tableEl.querySelector("details")?.open;
+    const table = `<p class="cmp-count-line">${esc(t("compare.entries", { n: num(answer.entries), shown: num(answer.rows.length) }))}</p><div class="cmp-wrap" tabindex="0"><table class="freq cmp-table"><thead><tr><th rowspan="2" class="r">${esc(t("views.head_rank"))}</th><th rowspan="2">${esc(t("views.head_entry"))}</th>${group("where")}${group("versus")}<th rowspan="2" class="cmp-ratio-head"><span data-scope="where">${esc(t(ROLE.where))}</span>${esc(t("compare.head_ratio"))}<span data-scope="versus">${esc(t(ROLE.versus))}</span></th><th rowspan="2" class="r">${esc(t("compare.head_g2"))}</th></tr><tr>${sub}${sub}</tr></thead><tbody>${rows}</tbody></table></div><button class="more"${answer.rows.length >= answer.entries ? " hidden" : ""}${paging.pending || root.hasAttribute("aria-busy") ? " disabled" : ""}>${esc(t("views.more", { n: PAGE }))}</button>`;
+    tableEl.innerHTML = identical
+      ? `<details${expanded ? " open" : ""}><summary>${esc(t("compare.inspect_equal"))}</summary>${table}</details>`
+      : table;
   }
   tableEl.addEventListener("click", async (e) => {
     const button = e.target.closest(".more");
@@ -306,6 +306,16 @@ export function mountCompare(root) {
     limit: PAGE,
   });
 
+  function showRanking() {
+    if (answer) {
+      const line = tableEl.querySelector(".cmp-count-line"), more = tableEl.querySelector(".more");
+      if (line) line.textContent = t("compare.ranking");
+      if (more) more.disabled = true;
+    } else {
+      scopesEl.innerHTML = `<p class="cmp-figures">${esc(t("compare.ranking"))}</p>`;
+    }
+  }
+
   async function load() {
     const mine = ++gen;
     const r = resolveCountTableSelection(meta, s);
@@ -323,13 +333,7 @@ export function mountCompare(root) {
       return;
     }
     root.setAttribute("aria-busy", "true");
-    if (answer) {
-      const line = tableEl.querySelector(".cmp-count-line"), more = tableEl.querySelector(".more");
-      if (line) line.textContent = t("compare.ranking");
-      if (more) more.disabled = true;
-    } else {
-      scopesEl.innerHTML = `<p class="cmp-figures">${esc(t("compare.ranking"))}</p>`;
-    }
+    showRanking();
     let reply;
     cancel();
     try {
@@ -373,6 +377,7 @@ export function mountCompare(root) {
     renderScopes();
     renderClause();
     renderTable();
+    if (root.hasAttribute("aria-busy")) showRanking();
   };
 
   return (async () => {

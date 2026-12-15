@@ -448,16 +448,18 @@ mod handlers_test {
                 path != "/sample",
                 "Sample opens in a new tab from every page but its own: {path}"
             );
-            assert!(
+            assert_eq!(
                 html.contains(
                     "href=\"help\" target=\"_blank\" rel=\"noopener\" data-site-help-open"
                 ),
-                "Help needs a state-preserving fallback on {path}"
+                path != "/help",
+                "Only other pages need to open Help in a dialog on {path}"
             );
-            assert!(
+            assert_eq!(
                 html.contains("data-site-help aria-labelledby=\"site-help-title\""),
-                "Help dialog missing on {path}"
+                path != "/help"
             );
+            assert_eq!(html.matches("id=\"help-examples\"").count(), 1, "{path}");
             assert_eq!(html.matches("aria-current=\"page\"").count(), 1, "{path}");
             assert!(!html.contains("github.com/anomalyco/lingrep#pattern-syntax"));
             if path == "/workbench" {

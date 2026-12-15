@@ -1,0 +1,55 @@
+<dialog id="dependency-explorer" class="reading-dialog" aria-labelledby="de-title">
+  <header class="reading-dialog-header">
+    <h2 id="de-title" data-i18n="explore.title">Explore basic dependencies</h2>
+    <div class="de-tools">
+      <button class="btn btn-secondary" id="de-undo" data-i18n="explore.undo">Undo</button>
+      <button class="btn btn-secondary" id="de-reset" data-i18n="explore.reset">Reset</button>
+      <button class="btn btn-secondary" id="de-close" data-i18n="explore.discard">Discard draft</button>
+    </div>
+  </header>
+  <div class="de-sentence" id="de-sentence"></div>
+  <div class="de-body">
+    <section class="de-left">
+      <div class="de-tools">
+        <h3 data-i18n="explore.tree">Dependency tree</h3>
+        <button class="btn btn-compact" id="de-to-relations" aria-keyshortcuts="Alt+R"><span data-i18n="explore.relations">Relations</span> <kbd>Alt+R</kbd></button>
+      </div>
+      <div id="de-tree"></div>
+    </section>
+    <section class="de-right">
+      <div class="de-tools">
+        <h3 data-i18n="explore.words">Query words</h3>
+        <button class="btn btn-compact" id="de-remove" data-i18n="explore.remove">Remove branch…</button>
+      </div>
+      <div id="de-trail"></div>
+      <div class="de-tools">
+        <h3 id="de-heading"></h3>
+        <span class="muted" id="de-available"></span>
+      </div>
+      <div id="de-choices" tabindex="-1"></div>
+      <h3 id="de-require"></h3>
+      <div id="de-filters"></div>
+    </section>
+  </div>
+  <footer>
+    <div class="de-tools">
+      <div id="de-totals" role="status"></div>
+      <button class="btn btn-compact" id="de-preview" data-i18n="explore.preview">Count matches</button>
+      <button class="btn btn-compact" id="de-pin" data-i18n="explore.pin">Pin query</button>
+      <button class="btn btn-compact" id="de-swap" data-i18n="explore.swap">Swap</button>
+      <button class="btn btn-compact" id="de-expand" aria-expanded="false" data-i18n="explore.expand">Expand LX</button>
+      <button class="btn btn-primary" id="de-apply" data-i18n="explore.apply">Add to editor</button>
+    </div>
+    <div class="de-drafts">
+      <div id="de-comparison" hidden><strong id="de-saved"></strong><pre id="de-baseline" tabindex="0"></pre></div>
+      <pre id="de-lx" tabindex="0" aria-label="LX"></pre>
+    </div>
+  </footer>
+  <dialog class="reading-dialog" id="de-confirm" aria-labelledby="de-impact">
+    <p id="de-impact"></p>
+    <form method="dialog" class="de-tools">
+      <button class="btn btn-secondary" value="cancel" autofocus data-i18n="explore.cancel">Cancel</button>
+      <button class="btn btn-primary" value="remove" data-i18n="explore.confirm">Remove branch</button>
+    </form>
+  </dialog>
+</dialog>

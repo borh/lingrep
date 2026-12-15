@@ -263,7 +263,15 @@
   font: 0.95rem/1.5 var(--pattern-font-mono);
   margin: 0.4rem 0 1rem;
 }
-.pattern-preview mark { background: var(--pattern-selection); color: inherit; }
+.pattern-preview .rewrite-before { --change: var(--pattern-lint-error); }
+.pattern-preview .rewrite-after { --change: var(--pattern-focus); }
+.pattern-preview mark {
+  background: color-mix(in srgb, var(--change) 18%, transparent);
+  color: inherit;
+  border-bottom: 2px solid var(--change);
+  font-weight: 700;
+}
+.pattern-preview .rewrite-before mark { border-bottom-style: dashed; }
 .pattern-preview button { margin-inline-end: 0.75rem; }
 .pattern-preview [data-apply] { color: var(--pattern-focus); font-weight: 600; }
 .pattern-editor-tools [data-definition-jump] {

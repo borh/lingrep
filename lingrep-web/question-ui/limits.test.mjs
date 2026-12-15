@@ -69,6 +69,7 @@ test('a document is named by its metadata title, else by its source name without
   assert.equal(documentTitle({source_name:'Natsume_S_Bocchan.conllu'}),'Natsume_S_Bocchan');
   assert.equal(documentTitle({source_name:'a.conllu',source_metadata:{document:{title:'坊っちゃん'}}}),'坊っちゃん');
   assert.equal(documentTitle({source_name:'notes.v2'}),'notes.v2');
+  assert.equal(documentTitle({source_name:'all.conllu',source_metadata:{document:{newdoc_id:'train-s15'}}}),'train-s15');
 });
 
 test('a definition is found on its own line, after an optional keyword, and not inside another name or a body',async()=>{

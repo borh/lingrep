@@ -1067,7 +1067,7 @@ async fn japanese_is_applied_to_stream_swaps_replaced_elements_and_attribute_slo
         .await?;
         observed(
             &driver,
-            "return document.querySelector('.compound-control-group[title]').title",
+            "return document.querySelector('.compound-control-group:has([name=derive_compounds])').title",
             json!("隣接する一致の連鎖から、複合項目を生成します。"),
             "a title on an element without a text slot",
         )
@@ -1602,7 +1602,10 @@ async fn live_workbench_waits_for_composition_and_keeps_the_editor_focused() -> 
         wait_for(&driver, "return window.checked === 'p := [text=rare].'", "valid paused edit").await?;
         driver.find(By::Css("[data-live-search]")).await?.click().await?;
         wait_for(&driver, "return !!document.querySelector('#pattern-rows tr[data-exact-total=\"1\"]')", "resumed search").await?;
-        observed(&driver, "return posts.slice(2)", json!(["p := [text=rare]."]), "resuming posts the untouched draft once").await
+        observed(&driver, "return posts.slice(2)", json!(["p := [text=rare]."]), "resuming posts the untouched draft once").await?;
+        driver.execute("document.querySelector('[name=document_reach]').click()", vec![]).await?;
+        wait_for(&driver, "return posts.length === 4", "changing an option reruns the live search").await?;
+        Ok(())
     }.await;
     driver.quit().await?;
     served.server.abort();

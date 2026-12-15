@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   DETAIL_VIEWS,
+  captureNamesByToken,
   activationKey,
   applyFilterEmptyNote,
   applyOccurrenceEmptyNote,
@@ -529,4 +530,13 @@ test("neighbour sorting retains frequency order for ties and places undefined sc
   assert.deepEqual(order("count"), ["0", "1", "3", "2"]);
   assert.deepEqual(order("delta"), ["3", "2", "1", "0"]);
   assert.deepEqual(order("likelihood"), ["1", "3", "2", "0"]);
+});
+
+test("nested captures label every covered word and leave gaps and empty nodes unlabelled", () => {
+  const labels = captureNamesByToken([
+    { name: "s", start: 3, end: 5 },
+    { name: "head", start: 3, end: 4 },
+    { name: "o", start: 18, end: 19 },
+  ]);
+  assert.deepEqual([...labels], [["4", ["s", "head"]], ["5", ["s"]], ["19", ["o"]]]);
 });

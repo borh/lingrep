@@ -17,11 +17,19 @@
     {% include "partials/dependency.html" %}
   {% endif %}
   {% match provenance %}{% when Some with (prov) %}<section class="provenance-panel" aria-label="Match provenance" data-i18n-aria-label="hit.provenance">
-    <p class="provenance-source"><span class="provenance-key"><span data-i18n="hit.source">Source</span></span> <span>{{ prov.source }}</span></p>
-    {% if !prov.sections.is_empty() %}<p class="provenance-sections">{% for label in prov.sections %}<span class="provenance-chip">{{ label }}</span>{% endfor %}</p>{% endif %}
-    {% if !prov.document.is_empty() %}<div class="provenance-group"><span class="provenance-group-label"><span data-i18n="hit.document">Document</span></span><dl>{% for field in prov.document %}<div class="provenance-field"><dt>{{ field.key }}</dt><dd><ul class="provenance-values">{% for value in field.values %}<li>{{ value }}</li>{% endfor %}</ul></dd></div>{% endfor %}</dl></div>{% endif %}
-    {% for division in prov.divisions %}<div class="provenance-group" data-division-id="{{ division.id }}"><span class="provenance-group-label"><span data-i18n="hit.division">Division</span> <span>{{ division.kind }}</span> <code>#{{ division.id }}</code>{% match division.source_id %}{% when Some with (source_id) %} <code>{{ source_id }}</code>{% when None %}{% endmatch %}{% match division.parent_id %}{% when Some with (parent) %} <span data-i18n="hit.parent">parent</span> <code>#{{ parent }}</code>{% when None %}{% endmatch %}</span><dl>{% for field in division.fields %}<div class="provenance-field"><dt>{{ field.key }}</dt><dd><ul class="provenance-values">{% for value in field.values %}<li>{{ value }}</li>{% endfor %}</ul></dd></div>{% endfor %}</dl></div>{% endfor %}
-    {% if !prov.sentence.is_empty() %}<div class="provenance-group"><span class="provenance-group-label"><span data-i18n="hit.sentence">Sentence</span></span><dl>{% for field in prov.sentence %}<div class="provenance-field"><dt>{{ field.key }}</dt><dd><ul class="provenance-values">{% for value in field.values %}<li>{{ value }}</li>{% endfor %}</ul></dd></div>{% endfor %}</dl></div>{% endif %}
+    {% if prov.compact() %}
+      {% include "partials/hit_metadata.html" %}
+    {% else %}
+      <details class="metadata-details">
+        <summary>
+          <strong>{{ prov.value("title").unwrap_or(&prov.source) }}</strong>
+          {% if let Some(author) = prov.value("author") %} · {{ author }}{% endif %}
+          {% if let Some(year) = prov.value("source_edition_year").or(prov.value("year")) %} · {{ year }}{% endif %}
+          <span data-i18n="hit.metadata">Full metadata</span>
+        </summary>
+        {% include "partials/hit_metadata.html" %}
+      </details>
+    {% endif %}
   </section>{% when None %}{% endmatch %}
   {% match routes %}
   {% when Some with (paths) %}
@@ -30,14 +38,16 @@
       <header>
         <h3 id="{{ id_prefix }}-route-{{ loop.index }}"><span data-i18n="hit.route">Dependency path</span>{% if paths.len() > 1 %} {{ loop.index }}{% endif %}</h3>
         <div class="route-controls">
-          <button type="button" data-route-prev disabled aria-label="Previous node" data-i18n-aria-label="hit.route_previous">←</button>
+          <button type="button" data-route-prev disabled aria-label="Previous node" data-i18n-aria-label="hit.route_previous">← <span data-i18n="hit.route_previous">Previous node</span></button>
           <span data-route-position aria-live="polite" aria-atomic="true">1 / {{ path.len() }}</span>
-          <button type="button" data-route-next aria-label="Next node" data-i18n-aria-label="hit.route_next">→</button>
+          <button type="button" data-route-next aria-label="Next node" data-i18n-aria-label="hit.route_next"><span data-i18n="hit.route_next">Next node</span> →</button>
         </div>
       </header>
+      <p class="route-hint" data-i18n="hit.route_hint">Select a word, then use ← or → to follow the path in the sentence.</p>
       <ol>
         {% for node in path %}
         <li>
+          {% if let Some(label) = node.edge %}<code class="route-edge">{{ label }}</code>{% else if !loop.first %}<span aria-hidden="true">›</span>{% endif %}
           <button type="button" data-route-node="{{ node.id }}"{% if loop.first %} aria-current="step"{% else %} tabindex="-1"{% endif %}>
             {% if node.text.is_empty() %}<span data-i18n="hit.route_empty">Empty node</span>{% else %}<span lang="{{ lang }}">{{ node.text }}</span>{% endif %}
             <small>#{{ node.id }}</small>
@@ -49,15 +59,26 @@
     {% endfor %}
   {% when None %}<p class="muted" data-i18n="hit.route_unavailable">The dependency path could not be replayed.</p>
   {% endmatch %}
-  <div class="kwic-token-ribbon" role="group" aria-label="Tokens in retained match context" data-i18n-aria-label="hit.tokens_label">
+  {% if let Some(words) = tree %}
+  <button type="button" class="btn btn-secondary" data-explore-tree="{{ words }}"
+          data-preview-url="api/explore/{{ workbench_id }}/{{ revision }}" aria-haspopup="dialog">
+    <span data-i18n="explore.open">Explore dependencies</span> <strong data-explore-focus></strong>
+  </button>
+  {% endif %}
+  <div class="kwic-token-ribbon" id="{{ id_prefix }}-tokens" role="group" aria-label="Tokens in retained match context" data-i18n-aria-label="hit.tokens_label">
   {% for token in tokens %}<button type="button" class="kwic-token{% if token.is_match %} kwic-token-match{% endif %}" lang="{{ lang }}" data-token-id="{{ token.index + 1 }}"{% if !token.pos.is_empty() || !token.lemma.is_empty() %} title="{{ token.pos }}{% if !token.pos.is_empty() && !token.lemma.is_empty() %} · {% endif %}{{ token.lemma }}{% if !token.cform.is_empty() %} · {{ token.cform }}{% endif %}"{% endif %} hx-get="api/inspect/{{ workbench_id }}/{{ revision }}/{{ pattern_key }}/{{ reference_ordinal }}/{{ token.index }}" hx-target="#token-inspection">{{ token.orth }}</button>{% endfor %}
   </div>
-  {% if !capture_lanes.is_empty() %}<div class="hit-capture-list" aria-label="Captures" data-i18n-aria-label="hit.captures">
-  {% for lane in capture_lanes %}<div class="hit-capture-group" role="group" aria-label="Capture lane" data-i18n-aria-label="capture.lane">
-    {% for capture in lane.captures %}<button type="button" class="capture-selector hit-capture-item" data-capture-target="{{ id_prefix }}-{{ capture.ordinal }}" aria-controls="{{ id_prefix }}-{{ capture.ordinal }}" aria-pressed="false"><span>{{ capture.name }}</span><span lang="{{ lang }}">{{ capture.text }}</span><span data-i18n="hit.tokens_range" data-i18n-args='{"start": {{ capture.start }}, "end": {{ capture.end }}}'>tokens {{ capture.start }}..{{ capture.end }}</span></button>{% endfor %}
-  </div>{% endfor %}
+  {% if !captures.is_empty() %}<div class="hit-capture-list" role="group" aria-label="Captures" data-i18n-aria-label="hit.captures">
+    <div class="capture-head"><span data-i18n="hit.captures">Captures</span><span data-i18n="capture.captured_text">Captured text</span><span data-i18n="capture.token_range">Token range</span><span data-i18n="capture.qualified_path">Qualified path</span></div>
+    {% for capture in captures %}
+    <button type="button" class="capture-selector hit-capture-item" data-capture-target="{{ id_prefix }}-tokens" aria-controls="{{ id_prefix }}-tokens" data-start="{{ capture.span.start }}" data-end="{{ capture.span.end }}" aria-pressed="false">
+      <strong>{{ capture.name }}</strong>
+      <span lang="{{ lang }}">{{ capture.text }}</span>
+      <span data-i18n="hit.tokens_range" data-i18n-args='{"start": {{ capture.span.start }}, "end": {{ capture.span.end }}}'>tokens {{ capture.span.start }}..{{ capture.span.end }}</span>
+      <code>{{ capture.path }}</code>
+    </button>
+    {% endfor %}
   </div>{% endif %}
-  {% for capture in captures %}<div id="{{ id_prefix }}-{{ capture.ordinal }}">{{ capture.detail_html|safe }}</div>{% endfor %}
   {% if !interpretations.is_empty() %}<section>
     <h3 data-i18n="hit.interpretations">Interpretations</h3>
     <ol>{% for reading in interpretations %}<li>
@@ -71,7 +92,7 @@
     <dl>
       {% for binding in graph_bindings %}
       <div class="hit-graph-binding">
-        <dt>{{ binding.name() }}</dt>
+        <dt{% if let Some(id) = binding.word_id() %} data-graph-word="{{ id }}"{% endif %}>{{ binding.name() }}</dt>
         <dd>
           {% if binding.kind() == "measure" %}<span data-i18n="hit.graph_measure">Measurement</span>{% else if binding.kind() == "count" %}<span data-i18n="hit.graph_count">Count</span>{% else if binding.kind() == "node" %}<span data-i18n="hit.graph_node">Node</span>{% else %}<span data-i18n="hit.graph_edge">Edge</span>{% endif %} {% match binding.missing_value() %}{% when Some with ("unknown") %}<span data-i18n="hit.value_unknown">Unknown count</span>
           {% when Some with ("empty") %}<span data-i18n="hit.value_empty">No values to measure</span>

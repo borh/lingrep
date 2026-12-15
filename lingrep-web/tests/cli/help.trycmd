@@ -68,7 +68,7 @@ Options:
       --max-kwic-lines-per-pattern <MAX_KWIC_LINES_PER_PATTERN>
           Maximum KWIC lines retained for each pattern
           
-          [default: 1000]
+          [default: 10000]
 
       --max-active-sessions <MAX_ACTIVE_SESSIONS>
           Maximum number of Analysis tools page sessions retained at once

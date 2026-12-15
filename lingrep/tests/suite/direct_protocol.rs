@@ -5420,3 +5420,84 @@ fn dictionary_queries_and_token_candidates_bind_to_the_recorded_dictionary() {
     assert!(wrong.stdout.is_empty());
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("corpus dictionary digest"));
 }
+
+#[test]
+fn corpus_specific_annotations_match_and_group_directly_and_after_preparation() {
+    let directory = TempDir::new().unwrap();
+    let input = directory.path().join("extensions.conllu");
+    let artifact = directory.path().join("extensions.lingcorpus");
+    std::fs::write(&input, concat!(
+        "# sent_id = sample\n",
+        "1\t猫\t猫\tNOUN\t_\tNumber[psor]=Plur,Sing|Clitic=Yes\t0\troot\t0:root\tLang=ja|lang=other|Tag=a|Tag=b|Flag|UnidicInfo=ネコ,猫,猫,猫,ネコ,,,ネコ,ネコ,猫\n",
+        "2\tdogs\tdog\tNOUN\t_\t_\t1\tobj\t1:obj\tMSeg=dog-s|MGloss=dog-PL|Gloss=a=b\n\n",
+    )).unwrap();
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
+        .arg(&input)
+        .assert()
+        .success();
+    for pattern in [
+        "key: [$s.misc.lang]\np := s:[feat.Number[psor] has Sing & feat.Clitic has Yes & misc.lang=ja & miscset.tag has b & unidic.lform=ネコ & luw.lemma=猫].",
+        "p := s:[morph.segment has dog & morph.gloss has PL & morph.pair has s:PL & morph.pair not has dog:PL & misc.gloss=a=b] where h:[unidic.pron=ネコ] -[enhanced obj]-> $s.",
+    ] {
+        let run = |prepared: bool| {
+            let mut cli = lingrep();
+            cli.args(["--json", "matches", "--pattern", pattern, "--limit", "all"]);
+            if prepared {
+                cli.arg("--corpus").arg(&artifact);
+            } else {
+                cli.arg(&input);
+            }
+            let result = cli.assert().success();
+            let events = match_events(result.get_output());
+            assert_eq!(
+                events.len(),
+                1,
+                "{pattern} {}",
+                String::from_utf8_lossy(&result.get_output().stderr)
+            );
+            events[0]["data"].clone()
+        };
+        let expected = run(false);
+        assert_eq!(expected, run(true));
+        let stdin = lingrep()
+            .args([
+                "--json",
+                "matches",
+                "--input-format",
+                "conllu",
+                "--pattern",
+                pattern,
+                "-",
+            ])
+            .write_stdin(std::fs::read(&input).unwrap())
+            .assert()
+            .success();
+        let streamed = match_events(stdin.get_output());
+        assert_eq!(streamed.len(), 1);
+        for field in ["span", "captures", "graph_bindings", "key", "surface"] {
+            assert_eq!(streamed[0]["data"][field], expected[field]);
+        }
+    }
+    for option in [&input, &artifact] {
+        let mut cli = lingrep();
+        cli.args([
+            "--json",
+            "summarize",
+            "--pattern",
+            "key: [$w.misc.lang, $w.layer.psor.number, $w.featvalue.clitic]\nlang := w:[misc.lang=ja].",
+        ]);
+        if option == &artifact {
+            cli.arg("--corpus");
+        }
+        let result = cli.arg(option).assert().success();
+        let rows = parse_jsonl(&result.get_output().stdout);
+        let row = rows.iter().find(|e| e["type"] == "summary").unwrap();
+        let fields = &row["data"]["group"]["fields"];
+        assert_eq!(fields[0]["value"], "ja");
+        assert_eq!(fields[1]["value"], "Plur,Sing");
+        assert_eq!(fields[2]["value"], "Yes");
+        assert_eq!(row["data"]["count"], 1);
+    }
+}

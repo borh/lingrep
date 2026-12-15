@@ -1,6 +1,6 @@
 <section class="token-inspection">
     <h3><span data-i18n="token_inspection.title">Token inspection</span></h3>
-    <p data-i18n="token_inspection.availability" data-i18n-args='{"available": {{ inspection.available_fields }}, "total": {{ total_fields }}}'>{{ inspection.available_fields }} of {{ total_fields }} fields available</p>
+    {% if annotations.is_empty() %}<p data-i18n="token_inspection.availability" data-i18n-args='{"available": {{ inspection.available_fields }}, "total": {{ total_fields }}}'>{{ inspection.available_fields }} of {{ total_fields }} fields available</p>{% endif %}
     <div class="inspection-copy-actions">
         <button type="button" class="btn btn-secondary" data-copy-text="{{ surface_copy }}"><span data-i18n="token_inspection.copy_surface">Copy surface</span></button>
         <button type="button" class="btn btn-secondary" data-copy-text="{{ machine_copy }}"><span data-i18n="token_inspection.copy_machine">Copy machine fields</span></button>
@@ -23,7 +23,20 @@
         </dl>
     </section>
     {% endfor %}
-    <details class="unavailable-fields">
+    {% if !annotations.is_empty() %}
+    <section class="token-field-group">
+        <h4 data-i18n="token_inspection.annotations">Corpus annotations</h4>
+        <dl class="token-field-grid">
+        {% for (key, value) in annotations %}
+            <div class="token-field"><dt><code class="token-field-key">{{ key }}</code></dt><dd>{{ value }}</dd></div>
+        {% endfor %}
+        </dl>
+        <details><summary data-i18n="token_inspection.raw">Raw FEATS and MISC entries</summary>
+            {% for entry in raw_entries %}<div><code>{{ entry }}</code></div>{% endfor %}
+        </details>
+    </section>
+    {% endif %}
+    {% if annotations.is_empty() %}<details class="unavailable-fields">
         <summary><span data-i18n="token_inspection.show_unavailable">Show unavailable fields</span></summary>
         <dl>
         {% for group in inspection.groups %}
@@ -32,5 +45,5 @@
             {% endfor %}
         {% endfor %}
         </dl>
-    </details>
+    </details>{% endif %}
 </section>

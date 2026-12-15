@@ -32,6 +32,7 @@ impl fmt::Debug for BoundCatalog {
 /// Binding fails for missing dependency-edge attributes or conflicting value kinds; other unavailable attributes bind as absent and are reported by [`BoundCatalog::unavailable_attributes`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SchemaBindError {
+    Projection(crate::token_match::TokenSchemaError),
     /// Keys a `where` clause requires and the schema does not carry.
     MissingKeys(Vec<CompactString>),
     KindMismatch {
@@ -46,7 +47,7 @@ impl SchemaBindError {
     pub fn location(&self) -> Option<&super::DiagnosticLocation> {
         match self {
             Self::KindMismatch { location, .. } => location.as_deref(),
-            Self::MissingKeys(_) => None,
+            Self::MissingKeys(_) | Self::Projection(_) => None,
         }
     }
 
@@ -55,7 +56,7 @@ impl SchemaBindError {
     pub fn missing_keys(&self) -> &[CompactString] {
         match self {
             Self::MissingKeys(keys) => keys,
-            Self::KindMismatch { .. } => &[],
+            Self::KindMismatch { .. } | Self::Projection(_) => &[],
         }
     }
 }
@@ -63,6 +64,7 @@ impl SchemaBindError {
 impl fmt::Display for SchemaBindError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Projection(error) => error.fmt(formatter),
             Self::MissingKeys(keys) => write!(
                 formatter,
                 "dependency `where` clauses require {}, which the token schema does not carry",
@@ -171,7 +173,7 @@ impl CompiledCatalog {
         required.dedup();
         let (available, unavailable): (Vec<AttributeKey>, Vec<AttributeKey>) = required
             .into_iter()
-            .partition(|attribute| schema.keys().iter().any(|key| key == attribute));
+            .partition(|attribute| schema.kind_for_key(attribute).is_some());
         let refused: Vec<CompactString> = self
             .relation_attributes()
             .iter()
@@ -200,7 +202,7 @@ impl CompiledCatalog {
         }
         let projection = schema
             .bind_projection(available)
-            .expect("all projected attributes were checked against this schema");
+            .map_err(SchemaBindError::Projection)?;
         let keep_sentence_filter = self.sentence_filter.as_ref().is_some_and(|filter| {
             !(self.catalog_policy().declared()
                 || !self.lexicons().is_empty()

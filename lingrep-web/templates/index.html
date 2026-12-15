@@ -49,9 +49,8 @@
         <p class="scope-pending" data-scope-pending hidden data-i18n="scope.pending">Changes not applied</p>
         <button type="submit" class="btn btn-secondary" data-i18n="scope.apply">Apply &amp; rerun</button>
       </details>
-      <a class="workbench-jump" href="#results" hidden data-results-jump><span data-i18n="results.col_matches">Corpus matches</span> <strong></strong></a>
     </div>
-    <div>
+    <div class="editor-surface">
         <label class="visually-hidden" for="corpus-pattern"><span data-i18n="editor.pattern_label">Pattern</span></label>
         <div id="corpus-editor" class="corpus-pattern-editor" data-editor-size>
             <textarea id="corpus-pattern" name="pattern" rows="4" data-pattern-editor data-pattern-corpus="[data-corpus-search] input[name=corpus]"
@@ -60,39 +59,46 @@
         </div>
         <button type="button" class="btn btn-secondary" data-editor-outline-open hidden
                 aria-haspopup="dialog" data-i18n="editor.outline">Find a definition</button>
-        <details class="pattern-diagram" data-pattern-diagram="corpus-pattern">
-          <summary><span data-i18n="editor.diagram_title">Diagram</span> <code data-diagram-name></code></summary>
-          <label class="pattern-diagram-expand"><input type="checkbox" data-diagram-expand> <span data-i18n="editor.diagram_expand">Expand references</span></label>
-          <p class="pattern-diagram-note muted" role="status" data-diagram-note></p>
-          <div class="pattern-diagram-body" data-diagram-body></div>
-        </details>
-        <details class="pattern-compare" data-pattern-compare="corpus-pattern">
-          <summary><span data-i18n="diff.title">Compare with the last run</span></summary>
-          <div class="pattern-compare-controls">
-            <label><span data-i18n="diff.level">Compare occurrences by</span>
-              <select data-compare-level>
-                <option value="span" data-i18n="diff.level_span">token span</option>
-                <option value="roles" data-i18n="diff.level_roles">role positions</option>
-                <option value="record" data-i18n="diff.level_record">published record</option>
-              </select>
-            </label>
-            <button type="button" class="btn btn-secondary" data-compare-run><span data-i18n="diff.run">Compare</span></button>
-          </div>
-          <p class="pattern-compare-note muted" role="status" data-compare-note data-i18n="diff.help">Find occurrences that match only the last run’s pattern or only the pattern in the editor.</p>
-          <div class="pattern-compare-body" data-compare-body aria-live="polite"></div>
-        </details>
     </div>
-    <div class="permalink-controls">
-        <details class="run-options" data-run-options>
-            <summary><span data-i18n="editor.run_options">Run options</span>: <span data-run-options-summary></span></summary>
+    <div class="permalink-controls editor-links">
+      <button type="button" class="link-button mobile-tools" aria-controls="workbench-tools workspace-actions" aria-expanded="false" data-i18n="editor.tools_short">Tools</button>
+      <span class="mobile-options muted"></span>
+      <a class="workbench-jump" href="#results" hidden data-results-jump><span data-i18n="editor.view_matches">View matches</span> <strong></strong></a>
+        <button type="button" class="btn btn-secondary copy-permalink" data-copy-permalink><span data-i18n="editor.copy_link">Copy link</span></button>
+        <span class="permalink-status copy-status" role="status" aria-live="polite"></span>
+    </div>
+    <div class="permalink-fallback" hidden>
+        <label><span data-i18n="editor.shareable_link">Shareable link</span>
+            <input type="text" class="permalink-url" readonly aria-label="Shareable link"
+                   data-i18n-aria-label="editor.shareable_link">
+        </label>
+    </div>
+    <div class="workbench-tools" id="workbench-tools">
+        <div role="tablist" data-tool-tabs aria-label="Pattern tools" data-i18n-aria-label="editor.tools">
+          <button type="button" role="tab" id="tab-options" aria-controls="tools-options" aria-selected="true" data-i18n="editor.run_options">Run options</button>
+          <button type="button" role="tab" id="tab-inspect" aria-controls="tools-inspect" aria-selected="false" tabindex="-1" data-i18n="editor.inspect_tab">Inspect</button>
+          <button type="button" role="tab" id="tab-diagram" aria-controls="tools-diagram" aria-selected="false" tabindex="-1" data-i18n="editor.diagram_title">Diagram</button>
+          <button type="button" role="tab" id="tab-compare" aria-controls="tools-compare" aria-selected="false" tabindex="-1" data-i18n="editor.compare_tab">Compare</button>
+        </div>
+        <div id="tools-options" role="tabpanel" aria-labelledby="tab-options" data-run-options>
             <div class="run-options-panel">
             <span class="compound-control-group">
             <label class="retained-control"><span data-i18n="editor.retained">Concordance lines kept</span>
                 <select name="retained" data-retained-select>
-                {% for option in retained_options %}<option value="{{ option }}"{% if self.is_default_retention(option) %} selected{% endif %}>{{ option }}</option>{% endfor %}
+                {% for option in retained_options %}<option value="{{ option }}"{% if self.is_default_retention(option) %} selected{% endif %}{% if loop.last %} data-i18n="editor.retained_all" data-i18n-args='{"n": {{ option }}}'>All up to {{ option }}{% else %}>{{ option }}{% endif %}</option>{% endfor %}
                 </select>
             </label>
-            <small class="compound-help" data-i18n="editor.retained_help">Limit on concordance lines kept per pattern. When more matches are found, the retained lines are sampled at random.</small>
+            <small class="compound-help" data-i18n="editor.retained_help">Keep all matches up to this limit per pattern. Larger results are sampled randomly.</small>
+            </span>
+            <span class="compound-control-group" title="“Keep overlaps” skips resolve statements; other policy statements still apply. “Longest only” adds longest-match resolution only when the catalog has no resolve statements." data-i18n-title="editor.overlaps_help">
+                <label class="retained-control"><span data-i18n="editor.overlaps">Overlapping matches</span>
+                    <select name="overlaps">
+                        <option value="catalog" data-i18n="editor.overlaps_catalog">Catalog policy</option>
+                        <option value="keep"{% if run_controls.overlaps == Overlaps::Keep %} selected{% endif %} data-i18n="editor.overlaps_keep">Keep overlaps</option>
+                        <option value="longest"{% if run_controls.overlaps == Overlaps::Longest %} selected{% endif %} data-i18n="editor.overlaps_longest">Longest only</option>
+                    </select>
+                </label>
+                <small class="compound-help" data-i18n="editor.overlaps_help">“Keep overlaps” skips resolve statements; other policy statements still apply. “Longest only” adds longest-match resolution only when the catalog has no resolve statements.</small>
             </span>
             <span class="compound-control-group" title="Creates an independent derived pattern for every chain of adjacent matches." data-i18n-title="editor.derive_compounds_help">
                 <label class="retained-control"><input type="checkbox" name="derive_compounds" value="true"{% if run_controls.derive_compounds %} checked{% endif %}>
@@ -121,33 +127,43 @@
                 </label>
                 <small class="compound-help" data-i18n="editor.index_overlaps_help">Store complete results for exact comparisons between two patterns.</small>
             </span>
-            <span class="compound-control-group" title="“Keep overlaps” skips resolve statements; other policy statements still apply. “Longest only” adds longest-match resolution only when the catalog has no resolve statements." data-i18n-title="editor.overlaps_help">
-                <label class="retained-control"><span data-i18n="editor.overlaps">Overlapping matches</span>
-                    <select name="overlaps">
-                        <option value="catalog" data-i18n="editor.overlaps_catalog">Catalog policy</option>
-                        <option value="keep"{% if run_controls.overlaps == Overlaps::Keep %} selected{% endif %} data-i18n="editor.overlaps_keep">Keep overlaps</option>
-                        <option value="longest"{% if run_controls.overlaps == Overlaps::Longest %} selected{% endif %} data-i18n="editor.overlaps_longest">Longest only</option>
-                    </select>
-                </label>
-                <small class="compound-help" data-i18n="editor.overlaps_help">“Keep overlaps” skips resolve statements; other policy statements still apply. “Longest only” adds longest-match resolution only when the catalog has no resolve statements.</small>
-            </span>
             </div>
-        </details>
-        <button type="button" class="btn btn-secondary copy-permalink" data-copy-permalink><span data-i18n="editor.copy_link">Copy link</span></button>
+        </div>
+        <div id="tools-inspect" role="tabpanel" aria-labelledby="tab-inspect" tabindex="0" hidden>
+          <p class="muted" data-i18n="editor.inspect_empty">Place the cursor in a valid definition to see its span, captures and attributes.</p>
+        </div>
+        <div id="tools-diagram" role="tabpanel" aria-labelledby="tab-diagram" hidden class="pattern-diagram" data-pattern-diagram="corpus-pattern">
+          <code data-diagram-name></code>
+          <label class="pattern-diagram-expand"><input type="checkbox" data-diagram-expand> <span data-i18n="editor.diagram_expand">Expand references</span></label>
+          <p class="pattern-diagram-note muted" role="status" data-diagram-note></p>
+          <div class="pattern-diagram-body" data-diagram-body></div>
+        </div>
+        <div id="tools-compare" role="tabpanel" aria-labelledby="tab-compare" hidden class="pattern-compare" data-pattern-compare="corpus-pattern">
+          <strong data-i18n="diff.title">Compare with the last run</strong>
+          <div class="pattern-compare-controls">
+            <label><span data-i18n="diff.level">Compare occurrences by</span>
+              <select data-compare-level>
+                <option value="span" data-i18n="diff.level_span">token span</option>
+                <option value="roles" data-i18n="diff.level_roles">role positions</option>
+                <option value="record" data-i18n="diff.level_record">published record</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-secondary" data-compare-run><span data-i18n="diff.run">Compare</span></button>
+          </div>
+          <p class="pattern-compare-note muted" role="status" data-compare-note data-i18n="diff.help">Find occurrences that match only the last run’s pattern or only the pattern in the editor.</p>
+          <div class="pattern-compare-body" data-compare-body aria-live="polite"></div>
+        </div>
+        <p class="muted" data-run-options-summary hidden></p>
+    </div>
+</form>
+<div class="workspace-actions" id="workspace-actions">
+    {% include "partials/query_library.html" %}
         <button type="button" class="btn btn-secondary editor-size-toggle"
                 data-editor-toggle aria-controls="corpus-editor"
                 aria-expanded="false"><span data-i18n="editor.expand">Taller editor</span></button>
         <button type="button" class="btn btn-secondary editor-fold-toggle"
                 data-editor-fold><span data-i18n="editor.fold">Fold editor</span> <kbd>Ctrl+E</kbd></button>
-        <span class="permalink-status copy-status" role="status" aria-live="polite"></span>
-    </div>
-    <div class="permalink-fallback" hidden>
-        <label><span data-i18n="editor.shareable_link">Shareable link</span>
-            <input type="text" class="permalink-url" readonly aria-label="Shareable link"
-                   data-i18n-aria-label="editor.shareable_link">
-        </label>
-    </div>
-</form>
+</div>
 <section id="inline-sample-drawer" class="inline-sample-drawer" data-inline-sample-drawer hidden
          aria-label="Sample debugger" data-i18n-aria-label="sample.title">
     <div class="inline-sample-controls">
@@ -180,8 +196,9 @@
     {% include "partials/sample_detail.html" %}
 </section>
 </div>
-{% include "partials/query_library.html" %}
+
 </div>
+<script type="module" src="assets/dependency-explorer.js"></script>
 <script type="module" src="assets/query-library.js"></script>
 <script type="module" src="assets/search-scope.js"></script>
 <script type="module" src="assets/editor-sizing.js"></script>
@@ -252,7 +269,7 @@
 <div id="live-results"></div>
 <div id="results-stale" role="status" aria-live="polite"></div>
 <div id="results"><div data-idle-start>
-    <p class="live-hint" data-i18n="editor.live_hint">Edit a pattern to search automatically. Ctrl+Enter searches now. Esc stops a scan.</p>
+    <p class="live-hint" data-i18n="editor.live_hint">Edit to search live. Ctrl+Enter runs now. Esc stops.</p>
     <section class="workbench-starter">
       <h2 data-i18n="results.start_heading">Try one pattern</h2>
         <p data-i18n="results.start_intro">Select an example to replace the editor contents with one pattern.</p>
@@ -266,4 +283,14 @@
 </div></div>
 </div>
 </div>
+<dialog id="annotation-browser" class="reading-dialog" aria-labelledby="annotations-heading">
+  <header class="reading-dialog-header">
+    <h2 id="annotations-heading" data-i18n="annotations.title">Corpus annotations</h2>
+    <form method="dialog"><button class="btn btn-compact" data-i18n="annotations.close">Close</button></form>
+  </header>
+  <label><span data-i18n="annotations.find">Find a field</span> <input type="search" autofocus></label>
+  <p role="status"></p>
+  <div class="annotation-fields"></div>
+</dialog>
+{% include "partials/dependency_explorer.html" %}
 {% endblock %}

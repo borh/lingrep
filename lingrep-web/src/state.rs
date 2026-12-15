@@ -42,13 +42,11 @@ pub struct DetailLimits {
 
 /// The retention values the workbench offers, in ascending order.
 ///
-/// The configured ceiling is what an operator sized the server for, so it is
-/// both the largest offer and the default. The rungs below it exist because a
-/// reader skimming counts and a reader working through a concordance want
-/// different numbers, and changing the deployed unit's arguments is not a user
-/// interface. A ladder rung equal to the ceiling is not offered twice.
+/// The last offer is always the server limit. Larger limits are opt-in.
 pub fn retention_offers(ceiling: usize) -> Vec<usize> {
-    const LADDER: [usize; 6] = [20, 50, 100, 250, 500, 1_000];
+    const LADDER: [usize; 11] = [
+        20, 50, 100, 250, 500, 1_000, 2_000, 5_000, 10_000, 25_000, 50_000,
+    ];
     let mut offers: Vec<usize> = LADDER.into_iter().filter(|rung| *rung < ceiling).collect();
     offers.push(ceiling.max(1));
     offers
@@ -56,11 +54,11 @@ pub fn retention_offers(ceiling: usize) -> Vec<usize> {
 
 /// The offer a shared link's retention selects on this server: the largest
 /// offer not above the link's value, or the smallest offer when every offer is
-/// above it. `None` selects the ceiling, as a page opened without a link does.
+/// above it. `None` selects up to 1,000 lines.
 pub fn link_retention(offers: &[usize], requested: Option<usize>) -> usize {
     let ceiling = offers.last().copied().unwrap_or(1);
     let Some(requested) = requested else {
-        return ceiling;
+        return ceiling.min(1_000);
     };
     offers
         .iter()
@@ -476,6 +474,9 @@ mod retention_tests {
     #[test]
     fn the_ceiling_is_the_largest_offer_and_is_never_duplicated() {
         assert_eq!(retention_offers(1_000), vec![20, 50, 100, 250, 500, 1_000]);
+        let larger = retention_offers(10_000);
+        assert!(larger.ends_with(&[2_000, 5_000, 10_000]));
+        assert_eq!(link_retention(&larger, None), 1_000);
         assert_eq!(retention_offers(250), vec![20, 50, 100, 250]);
         assert_eq!(
             retention_offers(2_000),

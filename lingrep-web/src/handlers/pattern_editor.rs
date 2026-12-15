@@ -231,16 +231,10 @@ async fn check(
             };
             diagnostics.extend(lint);
             let mut token_keys = None;
-            if let Some((schema, schema_name)) =
+            if let Some((schema, schema_name, keys)) =
                 corpus_schema(&store, request.corpus.as_deref()).await
             {
-                token_keys = Some(
-                    schema
-                        .keys()
-                        .iter()
-                        .map(|key| key.as_str().to_owned())
-                        .collect(),
-                );
+                token_keys = Some(keys);
                 match binding_diagnostics(&request.source, &output, &schema, &schema_name) {
                     Ok(found) => diagnostics.extend(found),
                     Err(refusal) => {
@@ -282,12 +276,17 @@ async fn check(
 pub(super) async fn corpus_schema(
     store: &RequestStore,
     key: Option<&str>,
-) -> Option<(lingrep_core::token_match::TokenSchema, String)> {
+) -> Option<(lingrep_core::token_match::TokenSchema, String, Vec<String>)> {
     let slot = store.corpora.resolve(Some(key?))?;
     let ready = slot.runtime.ready().await?;
     let schema = ready.artifact.token_schema().ok()?;
     let analyzer = ready.artifact.analyzer();
-    Some((schema, format!("{} {}", analyzer.family, analyzer.profile)))
+    let keys = ready.completion_keys(&schema).await;
+    Some((
+        schema,
+        format!("{} {}", analyzer.family, analyzer.profile),
+        keys,
+    ))
 }
 
 /// What binding `output` to `schema` finds, as a run reports it: a warning per

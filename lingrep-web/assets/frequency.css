@@ -492,3 +492,14 @@ html:root {
 @media (max-width: 480px) { .fq .fq-legend dl { grid-template-columns: minmax(0, 1fr); } .fq .fq-legend dd { margin-bottom: 4px; } }
 .fq .freq th .entry-names { white-space: nowrap; }
 @media (max-width: 480px) { .fq .freq th .entry-names { display: block; margin-left: 0; } }
+
+@media (max-width: 40rem) {
+  .fq table.freq :is(th, td) { padding-inline: .28rem; }
+  .fq table.freq th { overflow-wrap: normal; }
+  .fq table.freq th .entry-names { overflow-wrap: anywhere; }
+  .fq .entry-cell, .fq .open-entry { word-break: keep-all; overflow-wrap: anywhere; white-space: normal; }
+  .fq .entry-cell { min-width: 4em; }
+  .fq .fq-sentence { font-size: 1rem; }
+  .fq .blank:has(> .role) { margin-block-start: 1.45rem; }
+  .fq .fq-head { margin-bottom: .25rem; }
+}

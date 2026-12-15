@@ -183,6 +183,60 @@ enum AttributeCell {
     StringSet(Box<[CompactString]>),
 }
 
+pub struct MixedTokenBuilder<'a> {
+    projection: &'a BoundProjection,
+    tokens: usize,
+    cells: Vec<AttributeCell>,
+}
+
+impl<'a> MixedTokenBuilder<'a> {
+    pub fn new(projection: &'a BoundProjection, tokens: usize) -> Result<Self, BoundTokenError> {
+        let len = tokens
+            .checked_mul(projection.len())
+            .ok_or(BoundTokenError::ResourceAccounting)?;
+        let mut cells = vec![AttributeCell::Scalar(None); len];
+        for i in 0..projection.len() {
+            if projection.kind(AttributeOrdinal::new(i as u8)) == Some(AttributeKind::StringSet) {
+                for cell in cells.iter_mut().skip(i).step_by(projection.len()) {
+                    *cell = AttributeCell::StringSet(Box::default());
+                }
+            }
+        }
+        Ok(Self {
+            projection,
+            tokens,
+            cells,
+        })
+    }
+
+    #[inline]
+    pub fn store_scalar(&mut self, index: usize, value: Option<CompactString>) -> bool {
+        let Some(AttributeCell::Scalar(slot)) = self.cells.get_mut(index) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    pub fn store_set(&mut self, index: usize, mut values: Vec<CompactString>) -> bool {
+        let Some(AttributeCell::StringSet(slot)) = self.cells.get_mut(index) else {
+            return false;
+        };
+        values.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        values.dedup();
+        *slot = values.into_boxed_slice();
+        true
+    }
+
+    pub fn finish(self) -> Result<BoundTokenSentence, BoundTokenError> {
+        BoundTokenSentence::finish(
+            self.projection,
+            self.tokens,
+            DenseValues::Mixed(self.cells.into_boxed_slice()),
+        )
+    }
+}
+
 /// A bounded row-major dense projection of one tokenized sentence.
 #[derive(Clone)]
 pub struct BoundTokenSentence {
@@ -459,7 +513,19 @@ impl BoundTokenSentence {
         let mut values = Vec::with_capacity(self.token_count * target.len());
         for token in 0..self.token_count {
             let row = self.token(token).expect("token index is in bounds");
-            for &(ordinal, kind) in &source_ordinals {
+            for (index, &(ordinal, kind)) in source_ordinals.iter().enumerate() {
+                if ordinal.is_none()
+                    && let Some(field) = target.annotation(index)
+                    && let Some(raw) = self
+                        .keys()
+                        .iter()
+                        .position(|key| key.as_str() == field.source())
+                    && let Some(AttributeValueRef::StringSet(entries)) =
+                        row.value(AttributeOrdinal::new(raw as u8))
+                {
+                    values.push(field.decode(entries));
+                    continue;
+                }
                 let value = match ordinal.and_then(|ordinal| row.value(ordinal)) {
                     Some(AttributeValueRef::Scalar(value)) => {
                         ProjectedAttributeValue::scalar(value)

@@ -6,6 +6,7 @@
 //! basic dependency heads retain CoNLL-U's sentence-local `0`/one-based
 //! convention.
 
+pub mod annotations;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead};
 
@@ -760,7 +761,20 @@ impl Sentence {
             });
         let mut values = Vec::with_capacity(self.words.len() * projection.len());
         for (word_index, word) in self.words.iter().enumerate() {
-            for key in projection.keys().iter().map(AttributeKey::as_str) {
+            for (index, key) in projection
+                .keys()
+                .iter()
+                .map(AttributeKey::as_str)
+                .enumerate()
+            {
+                if let Some(field) = projection.annotation(index) {
+                    values.push(field.decode(if field.source() == "conllu.feats" {
+                        &word.raw_features
+                    } else {
+                        &word.misc
+                    }));
+                    continue;
+                }
                 let value = match key {
                     "text" => {
                         ProjectedAttributeValue::scalar(crate::analysis::text_key(&word.form))

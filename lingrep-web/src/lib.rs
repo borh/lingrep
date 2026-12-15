@@ -1,6 +1,7 @@
 pub mod catalog_index;
 pub mod cli;
 pub mod compound_chains;
+mod conllu_fields;
 pub mod coordinator;
 pub mod corpus_context;
 pub mod corpus_runtime;
@@ -111,6 +112,7 @@ fn routes(store: RequestStore) -> Router {
                 .merge(handlers::stream::routes())
                 .merge(handlers::section_analysis::routes())
                 .merge(handlers::inspect::routes())
+                .merge(handlers::exploration::routes().layer(CompressionLayer::new()))
                 // A concordance repeats one row of markup per retained hit.
                 .merge(handlers::pattern_detail::routes().layer(CompressionLayer::new()))
                 // A sample result repeats one inspection fragment per token.

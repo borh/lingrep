@@ -151,14 +151,14 @@ impl QueryProjection<'_> {
         let mut attributes = self
             .selected
             .iter()
-            .filter(|key| catalog_attributes.contains(key) || schema.keys().contains(key))
+            .filter(|key| catalog_attributes.contains(key) || schema.kind_for_key(key).is_some())
             .cloned()
             .collect::<Vec<_>>();
         if self.all {
             attributes.extend_from_slice(schema.keys());
         }
         for key in self.additional.iter().collect::<BTreeSet<_>>() {
-            if schema.keys().contains(key) {
+            if schema.kind_for_key(key).is_some() {
                 attributes.push(key.clone());
             } else if !catalog_attributes.contains(key) {
                 super::query_support::write_warning(

@@ -63,8 +63,26 @@ impl BoundScan {
         scope: crate::search_scope::BoundScope,
         cancel: &CancellationFlag,
     ) -> Result<Self, ScanSetupError> {
+        Self::prepare_projecting(matcher, artifact, pool, scope, cancel, &[])
+    }
+
+    pub(crate) fn prepare_projecting(
+        matcher: &CompiledCatalog,
+        artifact: &lingrep_corpus::CorpusArtifact,
+        pool: &Arc<rayon::ThreadPool>,
+        scope: crate::search_scope::BoundScope,
+        cancel: &CancellationFlag,
+        extra: &[AttributeKey],
+    ) -> Result<Self, ScanSetupError> {
         let schema = artifact.token_schema().map_err(ScanSetupError::Schema)?;
-        let attributes = scan_projection_attributes(matcher, &schema);
+        let mut attributes = scan_projection_attributes(matcher, &schema);
+        if !extra.is_empty() {
+            let mut keys = attributes.to_vec();
+            keys.extend_from_slice(extra);
+            keys.sort_unstable();
+            keys.dedup();
+            attributes = keys.into();
+        }
         let bound = matcher
             .bind_with_projection(&schema, attributes.iter().cloned())
             .map_err(ScanSetupError::Bind)?;

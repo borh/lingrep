@@ -196,6 +196,9 @@ pub struct ReadyCorpus {
     tokens: Arc<PreparedTokenReader>,
     provenance: Arc<ProvenanceCache>,
     metadata_summary: MetadataSummaryMemo,
+    inventory:
+        crate::corpus_context::Memo<Arc<CorpusArtifact>, Arc<crate::conllu_fields::Inventory>>,
+    annotation_keys: crate::corpus_context::Memo<Arc<CorpusArtifact>, Vec<String>>,
 }
 
 impl std::fmt::Debug for ReadyCorpus {
@@ -209,6 +212,60 @@ impl std::fmt::Debug for ReadyCorpus {
 }
 
 impl ReadyCorpus {
+    pub(crate) async fn annotations(
+        &self,
+        store: &crate::state::RequestStore,
+    ) -> Result<Arc<crate::conllu_fields::Inventory>, CorpusError> {
+        let reader = self.tokens.clone();
+        let store = store.clone();
+        crate::corpus_context::detached_memo(
+            &self.inventory,
+            self.artifact.clone(),
+            Arc::ptr_eq,
+            move || async move {
+                let permit = store.coordinators.acquire_scan_permit().await;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    crate::conllu_fields::inventory(&reader).map(Arc::new)
+                })
+                .await
+                .map_err(|e| CorpusError::Io(std::io::Error::other(e)))?
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn completion_keys(
+        &self,
+        schema: &lingrep_core::token_match::TokenSchema,
+    ) -> Vec<String> {
+        let mut keys: Vec<_> = schema.keys().iter().map(ToString::to_string).collect();
+        if crate::conllu_fields::RAW
+            .iter()
+            .all(|k| schema.keys().contains(k))
+        {
+            let reader = self.tokens.clone();
+            let observed = crate::corpus_context::detached_memo(
+                &self.annotation_keys,
+                self.artifact.clone(),
+                Arc::ptr_eq,
+                move || async move {
+                    tokio::task::spawn_blocking(move || crate::conllu_fields::sample(&reader))
+                        .await
+                        .map_err(|e| CorpusError::Io(std::io::Error::other(e)))
+                },
+            )
+            .await
+            .unwrap_or_default();
+            for key in observed {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
+    }
+
     pub fn from_artifact(
         identity: CorpusIdentity,
         artifact: CorpusArtifact,
@@ -222,6 +279,8 @@ impl ReadyCorpus {
             tokens,
             provenance: Arc::new(ProvenanceCache::default()),
             metadata_summary: MetadataSummaryMemo::default(),
+            inventory: Arc::default(),
+            annotation_keys: Arc::default(),
         })
     }
 
@@ -370,6 +429,9 @@ struct RuntimeInner {
     provenance: Arc<ProvenanceCache>,
     /// Shared per-artifact document metadata summary cache (bounded by MAX_FIELDS).
     metadata_summary: MetadataSummaryMemo,
+    inventory:
+        crate::corpus_context::Memo<Arc<CorpusArtifact>, Arc<crate::conllu_fields::Inventory>>,
+    annotation_keys: crate::corpus_context::Memo<Arc<CorpusArtifact>, Vec<String>>,
 }
 
 impl RuntimeInner {
@@ -392,6 +454,8 @@ impl RuntimeInner {
             readiness_tx,
             provenance: Arc::new(ProvenanceCache::default()),
             metadata_summary: MetadataSummaryMemo::default(),
+            inventory: Arc::default(),
+            annotation_keys: Arc::default(),
         }
     }
 
@@ -550,6 +614,8 @@ impl CorpusRuntime {
                 tokens: Arc::clone(tokens),
                 provenance: Arc::clone(&self.inner.provenance),
                 metadata_summary: Arc::clone(&self.inner.metadata_summary),
+                inventory: Arc::clone(&self.inner.inventory),
+                annotation_keys: Arc::clone(&self.inner.annotation_keys),
             }),
             _ => None,
         }

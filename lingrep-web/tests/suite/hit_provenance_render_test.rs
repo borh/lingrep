@@ -21,6 +21,7 @@ use crate::render_security_support::{
 
 fn fragment(provenance: Option<HitProvenance>) -> String {
     HitDetailFragment {
+        tree: None,
         routes: Some(vec![]),
         dependency: None,
         lang: "ja",
@@ -32,8 +33,7 @@ fn fragment(provenance: Option<HitProvenance>) -> String {
         pattern_key: 0,
         id_prefix: "hit-capture-0-0".into(),
         tokens: Vec::new(),
-        capture_lanes: Vec::new(),
-        captures: Vec::new(),
+        captures: &[],
         graph_bindings: Vec::new(),
         provenance,
         read: "0.0.1".into(),
@@ -56,10 +56,37 @@ fn panel_shows_source_sections_and_metadata() {
         sections: Box::new(["methods".to_string()]),
     }));
     assert!(html.contains("provenance-panel"));
+    assert!(!html.contains("class=\"metadata-details\""));
     assert!(html.contains("00042.md"));
     assert!(html.contains("methods"));
     assert!(html.contains("year"));
     assert!(html.contains("2013"));
+}
+
+#[test]
+fn long_metadata_leads_with_a_citation_and_links_only_web_addresses() {
+    let html = fragment(Some(HitProvenance {
+        source: "source.txt".into(),
+        document: lingrep_web::provenance_view::metadata_fields(Some(
+            r#"{
+            "author":"Writer","title":"A < B","source_edition_year":1923,
+            "release":"abcdef","url":["https://example.org/?a=1&b=2","http://example.org/","javascript:alert(1)","//example.org/"]
+        }"#,
+        )),
+        divisions: Box::new([]),
+        sentence: Box::new([]),
+        sections: Box::new([]),
+    }));
+    let (summary, details) = html.split_once("</summary>").unwrap();
+    for text in ["Writer", "A &#60; B", "1923"] {
+        assert!(summary.contains(text), "{summary}");
+    }
+    assert!(!summary.contains("abcdef"));
+    assert!(details.contains("abcdef"));
+    assert!(details.contains(r#"href="https://example.org/?a=1&#38;b=2""#));
+    assert!(details.contains(r#"href="http://example.org/""#));
+    assert!(details.contains("<li>javascript:alert(1)</li>"));
+    assert!(details.contains("<li>//example.org/</li>"));
 }
 
 #[test]

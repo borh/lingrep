@@ -9,7 +9,7 @@
   {% if !metadata.is_empty() || metadata_omitted %}
   <details class="reading-metadata" data-reading-metadata>
     <summary data-i18n="reading.metadata">Document metadata</summary>
-    <dl>{% for field in metadata %}<div class="provenance-field"><dt>{{ field.key }}</dt><dd><ul class="provenance-values">{% for value in field.values %}<li>{{ value }}</li>{% endfor %}</ul></dd></div>{% endfor %}</dl>
+    <dl>{% for field in metadata %}{% include "partials/metadata_field.html" %}{% endfor %}</dl>
     {% if metadata_omitted %}<p data-i18n="reading.metadata_omitted">Some metadata exceeds the display limits.</p>{% endif %}
   </details>
   {% endif %}

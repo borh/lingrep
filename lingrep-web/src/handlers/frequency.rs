@@ -428,9 +428,7 @@ mod tests {
         assert!(routes(&frequencies).contains(help_dialog));
         assert_eq!(
             routes(&question).replace(r#" aria-current="page""#, ""),
-            routes(&frequencies)
-                .replace(r#" aria-current="page""#, "")
-                .replace(help_dialog, "")
+            routes(&frequencies).replace(r#" aria-current="page""#, "")
         );
         for html in [&question, &frequencies] {
             assert!(html.contains(r#"href="assets/questions/site.css""#));

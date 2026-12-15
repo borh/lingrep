@@ -1,0 +1,6 @@
+<div class="provenance-field">
+  <dt>{{ field.key }}</dt>
+  <dd><ul class="provenance-values">
+    {% for value in field.values %}<li>{% if field.is_web_url(value) %}<a href="{{ value }}" target="_blank" rel="noopener noreferrer">{{ value }}</a>{% else %}{{ value }}{% endif %}</li>{% endfor %}
+  </ul></dd>
+</div>

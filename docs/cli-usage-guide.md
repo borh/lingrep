@@ -1072,8 +1072,29 @@ CoNLL-U uses the integer-ID word rows directly. Multiword-token range rows
 and empty nodes are excluded from the linear token sequence. Enhanced
 dependencies can still refer to empty nodes. Queries need no analyzer or
 dictionary. `surface` preserves FORM, and `text` is the corresponding
-folded key. Known UD features are string-set `feat.*` attributes. Use
-`conllu.feats` and `conllu.misc` for the original fields.
+folded key. Use `[feat.Person[psor] has 1]` for first-person possessors
+or `[misc.lang=ja]` for a word marked `Lang=ja`. Direct input, stdin and
+prepared CoNLL-U corpora resolve these fields from the stored entries.
+The [CoNLL-U annotation reference](pattern-language-reference.md#conll-u-annotations)
+covers repeated attributes, morphology and Japanese long units.
+
+Workbench samples up to 12 sentences per prepared corpus for completion
+suggestions, with a 128 KiB projection limit per sentence and at most 256
+sampled keys. You can enter keys the sample missed. The dependency explorer
+uses the selected word’s annotations. Token inspection also shows the raw
+FEATS and MISC entries.
+
+Open **Annotations** beside the corpus name to count fields across all
+word rows, including words outside the active search scope. Expand a field
+to see how many words carry each displayed value. A repeated value counts
+once per word. **Add pattern** appends a new definition to the editor.
+The browser adds discovered keys to completion for the current page.
+
+The server caches the inventory for the open artifact. Counts cover the
+whole corpus. The value list keeps the first 64 distinct values of up to
+256 bytes per field within a shared 4 MiB budget and marks shortened lists.
+A scan exceeding 4,096 field names fails without returning partial counts.
+
 [Dependency constraints](pattern-language-reference.md#dependency-constraints)
 
 ### Soranoha bulk archives

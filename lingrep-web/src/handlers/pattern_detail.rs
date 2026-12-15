@@ -1,4 +1,3 @@
-use askama::Template;
 use axum::{
     Router,
     extract::{Path, State},
@@ -14,8 +13,7 @@ use crate::revision::{RevisionId, WorkbenchId};
 use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey};
 use crate::state::RequestStore;
 use crate::templates::{
-    CaptureInspectionFragment, HitDetailFragment, KwicCaptureData, KwicCaptureLaneData,
-    KwicTokenData, PatternDefinitionView, PatternDetailFragment, format_count,
+    HitDetailFragment, KwicTokenData, PatternDefinitionView, PatternDetailFragment, format_count,
 };
 use lingrep_core::corpus::SentenceId;
 
@@ -97,7 +95,9 @@ async fn hit_detail(
         .iter()
         .find(|(_, slot)| std::sync::Arc::ptr_eq(&slot.runtime, &runtime))
         .map(|(name, _)| name.as_str());
+    let tree = super::exploration::stored_tree(&ready, &inspector, reference.sentence_index).await;
     render_hit_detail(
+        tree,
         ready.language(),
         &workbench_id,
         revision,
@@ -122,6 +122,7 @@ fn debug_href(corpus: Option<&str>, workbench_id: &str, revision: u64, sentence:
 }
 
 fn render_hit_detail(
+    tree: Option<String>,
     lang: &str,
     workbench_id: &str,
     revision: u64,
@@ -134,45 +135,8 @@ fn render_hit_detail(
     read: String,
     debug_href: String,
 ) -> Response {
-    let captures = inspection
-        .captures
-        .iter()
-        .map(|capture| KwicCaptureData {
-            ordinal: capture.ordinal.index(),
-            name: capture.name.clone(),
-            text: capture.text.clone(),
-            start: capture.span.start,
-            end: capture.span.end,
-            grid_start: capture
-                .span
-                .start
-                .saturating_sub(inspection.visible_range.start)
-                + 1,
-            grid_span: capture.span.end.saturating_sub(capture.span.start).max(1),
-            detail_html: crate::templates::TrustedFragmentHtml::from_rendered(
-                CaptureInspectionFragment { capture }
-                    .render()
-                    .unwrap_or_default(),
-            ),
-        })
-        .collect::<Vec<_>>();
-    let capture_lanes = inspection
-        .capture_lanes
-        .iter()
-        .map(|lane| KwicCaptureLaneData {
-            captures: lane
-                .captures
-                .iter()
-                .filter_map(|ordinal| {
-                    captures
-                        .iter()
-                        .find(|capture| capture.ordinal == ordinal.index())
-                })
-                .cloned()
-                .collect(),
-        })
-        .collect();
     let fragment = HitDetailFragment {
+        tree,
         dependency: crate::graph_binding_view::DependencyView::new(
             reference.basic_dependency.as_deref(),
             &reference.graph_bindings,
@@ -205,8 +169,7 @@ fn render_hit_detail(
         pattern_key,
         id_prefix: format!("hit-capture-{pattern_key}-{reference_ordinal}"),
         tokens: inspection.tokens.iter().map(token_data).collect(),
-        capture_lanes,
-        captures,
+        captures: &inspection.captures,
         interpretations: &reference.interpretations,
         graph_bindings: reference
             .graph_bindings
@@ -222,9 +185,10 @@ fn render_hit_detail(
 
 fn route_node(
     inspection: &MatchInspection,
-    node: lingrep_core::corpus::conllu::EnhancedNodeId,
+    step: super::overlaps::RouteStep,
 ) -> crate::templates::RouteNode {
     use lingrep_core::corpus::conllu::EnhancedNodeId;
+    let node = step.node;
     let text = match node {
         EnhancedNodeId::Word { token_index } => {
             let mut chars = inspection
@@ -243,6 +207,7 @@ fn route_node(
         EnhancedNodeId::Empty { .. } => String::new(),
     };
     crate::templates::RouteNode {
+        edge: step.edge,
         id: node.spelling(),
         text,
     }

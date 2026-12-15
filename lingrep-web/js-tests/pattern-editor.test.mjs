@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  rewriteParts,
   applyCaptureKeyEdit,
   draftToRestore,
   summaryContext,
@@ -132,6 +133,13 @@ test("upos and dep.rel values complete and hover with the names in the shared la
   setValueNames(names);
   assert.equal(contextAt("verb := [upos=V|").kind, "pos-value");
   assert.equal(contextAt("verb := [lemma=猫 & upos=|").kind, "pos-value");
+  for (const source of ["[upos in {V|}]", "[upos in {NOUN, VE|}]", "[upos not in {NOUN,\n V|}]"]) {
+    const context = contextAt(source);
+    assert.equal(context.kind, "pos-value");
+    assert.ok(patternCompletionOptions(context).some(option => option.label === "VERB"));
+  }
+  assert.equal(contextAt("[dep.rel in {obj, ns|}]").kind, "rel-value");
+  assert.equal(contextAt("[lemma in {V|}]").kind, "none");
   const upos = patternCompletionOptions(contextAt("verb := [upos=|"));
   assert.deepEqual(upos.map((option) => option.label), [...new Set([...Object.keys(names["ud-v2"].upos), ...Object.keys(names.spacy.upos)])].sort());
   assert.equal(upos.find((option) => option.label === "ADP").info, "Adposition (格・係・副助詞)");
@@ -1030,4 +1038,19 @@ test("next_word describes directed adjacency and offers a signature in a where c
   assert.match(patternHoverInfo(source, source.indexOf("next_word"), "ja").detail, /直後/);
   assert.equal(signatureAt("p := v:[] o:[] where next_word($v, |").argIndex, 1);
   assert.ok(!completionsAtEnd("p := v:[] o:[] where not ").some(o => o.label === "next_word"));
+});
+
+test("rewrite preview isolates every changed operand and preserves source", () => {
+  const before = "猫 [upos in {NOUN, PROPN, PRON}]";
+  const after = "猫 [upos in {NOUN, PRON, PROPN}]";
+  const sources = [before + " " + before, after + " " + after];
+  const sides = rewriteParts(...sources);
+  for (const [index, parts] of sides.entries()) {
+    assert.equal(parts.map(p => p.text).join(""), sources[index]);
+    assert.deepEqual(parts.filter(p => p.changed).map(p => p.text),
+      index ? ["PRON", "PROPN", "PRON", "PROPN"] : ["PROPN", "PRON", "PROPN", "PRON"]);
+  }
+  for (const pair of [["a", "a\nb"], ["", "猫"], ["a  b", "a b"], ["a".repeat(5000), ""]]) {
+    assert.deepEqual(rewriteParts(...pair).map(parts => parts.map(p => p.text).join("")), pair);
+  }
 });

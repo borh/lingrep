@@ -31,7 +31,10 @@
   <div class="neighbors-summary">
     <p class="neighbors-count" role="status"><span data-i18n="neighbors.count" data-i18n-args='{"n": "{{ total }}"}'>Matching values: {{ total }}</span>{% if *truncated %} <span class="muted" data-i18n="neighbors.truncated" data-i18n-args='{"n": {{ max_rows }}}'>The {{ max_rows }} most similar are listed.</span>{% endif %}</p>
     {% if let Some(test) = test %}
-    <p class="neighbors-test"><span class="muted" data-i18n="neighbors.as_test">After an attribute:</span> <code class="neighbors-snippet">{{ test }}</code></p>
+    <p class="neighbors-test"><code class="neighbors-snippet">[{% if let Some(attribute) = file.vocabulary_attribute %}{{ attribute }}{% else %}lemma{% endif %} {{ test }}]</code>
+      <button type="button" class="link-button" data-copy-near data-i18n="neighbors.predicate">Copy LX predicate</button>
+      <button type="button" class="link-button" data-open-near data-i18n="neighbors.use">Open in Analysis tools</button>
+      <span class="copy-status" role="status"></span></p>
     {% endif %}
   </div>
   <table class="neighbors-table">
@@ -55,15 +58,20 @@
   {% endmatch %}
 
   <footer class="neighbors-file">
+    <details><summary data-i18n="neighbors.file">Word-vector file:</summary>
     <p><span class="muted" data-i18n="neighbors.file">Word-vector file:</span> <code>{{ file.name }}</code></p>
     {% if let Some(attribute) = file.vocabulary_attribute %}
     <p><span class="muted" data-i18n="neighbors.vocabulary_attribute">Vocabulary attribute:</span> <code>{{ attribute }}</code></p>
     {% endif %}
     <p><span class="muted" data-i18n="neighbors.declare">Add this line to the catalog to declare this file:</span></p>
     <pre class="definition-source"><code>{{ file.declaration }}</code></pre>
+    </details>
   </footer>
   {% when None %}
-  <p class="muted" data-i18n="neighbors.unconfigured">No word-vector file configured. Start the server with <code>--vectors PATH</code> or set <code>LINGREP_VECTORS_PATH</code>.</p>
+  <p data-i18n="neighbors.missing">Similar words require a word-vector file.</p>
+  <a href="workbench" data-i18n="views.alternative">Search patterns in Analysis tools</a>
+  <details><summary data-i18n="views.setup">Server setup</summary>
+  <p class="muted" data-i18n="neighbors.unconfigured">No word-vector file configured. Start the server with <code>--vectors PATH</code> or set <code>LINGREP_VECTORS_PATH</code>.</p></details>
   {% endmatch %}
 </section>
 {% endblock %}

@@ -153,7 +153,7 @@ pub struct Args {
     pub sample_nfc: bool,
 
     /// Maximum KWIC lines retained for each pattern
-    #[arg(long, default_value_t = 1_000)]
+    #[arg(long, default_value_t = 10_000)]
     pub max_kwic_lines_per_pattern: usize,
 
     /// Maximum number of Analysis tools page sessions retained at once

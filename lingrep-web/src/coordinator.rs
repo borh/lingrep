@@ -38,7 +38,7 @@ pub struct RevisionRequest {
     pub index_results: bool,
     pub expected_analysis_identity: Option<String>,
     pub expected_vectors_blake3: Option<blake3::Hash>,
-    /// None uses the configured ceiling; supplied values are clamped to 1..=ceiling.
+    /// Defaults to 1,000 lines and respects the server ceiling.
     pub retained: Option<usize>,
     pub run_options: RunOptions,
     pub search_scope: crate::search_scope::SearchScope,
@@ -51,7 +51,7 @@ pub(crate) struct Retained(usize);
 
 impl Retained {
     pub(crate) fn within(asked: Option<usize>, ceiling: usize) -> Self {
-        Self(asked.map_or(ceiling, |asked| asked.clamp(1, ceiling)))
+        Self(asked.unwrap_or(1_000).clamp(1, ceiling))
     }
 
     pub(crate) fn get(self) -> usize {

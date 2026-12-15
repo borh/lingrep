@@ -271,3 +271,18 @@ main{position:relative}
 }
 
 @media (pointer: coarse), (max-width: 40rem) { #toggle-source { min-height: 44px; } }
+
+#definition-preview { margin: .2rem 0; color: var(--soft); overflow-wrap: anywhere; }
+body:has(.result-panel) #definition-preview { display: none; }
+.pattern-picker .pattern-list { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.pattern-picker .pattern-button { width: auto; display: flex; gap: .5rem; align-items: baseline; }
+.pattern-picker .count { font-variant-numeric: tabular-nums; }
+
+.site-help-dialog{width:min(56rem,94vw);max-height:86dvh;padding:0;background:var(--ground);color:var(--ink);border:1px solid var(--rule)}
+.site-help-dialog::backdrop{background:rgb(0 0 0 / .5)}
+.site-help-header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;padding:.5rem 1rem;background:var(--ground);border-bottom:1px solid var(--rule)}
+.site-help-header h2,.site-help-dialog ul{margin:0}
+.site-help-content{padding:0 1rem 1rem;overflow-wrap:anywhere}
+.site-help-content pre{white-space:pre-wrap}
+.site-help-content [id]{scroll-margin-top:4rem}
+.help-toc ul{display:flex;flex-wrap:wrap;gap:.3rem 1rem;padding:0;list-style:none;margin-bottom:.75rem}

@@ -692,6 +692,9 @@ async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDri
                 Vec::new(),
             )
             .await?;
+        driver.find(By::Css("nav.routes a[href=help]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('#site-help[open] #help-pages')", "in-page help").await?;
+        driver.find(By::Css("#site-help button")).await?.click().await?;
         driver.find(By::Css(".boundary summary")).await?.click().await?;
         assert_eq!(
             follow_analysis_tools(&driver).await?,
@@ -703,6 +706,10 @@ async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDri
             "the minted link",
         )
         .await?;
+        assert_eq!(
+            driver.find(By::Css("nav.routes a[data-t=incumbentNav]")).await?.attr("href").await?,
+            driver.find(By::Id("incumbent")).await?.attr("href").await?
+        );
         assert_eq!(
             follow_analysis_tools(&driver).await?,
             json!({"pattern": edited, "corpus": "plain", "compounds": false})

@@ -4,12 +4,17 @@
 
 import { localize, onLocaleChange, t } from "./i18n.js";
 
-export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, overlaps }, translate) {
+export function matchTotal(counts) {
+    return counts.reduce((total, count) => total + BigInt(count), 0n);
+}
+
+export function runOptionsSummary({ retained, deriveCompounds, documentReach, policyDrops, indexResults, overlaps }, translate) {
     return [
         translate("editor.run_options_retained", { n: retained }),
         deriveCompounds && translate("editor.derive_compounds"),
         documentReach && translate("editor.document_reach"),
         policyDrops && translate("editor.policy_drops"),
+        indexResults && translate("editor.index_overlaps"),
         overlaps === "keep" && translate("editor.overlaps_keep"),
         overlaps === "longest" && translate("editor.overlaps_longest"),
     ].filter(Boolean).join(" · ");
@@ -183,22 +188,65 @@ if (typeof document !== "undefined") {
 
     // Copy-to-clipboard for inspection panels (capture lanes, token views).
     document.addEventListener("click", async (event) => {
-        const button = event.target.closest("[data-copy-text]");
+        const button = event.target.closest("[data-copy-text], [data-copy-near]");
         if (!button) return;
-        const region = button.closest(".inspection-target, .token-inspection");
+        const region = button.closest(".inspection-target, .token-inspection, .neighbors-test");
         const report = (key) => {
             const status = region && region.querySelector(".copy-status");
             if (status) status.textContent = t(key);
         };
         if (!navigator.clipboard) {
+            const snippet = region?.querySelector(".neighbors-snippet");
+            if (snippet) window.getSelection()?.selectAllChildren(snippet);
             report("editor.copy_unavailable");
             return;
         }
         try {
-            await navigator.clipboard.writeText(button.dataset.copyText);
+            await navigator.clipboard.writeText(button.dataset.copyText ?? region.querySelector("code").textContent);
             report("editor.copied");
         } catch (_error) {
             report("editor.copy_failed");
+        }
+    });
+
+    document.addEventListener("click", async event => {
+        const control = event.target.closest("[data-open-near], [data-sample-refused] + a, [data-t=questionNav]");
+        if (!control || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const snippet = control.closest(".neighbors-test")?.querySelector("code");
+        const pattern = snippet ? `similar := ${snippet.textContent}.` : document.querySelector("#sample-pattern")?.value;
+        const question = control.matches("[data-t=questionNav]");
+        const form = document.querySelector("[data-corpus-search]");
+        if (question && !form) return;
+        const request = question ? permalinkRequestForForm(form) : null;
+        if (request?.action === "report" || (!question && !pattern)) return;
+        const status = question ? form.querySelector(".permalink-status") : control.nextElementSibling;
+        const destination = new URL(question ? "./" : "workbench", location.href);
+        const params = new URLSearchParams(request?.body ?? permalinkRequestBody(pattern));
+        if (question) {
+            const scope = JSON.parse(params.get("search_scope") || "null");
+            if (scope?.included_sections || scope?.include_unlabelled === false) return;
+            const view = new URLSearchParams();
+            if (scope?.document != null) view.set("document", scope.document);
+            const selected = document.querySelector('.pattern-selector[aria-pressed="true"]');
+            if (selected) view.set("focus", selected.textContent);
+            if (params.has("overlaps")) view.set("overlaps", params.get("overlaps"));
+            destination.hash = view.toString();
+            for (const key of ["overlaps", "policy_drops", "document_reach", "compound_category"]) params.delete(key);
+        }
+        event.preventDefault();
+        status.textContent = t("editor.creating_link");
+        try {
+            const response = await fetch("api/permalink", {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: params.toString(),
+            });
+            const { path } = await response.json();
+            if (!response.ok || !path?.startsWith("?")) throw new Error();
+            destination.search = path;
+            location.assign(destination.href);
+        } catch {
+            status.textContent = t("editor.link_failed");
         }
     });
 
@@ -428,6 +476,17 @@ if (typeof document !== "undefined") {
     })();
 
     document.addEventListener("click", (event) => {
+        const anchor = event.target.closest('[data-site-help] a[href^="#"]');
+        if (anchor) {
+            event.preventDefault();
+            const heading = document.getElementById(anchor.hash.slice(1));
+            if (heading) {
+                heading.tabIndex = -1;
+                heading.focus({ preventScroll: true });
+                heading.scrollIntoView();
+            }
+            return;
+        }
         const link = event.target.closest("[data-site-help-open]");
         if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         const dialog = document.querySelector("[data-site-help]");
@@ -615,17 +674,49 @@ if (typeof document !== "undefined") {
     })();
 
     (function () {
+        const strip = document.querySelector("[data-tool-tabs]");
+        if (!strip) return;
+        const tools = document.querySelector(".mobile-tools");
+        tools?.addEventListener("click", () => {
+            tools.setAttribute("aria-expanded", String(tools.getAttribute("aria-expanded") !== "true"));
+        });
+        const tabs = [...strip.querySelectorAll('[role="tab"]')];
+        function select(tab) {
+            for (const item of tabs) {
+                const active = item === tab;
+                item.setAttribute("aria-selected", String(active));
+                item.tabIndex = active ? 0 : -1;
+                const panel = document.getElementById(item.getAttribute("aria-controls"));
+                panel.hidden = !active;
+                if (active) panel.dispatchEvent(new Event("toggle"));
+            }
+            document.querySelector("[data-run-options-summary]").hidden = tab === tabs[0];
+        }
+        for (const [index, tab] of tabs.entries()) {
+            tab.addEventListener("click", () => select(tab));
+            tab.addEventListener("keydown", event => {
+                const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                const target = tabs[(next + tabs.length) % tabs.length];
+                target.focus();
+                select(target);
+            });
+        }
         const render = () => {
             const control = document.querySelector("[data-run-options]");
             const form = control?.closest("form");
             if (!form) return;
-            control.querySelector("[data-run-options-summary]").textContent = runOptionsSummary({
+            const summary = runOptionsSummary({
                 retained: form.querySelector("select[name=retained]").value,
                 deriveCompounds: form.querySelector("input[name=derive_compounds]").checked,
                 documentReach: form.querySelector("input[name=document_reach]").checked,
                 policyDrops: form.querySelector("input[name=policy_drops]").checked,
+                indexResults: form.querySelector("input[name=index_results]").checked,
                 overlaps: form.querySelector("select[name=overlaps]").value,
             }, t);
+            form.querySelector("[data-run-options-summary]").textContent = summary;
+            form.querySelector(".mobile-options").textContent = summary;
         };
         document.addEventListener("change", (event) => {
             if (event.target.closest?.("[data-run-options]")) render();
@@ -722,6 +813,38 @@ if (typeof document !== "undefined") {
             let checked = null;
             let posting = false;
             let stopOnArrival = false;
+            let revealResults = false;
+            let preferred = new URLSearchParams(location.hash.slice(1)).get("pattern");
+            document.addEventListener("htmx:afterSettle", event => {
+                if (event.detail.target?.id !== "detail-body") return;
+                if (preferred) {
+                    const button = [...document.querySelectorAll(".pattern-selector")].find(item => item.textContent === preferred);
+                    preferred = null;
+                    if (button?.getAttribute("aria-pressed") === "false") {
+                        button.click();
+                        return;
+                    }
+                }
+                if (revealResults) {
+                    revealResults = false;
+                    const first = event.detail.target.querySelector(".kwic-row");
+                    if (first && document.activeElement === bar()) {
+                        bar().scrollIntoView({ block: "start" });
+                        first.scrollIntoView({ block: "nearest", inline: "nearest" });
+                    }
+                }
+            });
+            let showResults = false;
+            document.addEventListener("htmx:oobAfterSwap", event => {
+                if (event.detail.target?.id !== "results" || !showResults) return;
+                showResults = false;
+                if (!matchMedia("(max-width: 63.999rem)").matches ||
+                    search.querySelector(".cm-content:focus, textarea:focus") ||
+                    !event.detail.target.querySelector("#pattern-rows")) return;
+                setCollapsed(true, { persist: false });
+                bar()?.focus({ preventScroll: true });
+                revealResults = true;
+            });
             const run = () => {
                 if (!pending || composing || posting || !live.checked) return;
                 if (!checked?.trim() || checked !== pattern().value) return;
@@ -735,14 +858,18 @@ if (typeof document !== "undefined") {
                     delete search.dataset.liveSubmitting;
                 }
             };
+            search.querySelector("[data-run-options]")?.addEventListener("change", () => {
+                pending = true;
+                run();
+            });
             pattern().addEventListener("input", () => {
                 pending = true;
                 checked = null;
             });
             pattern().addEventListener("pattern:valid", (event) => {
-                if (event.detail.source !== pattern().value || event.detail.reason === "submit") return;
+                if (event.detail.source !== pattern().value) return;
                 checked = event.detail.source;
-                run();
+                if (event.detail.reason !== "submit") run();
             });
             search.addEventListener("compositionstart", () => { composing = true; });
             search.addEventListener("compositionend", () => {
@@ -753,6 +880,7 @@ if (typeof document !== "undefined") {
             search.addEventListener("htmx:beforeRequest", (event) => {
                 if (event.detail.elt !== search) return;
                 pending = false;
+                showResults = !search.hasAttribute("data-live-submitting");
                 posting = true;
                 stopOnArrival = false;
                 const previous = document.getElementById("search-stream");
@@ -917,9 +1045,11 @@ if (typeof document !== "undefined") {
                 if (stream) stream.dataset.streamFinished = "true";
                 const jump = document.querySelector("[data-results-jump]");
                 if (jump) {
-                    const counts = event.detail.target.querySelectorAll("#pattern-rows .pattern-count");
-                    jump.querySelector("strong").textContent = counts.length === 1 ? counts[0].textContent : "";
-                    jump.hidden = false;
+                    const rows = event.detail.target.querySelectorAll("#pattern-rows [data-exact-total]");
+                    const total = matchTotal(Array.from(rows, row => row.dataset.exactTotal));
+                    jump.querySelector("strong").textContent = total.toLocaleString(document.documentElement.lang);
+                    jump.hidden = !event.detail.target.querySelector(".results-explorer");
+                    jump.href = rows.length ? "#detail-body" : "#results";
                 }
             }
         });

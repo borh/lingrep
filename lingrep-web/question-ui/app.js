@@ -572,21 +572,49 @@ function updateCorpus() {
         configRefresh = setTimeout(() => void refreshConfiguration(), 1500);
 }
 let workbenchMinted = null, workbenchShown = '', workbenchTimer;
-const workbenchBody = () => workbenchLinkRequest($('#source').value, $('#corpus').value, draftOverlaps);
+const analysisLink = $('nav.routes [data-t="incumbentNav"]');
+const workbenchBody = () => {
+    const params = new URLSearchParams(workbenchLinkRequest($('#source').value, $('#corpus').value, draftOverlaps));
+    const clause = controls?.where() || '', document = activeLimit()?.document;
+    if (clause || document != null)
+        params.set('search_scope', JSON.stringify(document != null ? { document } : { clause }));
+    return params.toString();
+};
+function selectedLink(href) {
+    const run = state.current;
+    const pattern = activeLimit()?.pattern ?? (run?.source === $('#source').value ? selection.get(run.id) : null);
+    return pattern ? href.split('#')[0] + '#' + new URLSearchParams({ pattern }) : href;
+}
 function mintWorkbenchLink() {
     clearTimeout(workbenchTimer);
     const body = workbenchBody();
     if (workbenchMinted?.body === body)
         return workbenchMinted.href;
-    const href = fetch(serviceURL('api/permalink'), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }).then(response => response.json()).then(payload => workbenchHref(payload)).catch(() => null).then(href => href ?? serviceURL('workbench'));
+    const href = fetch(serviceURL('api/permalink'), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }).then(response => response.json()).then(payload => workbenchHref(payload)).catch(() => null);
     const minted = workbenchMinted = { body, href };
-    void href.then(value => { if (workbenchMinted === minted) {
-        $('#incumbent').href = value;
-        workbenchShown = body;
-    } });
+    void href.then(value => {
+        if (workbenchMinted === minted) {
+            if (!value) {
+                workbenchMinted = null;
+                return;
+            }
+            analysisLink.href = $('#incumbent').href = selectedLink(value);
+            workbenchShown = body;
+        }
+    });
     return href;
 }
 function scheduleWorkbenchLink() { clearTimeout(workbenchTimer); workbenchTimer = setTimeout(() => void mintWorkbenchLink(), 250); }
+function showLinkError() {
+    $('#error').hidden = false;
+    $('#error').textContent = locale === 'ja' ? '検索を引き継げませんでした。もう一度お試しください。' : 'Could not open this search in Analysis tools. Try again.';
+}
+analysisLink.addEventListener('click', event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || workbenchShown === workbenchBody())
+        return;
+    event.preventDefault();
+    void mintWorkbenchLink().then(href => href ? location.assign(selectedLink(href)) : showLinkError());
+});
 $('#incumbent').addEventListener('click', event => {
     if (workbenchShown === workbenchBody() || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
         return;
@@ -594,8 +622,12 @@ $('#incumbent').addEventListener('click', event => {
     const tab = window.open('about:blank', '_blank');
     if (tab)
         tab.opener = null;
-    void mintWorkbenchLink().then(href => { if (tab)
-        tab.location.href = href; });
+    void mintWorkbenchLink().then(href => { if (!href) {
+        tab?.close();
+        showLinkError();
+    }
+    else if (tab)
+        tab.location.href = selectedLink(href); });
 });
 const servedCatalog = () => ({ source: config.source, fingerprint: config.catalog_fingerprint });
 let changedCatalog = null;
@@ -642,6 +674,10 @@ function updateDraft(commit = true) {
     if (!definitionMenu.hidden)
         renderDefinitionMenu();
     renderLimits(limit);
+    const previewNames = menuDefinitions().filter(d => !d.count_only).map(d => d.name);
+    const preview = $('#definition-preview');
+    preview.hidden = !!state.current || !!limit?.pattern || !previewNames.length;
+    preview.textContent = previewNames.slice(0, 4).join(' · ') + (previewNames.length > 4 ? ` +${previewNames.length - 4}` : '');
     const dirty = state.current && (source !== state.current.source || (controls?.where() ?? $('#where').value) !== state.current.where || $('#corpus').value !== state.current.dataset || draftOverlaps !== ranRecipe?.overlaps || (limit?.pattern ?? null) !== (ranRecipe?.pattern ?? null) || (limit?.document ?? null) !== (ranRecipe?.document ?? null));
     $('#draft-badge').hidden = !dirty;
     $('#draft-badge').textContent = state.completed ? t('edited') : (locale === 'ja' ? '変更あり・未検索' : 'Edited · not searched yet');
@@ -1051,22 +1087,36 @@ function render(force = false) {
         if (autoChosen.has(run.id) && !matched.includes(chosen) && matched.length)
             chosen = matched.reduce((best, name) => run.counts[name] > run.counts[best] ? name : best);
         selection.set(run.id, chosen);
+        if (run === state.current && workbenchShown)
+            analysisLink.href = $('#incumbent').href = selectedLink(analysisLink.href);
         const rail = $('.pattern-list', panel);
         const picker = $('.pattern-picker', panel);
         picker.hidden = definitionNames.length < 2;
         const summary = $('summary', picker);
         const reach = run.phase === 'complete' ? (locale === 'ja' ? `${count(definitionNames.length)} 定義中 ${count(matched.length)} 定義に用例` : `${count(matched.length)} of ${count(definitionNames.length)} definitions have matches`) : '';
-        setConcordanceText(summary, chosen);
+        const compact = definitionNames.length > 1 && definitionNames.length <= 4;
+        if (definitionNames.length > 1 && !picker.hasAttribute('data-initialized')) {
+            picker.open = compact;
+            picker.dataset.initialized = '';
+        }
+        const total = count(Object.values(run.counts).reduce((sum, value) => sum + value, 0));
+        const aggregate = locale === 'ja' ? `${definitionNames.length} 定義 · 合計 ${total} 件` : `${total} matches across ${definitionNames.length} definitions`;
+        const updateSummary = () => setConcordanceText(summary, run.phase === 'complete' ? `${picker.open ? '' : chosen + ' · '}${aggregate}` : chosen);
+        picker.ontoggle = updateSummary;
+        updateSummary();
         const coverage = $('.pattern-reach', picker);
         setConcordanceText(coverage, reach);
-        coverage.hidden = !reach;
+        coverage.hidden = !reach || matched.length === definitionNames.length;
         // Once the counts are final, definitions with matches come first.
         const ordered = run.phase === 'complete' ? [...definitionNames].sort((a, b) => (run.counts[b] ?? 0) - (run.counts[a] ?? 0)) : definitionNames;
         if (renderSignatures.get(rail) !== JSON.stringify(ordered)) {
             rail.innerHTML = ordered.map(name => `<button class="pattern-button" type="button" data-pattern="${escape(name)}"><span>${escape(name)}</span><span class="count"></span></button>`).join('');
             renderSignatures.set(rail, JSON.stringify(ordered));
             for (const button of rail.querySelectorAll('button'))
-                button.addEventListener('click', () => { autoChosen.delete(run.id); preferredPattern = button.dataset.pattern ?? ''; selection.set(run.id, preferredPattern); picker.open = false; summary.focus({ preventScroll: true }); void navigateView(hrefFor(run, { ...defaultView(), layout: resultLayout(run), pattern: preferredPattern }), true); });
+                button.addEventListener('click', () => { autoChosen.delete(run.id); preferredPattern = button.dataset.pattern ?? ''; selection.set(run.id, preferredPattern); if (!compact) {
+                    picker.open = false;
+                    summary.focus({ preventScroll: true });
+                } void navigateView(hrefFor(run, { ...defaultView(), layout: resultLayout(run), pattern: preferredPattern }), true); });
         }
         for (const button of rail.querySelectorAll('button')) {
             button.setAttribute('aria-pressed', String(button.dataset.pattern === chosen));
@@ -2457,6 +2507,26 @@ async function readDocument(scope, path = null) {
             target.setAttribute('aria-busy', 'false');
     }
 }
+const siteHelp = $('#site-help');
+$('[data-site-help-open]').addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+        return;
+    event.preventDefault();
+    siteHelp.showModal();
+    void localizeReader(siteHelp).catch(() => { });
+});
+siteHelp.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link)
+        return;
+    event.preventDefault();
+    const heading = document.getElementById(link.hash.slice(1));
+    if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView();
+    }
+});
 async function localizeReader(root) {
     let dict, requested;
     do {
@@ -3104,10 +3174,13 @@ async function init() {
             params = seeded('');
             params.set('notice', `${reason}${ja ? '既定の問いを表示しています。' : ' The default question is shown instead.'}`);
         }
+    preferredPattern = params.get('focus') ?? '';
     changedCatalog = resolveCatalog(params, servedCatalog()).changed;
     keptPresentation = params.get('presentation');
     $('#catalog-notice').hidden = changedCatalog === null;
-    const initialView = parseView(params.get('view'));
+    const initialView = preferredPattern && !params.has('view')
+        ? { ...defaultView(), pattern: preferredPattern }
+        : parseView(params.get('view'));
     viewLocation = initialView;
     const seededQuestion = !!seed && !params.has('evidence') && !params.has('attempt') && !params.has('sections');
     if (params.get('fresh') === '1')

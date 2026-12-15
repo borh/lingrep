@@ -54,7 +54,7 @@ async fn inspect(
     reference_ordinal: usize,
     token_index: usize,
 ) -> Result<TokenInspectionFragment, Response> {
-    let (_snapshot, inspector, ready, runtime) = bound_inspector(store, &workbench, revision)
+    let (snapshot, inspector, ready, runtime) = bound_inspector(store, &workbench, revision)
         .await
         .map_err(inspection_response)?;
     let pattern = PatternKey::new(pattern_index)
@@ -74,5 +74,53 @@ async fn inspect(
         }
         Err(other) => return Err(inspection_response(other.into())),
     };
-    Ok(TokenInspectionFragment::new(inspection))
+    let mut fragment = TokenInspectionFragment::new(inspection);
+    if let Some(reference) = snapshot.match_ref(pattern, reference_ordinal)
+        && let Ok(schema) = ready.artifact.token_schema()
+        && crate::conllu_fields::RAW
+            .iter()
+            .all(|key| schema.keys().contains(key))
+    {
+        let reader = inspector.reader_clone();
+        let ordinal = reference.sentence_index;
+        let words = tokio::task::spawn_blocking(move || {
+            reader.sentence_projection_bounded(ordinal, &*crate::conllu_fields::RAW, 128 * 1024)
+        })
+        .await;
+        if let Ok(Ok(Some(words))) = words {
+            use lingrep_core::token_match::{AttributeValueRef, TokenSequence};
+            for (key, value) in crate::conllu_fields::fields(&words, token_index) {
+                let text = match &value {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Array(values) => values
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => continue,
+                };
+                fragment.machine_copy.push_str(&format!("\n{key}={text}"));
+                fragment.annotations.push((key, text));
+            }
+            if !fragment.annotations.is_empty() {
+                fragment.inspection.groups = fragment
+                    .inspection
+                    .groups
+                    .into_vec()
+                    .into_iter()
+                    .filter(|group| group.fields.iter().any(|field| field.value.is_some()))
+                    .collect();
+            }
+            for key in crate::conllu_fields::RAW.iter() {
+                if let Some(AttributeValueRef::StringSet(values)) =
+                    words.value_key(token_index, key)
+                {
+                    fragment
+                        .raw_entries
+                        .extend(values.iter().map(|v| format!("{key} · {v}")));
+                }
+            }
+        }
+    }
+    Ok(fragment)
 }

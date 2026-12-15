@@ -197,6 +197,75 @@ comments within the key.
   a `key:` capture projection the first segment also cannot be `first`,
   `last`, or `span`, which `$c.first.norm` reads as the capture component.
 
+### CoNLL-U annotations
+
+CoNLL-U word rows expose additional keys on demand. A key can be valid
+even when no word in the corpus has a value for it. Check spelling and
+case when a test returns no matches. Missing values follow the usual
+absence rules. A projection can request up to 255 keys including display
+and execution fields. The stored token schema and its digest stay unchanged.
+
+| CoNLL-U entry | LX test | Meaning |
+|---|---|---|
+| `Number[psor]=Plur,Sing` | `[feat.Number[psor] has Sing]` | One member of a layered FEATS value |
+| `Clitic=Yes` in FEATS | `[feat.Clitic has Yes]` | A corpus-specific feature |
+| `Lang=ja` in MISC | `[misc.lang=ja]` | One distinct value for Lang |
+| `Tag=a\|Tag=b` in MISC | `[miscset.tag has b]` | One of several values for Tag |
+| `SpaceAfter=No` | `[misc.space.after=No]` | A word-level spacing annotation |
+
+To group by a complete FEATS value, use `featvalue.verb.form` for
+`VerbForm` or `layer.psor.number` for `Number[psor]`. For example,
+`key: [$w.layer.psor.number]` groups `w:[feat.Number[psor] has Sing]`
+under the recorded value, so `Plur,Sing` and `Sing` form separate groups.
+Conflicting entries for one feature have no scalar value.
+
+For `misc.` and `miscset.`, each dotted segment starts an uppercase
+letter in the original name. For example, `misc.m.seg` reads `MSeg`.
+Names outside this convention use `raw.x` followed by lowercase hexadecimal
+UTF-8 bytes. Thus `misc.raw.x6c616e67` reads lowercase `lang`, distinct
+from `Lang`. Completion supplies the encoded key. The first equals sign
+separates name and value. Commas and additional equals signs stay in
+the MISC value. Use a scalar key such as `key: [$w.misc.lang]` for
+grouping. If a word has conflicting values for Lang, the scalar is
+absent and `miscset.lang` still exposes each value.
+
+`conllu.feats` and `conllu.misc` retain the original entries as sets,
+including bare MISC items. Sets preserve neither order nor duplicate
+multiplicity. Use these keys for names exceeding the 255-byte LX key
+limit or for records without a recognized structure.
+
+When `MSeg` and `MGloss` have corresponding hyphen and equals boundaries,
+`morph.segment` and `morph.gloss` expose their members. For example,
+`[morph.gloss has PL]` matches a plural gloss. Two membership tests on
+the same word may refer to different morphemes.
+
+Use `morph.pair` to require a segment and its gloss at the same position.
+For `MSeg=dog-s|MGloss=dog-PL`, `[morph.pair has s:PL]` matches and
+`[morph.pair has dog:PL]` does not. Each value joins the segment and
+gloss with a colon. In the segment, a literal backslash or colon carries
+a backslash prefix. The Workbench writes the LX escapes for you.
+Missing or mismatched boundaries leave the pair set empty. The original
+entries remain searchable in `conllu.misc`.
+
+For Japanese `UnidicInfo`, the ten-column CSV layout provides
+`unidic.lform`, `unidic.lemma`, `unidic.orth`, `unidic.orthbase`,
+`unidic.pron`, `unidic.pronbase`, `unidic.form`, `unidic.formbase`,
+`luw.reading` and `luw.lemma`, in order. Empty cells are absent.
+Packed long-unit rows with aligned semicolon-separated components use
+`suw.*` sets for the first eight columns, for example
+`[suw.lemma has 感]`. Ambiguous escaped components and mismatched
+component counts fall back to the original entry.
+
+In short-unit treebanks, each component word can carry the same long-unit
+lemma. Use an annotated whole span to count the compound once.
+
+```pattern
+component := [luw.lemma=圧力勾配].
+
+within_span: {kind: "luw", position: "whole"}
+compound := [luw.lemma=圧力勾配]+.
+```
+
 ### Attribute modes
 
 `=` and `!=` take literals only, `in` and `not in` take sets, and `~` and `!~`

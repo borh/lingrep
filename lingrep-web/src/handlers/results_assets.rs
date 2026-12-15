@@ -35,6 +35,11 @@ const HTMX_EXT_SSE_JS: &[u8] = include_bytes!(concat!(
 
 const ASSETS: &[AssetEntry] = &[
     (
+        "/dependency-explorer.js",
+        include_bytes!("../../assets/dependency-explorer.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
         "/condition-picker.js",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

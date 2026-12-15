@@ -213,6 +213,24 @@ and `--arm-b`. Choose a single block count with `--ladder N`. For example,
 0.98–1.02 after exactly six balanced blocks. Calibration covers the primary
 catalog only.
 
+Check the timer resolution before sealing a short workload. With GNU time
+reporting hundredths of a second, one tick is about 8% of a 0.13 s run.
+For the UD agreement check, build a separate prepared corpus from six
+individually named copies of the same English EWT input. Use that artifact
+for `patterns/processing/english-agreement.lx` in both the calibration and
+the comparison. Seal 16 balanced calibration blocks with `--ladder 16`
+and `--calibration-wall-tolerance-pct 2`. Repeating the input lengthens
+the timing sample without increasing linguistic coverage.
+
+On Linux, peak RSS includes resident pages of the executable. If identical
+builds give different peaks, compare the executable mappings in
+`/proc/PID/smaps` separately from timed runs. To control file placement,
+create both campaign directories on the same executable tmpfs with room
+for the frozen binaries, outputs and measurements. Check the mount with
+`findmnt -T "$parent"` before passing `--dir "$parent/calibration"` and
+`--dir "$parent/comparison"`. Keep the full peak RSS ceiling. Archive both
+directories before reboot and preserve the sealed paths for verification.
+
 `--warmup-runs-per-arm N` seals the warm-up count when declaring a campaign
 (default: 1; minimum: 1). Before recording measurements for a catalog, `run`
 executes that many untimed runs of each arm with the measured command,

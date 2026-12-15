@@ -14,6 +14,9 @@ export function scopeWithPreset(scope, preset, labels, preferred) {
 }
 
 export function readScope(control) {
+    if (control.dataset?.document != null) {
+        return { included_sections: null, include_unlabelled: true, document: Number(control.dataset.document) };
+    }
     const inputs = [...control.querySelectorAll("[data-scope-include]")];
     const selected = inputs.filter(input => input.checked).map(input => input.value).sort();
     const scope = {
@@ -30,6 +33,8 @@ let appliedScope;
 let submittedScope;
 
 function seed(control, scope) {
+    if (scope.document != null) control.dataset.document = String(scope.document);
+    else delete control.dataset.document;
     const clause = control.querySelector("[data-scope-clause]");
     if (clause) clause.value = scope.clause ?? "";
     control.querySelector("[data-scope-unlabelled]").checked = scope.include_unlabelled;
@@ -62,7 +67,8 @@ function update(control) {
     }
     const sections = scope.included_sections === null && scope.include_unlabelled
         ? t("scope.all") : labels.join(", ") || t("scope.none");
-    summary.textContent = scope.clause ? `${sections} · ${t("scope.where")} ${scope.clause}` : sections;
+    summary.textContent = scope.document != null ? t("frequency.document", { id: scope.document })
+        : scope.clause ? `${sections} · ${t("scope.where")} ${scope.clause}` : sections;
     control.querySelector("[data-scope-pending]").hidden = encoded === appliedScope;
     control.dispatchEvent(new CustomEvent("scope:updated", { bubbles: true }));
 }

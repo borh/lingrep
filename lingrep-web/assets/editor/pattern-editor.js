@@ -5,6 +5,8 @@ const SUBMIT_WAIT_MS = 3000;
 const CHECK_DELAY_MS = 400;
 const encoder = new TextEncoder();
 const states = new WeakMap();
+// A permalink can finish its search while the editor grammar is still loading.
+const corpusRun = {};
 const releasing = new WeakSet();
 const assetUrl = (path) => new URL(path, import.meta.url).href;
 
@@ -205,12 +207,12 @@ function markDraftResults(state) {
   // while the editor holds a different one.
   document.getElementById("search-status")?.toggleAttribute(
     "data-draft",
-    state.submittedSource !== undefined && state.submittedSource !== state.source(),
+    corpusRun.submittedSource !== undefined && corpusRun.submittedSource !== state.source(),
   );
   const notice = document.getElementById("results-stale");
   if (!notice || !document.querySelector("#results:not(:empty)")) return;
   if (document.querySelector("#results [data-idle-start]")) return;
-  if (state.completedSource === state.source()) {
+  if (corpusRun.completedSource === state.source()) {
     notice.querySelector("[data-key-draft]")?.remove();
     return;
   }
@@ -1194,8 +1196,8 @@ function patternCompare(state, textarea) {
   };
   panel.querySelector("[data-compare-run]").addEventListener("click", () => {
     const source = state.source();
-    if (state.submittedSource === undefined) return say("diff.no_search");
-    if (state.submittedSource === source) return say("diff.same");
+    if (corpusRun.submittedSource === undefined) return say("diff.no_search");
+    if (corpusRun.submittedSource === source) return say("diff.same");
     const form = textarea.closest("form");
     const field = (name) => form?.querySelector(`[name="${name}"]`)?.value ?? "";
     say("diff.running");
@@ -1204,7 +1206,7 @@ function patternCompare(state, textarea) {
       target: body,
       swap: "innerHTML",
       values: {
-        a: state.submittedSource,
+        a: corpusRun.submittedSource,
         b: source,
         corpus: field("corpus"),
         level: panel.querySelector("[data-compare-level]").value,
@@ -1231,7 +1233,7 @@ function patternDiagram(state, textarea) {
     note.textContent = key ? t(key) : "";
   };
   const load = async () => {
-    if (!panel.open) return;
+    if (panel.matches("details:not([open]), [hidden]")) return;
     const source = state.source();
     const offset = state.view?.state.selection.main.head ?? textarea.selectionStart ?? 0;
     const definition = definitionAtOffset(source, offset);
@@ -1615,6 +1617,13 @@ export function patternCompletionContext(source, pos) {
   }
   const segment = source.slice(lastBoundary + 1, from);
   const guard = edgeStart >= 0 && bracketDepth === 2 && source.slice(edgeStart + 2, from).match(PATH_START);
+  if (bracketDepth > 0 && (source[lastBoundary] === "{" || source[lastBoundary] === ",")) {
+    const list = source.slice(0, lastBoundary + 1).match(/([\p{L}\p{N}_.]+)\s+(?:not\s+)?in\s*\{[^{}\]]*$/u);
+    if (list) {
+      const kind = list[1] === "upos" ? "pos-value" : list[1] === "dep.rel" ? "rel-value" : "none";
+      return { kind, from, word };
+    }
+  }
   const assignment = segment.match(/^\s*([\p{L}\p{N}_.]+)\s*=\s*$/u);
   if (assignment && (bracketDepth > 0 || parenDepth > 0)) {
     const attribute = assignment[1].toLowerCase();
@@ -2512,7 +2521,7 @@ function renderInspection(state) {
   panel.hidden = !item;
   panel.replaceChildren();
   if (!item) return;
-  const title = document.createElement("summary");
+  const title = document.createElement(panel.matches("details") ? "summary" : "strong");
   title.textContent = t("editor.inspect", { name: item.name });
   const list = document.createElement("dl");
   const row = (label, value) => {
@@ -2810,6 +2819,41 @@ function rewriteHint(mode) {
   return t("editor.format_hint");
 }
 
+export function rewriteParts(source, proposed) {
+  const tokenize = text => text.match(/[\p{L}\p{N}\p{M}_]+|[^\S\n]+|./gsu) ?? [];
+  const a = tokenize(source), b = tokenize(proposed);
+  const sides = [[], []];
+  function add(parts, text, changed) {
+    if (!text) return;
+    if (parts.at(-1)?.changed === changed) parts.at(-1).text += text;
+    else parts.push({ text, changed });
+  }
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      add(sides[0], a[i++], false);
+      add(sides[1], b[j++], false);
+      continue;
+    }
+    // Bound the search for the next shared token even on large pasted catalogs.
+    let left = 1, right = 1;
+    if (a[i + 1] !== b[j + 1]) {
+      for (let skip = 1; skip <= 32; skip++) {
+        if (a[i + skip] === b[j]) { left = skip; right = 0; break; }
+        if (b[j + skip] === a[i]) { left = 0; right = skip; break; }
+        if (a[i + skip] === b[j + skip]) break;
+      }
+    }
+    add(sides[0], a.slice(i, i + left).join(""), true);
+    add(sides[1], b.slice(j, j + right).join(""), true);
+    i += left;
+    j += right;
+  }
+  add(sides[0], a.slice(i).join(""), true);
+  add(sides[1], b.slice(j).join(""), true);
+  return sides;
+}
+
 function previewRewrite(mode, source, proposed) {
   const dialog = document.createElement("dialog");
   dialog.className = "pattern-preview";
@@ -2819,19 +2863,18 @@ function previewRewrite(mode, source, proposed) {
   const description = document.createElement("p");
   description.textContent = rewriteHint(mode);
   dialog.append(title, description);
-  const before = source.split("\n");
-  const after = proposed.split("\n");
-  let index = 0;
-  while (index < before.length && before[index] === after[index]) index++;
-  for (const [label, lines] of [["editor.before", before], ["editor.after", after]]) {
+  for (const [side, parts] of rewriteParts(source, proposed).entries()) {
     const heading = document.createElement("strong");
-    heading.textContent = t(label);
+    heading.textContent = t(side ? "editor.after" : "editor.before");
     const code = document.createElement("pre");
     code.tabIndex = 0;
-    const mark = document.createElement("mark");
-    mark.textContent = lines[index] ?? "";
-    code.append(lines.slice(0, index).join("\n"), index && index < lines.length ? "\n" : "", mark);
-    if (index + 1 < lines.length) code.append("\n", lines.slice(index + 1).join("\n"));
+    code.className = side ? "rewrite-after" : "rewrite-before";
+    for (const { text, changed } of parts) {
+      if (!changed) { code.append(text); continue; }
+      const mark = document.createElement("mark");
+      mark.textContent = text;
+      code.append(mark);
+    }
     dialog.append(heading, code);
   }
   const cancel = document.createElement("button");
@@ -2851,8 +2894,8 @@ function previewRewrite(mode, source, proposed) {
       resolve(dialog.returnValue === "apply");
     };
     dialog.showModal();
-    for (const mark of dialog.querySelectorAll("mark")) {
-      mark.scrollIntoView({ block: "nearest" });
+    for (const code of dialog.querySelectorAll("pre")) {
+      code.querySelector("mark")?.scrollIntoView({ block: "nearest" });
     }
   });
 }
@@ -2989,6 +3032,8 @@ function editorTools(state) {
   };
   translate();
   onLocaleChange(translate);
+  const outline = textarea.form?.querySelector(".editor-surface [data-editor-outline-open]");
+  if (outline) tools.insertBefore(outline, hint);
   state.status.before(tools);
   return tools;
 }
@@ -3015,10 +3060,13 @@ async function enhance(textarea, grammar, cm, options = {}) {
   const diagnosticNode = document.createElement("pre");
   diagnosticNode.className = "pattern-diagnostic-excerpt";
   diagnosticNode.id = `${textarea.id || "pattern"}-diagnostic`;
-  const inspection = document.createElement("details");
+  const inspectTab = textarea.form?.querySelector("#tools-inspect");
+  const inspection = document.createElement(inspectTab ? "div" : "details");
   inspection.className = "pattern-inspection";
   inspection.hidden = true;
-  statusNode.after(diagnosticNode, inspection);
+  statusNode.after(diagnosticNode);
+  if (inspectTab) inspectTab.append(inspection);
+  else diagnosticNode.after(inspection);
   const parser = new grammar.Parser();
   parser.setLanguage(grammar.language);
   const state = {
@@ -3079,13 +3127,6 @@ async function enhance(textarea, grammar, cm, options = {}) {
     const form = textarea.closest("form");
     form?.addEventListener("scope:updated", rerunSummaryOnChange);
     form?.querySelector("select[name=overlaps]")?.addEventListener("change", rerunSummaryOnChange);
-    document.addEventListener("htmx:beforeRequest", (event) => {
-      if (event.detail?.elt === textarea.closest("form")) { state.submittedSource = state.source(); markDraftResults(state); }
-    });
-    document.addEventListener("htmx:oobAfterSwap", (event) => {
-      if (event.detail?.target?.id === "results") state.completedSource = state.submittedSource;
-      if (["results", "results-stale"].includes(event.detail?.target?.id)) markDraftResults(state);
-    });
   }
   states.set(textarea, state);
   state.refreshDiagram = patternDiagram(state, textarea);
@@ -3326,9 +3367,21 @@ if (typeof document !== "undefined") {
   for (const editor of document.querySelectorAll("textarea[data-pattern-editor]")) attachDraftPersistence(editor);
   document.addEventListener("DOMContentLoaded", initializeEditors);
   document.addEventListener("htmx:load", initializeEditors);
+  document.addEventListener("htmx:beforeRequest", (event) => {
+    const textarea = document.getElementById("corpus-pattern");
+    if (!textarea || event.detail?.elt !== textarea.form) return;
+    const state = states.get(textarea);
+    corpusRun.submittedSource = state?.source() ?? textarea.value;
+    if (state) markDraftResults(state);
+  });
   document.addEventListener("htmx:oobAfterSwap", (event) => {
+    const target = event.detail?.target?.id;
+    if (target === "results") corpusRun.completedSource = corpusRun.submittedSource;
     const slot = event.detail?.target?.querySelector?.("[data-empty-run-cause]");
     const state = states.get(document.getElementById("corpus-pattern"));
+    if (state && (target === "results" || target === "results-stale")) {
+      markDraftResults(state);
+    }
     const warning = slot && state?.view ? localValueWarnings(state)[0] : null;
     if (!warning) return;
     const show = Object.assign(document.createElement("button"), { type: "button", className: "btn btn-secondary", textContent: t("results.empty_show_warning") });

@@ -3,6 +3,7 @@ pub mod catalogs;
 pub mod compare;
 pub mod corpus_context;
 pub mod editor_assets;
+pub(crate) mod exploration;
 pub mod export;
 pub mod frequency;
 pub mod help;

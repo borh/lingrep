@@ -678,6 +678,59 @@ const FILTER_GROUPS = {
 function filterValue(button, group) {
   return button.dataset[group.value] ?? button.dataset[group.quickValue];
 }
+export function captureNamesByToken(captures) {
+  const labels = new Map();
+  for (const { name, start, end } of captures) {
+    for (let i = start; i < end; i++) {
+      const id = String(i + 1);
+      if (!labels.has(id)) labels.set(id, []);
+      labels.get(id).push(name);
+    }
+  }
+  return labels;
+}
+
+function markCaptureWords(hit) {
+  const buttons = [...hit.querySelectorAll(".hit-capture-item")];
+  const labels = captureNamesByToken(buttons.map(button => ({
+    name: button.querySelector("strong").textContent,
+    start: Number(button.dataset.start),
+    end: Number(button.dataset.end),
+  })));
+  const graph = new Map();
+  for (const binding of hit.querySelectorAll("[data-graph-word]")) {
+    const id = binding.dataset.graphWord;
+    if (!graph.has(id)) graph.set(id, []);
+    graph.get(id).push("$" + binding.textContent);
+  }
+  const route = new Set();
+  for (const node of hit.querySelectorAll("[data-route-node]")) {
+    const id = node.dataset.routeNode;
+    route.add(id);
+    if (labels.has(id)) {
+      const name = document.createElement("b");
+      name.textContent = labels.get(id).join(", ");
+      node.prepend(name);
+    }
+  }
+  for (const word of hit.querySelectorAll(".kwic-token")) {
+    const id = word.dataset.tokenId;
+    word.toggleAttribute("data-named", labels.has(id) || graph.has(id));
+    if (graph.has(id)) {
+      word.dataset.graphBinding = graph.get(id).join(", ");
+      word.setAttribute("aria-label", word.textContent + " " + word.dataset.graphBinding);
+    }
+    word.toggleAttribute("data-on-route", route.has(id));
+  }
+}
+
+function explorationStart(word) {
+  const trigger = word.closest(".hit-detail")?.querySelector("[data-explore-tree]");
+  if (!trigger) return;
+  trigger.dataset.start = word.dataset.tokenId;
+  trigger.querySelector("[data-explore-focus]").textContent = word.textContent;
+}
+
 function selectRouteStep(route, index, focus) {
   const nodes = [...route.querySelectorAll("[data-route-node]")];
   const current = nodes[index];
@@ -692,6 +745,7 @@ function selectRouteStep(route, index, focus) {
   route.querySelector("[data-route-position]").textContent = (index + 1) + " / " + nodes.length;
   for (const word of route.closest(".hit-detail").querySelectorAll("[data-token-id]")) {
     word.toggleAttribute("data-route-focus", word.dataset.tokenId === current.dataset.routeNode);
+    if (word.dataset.tokenId === current.dataset.routeNode) explorationStart(word);
   }
   if (focus) current.focus();
 }
@@ -1618,7 +1672,10 @@ function finishHitRequest(target) {
   const controller = controllerFor(grid);
   const ordinal = rendered.dataset.referenceOrdinal;
   if (!controller.selection.commit(ordinal)) return;
+  markCaptureWords(rendered);
   controller.mount.commit(target);
+  const firstRoute = rendered.querySelector("[data-route]");
+  if (firstRoute) selectRouteStep(firstRoute, 0, false);
   const firstMatchToken =
     rendered.querySelector(".kwic-token-ribbon .kwic-token-match")
     ?? rendered.querySelector(".kwic-token-ribbon .kwic-token");
@@ -1669,22 +1726,14 @@ function capturePatternUi(detailBody) {
     sortDirection: detail.querySelector("[data-kwic-sort-direction]")?.value ?? "ascending",
     pageIndex: controller?.projection.pageIndex ?? 0,
     selectedOrdinal: controller?.selection.state.selectedOrdinal ?? null,
-    scrollY: window.scrollY,
   });
 }
 
-function restorePatternUi(detailBody, automatic) {
+function restorePatternUi(detailBody) {
   const detail = detailBody.querySelector(".pattern-detail[data-pattern-id]");
   if (!detail) return;
   const saved = patternUiState.get(detail.dataset.patternId);
-  if (!saved) {
-    if (automatic) return;
-    requestAnimationFrame(() =>
-      (detail.closest(".detail-panel") ?? detail.querySelector(".kwic-pane-header"))
-        ?.scrollIntoView({ block: "start" }),
-    );
-    return;
-  }
+  if (!saved) return;
   const grid = detail.querySelector("[data-hit-grid]");
   if (!grid) return;
   const controller = controllerFor(grid);
@@ -1696,7 +1745,6 @@ function restorePatternUi(detailBody, automatic) {
   if (sort) sort.value = saved.sort ?? "original";
   if (direction) direction.value = saved.sortDirection ?? "ascending";
   applyRowFilters(detail);
-  requestAnimationFrame(() => window.scrollTo({ top: saved.scrollY }));
   if (saved.selectedOrdinal !== null) {
     const row = grid.querySelector(
       `.kwic-row[data-hit-ordinal="${CSS.escape(saved.selectedOrdinal)}"]`,
@@ -1895,7 +1943,7 @@ if (typeof document !== "undefined") {
   document.addEventListener("htmx:afterSwap", (event) => {
     if (event.detail.target?.id === "detail-body") {
       finishDetailRequest(event.detail.target);
-      restorePatternUi(event.detail.target, event.detail.requestConfig?.triggeringEvent?.type !== "click");
+      restorePatternUi(event.detail.target);
     }
     if (event.detail.target?.id === "sample-results") {
       const { target, xhr } = event.detail;
@@ -2234,6 +2282,7 @@ if (typeof document !== "undefined") {
 
     const tokenButton = event.target.closest(".kwic-token");
     if (tokenButton) {
+      explorationStart(tokenButton);
       tokenButton.closest(".kwic-token-ribbon")?.querySelectorAll(".kwic-token").forEach((item) =>
         item.setAttribute("aria-pressed", String(item === tokenButton)));
       return;
@@ -2244,8 +2293,13 @@ if (typeof document !== "undefined") {
       const target = document.getElementById(captureButton.dataset.captureTarget);
       const pressed = captureButton.getAttribute("aria-pressed") !== "true";
       captureButton.setAttribute("aria-pressed", String(pressed));
-      const inspection = target?.querySelector(".capture-inspection");
-      if (inspection) inspection.hidden = !pressed;
+      const selected = [...captureButton.closest(".hit-detail").querySelectorAll('.hit-capture-item[aria-pressed="true"]')];
+      for (const word of target?.querySelectorAll("[data-token-id]") ?? []) {
+        const index = Number(word.dataset.tokenId) - 1;
+        word.toggleAttribute("data-captured", selected.some(
+          button => index >= Number(button.dataset.start) && index < Number(button.dataset.end)
+        ));
+      }
       return;
     }
 

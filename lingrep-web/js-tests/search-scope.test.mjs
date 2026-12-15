@@ -37,3 +37,13 @@ test("unchecked sections mean no labelled text, rather than all text", () => {
         included_sections: null, include_unlabelled: false, clause: "@document.year >= 2010",
     });
 });
+
+test("a linked document stays selected until its scope is cleared, including document zero", () => {
+    for (const id of [0, 19]) {
+        const scope = readScope({ dataset: { document: String(id) } });
+        assert.deepEqual(scope, { included_sections: null, include_unlabelled: true, document: id });
+        assert.deepEqual(scopeWithPreset(scope, "clear", [], preferred), {
+            included_sections: null, include_unlabelled: true,
+        });
+    }
+});

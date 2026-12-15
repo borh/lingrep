@@ -25,7 +25,7 @@ pub struct SearchForm {
     /// predating the field keeps working unchanged.
     #[serde(default)]
     pub corpus: Option<String>,
-    /// Retained KWIC lines per pattern; absent values use the server ceiling and larger values are clamped to it.
+    /// Retained KWIC lines per pattern; defaults to 1,000, clamped to the server ceiling.
     #[serde(default)]
     pub retained: Option<usize>,
     #[serde(default)]
