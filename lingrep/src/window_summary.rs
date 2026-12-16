@@ -10,12 +10,17 @@ use compact_str::CompactString;
 use lingrep_core::fsm::{ProjectedKeyField, TokenWindow};
 use lingrep_core::spill::{TempBudget, TempReservation};
 use lingrep_core::test_scale::{ScaleKnob, SpillFileGuard};
-use lingrep_core::token_match::{AttributeKey, TokenSequence};
+use lingrep_core::token_match::{
+    AttributeLocator, AttributeValueRef, BoundProjection, TokenSequence,
+};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tempfile::TempPath;
 
-use crate::summary::{AggregationGroup, SummaryPartition, SummaryRow, SummaryRows, VisitError};
+use crate::summary::{
+    AggregationGroup, FinalizedSummary, OwnedAggregationInput, SummaryAggregator, SummaryPartition,
+    SummaryRow, SummaryRows, VisitError,
+};
 
 const MAX_WIDTH: usize = 8;
 const ORDER_WORDS: usize = 3 + MAX_WIDTH;
@@ -30,6 +35,7 @@ const ABSENT: u32 = 1;
 const FIRST_SYMBOL: u32 = 2;
 const VALUE_END: u8 = 0xFF;
 
+#[derive(Clone)]
 struct Pattern {
     ordinal: u32,
     width: usize,
@@ -186,7 +192,7 @@ impl<const N: usize> Sorted<N> {
 
 struct WindowGroupPlan {
     patterns: Vec<Pattern>,
-    attributes: Vec<AttributeKey>,
+    attributes: Vec<AttributeLocator>,
 }
 
 enum GroupCounter {
@@ -202,14 +208,20 @@ enum GroupCounter {
 
 struct WindowGroupTally {
     patterns: Vec<Pattern>,
-    attributes: Vec<AttributeKey>,
+    attributes: Vec<AttributeLocator>,
     width: usize,
     symbols: FxHashMap<Box<[u8]>, u32>,
     key: Vec<u8>,
     counter: GroupCounter,
 }
 
+#[cfg(test)]
+const SYMBOL_LIMIT: usize = 8;
+#[cfg(not(test))]
+const SYMBOL_LIMIT: usize = 65_536;
+
 pub struct WindowTally {
+    partial: Option<(SummaryAggregator, u64)>,
     groups: Vec<WindowGroupTally>,
     budget: Arc<TempBudget>,
     merge_fan_in: usize,
@@ -223,7 +235,11 @@ impl WindowPlan {
     /// `None` unless every definition keys each of its positions, in order,
     /// by one repeated attribute list (definitions with distinct attribute
     /// lists form separate groups).
-    pub fn new(windows: &[TokenWindow], pattern_ordinals: &BTreeMap<String, u64>) -> Option<Self> {
+    pub fn new(
+        windows: &[TokenWindow],
+        pattern_ordinals: &BTreeMap<String, u64>,
+        projection: &BoundProjection,
+    ) -> Option<Self> {
         if windows.is_empty() {
             return None;
         }
@@ -254,6 +270,10 @@ impl WindowPlan {
                 width: window.width,
                 names: window.key.iter().map(|field| field.name.clone()).collect(),
             };
+            let attributes = attributes
+                .into_iter()
+                .map(|key| AttributeLocator::for_projection(key, projection))
+                .collect::<Vec<_>>();
             if let Some(group) = groups.iter_mut().find(|g| g.attributes == attributes) {
                 group.patterns.push(pattern);
             } else {
@@ -299,6 +319,7 @@ impl WindowPlan {
             })
             .collect();
         WindowTally {
+            partial: None,
             groups,
             budget,
             merge_fan_in,
@@ -308,26 +329,27 @@ impl WindowPlan {
 
 #[inline]
 fn intern_token<S: TokenSequence + ?Sized>(
-    attributes: &[AttributeKey],
+    attributes: &[AttributeLocator],
     symbols: &mut FxHashMap<Box<[u8]>, u32>,
     key: &mut Vec<u8>,
     sentence: &S,
     token: usize,
 ) -> io::Result<u32> {
     let key_bytes: &[u8] = if attributes.len() == 1 {
-        let Some(value) = sentence.scalar_key(token, &attributes[0]) else {
+        let Some(AttributeValueRef::Scalar(value)) = sentence.value_locator(token, &attributes[0])
+        else {
             return Ok(ABSENT);
         };
         value.as_bytes()
     } else {
         key.clear();
         for attribute in attributes {
-            match sentence.scalar_key(token, attribute) {
-                Some(value) => {
+            match sentence.value_locator(token, attribute) {
+                Some(AttributeValueRef::Scalar(value)) => {
                     key.extend_from_slice(value.as_bytes());
                     key.push(VALUE_END);
                 }
-                None => return Ok(ABSENT),
+                None | Some(AttributeValueRef::StringSet(_)) => return Ok(ABSENT),
             }
         }
         key.as_slice()
@@ -562,10 +584,86 @@ impl WindowTally {
         for group in &mut self.groups {
             total += group.push(pool, sentence)?;
         }
+        if self
+            .groups
+            .iter()
+            .any(|group| group.symbols.len() >= SYMBOL_LIMIT)
+        {
+            if self.partial.is_none() {
+                // The shard can compact its runs while the next local window merge reads.
+                self.merge_fan_in = (self.merge_fan_in.saturating_sub(1) / 2).max(2);
+                for group in &mut self.groups {
+                    if let GroupCounter::Windows { windows, .. } = &mut group.counter {
+                        windows.merge_fan_in = self.merge_fan_in;
+                    }
+                }
+            }
+            let next = WindowPlan {
+                groups: self
+                    .groups
+                    .iter()
+                    .map(|group| WindowGroupPlan {
+                        patterns: group.patterns.clone(),
+                        attributes: group.attributes.clone(),
+                    })
+                    .collect(),
+            }
+            .tally(Arc::clone(&self.budget), self.merge_fan_in);
+            let completed = std::mem::replace(self, next);
+            self.partial = Some(completed.merge_partial(pool)?);
+        }
         Ok(total)
     }
 
+    // A local runner-up can win globally. Drain every row before applying top.
+    fn merge_partial(mut self, pool: &rayon::ThreadPool) -> io::Result<(SummaryAggregator, u64)> {
+        let (mut aggregation, mut unkeyed) = self.partial.take().unwrap_or_else(|| {
+            (
+                SummaryAggregator::with_shared_budget(
+                    SYMBOL_LIMIT.min(8192),
+                    self.merge_fan_in,
+                    1,
+                    Arc::clone(&self.budget),
+                ),
+                0,
+            )
+        });
+        let mut local = self.finish_local(pool, None)?;
+        unkeyed += local.unkeyed;
+        local.visit(None, |row| {
+            let AggregationGroup::Key(fields) = row.group else {
+                return Err(io::Error::other("expected a token-window key"));
+            };
+            let count = usize::try_from(row.count)
+                .map_err(|_| io::Error::other("window count exceeds usize"))?;
+            aggregation.add_group(
+                row.partition,
+                OwnedAggregationInput::Key(fields),
+                None,
+                count,
+            )
+        })?;
+        Ok((aggregation, unkeyed))
+    }
+
     pub fn finalize(
+        self,
+        pool: &rayon::ThreadPool,
+        top: Option<u64>,
+    ) -> io::Result<FinalizedWindows> {
+        if self.partial.is_none() {
+            return self.finish_local(pool, top);
+        }
+        let budget = Arc::clone(&self.budget);
+        let (aggregate, unkeyed) = self.merge_partial(pool)?;
+        Ok(FinalizedWindows {
+            rows: WindowRows::Merged(aggregate.finalize_top(top)?),
+            unkeyed,
+            budget,
+        })
+    }
+
+    fn finish_local(
         self,
         pool: &rayon::ThreadPool,
         top: Option<u64>,
@@ -590,8 +688,10 @@ impl WindowTally {
             )?);
         }
         Ok(FinalizedWindows {
-            groups: finalized_groups,
-            ordered: ordered.into_sorted(pool)?,
+            rows: WindowRows::Local {
+                groups: finalized_groups,
+                ordered: ordered.into_sorted(pool)?,
+            },
             unkeyed,
             budget: self.budget,
         })
@@ -604,9 +704,16 @@ struct FinalizedGroup {
     values: Vec<Box<str>>,
 }
 
+enum WindowRows {
+    Local {
+        groups: Vec<FinalizedGroup>,
+        ordered: Sorted<ORDER_WORDS>,
+    },
+    Merged(FinalizedSummary),
+}
+
 pub struct FinalizedWindows {
-    groups: Vec<FinalizedGroup>,
-    ordered: Sorted<ORDER_WORDS>,
+    rows: WindowRows,
     unkeyed: u64,
     budget: Arc<TempBudget>,
 }
@@ -628,13 +735,17 @@ impl SummaryRows for FinalizedWindows {
         top: Option<u64>,
         mut visitor: impl FnMut(SummaryRow) -> Result<(), E>,
     ) -> Result<u64, VisitError<E>> {
+        let (groups, ordered) = match &mut self.rows {
+            WindowRows::Merged(summary) => return summary.visit(top, visitor),
+            WindowRows::Local { groups, ordered } => (groups, ordered),
+        };
         let mut current: Option<(usize, usize)> = None;
         let mut rank = 0_u64;
         let mut emitted = 0_u64;
-        while let Some(record) = self.ordered.next()? {
-            let current_ordinal = current.map(|(gi, pi)| self.groups[gi].patterns[pi].ordinal);
+        while let Some(record) = ordered.next()? {
+            let current_ordinal = current.map(|(gi, pi)| groups[gi].patterns[pi].ordinal);
             if current_ordinal != Some(record[0]) {
-                current = self.groups.iter().enumerate().find_map(|(gi, group)| {
+                current = groups.iter().enumerate().find_map(|(gi, group)| {
                     group
                         .patterns
                         .iter()
@@ -644,7 +755,7 @@ impl SummaryRows for FinalizedWindows {
                 rank = 0;
             }
             let (gi, pi) = current.ok_or_else(|| io::Error::other("unknown window pattern"))?;
-            let group = &self.groups[gi];
+            let group = &groups[gi];
             let pattern = &group.patterns[pi];
             rank += 1;
             if top.is_some_and(|limit| rank > limit) {
@@ -679,6 +790,7 @@ impl SummaryRows for FinalizedWindows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lingrep_core::token_match::AttributeKey;
 
     #[cfg(target_os = "linux")]
     const FAN_IN: usize = 4;
@@ -764,6 +876,64 @@ mod tests {
     }
 
     #[test]
+    fn window_vocabulary_rollover_merges_before_top_and_preserves_absences() {
+        use lingrep_core::fsm::WindowKeyField;
+        use lingrep_core::token_match::{
+            AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
+        };
+        let key = AttributeKey::new("text").unwrap();
+        let schema =
+            TokenSchema::new([SchemaAttribute::new("text", AttributeKind::Scalar).unwrap()])
+                .unwrap();
+        let projection = schema.bind_projection([key.clone()]).unwrap();
+        let windows = [TokenWindow {
+            name: "word".into(),
+            width: 1,
+            key: vec![WindowKeyField {
+                name: "word".into(),
+                position: 0,
+                attribute: key,
+            }],
+        }];
+        let pool = pool();
+        let plan =
+            WindowPlan::new(&windows, &BTreeMap::from([("word".into(), 0)]), &projection).unwrap();
+        let mut tally = plan.tally(Arc::new(TempBudget::new(u64::MAX)), 4);
+        for i in 0..32 {
+            let mut values = vec![
+                Some(format!("a{i}").into()),
+                Some(format!("a{i}").into()),
+                Some("z".into()),
+                None,
+            ];
+            values.extend((0..6).map(|j| Some(format!("b{i}-{j}").into())));
+            let sentence =
+                BoundTokenSentence::from_projected_values(&projection, values.len(), values)
+                    .unwrap();
+            tally.push(&pool, &sentence).unwrap();
+            assert!(tally.groups[0].symbols.is_empty());
+        }
+        let mut finalized = tally.finalize(&pool, Some(1)).unwrap();
+        assert_eq!(finalized.records_unkeyed(), 32);
+        let mut rows = Vec::new();
+        finalized
+            .visit(Some(1), |row| -> io::Result<()> {
+                rows.push(row);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 32);
+        assert_eq!(
+            rows[0].group,
+            AggregationGroup::Key(vec![ProjectedKeyField {
+                name: "word".into(),
+                value: "z".into()
+            }])
+        );
+    }
+
+    #[test]
     fn multi_group_window_plan_tallies_heterogeneous_unigrams_and_absent_values() {
         use lingrep_core::fsm::WindowKeyField;
         use lingrep_core::token_match::{
@@ -804,9 +974,6 @@ mod tests {
             ("pos_distribution".to_string(), 0),
             ("unidic_pos_distribution".to_string(), 1),
         ]);
-        let plan = WindowPlan::new(&windows, &ordinals).expect("heterogeneous unigrams form plan");
-        assert_eq!(plan.groups.len(), 2);
-
         let schema = TokenSchema::new([
             SchemaAttribute::new("upos", AttributeKind::Scalar).unwrap(),
             SchemaAttribute::new("unidic.pos1", AttributeKind::Scalar).unwrap(),
@@ -814,6 +981,9 @@ mod tests {
         ])
         .unwrap();
         let projection = schema.bind_projection([upos, pos1, pos2]).unwrap();
+        let plan = WindowPlan::new(&windows, &ordinals, &projection)
+            .expect("heterogeneous unigrams form plan");
+        assert_eq!(plan.groups.len(), 2);
         let sentence = BoundTokenSentence::from_projected_values(
             &projection,
             3,

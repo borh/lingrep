@@ -10,7 +10,7 @@ patterns/argument-structure/double-wo-dependency.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/argument-structure/double-wo.lx
-  work: sentences=24 predicate_calls=1235 predicate_evaluations=1100 row_queries=70 row_materializations=70 edge_inspections=1952
+  work: sentences=24 predicate_calls=1235 predicate_evaluations=552 row_queries=70 row_materializations=70 edge_inspections=1952
   publication: canonical_records=7 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=7 records_unkeyed=0
   candidates: 85/85
   assertion: state_visits=3992 max_frontier_states=22
@@ -52,7 +52,7 @@ patterns/argument-structure/wo-predicate-dependency.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/constructions/collexemes.lx
-  work: sentences=42 predicate_calls=960 predicate_evaluations=655 row_queries=28 row_materializations=20 edge_inspections=172
+  work: sentences=42 predicate_calls=960 predicate_evaluations=550 row_queries=28 row_materializations=20 edge_inspections=172
   publication: canonical_records=28 canonical_capture_boxes=28 canonical_capture_elements=28 published_records=28 records_unkeyed=28
   candidates: 140/140
   assertion: state_visits=588 max_frontier_states=9
@@ -136,7 +136,7 @@ patterns/discourse/comment-register.lx
   assertion: state_visits=0 max_frontier_states=0
   policy: candidate_visits=0 records_dropped=0 records_narrowed=0 captures_dropped=0
 patterns/discourse/sentence-final-experimental.lx
-  work: sentences=132 predicate_calls=4874 predicate_evaluations=3667 row_queries=400 row_materializations=134 edge_inspections=0
+  work: sentences=132 predicate_calls=4874 predicate_evaluations=3680 row_queries=400 row_materializations=134 edge_inspections=0
   publication: canonical_records=380 canonical_capture_boxes=0 canonical_capture_elements=0 published_records=302 records_unkeyed=0
   candidates: 0/0
   assertion: state_visits=2536 max_frontier_states=2

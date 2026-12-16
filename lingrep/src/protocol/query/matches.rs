@@ -1,9 +1,11 @@
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use lingrep_core::fsm::RecordView;
 use lingrep_core::token_match::{AttributeValueRef, SentenceSpan, TokenSequence};
 use serde::{Serialize, Serializer};
+use serde_json::value::{RawValue, to_raw_value};
 
 use super::{
     CharSpan as ProtocolCharSpan, GraphNodeId as ProtocolGraphNodeId, MatchEvidence,
@@ -231,10 +233,67 @@ impl Serialize for BorrowedGraphBindings<'_> {
     }
 }
 
-struct BorrowedTokenSlice<'a> {
+// A token's wire bytes depend only on its sentence, projection and index.
+// Keep those inputs together so bytes cannot escape to a different projection.
+pub(crate) struct ProjectedTokens<'a> {
     sentence: &'a dyn TokenSequence,
-    range: Range<usize>,
     projection: &'a PublishedProjection,
+    encoded: Vec<OnceCell<Box<RawValue>>>,
+    remaining: Cell<usize>,
+}
+
+impl<'a> ProjectedTokens<'a> {
+    pub(crate) fn new(
+        sentence: &'a dyn TokenSequence,
+        projection: &'a PublishedProjection,
+    ) -> Self {
+        Self {
+            sentence,
+            projection,
+            encoded: Vec::new(),
+            remaining: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn sentence(&self) -> &'a dyn TokenSequence {
+        self.sentence
+    }
+
+    pub(crate) fn reuse_overlaps(
+        mut self,
+        spans: impl Iterator<Item = Range<usize>>,
+        context: usize,
+    ) -> Self {
+        // Two appearances per token did not amortize encoding into a separate
+        // allocation on the POS catalog. Long sentences always stream directly.
+        let len = self.sentence.len();
+        if (1..=256).contains(&len) {
+            let mut needed = 3 * len;
+            for span in spans {
+                let start = span.start.saturating_sub(context);
+                let end = span.end.saturating_add(context).min(len);
+                needed = needed.saturating_sub(end.saturating_sub(start));
+                if needed == 0 {
+                    self.encoded.resize_with(len, OnceCell::new);
+                    self.remaining.set(64 * 1024);
+                    break;
+                }
+            }
+        }
+        self
+    }
+
+    fn slice(&self, range: Range<usize>) -> BorrowedTokenSlice<'_> {
+        BorrowedTokenSlice {
+            tokens: self,
+            range,
+        }
+    }
+}
+
+struct BorrowedTokenSlice<'a> {
+    tokens: &'a ProjectedTokens<'a>,
+    range: Range<usize>,
 }
 
 #[derive(Serialize)]
@@ -274,14 +333,33 @@ impl Serialize for BorrowedTokenSlice<'_> {
         use serde::ser::SerializeSeq;
         let mut seq = serializer.serialize_seq(Some(self.range.len()))?;
         for index in self.range.clone() {
-            seq.serialize_element(&BorrowedTokenEvidence {
+            let token = BorrowedTokenEvidence {
                 index: index as u64,
                 attributes: BorrowedTokenAttributes {
-                    sentence: self.sentence,
+                    sentence: self.tokens.sentence,
                     index,
-                    projection: self.projection,
+                    projection: self.tokens.projection,
                 },
-            })?;
+            };
+            let Some(slot) = self.tokens.encoded.get(index) else {
+                seq.serialize_element(&token)?;
+                continue;
+            };
+            if let Some(json) = slot.get() {
+                seq.serialize_element(json)?;
+            } else if self.tokens.remaining.get() == 0 {
+                seq.serialize_element(&token)?;
+            } else {
+                let json = to_raw_value(&token).map_err(serde::ser::Error::custom)?;
+                seq.serialize_element(&json)?;
+                let available = self.tokens.remaining.get();
+                if json.get().len() <= available {
+                    self.tokens.remaining.set(available - json.get().len());
+                    slot.set(json).expect("empty token slot");
+                } else {
+                    self.tokens.remaining.set(0);
+                }
+            }
         }
         seq.end()
     }
@@ -390,16 +468,16 @@ pub(crate) fn borrowed_match_envelope<'a>(
     sequence: u64,
     record: &'a RecordView<'a>,
     location: &'a lingrep_core::execution::SentenceLocation,
-    sentence: &'a dyn TokenSequence,
+    tokens: &'a ProjectedTokens<'a>,
     start: usize,
     end: usize,
     requested_context: usize,
-    projection: &'a PublishedProjection,
     surface: &'a str,
     char_span: Option<ProtocolCharSpan>,
     published_graph_keys: Option<&'a [lingrep_core::token_match::AttributeKey]>,
     evidence: Option<MatchEvidence>,
 ) -> impl Serialize + 'a {
+    let sentence = tokens.sentence;
     let spans = sentence.spans();
     let mut has_span_ids = false;
     let mut whole_span_ids = BTreeMap::<&'a str, Vec<u64>>::new();
@@ -470,21 +548,9 @@ pub(crate) fn borrowed_match_envelope<'a>(
             document_ordinal: location.document_ordinal,
             document_sentence_ordinal: location.document_sentence_ordinal,
             surface,
-            tokens: BorrowedTokenSlice {
-                sentence,
-                range: start..end,
-                projection,
-            },
-            left_context: (requested_context != 0).then_some(BorrowedTokenSlice {
-                sentence,
-                range: left,
-                projection,
-            }),
-            right_context: (requested_context != 0).then_some(BorrowedTokenSlice {
-                sentence,
-                range: right,
-                projection,
-            }),
+            tokens: tokens.slice(start..end),
+            left_context: (requested_context != 0).then_some(tokens.slice(left)),
+            right_context: (requested_context != 0).then_some(tokens.slice(right)),
             unit: record.unit,
             key: record
                 .key
@@ -517,4 +583,84 @@ pub(crate) fn span_char_range(
     let first = sentence.char_span(span.start)?;
     let last = sentence.char_span(span.end.checked_sub(1)?)?;
     Some(first.join(last).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lingrep_core::token_match::{
+        AttributeKind, BoundTokenSentence, ProjectedAttributeValue as Value, SchemaAttribute,
+        TokenSchema,
+    };
+
+    #[test]
+    fn overlapping_slices_keep_projection_order_and_escape_each_value_once() {
+        let schema = TokenSchema::new([
+            SchemaAttribute::new("text", AttributeKind::Scalar).unwrap(),
+            SchemaAttribute::new("dep.enhanced", AttributeKind::StringSet).unwrap(),
+            SchemaAttribute::new("dep.rel", AttributeKind::Scalar).unwrap(),
+        ])
+        .unwrap();
+        let columns = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let sentence = BoundTokenSentence::from_projected_attribute_values(
+            &columns,
+            2,
+            vec![
+                Value::scalar("猫\n\"\\"),
+                Value::string_set(["9:猫", "2:\"a"]),
+                Value::missing_scalar(),
+                Value::scalar("犬"),
+                Value::string_set(["0:root"]),
+                Value::scalar("root"),
+            ],
+        )
+        .unwrap();
+        let projection = PublishedProjection::new(schema.keys());
+        let direct = ProjectedTokens::new(&sentence, &projection);
+        let twice = ProjectedTokens::new(&sentence, &projection)
+            .reuse_overlaps([0..1, 0..2, 1..2].into_iter(), 0);
+        assert!(twice.encoded.is_empty());
+        let spans = [0..1, 0..2, 1..2, 0..2];
+        let cached =
+            ProjectedTokens::new(&sentence, &projection).reuse_overlaps(spans.into_iter(), 0);
+        let render = |range: Range<usize>| {
+            let bytes = serde_json::to_string(&cached.slice(range.clone())).unwrap();
+            assert_eq!(bytes, serde_json::to_string(&direct.slice(range)).unwrap());
+            bytes
+        };
+        let first =
+            r#"{"index":0,"attributes":{"dep.enhanced":["2:\"a","9:猫"],"text":"猫\n\"\\"}}"#;
+        let second =
+            r#"{"index":1,"attributes":{"dep.enhanced":["0:root"],"dep.rel":"root","text":"犬"}}"#;
+        assert_eq!(render(0..1), format!("[{first}]"));
+        assert_eq!(render(0..2), format!("[{first},{second}]"));
+        assert_eq!(render(1..2), format!("[{second}]"));
+        assert_eq!(render(0..2), format!("[{first},{second}]"));
+        assert!(matches!(&cached.encoded[..], [a,b] if a.get().is_some() && b.get().is_some()));
+    }
+
+    #[test]
+    fn oversized_token_streams_without_retaining_its_json() {
+        let schema = TokenSchema::from_keys(["text"]).unwrap();
+        let columns = schema
+            .bind_projection(schema.keys().iter().cloned())
+            .unwrap();
+        let sentence = BoundTokenSentence::from_projected_values(
+            &columns,
+            1,
+            vec![Some("猫".repeat(65536).into())],
+        )
+        .unwrap();
+        let projection = PublishedProjection::new(schema.keys());
+        let direct = ProjectedTokens::new(&sentence, &projection);
+        let cached = ProjectedTokens::new(&sentence, &projection)
+            .reuse_overlaps([0..1, 0..1, 0..1].into_iter(), 0);
+        let expected = serde_json::to_vec(&direct.slice(0..1)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(serde_json::to_vec(&cached.slice(0..1)).unwrap(), expected);
+            assert!(cached.encoded[0].get().is_none());
+        }
+    }
 }

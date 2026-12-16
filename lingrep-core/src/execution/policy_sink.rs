@@ -19,7 +19,9 @@ use crate::fsm::MatchResourceError;
 use crate::fsm::ProgramStats;
 use crate::fsm::PublishedRecord;
 use crate::fsm::matcher::resource::{OutputBudget, SharedOutputBudget};
-use crate::fsm::policy::{CatalogPolicy, PolicyStats, apply_policy_records, strip_hidden};
+use crate::fsm::policy::{
+    CatalogPolicy, PolicyStats, apply_policy_records, publish_candidates, strip_hidden,
+};
 use crate::fsm::policy_trace::PolicyTrace;
 use crate::fsm::types::Match;
 use crate::token_match::{BoundTokenSentence, TokenSequence};
@@ -621,12 +623,16 @@ impl<'a> BlockMatcher<'a> {
 
             let records = match self.mode {
                 PolicyMode::Passthrough => BlockSentenceRecords::Raw(matches),
-                PolicyMode::Raw => BlockSentenceRecords::Raw(strip_hidden(&self.policy, &matches)),
+                PolicyMode::Raw => {
+                    let mut matches = matches;
+                    matches.retain(|record| self.policy.includes_raw(record));
+                    BlockSentenceRecords::Raw(matches)
+                }
                 PolicyMode::Apply => {
                     let positions = self.anchors.positions(sentence);
-                    let records = apply_policy_records(
+                    let records = publish_candidates(
                         &self.policy,
-                        &matches,
+                        std::borrow::Cow::Owned(matches),
                         sentence,
                         &positions,
                         &mut policy_stats,

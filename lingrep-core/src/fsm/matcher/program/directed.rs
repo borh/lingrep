@@ -1,7 +1,7 @@
 use super::{
-    AttributeValueRef, Candidate, CaptureId, ExecutionExpr, PREDICATE_SITE_EVALUATED_TOKEN,
-    PredicateId, PredicateSession, Program, RelationPolarity, RuntimeExpr, RuntimeRelation,
-    RuntimeRelationTarget, TokenSequence, relation_label_matches,
+    Candidate, CaptureId, ExecutionDefinition, ExecutionExpr, PREDICATE_SITE_EVALUATED_TOKEN,
+    PredicateId, PredicateSession, RelationPolarity, RuntimeExpr, RuntimeRelation,
+    RuntimeRelationTarget, SentenceGraphIndex, TokenSequence, relation_label_matches,
 };
 
 const MAX_OPERANDS: usize = 4;
@@ -12,28 +12,25 @@ struct Operand {
     predicate: PredicateId,
 }
 
-pub(super) struct Search<'a, S: ?Sized> {
-    operands: Vec<Operand>,
+#[derive(Clone)]
+pub(super) struct Plan {
+    operands: Box<[Operand]>,
     any_order: bool,
-    relations: &'a [RuntimeRelation],
-    tokens: &'a S,
-    incoming: Vec<Option<IncomingEdge<'a>>>,
-    children: Vec<Vec<usize>>,
-    crossing: Option<Crossing<'a>>,
-    /// Whether two edges have a capture in common, so that a placed capture
-    /// can constrain one it has no edge to. Selects the `walk` instance.
-    edges_share_captures: bool,
-}
-
-struct Crossing<'a> {
-    first: &'a RuntimeRelation,
-    second: &'a RuntimeRelation,
+    topology: Topology,
 }
 
 #[derive(Clone, Copy)]
-struct IncomingEdge<'a> {
-    head: usize,
-    label: &'a str,
+enum Topology {
+    Crossing { reversed: bool },
+    SharedCapture,
+    Independent,
+}
+
+pub(super) struct Search<'a, S: ?Sized> {
+    plan: &'a Plan,
+    relations: &'a [RuntimeRelation],
+    tokens: &'a S,
+    index: &'a SentenceGraphIndex<'a>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -46,38 +43,26 @@ struct Partial {
 enum Positions<'a> {
     Any,
     Parent(Option<usize>),
-    Children(&'a [usize]),
+    Children(&'a [u32]),
 }
 
-impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
-    pub(super) fn for_sentence(program: &'a Program, tokens: &'a S) -> Option<Self> {
-        #[cfg(test)]
-        if super::tests::UNPRUNED_ORACLE.get() {
-            return None;
-        }
-        let definition = &program.definition;
-        if program.relations.is_empty()
-            || !program.enhanced_relations.is_empty()
-            || !program.node_constraints.is_empty()
+impl Plan {
+    pub(super) fn compile(
+        definition: &ExecutionDefinition,
+        runtime: &RuntimeExpr,
+        edges: &[RuntimeRelation],
+        capture_count: usize,
+    ) -> Option<Self> {
+        if edges.is_empty()
+            || !definition.enhanced_relations.is_empty()
+            || !definition.node_constraints.is_empty()
             || !definition.annotation_constraints.is_empty()
-            || !program.measures.is_empty()
+            || !definition.measures.is_empty()
             || definition.interpretation.is_some()
         {
             return None;
         }
-        let edges = &program.relations;
-        if !edges.iter().all(|relation| {
-            matches!(
-                relation.target,
-                RuntimeRelationTarget::Captured {
-                    capture,
-                    polarity: RelationPolarity::Positive,
-                } if relation.head != capture
-            )
-        }) {
-            return None;
-        }
-        let (any_order, operands) = match (&definition.expr, &program.runtime) {
+        let (any_order, operands) = match (&definition.expr, runtime) {
             (ExecutionExpr::Sequence(source), RuntimeExpr::Sequence(runtime))
                 if source.len() == runtime.len()
                     && matches!(source.len(), 3 | 5 | 7)
@@ -109,75 +94,85 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                 return None;
             }
         }
-        if operands.len() != program.captures.len() {
+        if operands.len() != capture_count {
             return None;
         }
 
-        let mut incoming = Vec::with_capacity(tokens.len());
-        let mut children = vec![Vec::new(); tokens.len()];
-        for word in 0..tokens.len() {
-            let edge = match (
-                tokens.value_locator(word, &edges[0].head_attribute),
-                tokens.value_locator(word, &edges[0].relation_attribute),
-            ) {
-                (Some(AttributeValueRef::Scalar(head)), Some(AttributeValueRef::Scalar(label))) => {
-                    head.parse::<usize>()
-                        .ok()
-                        .and_then(|head| head.checked_sub(1))
-                        .filter(|&head| head < tokens.len())
-                        .map(|head| IncomingEdge { head, label })
-                }
-                _ => None,
+        let mut connected = [false; MAX_OPERANDS];
+        let mut shared = false;
+        for edge in edges {
+            let RuntimeRelationTarget::Captured {
+                capture,
+                polarity: RelationPolarity::Positive,
+            } = edge.target
+            else {
+                return None;
             };
-            incoming.push(edge);
-            if let Some(edge) = edge {
-                children[edge.head].push(word);
+            if capture == edge.head {
+                return None;
+            }
+            for endpoint in [edge.head, capture] {
+                shared |= std::mem::replace(connected.get_mut(endpoint.index())?, true);
             }
         }
-        let mut search = Self {
-            operands,
-            any_order,
-            relations: edges,
-            tokens,
-            incoming,
-            children,
-            crossing: None,
-            edges_share_captures: edges.iter().enumerate().any(|(index, edge)| {
-                edges[index + 1..].iter().any(|other| {
-                    let ends = |relation: &RuntimeRelation| match relation.target {
-                        RuntimeRelationTarget::Captured { capture, .. } => {
-                            [Some(relation.head), Some(capture)]
-                        }
-                        _ => [Some(relation.head), None],
-                    };
-                    ends(edge)
-                        .into_iter()
-                        .flatten()
-                        .any(|capture| ends(other).contains(&Some(capture)))
-                })
-            }),
+        let topology = if shared {
+            Topology::SharedCapture
+        } else if let ([a, b, c, d], [left, right]) = (operands.as_slice(), edges)
+            && !any_order
+        {
+            let joins = |edge: &RuntimeRelation, l: Operand, r: Operand| {
+                matches!(edge.target, RuntimeRelationTarget::Captured { capture, .. }
+                    if (edge.head == l.capture && capture == r.capture)
+                        || (edge.head == r.capture && capture == l.capture))
+            };
+            if joins(left, *a, *c) && joins(right, *b, *d) {
+                Topology::Crossing { reversed: false }
+            } else if joins(left, *b, *d) && joins(right, *a, *c) {
+                Topology::Crossing { reversed: true }
+            } else {
+                Topology::Independent
+            }
+        } else {
+            Topology::Independent
         };
-        search.crossing = search.crossing_relations();
-        Some(search)
+        Some(Self {
+            operands: operands.into_boxed_slice(),
+            any_order,
+            topology,
+        })
     }
 
-    fn crossing_relations(&self) -> Option<Crossing<'a>> {
-        let [a, b, c, d] = self.operands.as_slice() else {
-            return None;
-        };
-        if self.any_order || self.relations.len() != 2 {
-            return None;
+    pub(super) fn search<'a, S: TokenSequence + ?Sized>(
+        &'a self,
+        relations: &'a [RuntimeRelation],
+        tokens: &'a S,
+        index: &'a SentenceGraphIndex<'a>,
+    ) -> Search<'a, S> {
+        Search {
+            plan: self,
+            relations,
+            tokens,
+            index,
         }
-        let edge_between = |left: Operand, right: Operand| {
-            self.relations.iter().find(|edge| {
-                matches!(edge.target, RuntimeRelationTarget::Captured { capture, .. }
-                    if (edge.head == left.capture && capture == right.capture)
-                        || (edge.head == right.capture && capture == left.capture))
-            })
+    }
+}
+
+impl<S: TokenSequence + ?Sized> Search<'_, S> {
+    fn parent(&self, dependent: usize) -> Option<usize> {
+        self.index.basic_parent[dependent].map(|(head, _)| head)
+    }
+
+    fn partners(&self, word: usize, is_head: bool) -> impl Iterator<Item = usize> + '_ {
+        let (children, parent) = if is_head {
+            (self.index.basic_children(word), None)
+        } else {
+            (&[][..], self.parent(word))
         };
-        let first = edge_between(*a, *c)?;
-        let second = edge_between(*b, *d)?;
-        Some(Crossing { first, second })
+        children
+            .iter()
+            .rev()
+            .map(|&child| child as usize)
+            .chain(parent)
     }
 
     fn matches_operand(
@@ -195,39 +190,31 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
 
     fn crossing_candidate(
         &self,
-        crossing: &Crossing<'_>,
+        reversed: bool,
         predicates: &PredicateSession<'_>,
         start: usize,
     ) -> Option<Candidate> {
-        let first_is_head = crossing.first.head == self.operands[0].capture;
-        let second_is_head = crossing.second.head == self.operands[1].capture;
-        let first_parent = self.incoming[start].map(|edge| edge.head);
-        let first_ends = if first_is_head {
-            self.children[start].as_slice()
-        } else {
-            first_parent.as_slice()
-        };
-
+        let first = &self.relations[usize::from(reversed)];
+        let second = &self.relations[usize::from(!reversed)];
+        let first_is_head = first.head == self.plan.operands[0].capture;
+        let second_is_head = second.head == self.plan.operands[1].capture;
         let mut best = None;
-        for &middle_end in first_ends.iter().rev().take_while(|&&end| end > start + 1) {
+        for middle_end in self
+            .partners(start, first_is_head)
+            .take_while(|&end| end > start + 1)
+        {
             let (dependent, head) = if first_is_head {
                 (middle_end, start)
             } else {
                 (start, middle_end)
             };
-            if !self.edge_matches(crossing.first, dependent, head) {
+            if !self.edge_matches(first, dependent, head) {
                 continue;
             }
 
             let mut best_for_edge = best;
             for middle_start in (start + 1..middle_end).rev() {
-                let second_parent = self.incoming[middle_start].map(|edge| edge.head);
-                let second_ends = if second_is_head {
-                    self.children[middle_start].as_slice()
-                } else {
-                    second_parent.as_slice()
-                };
-                for &end in second_ends.iter().rev() {
+                for end in self.partners(middle_start, second_is_head) {
                     let assignment = (end, middle_start, middle_end);
                     if end <= middle_end || best_for_edge.is_some_and(|known| assignment <= known) {
                         break;
@@ -237,9 +224,9 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                     } else {
                         (middle_start, end)
                     };
-                    if self.edge_matches(crossing.second, dependent, head)
-                        && self.matches_operand(predicates, self.operands[1], middle_start)
-                        && self.matches_operand(predicates, self.operands[3], end)
+                    if self.edge_matches(second, dependent, head)
+                        && self.matches_operand(predicates, self.plan.operands[1], middle_start)
+                        && self.matches_operand(predicates, self.plan.operands[3], end)
                     {
                         best_for_edge = Some(assignment);
                         break;
@@ -247,17 +234,18 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                 }
             }
             if best_for_edge != best
-                && self.matches_operand(predicates, self.operands[2], middle_end)
+                && self.matches_operand(predicates, self.plan.operands[2], middle_end)
             {
                 best = best_for_edge;
             }
         }
         let (end, middle_start, middle_end) = best?;
-        if !self.matches_operand(predicates, self.operands[0], start) {
+        if !self.matches_operand(predicates, self.plan.operands[0], start) {
             return None;
         }
         let mut slots = vec![None; MAX_OPERANDS];
         for (operand, word) in self
+            .plan
             .operands
             .iter()
             .zip([start, middle_start, middle_end, end])
@@ -277,8 +265,8 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
         predicates: &PredicateSession<'_>,
         start: usize,
     ) -> Vec<Candidate> {
-        if let Some(crossing) = &self.crossing {
-            let candidate = self.crossing_candidate(crossing, predicates, start);
+        if let Topology::Crossing { reversed } = self.plan.topology {
+            let candidate = self.crossing_candidate(reversed, predicates, start);
             #[cfg(feature = "bench-instrumentation")]
             if candidate.is_some() {
                 predicates.record_candidates(1, 1);
@@ -286,7 +274,7 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
             return candidate.into_iter().collect();
         }
         let mut found = Vec::new();
-        if self.edges_share_captures {
+        if matches!(self.plan.topology, Topology::SharedCapture) {
             self.walk::<true>(predicates, Partial::default(), start, &mut found);
         } else {
             self.walk::<false>(predicates, Partial::default(), start, &mut found);
@@ -301,15 +289,15 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
         minimum: usize,
         found: &mut Vec<Candidate>,
     ) {
-        if partial.depth == self.operands.len() {
+        if partial.depth == self.plan.operands.len() {
             found.push(Candidate {
                 position: minimum,
-                slots: partial.positions[..self.operands.len()]
+                slots: partial.positions[..self.plan.operands.len()]
                     .iter()
                     .map(|word| word.map(|word| (word, word + 1)))
                     .collect(),
                 history: Vec::new(),
-                any_order_branches: if self.any_order {
+                any_order_branches: if self.plan.any_order {
                     vec![partial.order[..partial.depth].into()]
                 } else {
                     Vec::new()
@@ -320,13 +308,13 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
             return;
         }
 
-        let next = if self.any_order {
-            0..self.operands.len()
+        let next = if self.plan.any_order {
+            0..self.plan.operands.len()
         } else {
             partial.depth..partial.depth + 1
         };
         for index in next {
-            let operand = self.operands[index];
+            let operand = self.plan.operands[index];
             if partial.positions[operand.capture.index()].is_some() {
                 continue;
             }
@@ -362,7 +350,12 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                     }
                 }
                 Positions::Children(children) => {
-                    for &child in children.iter().rev().take_while(|&&child| child >= minimum) {
+                    for child in children
+                        .iter()
+                        .rev()
+                        .map(|&child| child as usize)
+                        .take_while(|&child| child >= minimum)
+                    {
                         place(child, true);
                     }
                 }
@@ -384,12 +377,12 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
             };
             if capture == relation.head {
                 if let Some(dependent) = partial.positions[dependent.index()] {
-                    return Positions::Parent(self.incoming[dependent].map(|edge| edge.head));
+                    return Positions::Parent(self.parent(dependent));
                 }
             } else if capture == dependent
                 && let Some(head) = partial.positions[relation.head.index()]
             {
-                return Positions::Children(&self.children[head]);
+                return Positions::Children(self.index.basic_children(head));
             }
         }
         if DERIVE {
@@ -402,7 +395,7 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
     /// The positions left for a capture none of whose edges has its other end
     /// placed, derived through unplaced intermediate captures.
     fn derived_positions(&self, capture: CaptureId, partial: &Partial) -> Positions<'_> {
-        if let Some(position) = self.determined(capture, partial, self.operands.len()) {
+        if let Some(position) = self.determined(capture, partial, self.plan.operands.len()) {
             return Positions::Parent(position);
         }
         for relation in self.relations {
@@ -413,9 +406,12 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                 continue;
             };
             if capture == dependent
-                && let Some(head) = self.determined(relation.head, partial, self.operands.len())
+                && let Some(head) =
+                    self.determined(relation.head, partial, self.plan.operands.len())
             {
-                return Positions::Children(head.map_or(&[], |head| &self.children[head]));
+                return Positions::Children(
+                    head.map_or(&[], |head| self.index.basic_children(head)),
+                );
             }
         }
         Positions::Any
@@ -447,7 +443,7 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
                 return None;
             }
             let dependent = self.determined(dependent, partial, depth - 1)?;
-            Some(dependent.and_then(|dependent| self.incoming[dependent].map(|edge| edge.head)))
+            Some(dependent.and_then(|dependent| self.parent(dependent)))
         })
     }
 
@@ -483,12 +479,14 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
             };
             if capture == relation.head {
                 partial.positions[dependent.index()].is_some()
-                    || self.children[position]
+                    || self
+                        .index
+                        .basic_children(position)
                         .last()
-                        .is_some_and(|&child| child > position)
+                        .is_some_and(|&child| child as usize > position)
             } else if capture == dependent {
                 partial.positions[relation.head.index()].is_some()
-                    || self.incoming[position].is_some_and(|edge| edge.head > position)
+                    || self.parent(position).is_some_and(|head| head > position)
             } else {
                 true
             }
@@ -496,8 +494,8 @@ impl<'a, S: TokenSequence + ?Sized> Search<'a, S> {
     }
 
     fn edge_matches(&self, relation: &RuntimeRelation, dependent: usize, head: usize) -> bool {
-        self.incoming[dependent].is_some_and(|edge| {
-            edge.head == head && relation_label_matches(&relation.labels, edge.label)
+        self.index.basic_parent[dependent].is_some_and(|(parent, label)| {
+            parent == head && relation_label_matches(&relation.labels, label)
         })
     }
 }

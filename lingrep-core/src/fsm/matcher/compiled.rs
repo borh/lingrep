@@ -794,15 +794,20 @@ impl CompiledCatalog {
         let mut canonical = self.try_find_matches(tokens)?;
         if self.shared.catalog_policy.declared() {
             let anchors = self.anchor_positions(tokens);
-            let mut stats = crate::fsm::policy::PolicyStats::default();
-            crate::fsm::policy::apply_policy(
-                &self.shared.catalog_policy,
-                &canonical,
+            let policy = self.catalog_policy();
+            let records = crate::fsm::policy::publish_candidates(
+                policy,
+                std::borrow::Cow::Owned(canonical),
                 tokens,
                 &anchors,
-                &mut stats,
-            )
-            .map_err(Into::into)
+                &mut PolicyStats::default(),
+                &mut ProgramStats::for_program(policy.program()),
+                None,
+            )?;
+            Ok(records
+                .into_iter()
+                .map(crate::fsm::PublishedRecord::into_match)
+                .collect())
         } else {
             // Nothing declared means nothing synthesized, so the canonical
             // stream is already the published one — no copy, and no anchor

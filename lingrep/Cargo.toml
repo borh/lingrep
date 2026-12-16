@@ -29,7 +29,7 @@ clap_complete.workspace = true
 clap_mangen = "0.3.0"
 colorgrad.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 rmp-serde.workspace = true
 sha2 = "0.11.1"
 toml = "0.9.12"

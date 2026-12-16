@@ -12,6 +12,7 @@
 //! current state. The policy program decides survival and span before
 //! [`apply_policy_records`] applies record transforms.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter, Write as _};
 
@@ -911,6 +912,11 @@ impl CatalogPolicy {
             .is_none_or(|selected| name == selected)
     }
 
+    pub(crate) fn includes_raw(&self, record: &Match) -> bool {
+        !self.hidden.contains_key(record.pattern.as_str())
+            && self.selects_name(self.published_name(&record.pattern))
+    }
+
     /// Group membership, for resolving `%name`.
     ///
     /// Empty for a catalog declaring no `groups:` anywhere. Today that is every
@@ -1227,10 +1233,7 @@ pub fn strip_hidden(policy: &CatalogPolicy, matches: &[Match]) -> Vec<Match> {
     }
     matches
         .iter()
-        .filter(|record| {
-            !policy.hidden.contains_key(record.pattern.as_str())
-                && policy.selects_name(policy.published_name(&record.pattern))
-        })
+        .filter(|record| policy.includes_raw(record))
         .cloned()
         .collect()
 }
@@ -1988,6 +1991,27 @@ pub fn apply_policy_records<S: TokenSequence + ?Sized>(
     program: &mut ProgramStats,
     trace: Option<&mut crate::fsm::policy_trace::PolicyTrace>,
 ) -> Result<Vec<PublishedRecord>, AnchorResolutionError> {
+    publish_candidates(
+        policy,
+        Cow::Borrowed(matches),
+        tokens,
+        anchors,
+        stats,
+        program,
+        trace,
+    )
+}
+
+pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
+    policy: &CatalogPolicy,
+    candidates: Cow<'_, [Match]>,
+    tokens: &S,
+    anchors: &AnchorPositions,
+    stats: &mut PolicyStats,
+    program: &mut ProgramStats,
+    trace: Option<&mut crate::fsm::policy_trace::PolicyTrace>,
+) -> Result<Vec<PublishedRecord>, AnchorResolutionError> {
+    let matches = candidates.as_ref();
     let sentence_len = tokens.len();
     // Hidden records are evidence for the program below and are never
     // published, so they leave the candidate set immediately while remaining
@@ -2056,54 +2080,70 @@ pub fn apply_policy_records<S: TokenSequence + ?Sized>(
     // Relabeling is last and that matters: everything earlier looks the
     // record's policy up by its *own* name, so renaming first would make a
     // definition publishing under another's name inherit that one's policy.
-    Ok(surviving
-        .into_iter()
-        .map(|index| {
-            let raw = matches[index].clone();
-            // The program is the only thing that narrows a span before
-            // publication: a `detach` sets this record's public span, and a
-            // record it did not reshape publishes the raw one.
-            let (start, end) = narrowed
-                .get(&index)
-                .copied()
-                .unwrap_or((raw.start, raw.end));
-            // A capture the detached region touches is **dropped, never
-            // clamped**: the region belongs to another record, so a
-            // capture reaching into it no longer covers what it named.
-            //
-            // Apply this only when the program narrowed the record. Otherwise
-            // the matcher's invariant already places every capture inside the
-            // raw bounds.
-            let components = if narrowed.contains_key(&index) {
-                raw.captures
-                    .iter()
-                    .filter(|capture| start <= capture.start && capture.end <= end)
-                    .cloned()
-                    .collect()
-            } else {
-                raw.captures.clone()
-            };
-            let mut record = PublishedRecord {
-                start,
-                end,
-                name: raw.pattern.clone(),
-                components,
-                unit: None,
-                key: None,
-                lexical_key: None,
-                tags: Vec::new(),
-                overrides: Vec::new(),
-                raw,
-            };
-            if let Some(entry) = policy.get(&record.name) {
-                apply_transforms(entry, &mut record, tokens, stats);
-                if let Some(published) = &entry.output_name {
-                    record.name = published.clone();
-                }
+    let mut shape = |index: usize, raw: Match| {
+        // The program is the only thing that narrows a span before
+        // publication: a `detach` sets this record's public span, and a
+        // record it did not reshape publishes the raw one.
+        let rewritten = narrowed.get(&index).copied();
+        let (start, end) = rewritten.unwrap_or((raw.start, raw.end));
+        // A capture the detached region touches is **dropped, never
+        // clamped**: the region belongs to another record, so a
+        // capture reaching into it no longer covers what it named.
+        //
+        // Apply this only when the program narrowed the record. Otherwise
+        // the matcher's invariant already places every capture inside the
+        // raw bounds.
+        let components = if rewritten.is_some() {
+            raw.captures
+                .iter()
+                .filter(|capture| start <= capture.start && capture.end <= end)
+                .cloned()
+                .collect()
+        } else {
+            raw.captures.clone()
+        };
+        let mut record = PublishedRecord {
+            start,
+            end,
+            name: raw.pattern.clone(),
+            components,
+            unit: None,
+            key: None,
+            lexical_key: None,
+            tags: Vec::new(),
+            overrides: Vec::new(),
+            raw,
+        };
+        if let Some(entry) = policy.get(&record.name) {
+            apply_transforms(entry, &mut record, tokens, stats);
+            if let Some(published) = &entry.output_name {
+                record.name = published.clone();
             }
-            record
-        })
-        .collect())
+        }
+        record
+    };
+    Ok(match candidates {
+        Cow::Borrowed(matches) => surviving
+            .into_iter()
+            .map(|index| shape(index, matches[index].clone()))
+            .collect(),
+        Cow::Owned(matches) => {
+            // The policy program returns strictly increasing raw indices. Advance
+            // once through the input, dropping gaps without copying any evidence.
+            let mut remaining = matches.into_iter();
+            let mut next = 0;
+            surviving
+                .into_iter()
+                .map(|index| {
+                    let raw = remaining
+                        .nth(index - next)
+                        .expect("survivor belongs to this sentence");
+                    next = index + 1;
+                    shape(index, raw)
+                })
+                .collect()
+        }
+    })
 }
 
 /// Runs the catalog's policy program over the records that are not evidence.
@@ -2363,6 +2403,83 @@ pub(crate) fn suggest_policy_key(key: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_publication_moves_surviving_evidence_and_preserves_policy_decisions() {
+        use crate::fsm::{
+            GraphBinding, LexicalMatch, PatternSource, compile_catalog, policy_trace::PolicyTrace,
+        };
+        use crate::token_match::TokenInfo;
+        let compiled = compile_catalog(
+            PatternSource::named(
+                "policy.lx",
+                r#"
+skip := [text=a].
+output_name: "published"
+body := first:[text=b] last:[text=c].
+fragment TAIL := [text=c].
+keep := [text=c].
+policy
+  admit @skip terminal: {exact: true, anchor: sentence_end}.
+  detach @body with: @TAIL, relation: at_end, evidence: raw.
+end
+"#,
+            ),
+            Default::default(),
+        )
+        .unwrap();
+        let matcher = &compiled.matcher;
+        let policy = matcher.catalog_policy();
+        let tokens = ["a", "b", "c"].map(|text| TokenInfo::default().with_orth(text));
+        let mut matches = matcher.try_find_matches(&tokens).unwrap();
+        let body = matches.iter_mut().find(|m| m.pattern == "body").unwrap();
+        body.graph_bindings = Box::new([GraphBinding::Count {
+            name: "total".into(),
+            value: Some(7),
+        }]);
+        body.lexical = Some(Box::new(LexicalMatch {
+            term: "bc".into(),
+            matched_by: Box::new([]),
+        }));
+        let evidence = body.graph_bindings.as_ptr();
+        let anchors = matcher.anchor_positions(&tokens);
+        let mut expected_stats = PolicyStats::default();
+        let mut expected_program = ProgramStats::for_program(policy.program());
+        expected_program.enable_drop_counts();
+        let mut expected_trace = PolicyTrace::with_capacity(8);
+        let mut stats = expected_stats;
+        let mut program = expected_program.clone();
+        let mut trace = expected_trace.clone();
+        let expected = apply_policy_records(
+            policy,
+            &matches,
+            &tokens,
+            &anchors,
+            &mut expected_stats,
+            &mut expected_program,
+            Some(&mut expected_trace),
+        )
+        .unwrap();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(expected[0].name, "published");
+        assert_eq!(expected[0].components.len(), 1);
+        assert_eq!(expected[1].name, "keep");
+        let actual = publish_candidates(
+            policy,
+            Cow::Owned(matches),
+            &tokens,
+            &anchors,
+            &mut stats,
+            &mut program,
+            Some(&mut trace),
+        )
+        .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(stats, expected_stats);
+        assert_eq!(program, expected_program);
+        assert_eq!(trace, expected_trace);
+        assert_eq!(actual[0].raw.graph_bindings.as_ptr(), evidence);
+    }
 
     #[test]
     fn a_record_groups_by_its_declared_key_else_unit_else_term_else_surface() {

@@ -27,17 +27,7 @@ use crate::protocol::query::{
     MetadataValueData, PatternCount, PatternGroupingCoverage, SectionData,
 };
 
-/// Keys held in the scan's sorted buffer before it spills a run.
-///
-/// This is a memory-for-passes trade: a bigger buffer merges more duplicates
-/// before anything is written, and leaves fewer runs to compact, so each record
-/// crosses the codec and the compressor fewer times. It was worth almost
-/// nothing while a key owned its strings — the buffer was expensive per key and
-/// deepened every insert into a `BTreeMap` of string tuples. Interning made a
-/// key an integer tuple and changed that answer: 16× this buffer buys 13% of
-/// the n-gram run for 35% more peak RSS on the catalog that spills most, which
-/// is 0.72× the prepared artifact it reads. Larger still keeps paying, but
-/// less.
+/// Keys held in the scan buffer before it spills a run.
 const DEFAULT_RESIDENT_KEYS: usize = 65_536;
 const DEFAULT_MERGE_FAN_IN: usize = 16;
 const MIN_MERGE_FAN_IN: usize = 2;
@@ -56,25 +46,9 @@ const AGGREGATION_BATCH_KEYS: usize = 4096;
 /// Batches a shard's queue holds before the scan blocks on it.
 const SHARD_QUEUE_BATCHES: usize = 16;
 
-/// A projected key value, held as a dense index rather than as its text.
-///
-/// The scan phase assigns these in first-encounter order, so their numeric
-/// order is arbitrary and the scan's sort is a grouping, not a presentation.
-/// [`SummaryAggregator::finalize`] rewrites every one into its lexicographic
-/// rank before the ordering phase, which is what keeps the published order
-/// identical to comparing the strings themselves.
+/// Count-table entries refer to a shared vocabulary sorted by value.
 type ValueId = u32;
 
-/// The values a catalog's keys are drawn from, each held once.
-///
-/// A summary key is a tuple of token attribute values, and those values come
-/// from a corpus vocabulary orders of magnitude smaller than the record count:
-/// `patterns/lexicon/ngrams.lx` over a one-million-token corpus projects 34 million
-/// values drawn from 24 thousand distinct ones. Interning turns every comparison, spill
-/// encode and spill decode of a key into integer work.
-///
-/// The hasher is the one `lingrep_corpus::tokens` already interns these same corpus
-/// strings with.
 #[derive(Default)]
 struct ValueInterner {
     values: IndexSet<Box<str>, BuildHasherDefault<rustc_hash::FxHasher>>,
@@ -276,12 +250,12 @@ struct SummaryOrder {
     group: StoredGroup,
 }
 
-/// Spill representation. Neither a key's field names nor its values are stored
-/// as text: names are a catalog-level schema and values are drawn from a corpus
-/// vocabulary, so both are small integer identities here and a spilled record is
-/// proportional to the key's width rather than to the length of its strings.
+/// Sentence partitions feed the count-table writer and need vocabulary IDs.
+/// Other partitions carry their text through spill so that draining a run
+/// releases its strings even when every key in the corpus is unique.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum StoredGroup {
+    Text(OwnedAggregationInput),
     Surface(ValueId),
     Unit(ValueId),
     Term(ValueId),
@@ -322,6 +296,7 @@ impl Ord for StoredGroup {
     fn cmp(&self, other: &Self) -> Ordering {
         fn rank(group: &StoredGroup) -> u8 {
             match group {
+                StoredGroup::Text(_) => 4,
                 StoredGroup::Surface(_) => 0,
                 StoredGroup::Unit(_) => 1,
                 StoredGroup::Term(_) => 2,
@@ -331,6 +306,7 @@ impl Ord for StoredGroup {
         rank(self)
             .cmp(&rank(other))
             .then_with(|| match (self, other) {
+                (Self::Text(a), Self::Text(b)) => a.cmp(b),
                 (Self::Surface(a), Self::Surface(b))
                 | (Self::Unit(a), Self::Unit(b))
                 | (Self::Term(a), Self::Term(b)) => a.cmp(b),
@@ -403,7 +379,7 @@ impl StoredGroup {
     /// mean string comparison, so it must happen to every value on the way in —
     /// a group left in scan ids would sort against ranked ones as if its
     /// strings were different.
-    fn canonicalize(&self, schemas: &[u32], ranks: &[ValueId]) -> io::Result<Self> {
+    fn canonicalize(self, schemas: &[u32], ranks: &[ValueId]) -> io::Result<Self> {
         let schema_of = |schema: &u32| -> io::Result<u32> {
             schemas.get(*schema as usize).copied().ok_or_else(|| {
                 io::Error::new(
@@ -412,7 +388,8 @@ impl StoredGroup {
                 )
             })
         };
-        match self {
+        match &self {
+            Self::Text(_) => Ok(self),
             Self::Surface(value) => Ok(Self::Surface(remap_value(*value, ranks)?)),
             Self::Unit(value) => Ok(Self::Unit(remap_value(*value, ranks)?)),
             Self::Term(value) => Ok(Self::Term(remap_value(*value, ranks)?)),
@@ -467,13 +444,13 @@ pub enum AggregationInput<'a> {
 /// An inbound group whose record crossed a partition-work boundary.
 ///
 /// This is the aggregation key in its string form: the inline tally is a map
-/// over it, the shard channel carries it, and a shard interns it on arrival.
+/// over it and the shard channel carries it to the spill writer.
 /// Its equality — hand-written below — must therefore mean exactly what
 /// [`StoredGroup`]'s does after interning, including the cross-variant rule
 /// that an ordinary key equals an all-scalar lexical key with the same field
 /// names and values; a divergence would split one group's count across two
 /// map entries or two shards.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum OwnedAggregationInput {
     Surface(String),
     Unit(String),
@@ -763,7 +740,7 @@ struct GroupOrder {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OrderBy {
-    Count,
+    Count(Option<u64>),
     Group,
 }
 
@@ -776,7 +753,7 @@ enum OrderedShard {
 enum ShardRequest {
     /// Groups to count with the tally each already carries: one for a scanned
     /// record, more for an entry migrated from the inline buffer. Groups
-    /// arrive as strings; the shard interns them into its own local domain.
+    /// arrive as strings. Count-table shards intern them locally.
     Batch(Vec<(SummaryPartition, OwnedAggregationInput, usize)>),
     /// The end of the scan's additions: the shard answers on its dedicated
     /// snapshot channel with its local identity domain — vocabulary and key
@@ -1054,7 +1031,11 @@ fn shard_thread(
         match request {
             ShardRequest::Batch(batch) => {
                 for (partition, group, count) in batch {
-                    let group = store.store(partition.pattern_ordinal, group.as_input())?;
+                    let group = if partition.sentence_ordinal().is_some() {
+                        store.store(partition.pattern_ordinal, group.as_input())?
+                    } else {
+                        StoredGroup::Text(group)
+                    };
                     counts.add(SummaryKey { partition, group }, count)?;
                 }
             }
@@ -1083,7 +1064,7 @@ fn shard_thread(
                 // transition holds one buffer's worth of tallies, not two.
                 let mut drain = counts.into_sorted_drain()?;
                 return match by {
-                    OrderBy::Count => {
+                    OrderBy::Count(top) => {
                         let mut ordered = SortedRunCounts::with_policy(
                             SpillPolicy {
                                 max_pending_bytes: usize::MAX,
@@ -1092,15 +1073,40 @@ fn shard_thread(
                             },
                             Arc::clone(&budget),
                         )?;
+                        // Each key belongs to one shard. A key below its shard's
+                        // top K cannot reach the global top K of the partition.
+                        let limit = top
+                            .and_then(|k| usize::try_from(k).ok())
+                            .filter(|&k| k <= resident_key_limit);
+                        let mut best = std::collections::BinaryHeap::<SummaryOrder>::new();
                         while let Some((key, count)) = drain.next_entry()? {
-                            ordered.add(
-                                SummaryOrder {
-                                    partition: key.partition,
-                                    count,
-                                    group: key.group.canonicalize(&schema_remap, &value_ranks)?,
-                                },
-                                1,
-                            )?;
+                            let entry = SummaryOrder {
+                                partition: key.partition,
+                                count,
+                                group: key.group.canonicalize(&schema_remap, &value_ranks)?,
+                            };
+                            let Some(k) = limit else {
+                                ordered.add(entry, 1)?;
+                                continue;
+                            };
+                            if best
+                                .peek()
+                                .is_some_and(|row| row.partition != entry.partition)
+                            {
+                                for row in best.drain() {
+                                    ordered.add(row, 1)?;
+                                }
+                            }
+                            if best.len() < k {
+                                best.push(entry);
+                            } else if let Some(mut worst) = best.peek_mut()
+                                && entry < *worst
+                            {
+                                *worst = entry;
+                            }
+                        }
+                        for row in best {
+                            ordered.add(row, 1)?;
                         }
                         ordered.finalize()?;
                         Ok(OrderedShard::Count(ordered))
@@ -1246,16 +1252,8 @@ impl Hash for InlineKey {
 /// available until [`SummaryAggregator::finalize`] completes both external
 /// phases.
 ///
-/// Nothing identity-bearing lives on the scan thread: groups travel as their
-/// strings and each shard interns them into its own local domain, so
-/// interning, schema registration, hashing after the first, counting,
-/// spilling and ordering all run off the caller. Local ids are
-/// schedule-dependent and never observable — finalize's snapshot handshake
-/// rewrites them into one canonical global domain (lexicographic value ranks,
-/// deduplicated schemas) before anything is ordered. The partition is exact,
-/// because the routing hash is equality-consistent, so a group's whole count
-/// lives on one shard and publication is a cheap ordered merge of disjoint
-/// streams.
+/// Each group lives on exactly one shard. Only count tables need to reconcile
+/// local value IDs before the final merge.
 pub struct SummaryAggregator {
     mode: ScanMode,
     resident_key_limit: usize,
@@ -1307,12 +1305,21 @@ impl SummaryAggregator {
         shards: usize,
         budget: TempBudget,
     ) -> Self {
+        Self::with_shared_budget(resident_key_limit, merge_fan_in, shards, Arc::new(budget))
+    }
+
+    pub(crate) fn with_shared_budget(
+        resident_key_limit: usize,
+        merge_fan_in: usize,
+        shards: usize,
+        budget: Arc<TempBudget>,
+    ) -> Self {
         Self {
             mode: ScanMode::Inline(IndexMap::default()),
             resident_key_limit,
             merge_fan_in,
             shard_count: shards.max(1),
-            budget: Arc::new(budget),
+            budget,
         }
     }
 
@@ -1395,7 +1402,7 @@ impl SummaryAggregator {
         Arc::clone(&self.budget)
     }
 
-    fn add_group(
+    pub(crate) fn add_group(
         &mut self,
         partition: SummaryPartition,
         group: OwnedAggregationInput,
@@ -1433,7 +1440,11 @@ impl SummaryAggregator {
     }
 
     pub fn finalize(self) -> io::Result<FinalizedSummary> {
-        let (shards, budget, key_schemas, values) = self.finalize_by(OrderBy::Count, None)?;
+        self.finalize_top(None)
+    }
+
+    pub(crate) fn finalize_top(self, top: Option<u64>) -> io::Result<FinalizedSummary> {
+        let (shards, budget, key_schemas, values) = self.finalize_by(OrderBy::Count(top), None)?;
         let shards = shards
             .into_iter()
             .map(|shard| match shard {
@@ -1666,7 +1677,7 @@ impl FinalizedSummary {
             visitor(SummaryRow {
                 partition: entry.partition,
                 rank,
-                group: materialize_group(&entry.group, &self.key_schemas, &self.values)?,
+                group: materialize_group(entry.group, &self.key_schemas, &self.values)?,
                 count,
             })
             .map_err(VisitError::Visitor)?;
@@ -1679,19 +1690,26 @@ impl FinalizedSummary {
 }
 
 fn materialize_group(
-    group: &StoredGroup,
+    group: StoredGroup,
     key_schemas: &[Vec<CompactString>],
     interned: &[Box<str>],
 ) -> io::Result<AggregationGroup> {
     match group {
+        StoredGroup::Text(text) => Ok(match text {
+            OwnedAggregationInput::Surface(value) => AggregationGroup::Surface(value),
+            OwnedAggregationInput::Unit(value) => AggregationGroup::Unit(value),
+            OwnedAggregationInput::Term(value) => AggregationGroup::Term(value.into_string()),
+            OwnedAggregationInput::Key(fields) => AggregationGroup::Key(fields),
+            OwnedAggregationInput::LexicalKey(fields) => AggregationGroup::LexicalKey(fields),
+        }),
         StoredGroup::Surface(value) => {
-            Ok(AggregationGroup::Surface(resolve_value(*value, interned)?))
+            Ok(AggregationGroup::Surface(resolve_value(value, interned)?))
         }
-        StoredGroup::Unit(value) => Ok(AggregationGroup::Unit(resolve_value(*value, interned)?)),
-        StoredGroup::Term(value) => Ok(AggregationGroup::Term(resolve_value(*value, interned)?)),
+        StoredGroup::Unit(value) => Ok(AggregationGroup::Unit(resolve_value(value, interned)?)),
+        StoredGroup::Term(value) => Ok(AggregationGroup::Term(resolve_value(value, interned)?)),
         StoredGroup::Key { schema, values } => {
             let names = key_schemas
-                .get(*schema as usize)
+                .get(schema as usize)
                 .ok_or_else(|| io::Error::other("summary key schema is out of range"))?;
             if names.len() != values.len() {
                 return Err(io::Error::other("summary key schema width mismatch"));
@@ -1700,14 +1718,14 @@ fn materialize_group(
             for (name, value) in names.iter().zip(values) {
                 fields.push(ProjectedKeyField {
                     name: name.clone(),
-                    value: resolve_value(*value, interned)?,
+                    value: resolve_value(value, interned)?,
                 });
             }
             Ok(AggregationGroup::Key(fields))
         }
         StoredGroup::LexicalKey { schema, values } => {
             let names = key_schemas
-                .get(*schema as usize)
+                .get(schema as usize)
                 .ok_or_else(|| io::Error::other("summary lexical key schema is out of range"))?;
             if names.len() != values.len() {
                 return Err(io::Error::other(
@@ -1720,12 +1738,12 @@ fn materialize_group(
                     name: name.clone(),
                     value: match value {
                         StoredLexicalValue::Scalar(value) => {
-                            LexicalProjectedKeyValue::Scalar(resolve_value(*value, interned)?)
+                            LexicalProjectedKeyValue::Scalar(resolve_value(value, interned)?)
                         }
                         StoredLexicalValue::Segments(segments) => {
                             let mut resolved = Vec::with_capacity(segments.len());
                             for segment in segments {
-                                resolved.push(resolve_value(*segment, interned)?);
+                                resolved.push(resolve_value(segment, interned)?);
                             }
                             LexicalProjectedKeyValue::Segments(resolved)
                         }
@@ -1798,6 +1816,11 @@ impl FinalizedGroups {
             .map_err(|_| io::Error::other("key schema count exceeds u32"))?;
         words.clear();
         Ok(match group {
+            StoredGroup::Text(_) => {
+                return Err(io::Error::other(
+                    "count table requires per-sentence partitions",
+                ));
+            }
             StoredGroup::Surface(value) => {
                 words.push(*value);
                 0
@@ -2368,6 +2391,34 @@ impl MetadataValueRecords<'_> {
                 patterns,
             }))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spilled_summary_releases_vocabulary_before_publication() {
+    let mut summary = SummaryAggregator::with_limits(4, 2, u64::MAX, 2).unwrap();
+    for i in (0..40).chain(0..5) {
+        summary
+            .add(
+                SummaryPartition::pattern(0),
+                AggregationInput::Surface(format!("token-{i}")),
+            )
+            .unwrap();
+    }
+    let mut rows = summary.finalize_top(Some(2)).unwrap();
+    assert!(rows.values.is_empty());
+    let mut top = Vec::new();
+    rows.visit(Some(2), |row| -> io::Result<()> {
+        top.push((row.group, row.count, row.rank));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        top,
+        (0..2)
+            .map(|i| (AggregationGroup::Surface(format!("token-{i}")), 2, i + 1))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[cfg(test)]

@@ -329,22 +329,11 @@ impl<'a> SummarizeMode<'a> {
     fn needs_provenance(&self) -> bool {
         matches!(self, Self::BySection | Self::ByMetadata { .. })
     }
-
-    fn is_by_document(&self) -> bool {
-        matches!(self, Self::ByDocument { .. })
-    }
-
-    fn writes_table(&self) -> bool {
-        matches!(self, Self::WriteTable { .. })
-    }
-
-    fn extra_tally_count(&self) -> usize {
-        usize::from(matches!(self, Self::BySection | Self::ByMetadata { .. }))
-    }
 }
 
-enum PreparedSummarizeMode<'a> {
+enum SummaryPlan<'a> {
     Corpus,
+    Windows(WindowPlan),
     ByDocument,
     BySection(Vec<(String, RoaringTreemap)>),
     ByMetadata {
@@ -356,13 +345,22 @@ enum PreparedSummarizeMode<'a> {
     },
 }
 
-impl<'a> PreparedSummarizeMode<'a> {
+impl<'a> SummaryPlan<'a> {
     fn prepare(
         mode: &SummarizeMode<'a>,
-        provenance: Option<&lingrep_corpus::BlockingProvenance>,
+        args: &SummarizeArgs,
+        compiled: &CompileOutput,
+        pattern_ordinals: &BTreeMap<String, u64>,
+        session: &MatchingQuerySession,
     ) -> Result<Self, CliError> {
+        let provenance = session.provenance.as_deref();
         match mode {
-            SummarizeMode::Corpus => Ok(Self::Corpus),
+            SummarizeMode::Corpus => {
+                Ok(
+                    window_plan(args, compiled, pattern_ordinals, session.bound.projection())
+                        .map_or(Self::Corpus, Self::Windows),
+                )
+            }
             SummarizeMode::ByDocument { .. } => Ok(Self::ByDocument),
             SummarizeMode::BySection => {
                 let reader = provenance
@@ -599,67 +597,70 @@ fn needs_surface_offsets(args: &SummarizeArgs, compiled: &CompileOutput) -> bool
 
 fn window_plan(
     args: &SummarizeArgs,
-    prepared_mode: &PreparedSummarizeMode<'_>,
     compiled: &CompileOutput,
     pattern_ordinals: &BTreeMap<String, u64>,
+    projection: &lingrep_core::token_match::BoundProjection,
 ) -> Option<WindowPlan> {
     if args.by_span.is_some()
         || args.by_token_width
         || args.grouping_coverage
         || args.trace_policy.is_some()
-        || !matches!(prepared_mode, PreparedSummarizeMode::Corpus)
     {
         return None;
     }
-    WindowPlan::new(&compiled.matcher.token_windows()?, pattern_ordinals)
+    WindowPlan::new(
+        &compiled.matcher.token_windows()?,
+        pattern_ordinals,
+        projection,
+    )
 }
 
 fn summary_accumulator<'a>(
-    prepared_mode: PreparedSummarizeMode<'a>,
-    window_plan: Option<WindowPlan>,
+    plan: SummaryPlan<'a>,
     layout: SpillLayout,
     config: &ExecutionCliConfig,
 ) -> Result<SummaryAccumulator<'a>, CliError> {
-    if let (PreparedSummarizeMode::Corpus, Some(plan)) = (&prepared_mode, window_plan) {
-        return Ok(SummaryAccumulator::Windows(plan.tally(
+    let aggregate =
+        || SummaryAggregator::new(config.max_temp_bytes, layout).map_err(CliError::Aggregation);
+    Ok(match plan {
+        SummaryPlan::Windows(plan) => SummaryAccumulator::Windows(plan.tally(
             Arc::new(TempBudget::new(config.max_temp_bytes)),
             layout.merge_fan_in,
-        )));
-    }
-    let aggregation = match &prepared_mode {
-        PreparedSummarizeMode::WriteTable { path } => {
-            SummaryAggregator::for_count_table(config.max_temp_bytes, layout, path)
+        )),
+        SummaryPlan::Corpus => SummaryAccumulator::Corpus(aggregate()?),
+        SummaryPlan::ByDocument => {
+            let aggregation = aggregate()?;
+            SummaryAccumulator::ByDocument {
+                documents: DocumentTallies::new(aggregation.temp_budget()),
+                aggregation,
+            }
         }
-        _ => {
-            SummaryAggregator::new(config.max_temp_bytes, layout).map_err(CliError::Aggregation)?
+        SummaryPlan::BySection(labels) => {
+            let aggregation = aggregate()?;
+            SummaryAccumulator::BySection {
+                sections: SectionTally::new(labels, layout.merge_fan_in, aggregation.temp_budget())
+                    .map_err(CliError::Aggregation)?,
+                aggregation,
+            }
         }
-    };
-    Ok(match prepared_mode {
-        PreparedSummarizeMode::Corpus => SummaryAccumulator::Corpus(aggregation),
-        PreparedSummarizeMode::ByDocument => SummaryAccumulator::ByDocument {
-            documents: DocumentTallies::new(aggregation.temp_budget()),
-            aggregation,
-        },
-        PreparedSummarizeMode::BySection(labels) => SummaryAccumulator::BySection {
-            sections: SectionTally::new(labels, layout.merge_fan_in, aggregation.temp_budget())
+        SummaryPlan::ByMetadata { key, documents } => {
+            let aggregation = aggregate()?;
+            SummaryAccumulator::ByMetadata {
+                metadata_values: MetadataValueTally::new(
+                    key.to_owned(),
+                    documents
+                        .into_iter()
+                        .map(|(_, range, values)| (range, values)),
+                    layout.merge_fan_in,
+                    aggregation.temp_budget(),
+                )
                 .map_err(CliError::Aggregation)?,
-            aggregation,
-        },
-        PreparedSummarizeMode::ByMetadata { key, documents } => SummaryAccumulator::ByMetadata {
-            metadata_values: MetadataValueTally::new(
-                key.to_owned(),
-                documents
-                    .into_iter()
-                    .map(|(_, range, values)| (range, values)),
-                layout.merge_fan_in,
-                aggregation.temp_budget(),
-            )
-            .map_err(CliError::Aggregation)?,
-            aggregation,
-        },
-        PreparedSummarizeMode::WriteTable { path } => SummaryAccumulator::WriteTable {
+                aggregation,
+            }
+        }
+        SummaryPlan::WriteTable { path } => SummaryAccumulator::WriteTable {
             path,
-            aggregation,
+            aggregation: SummaryAggregator::for_count_table(config.max_temp_bytes, layout, path),
             documents: BTreeMap::new(),
         },
     })
@@ -689,14 +690,18 @@ fn finalize_summary<'a, 'b>(
                 .map_err(CliError::Aggregation)?,
         ),
         SummaryAccumulator::Corpus(aggregation) => FinalizedSummarizeOutput::Rows {
-            finalized: aggregation.finalize().map_err(CliError::Aggregation)?,
+            finalized: aggregation
+                .finalize_top(top)
+                .map_err(CliError::Aggregation)?,
             extras: RowExtras::None,
         },
         SummaryAccumulator::ByDocument {
             aggregation,
             documents,
         } => {
-            let finalized = aggregation.finalize().map_err(CliError::Aggregation)?;
+            let finalized = aggregation
+                .finalize_top(top)
+                .map_err(CliError::Aggregation)?;
             FinalizedSummarizeOutput::Rows {
                 finalized,
                 extras: RowExtras::Documents(documents.finish().map_err(CliError::Aggregation)?),
@@ -706,7 +711,9 @@ fn finalize_summary<'a, 'b>(
             aggregation,
             sections,
         } => {
-            let finalized = aggregation.finalize().map_err(CliError::Aggregation)?;
+            let finalized = aggregation
+                .finalize_top(top)
+                .map_err(CliError::Aggregation)?;
             FinalizedSummarizeOutput::Rows {
                 finalized,
                 extras: RowExtras::Sections(Box::new(
@@ -720,7 +727,9 @@ fn finalize_summary<'a, 'b>(
             aggregation,
             metadata_values,
         } => {
-            let finalized = aggregation.finalize().map_err(CliError::Aggregation)?;
+            let finalized = aggregation
+                .finalize_top(top)
+                .map_err(CliError::Aggregation)?;
             FinalizedSummarizeOutput::Rows {
                 finalized,
                 extras: RowExtras::MetadataValues(Box::new(
@@ -948,34 +957,21 @@ fn publish_finalized<W: Write>(
 }
 
 fn open_accumulation<'a>(
-    args: &SummarizeArgs,
-    mode: &SummarizeMode<'_>,
-    prepared_mode: PreparedSummarizeMode<'a>,
-    window_plan: Option<WindowPlan>,
-    selected_patterns: &BTreeSet<u64>,
+    plan: SummaryPlan<'a>,
+    coverage_patterns: Option<&BTreeSet<u64>>,
     config: &ExecutionCliConfig,
     run_id: &str,
 ) -> Result<(SummaryAccumulator<'a>, Option<GroupingTally>), CliError> {
-    let tallies = mode.extra_tally_count() + usize::from(args.grouping_coverage);
-    let layout = fit_spill_layout(
-        SpillLayout::new(config.workers.clamp(1, 8)),
-        tallies,
-        window_plan.is_some(),
-        mode.writes_table(),
-        mode.is_by_document(),
-        config,
-        run_id,
-    )?;
-    let accumulator = summary_accumulator(prepared_mode, window_plan, layout, config)?;
-    let grouping_coverage = args
-        .grouping_coverage
-        .then(|| {
+    let layout = fit_spill_layout(&plan, coverage_patterns.is_some(), config, run_id)?;
+    let accumulator = summary_accumulator(plan, layout, config)?;
+    let grouping_coverage = coverage_patterns
+        .map(|selected_patterns| {
             let budget = accumulator
                 .temp_budget()
                 .expect("grouping coverage disables the window fast path");
             GroupingTally::new(
                 selected_patterns.iter().copied(),
-                mode.is_by_document(),
+                matches!(accumulator, SummaryAccumulator::ByDocument { .. }),
                 layout.merge_fan_in,
                 budget,
             )
@@ -1083,7 +1079,7 @@ pub fn run(
         terminal,
     )?;
     let pool = Arc::clone(&session.pool);
-    let prepared_mode = PreparedSummarizeMode::prepare(&mode, session.provenance.as_deref())?;
+    let plan = SummaryPlan::prepare(&mode, args, &compiled, &pattern_ordinals, &session)?;
     let run_id = session.run_id.clone();
     session.scope.warn_before_run(
         scope_clause.as_ref(),
@@ -1138,13 +1134,10 @@ pub fn run(
             publish_run_and_definitions(&mut writer, &run, &descriptors)?;
         }
 
-        let window_plan = window_plan(args, &prepared_mode, &compiled, &pattern_ordinals);
         let (accumulator, grouping_coverage) = open_accumulation(
-            args,
-            &mode,
-            prepared_mode,
-            window_plan,
-            &pattern_projection.selected,
+            plan,
+            args.grouping_coverage
+                .then_some(&pattern_projection.selected),
             config,
             &run_id,
         )?;
@@ -1583,55 +1576,61 @@ const COUNT_TABLE_WRITER_FILES: usize = 16;
 
 const RESERVED_FILES: usize = 4;
 
+impl SummaryPlan<'_> {
+    fn fit_layout(
+        &self,
+        requested: SpillLayout,
+        grouping_coverage: bool,
+        available: usize,
+    ) -> Result<SpillLayout, usize> {
+        let minimum = SpillLayout::MINIMUM;
+        let (extra_files, extra_tallies) = match self {
+            Self::Windows(_) => {
+                // A window merge opens one output alongside its input runs.
+                let reserved = RESERVED_FILES + 1;
+                let fan_in = requested
+                    .merge_fan_in
+                    .min(available.saturating_sub(reserved));
+                return (fan_in >= minimum.merge_fan_in)
+                    .then_some(SpillLayout {
+                        merge_fan_in: fan_in,
+                        ..requested
+                    })
+                    .ok_or(reserved + minimum.merge_fan_in);
+            }
+            Self::Corpus => (0, 0),
+            Self::ByDocument => (1, 0),
+            Self::BySection(_) | Self::ByMetadata { .. } => (0, 1),
+            Self::WriteTable { .. } => (COUNT_TABLE_WRITER_FILES, 0),
+        };
+        let reserved = RESERVED_FILES + extra_files;
+        let tallies = extra_tallies + usize::from(grouping_coverage);
+        requested
+            .fit(tallies, available.saturating_sub(reserved))
+            .ok_or(reserved + minimum.files_open_at_once(tallies))
+    }
+}
+
 fn fit_spill_layout(
-    requested: SpillLayout,
-    tallies: usize,
-    windows: bool,
-    writes_table: bool,
-    document_spool: bool,
+    plan: &SummaryPlan<'_>,
+    grouping_coverage: bool,
     config: &ExecutionCliConfig,
     run_id: &str,
 ) -> Result<SpillLayout, CliError> {
+    let requested = SpillLayout::new(config.workers.clamp(1, 8));
     let Some(files) = crate::open_files::OpenFiles::current() else {
         return Ok(requested);
     };
-    let other_files = RESERVED_FILES
-        + usize::from(document_spool)
-        + if writes_table {
-            COUNT_TABLE_WRITER_FILES
-        } else {
-            0
-        };
-    let available = files.available().saturating_sub(other_files);
-    let minimum = SpillLayout::MINIMUM;
-    let (layout, minimum_files) = if windows {
-        // A window merge opens one output alongside its input runs.
-        let fan_in = requested.merge_fan_in.min(available.saturating_sub(1));
-        (
-            (fan_in >= minimum.merge_fan_in).then_some(SpillLayout {
-                merge_fan_in: fan_in,
-                ..requested
-            }),
-            minimum.merge_fan_in + 1,
-        )
-    } else {
-        (
-            requested.fit(tallies, available),
-            minimum.files_open_at_once(tallies),
-        )
-    };
-    let Some(layout) = layout else {
-        return Err(CliError::CommandFailure {
+    let layout = plan
+        .fit_layout(requested, grouping_coverage, files.available())
+        .map_err(|minimum_files| CliError::CommandFailure {
             code: FailureCode::Io,
             message: format!(
                 "summarize needs at least {} more open files, but the open-file limit is {} \
                  and {} are open; raise the open-file limit",
-                minimum_files + other_files,
-                files.limit,
-                files.open,
+                minimum_files, files.limit, files.open,
             ),
-        });
-    };
+        })?;
     if layout != requested {
         let plural = |count: usize, noun: &str| {
             format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
@@ -2531,6 +2530,63 @@ mod tests {
     use crate::error::{Termination as ProcessTermination, exit_code};
     use crate::protocol::query::CompleteCorpus;
     use crate::protocol::query::{ResourceHighWater, RunCounters};
+
+    #[test]
+    fn each_summary_plan_fits_at_its_minimum_open_file_budget() {
+        use lingrep_core::fsm::{TokenWindow, WindowKeyField};
+        let window = TokenWindow {
+            name: "word".into(),
+            width: 1,
+            key: vec![WindowKeyField {
+                name: "upos".into(),
+                position: 0,
+                attribute: lingrep_core::token_match::AttributeKey::new("upos").unwrap(),
+            }],
+        };
+        let projection = lingrep_core::corpus::conllu::token_schema()
+            .bind_projection([window.key[0].attribute.clone()])
+            .unwrap();
+        let windows = WindowPlan::new(
+            &[window],
+            &BTreeMap::from([("word".into(), 0)]),
+            &projection,
+        )
+        .unwrap();
+        let requested = SpillLayout {
+            shards: 1,
+            merge_fan_in: 8,
+        };
+        for (plan, coverage, minimum) in [
+            (SummaryPlan::Windows(windows), false, 7),
+            (SummaryPlan::Corpus, false, 8),
+            (SummaryPlan::ByDocument, true, 12),
+            (SummaryPlan::BySection(vec![]), false, 11),
+            (
+                SummaryPlan::ByMetadata {
+                    key: "@document.author",
+                    documents: vec![],
+                },
+                true,
+                14,
+            ),
+            (
+                SummaryPlan::WriteTable {
+                    path: std::path::Path::new("counts"),
+                },
+                false,
+                24,
+            ),
+        ] {
+            assert_eq!(
+                plan.fit_layout(requested, coverage, minimum),
+                Ok(SpillLayout::MINIMUM)
+            );
+            assert_eq!(
+                plan.fit_layout(requested, coverage, minimum - 1),
+                Err(minimum)
+            );
+        }
+    }
 
     /// Records of one sentence merge per partition and group, keep their
     /// first-occurrence order, and never merge two groups that share a hash.

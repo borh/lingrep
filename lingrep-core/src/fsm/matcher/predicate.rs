@@ -1,7 +1,7 @@
 use crate::fsm::{AssertionOccurrenceId, AttrValueType, PositionAssertion, SymbolicAttrValue};
 use crate::token_match::{
-    AttributeKey, AttributeKind, AttributeLocator, BoundProjection, SequenceToken, TokenInfoTrait,
-    TokenSequence,
+    AttributeKey, AttributeKind, AttributeLocator, AttributeValueRef, BoundProjection,
+    SequenceToken, TokenInfoTrait, TokenSequence,
 };
 use compact_str::CompactString;
 use std::cell::{Cell, RefCell};
@@ -250,6 +250,15 @@ pub(crate) struct PredicateEvaluator<'catalog> {
 #[derive(Clone, Copy, Default)]
 struct MemoCell(u64);
 
+// Overlapping lookarounds revisit earlier positions. One bit per position
+// distinguishes a cached negative result (seen only) from a miss.
+#[derive(Clone, Copy, Default)]
+struct AssertionFacts {
+    generation: u32,
+    seen: u64,
+    matched: u64,
+}
+
 const MATCHED_BIT: u64 = 1 << 63;
 const MAX_CALL_GENERATION: u32 = u32::MAX >> 1;
 
@@ -302,6 +311,9 @@ pub(crate) struct PredicateMetrics {
 #[derive(Default)]
 struct PredicateScratch {
     cells: Vec<Cell<MemoCell>>,
+    // Limit assertion caching to the first 32 predicates and first 64 positions.
+    // Larger IDs and positions use the ordinary memo.
+    assertion_facts: [Cell<AssertionFacts>; 32],
     call_generation: u32,
     #[cfg(feature = "bench-instrumentation")]
     predicate_counters: [PredicateCounters; PREDICATE_SITE_COUNT],
@@ -350,10 +362,9 @@ struct SpawnCandidateScratch {
 
 /// One-call view of the shared predicate catalog and its reusable memo.
 ///
-/// Each predicate owns one cell stamped with both call generation and token
-/// position. Looking up a different position is a normal miss, so callers may
-/// move arbitrarily through the token slice without relying on a scheduler
-/// convention for correctness.
+/// The ordinary memo stores one position per predicate. Lookaround transitions
+/// can also reuse results from earlier positions in a bounded bitset. Both
+/// caches use the call generation to isolate sentences and catalogs.
 pub(crate) struct PredicateSession<'catalog> {
     catalog: &'catalog PredicateCatalog,
     scratch: Rc<PredicateScratch>,
@@ -393,6 +404,7 @@ impl PredicateScratch {
     fn begin_call(&mut self, predicate_count: usize) {
         self.call_generation = self.call_generation.wrapping_add(1);
         if self.call_generation == 0 || self.call_generation > MAX_CALL_GENERATION {
+            self.assertion_facts = Default::default();
             for cell in &self.cells {
                 cell.set(MemoCell::default());
             }
@@ -849,6 +861,31 @@ impl<'catalog> PredicateSession<'catalog> {
             #[cfg(feature = "bench-instrumentation")]
             self.increment(&self.counters::<SITE>().memo_hits);
             return cell & MATCHED_BIT != 0;
+        }
+        if SITE == PREDICATE_SITE_ASSERTION_CONSUME
+            && position < u64::BITS as usize
+            && let Some(row) = self.scratch.assertion_facts.get(index)
+        {
+            let bit = 1_u64 << position;
+            let mut facts = row.get();
+            if facts.generation != self.scratch.call_generation {
+                facts = AssertionFacts {
+                    generation: self.scratch.call_generation,
+                    ..Default::default()
+                };
+            }
+            if facts.seen & bit != 0 {
+                #[cfg(feature = "bench-instrumentation")]
+                self.increment(&self.counters::<SITE>().memo_hits);
+                return facts.matched & bit != 0;
+            }
+            let matched = self.evaluate::<SITE, S>(predicate, tokens, position);
+            facts.seen |= bit;
+            if matched {
+                facts.matched |= bit;
+            }
+            row.set(facts);
+            return matched;
         }
         let matched = self.evaluate::<SITE, S>(predicate, tokens, position);
         self.scratch.cells[index].set(MemoCell(stamp | if matched { MATCHED_BIT } else { 0 }));
@@ -1391,7 +1428,7 @@ fn compiled_value_operator(value: &CompiledValue) -> SpawnAtomOperator {
 pub(crate) fn finite_atom_matches<T: TokenInfoTrait>(atom: &FinitePositiveAtom, token: &T) -> bool {
     matches!(
         token.value_locator(&atom.attribute),
-        Some(crate::token_match::AttributeValueRef::Scalar(actual))
+        Some(AttributeValueRef::Scalar(actual))
             if atom.values.binary_search_by(|candidate| candidate.as_str().cmp(actual)).is_ok()
     )
 }
@@ -1432,65 +1469,53 @@ impl PredicateEvaluator<'_> {
         };
         let held = match &expected.value {
             CompiledValue::Single(value) => {
-                matches!(actual, crate::token_match::AttributeValueRef::Scalar(actual) if actual == value)
+                matches!(actual, AttributeValueRef::Scalar(actual) if actual == value)
             }
             CompiledValue::OneOf(values) => {
-                matches!(actual, crate::token_match::AttributeValueRef::Scalar(actual) if values.contains(actual))
+                matches!(actual, AttributeValueRef::Scalar(actual) if values.contains(actual))
             }
             CompiledValue::NotIn(values) => {
-                matches!(actual, crate::token_match::AttributeValueRef::Scalar(actual) if !values.contains(actual))
+                matches!(actual, AttributeValueRef::Scalar(actual) if !values.contains(actual))
             }
             // `~` and `!~` read whichever kind the schema declared. Over a
             // string set they are existential, exactly as `has` and `not has`
             // are: `~` holds when some entry satisfies the needle, `!~` when
             // none does. An absent attribute reached the early return above,
             // so neither polarity holds for it.
-            CompiledValue::Contains(needle) => match actual {
-                crate::token_match::AttributeValueRef::Scalar(actual) => {
-                    actual.contains(needle.as_str())
-                }
-                crate::token_match::AttributeValueRef::StringSet(actual) => {
-                    actual.iter().any(|entry| entry.contains(needle.as_str()))
-                }
-            },
-            CompiledValue::NotContains(needle) => match actual {
-                crate::token_match::AttributeValueRef::Scalar(actual) => {
-                    !actual.contains(needle.as_str())
-                }
-                crate::token_match::AttributeValueRef::StringSet(actual) => {
-                    actual.iter().all(|entry| !entry.contains(needle.as_str()))
-                }
-            },
-            CompiledValue::Regex(regex_id) => match actual {
-                crate::token_match::AttributeValueRef::Scalar(actual) => {
-                    self.catalog.regex_is_match(*regex_id, actual)
-                }
-                crate::token_match::AttributeValueRef::StringSet(actual) => actual
-                    .iter()
-                    .any(|entry| self.catalog.regex_is_match(*regex_id, entry)),
-            },
-            CompiledValue::NotRegex(regex_id) => match actual {
-                crate::token_match::AttributeValueRef::Scalar(actual) => {
-                    !self.catalog.regex_is_match(*regex_id, actual)
-                }
-                crate::token_match::AttributeValueRef::StringSet(actual) => actual
-                    .iter()
-                    .all(|entry| !self.catalog.regex_is_match(*regex_id, entry)),
-            },
+            CompiledValue::Contains(needle) => {
+                any_entry(actual, |text| text.contains(needle.as_str()))
+            }
+            CompiledValue::NotContains(needle) => {
+                !any_entry(actual, |text| text.contains(needle.as_str()))
+            }
+            CompiledValue::Regex(regex_id) => {
+                any_entry(actual, |text| self.catalog.regex_is_match(*regex_id, text))
+            }
+            CompiledValue::NotRegex(regex_id) => {
+                !any_entry(actual, |text| self.catalog.regex_is_match(*regex_id, text))
+            }
             CompiledValue::SetHas(value) => {
-                matches!(actual, crate::token_match::AttributeValueRef::StringSet(actual) if actual.iter().any(|member| member == value))
+                matches!(actual, AttributeValueRef::StringSet(actual) if actual.iter().any(|member| member == value))
             }
             CompiledValue::SetHasAny(values) => {
-                matches!(actual, crate::token_match::AttributeValueRef::StringSet(actual) if sorted_sets_intersect(actual, values))
+                matches!(actual, AttributeValueRef::StringSet(actual) if sorted_sets_intersect(actual, values))
             }
             CompiledValue::SetNotHas(value) => {
-                matches!(actual, crate::token_match::AttributeValueRef::StringSet(actual) if actual.iter().all(|member| member != value))
+                matches!(actual, AttributeValueRef::StringSet(actual) if actual.iter().all(|member| member != value))
             }
             CompiledValue::SetNotHasAny(values) => {
-                matches!(actual, crate::token_match::AttributeValueRef::StringSet(actual) if !sorted_sets_intersect(actual, values))
+                matches!(actual, AttributeValueRef::StringSet(actual) if !sorted_sets_intersect(actual, values))
             }
         };
         held != expected.complement
+    }
+}
+
+#[inline]
+fn any_entry(value: AttributeValueRef<'_>, matches: impl Fn(&str) -> bool) -> bool {
+    match value {
+        AttributeValueRef::Scalar(text) => matches(text),
+        AttributeValueRef::StringSet(entries) => entries.iter().any(|entry| matches(entry)),
     }
 }
 
@@ -2086,6 +2111,44 @@ mod tests {
     }
 
     #[test]
+    fn assertion_facts_follow_the_current_sentence_across_repeated_visits() {
+        let mut catalog = PredicateCatalog::default();
+        let predicates: Vec<_> = (0..35)
+            .map(|i| {
+                catalog.intern(&[attr(
+                    TokenAttributeIndex::Orth,
+                    AttrValueType::Single(i.to_string().into()),
+                )])
+            })
+            .collect();
+        for offset in [0, 1] {
+            let tokens: Vec<_> = (0..70)
+                .map(|i| {
+                    let mut token = TokenInfo::default();
+                    token.set(
+                        TokenAttributeIndex::Orth,
+                        ((i + offset) % 35).to_string().into(),
+                    );
+                    token
+                })
+                .collect();
+            let session = PredicateSession::new(&catalog);
+            let reference = session.unmemoized();
+            for &predicate in &predicates {
+                for i in (0..tokens.len()).rev().chain(0..tokens.len()) {
+                    assert_eq!(
+                        session.matches_at_assertion_consume(predicate, &tokens, i),
+                        reference.matches_at_assertion_consume(predicate, &tokens, i)
+                    );
+                }
+            }
+            assert!(session.matches_at_assertion_consume(predicates[offset], &tokens, 0));
+            let shifted = &tokens[1..];
+            assert!(!reference.matches_at_assertion_consume(predicates[offset], shifted, 0));
+        }
+    }
+
+    #[test]
     fn one_cell_memo_remains_correct_when_positions_move_backward_and_forward() {
         let expected = [attr(
             TokenAttributeIndex::Orth,
@@ -2248,19 +2311,13 @@ mod tests {
         let mut scratch = PredicateScratch {
             cells: vec![Cell::new(MemoCell(MATCHED_BIT | (u64::MAX >> 1)))],
             call_generation: u32::MAX,
-            #[cfg(feature = "bench-instrumentation")]
-            predicate_counters: Default::default(),
-            #[cfg(feature = "bench-instrumentation")]
-            seen_generations: RefCell::default(),
-            #[cfg(feature = "bench-instrumentation")]
-            distinct_pairs: Cell::default(),
-            #[cfg(feature = "bench-instrumentation")]
-            candidates_produced: Cell::default(),
-            #[cfg(feature = "bench-instrumentation")]
-            candidates_retained: Cell::default(),
-            #[cfg(feature = "bench-instrumentation")]
-            spawn_candidates: RefCell::default(),
+            ..Default::default()
         };
+        scratch.assertion_facts[0].set(AssertionFacts {
+            generation: 1,
+            seen: 3,
+            matched: 1,
+        });
         #[cfg(feature = "bench-instrumentation")]
         {
             scratch
@@ -2277,6 +2334,7 @@ mod tests {
 
         assert_eq!(scratch.call_generation, 1);
         assert_eq!(scratch.cells[0].get().0, 0);
+        assert_eq!(scratch.assertion_facts[0].get().generation, 0);
         #[cfg(feature = "bench-instrumentation")]
         {
             assert_eq!(scratch.seen_generations.get_mut()[0], [0, 0]);

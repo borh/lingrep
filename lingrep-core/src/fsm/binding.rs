@@ -584,6 +584,7 @@ impl TokenSequence for BoundExecutionTokens<'_> {
         self.tokens.token(token)?.value(ordinal)
     }
 
+    #[inline(always)]
     fn value_locator(
         &self,
         token: usize,

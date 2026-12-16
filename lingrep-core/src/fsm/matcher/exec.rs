@@ -365,17 +365,10 @@ where
         closed_buf.clear();
         let end_pos = index + 1;
         let mut work = std::mem::take(&mut scratch.closure_work);
-        let mut group_start = 0usize;
-        while group_start < next_states.len() {
-            let start_token = next_states[group_start].start_token;
-            let mut group_end = group_start + 1;
-            while group_end < next_states.len() && next_states[group_end].start_token == start_token
-            {
-                group_end += 1;
-            }
-
-            if group_end == group_start + 1 {
-                let state = next_states[group_start].state as usize;
+        for seeds in next_states.chunk_by(|a, b| a.start_token == b.start_token) {
+            let start_token = seeds[0].start_token;
+            if let [seed] = seeds {
+                let state = seed.state as usize;
                 match dense.resolve_closure(state) {
                     ResolvedClosure::Inline {
                         final_pattern,
@@ -390,7 +383,6 @@ where
                                 start_token,
                             });
                         }
-                        group_start = group_end;
                         continue;
                     }
                     ResolvedClosure::Expanded {
@@ -407,7 +399,6 @@ where
                                 start_token,
                             });
                         }
-                        group_start = group_end;
                         continue;
                     }
                     _ => {}
@@ -416,13 +407,22 @@ where
 
             scratch.begin_generation();
             work.clear();
-            for &seed in &next_states[group_start..group_end] {
-                let state_u32 = seed.state;
+            let mut seeds = seeds.iter();
+            let mut cursor = 0;
+            loop {
+                let (state_u32, seed) = if let Some(seed) = seeds.next() {
+                    if !scratch.mark_visited(seed.state as usize) {
+                        continue;
+                    }
+                    (seed.state, true)
+                } else if let Some(&queued) = work.get(cursor) {
+                    cursor += 1;
+                    (queued, false)
+                } else {
+                    break;
+                };
                 let state = state_u32 as usize;
-                if !scratch.mark_visited(state) {
-                    continue;
-                }
-                match dense.resolve_closure(state) {
+                let edges = match dense.resolve_closure(state) {
                     ResolvedClosure::Inline {
                         final_pattern,
                         consume_state,
@@ -438,6 +438,7 @@ where
                                 start_token,
                             });
                         }
+                        continue;
                     }
                     ResolvedClosure::Expanded {
                         finals,
@@ -455,79 +456,12 @@ where
                                 });
                             }
                         }
-                        for &edge in asserts {
-                            if let Some(assertion_index) = edge.assertion_index()
-                                && !assertion_holds(
-                                    dense.assertion_by_index(assertion_index),
-                                    end_pos,
-                                )
-                            {
-                                continue;
-                            }
-                            let next_state = edge.next_state as usize;
-                            if scratch.mark_visited(next_state) {
-                                work.push(edge.next_state);
-                            }
-                        }
+                        asserts
                     }
-                    ResolvedClosure::Fallback => {
+                    // Fallback seeds wait behind the other seeds and any earlier assertion targets.
+                    ResolvedClosure::Fallback if seed => {
                         work.push(state_u32);
-                    }
-                }
-            }
-
-            let mut cursor = 0usize;
-            while cursor < work.len() {
-                let state_u32 = work[cursor];
-                let state = state_u32 as usize;
-                cursor += 1;
-                match dense.resolve_closure(state) {
-                    ResolvedClosure::Inline {
-                        final_pattern,
-                        consume_state,
-                    } => {
-                        if let Some(fs_name) = final_pattern {
-                            sink.emit(fs_name, start_token as usize, end_pos)?;
-                        }
-                        if let Some(target) = consume_state
-                            && (target == state_u32 || scratch.mark_visited(target as usize))
-                        {
-                            closed_buf.push(ActiveState {
-                                state: target,
-                                start_token,
-                            });
-                        }
-                    }
-                    ResolvedClosure::Expanded {
-                        finals,
-                        consumes,
-                        asserts,
-                    } => {
-                        for &fs_name in finals {
-                            sink.emit(fs_name, start_token as usize, end_pos)?;
-                        }
-                        for &target in consumes {
-                            if target == state_u32 || scratch.mark_visited(target as usize) {
-                                closed_buf.push(ActiveState {
-                                    state: target,
-                                    start_token,
-                                });
-                            }
-                        }
-                        for &edge in asserts {
-                            if let Some(assertion_index) = edge.assertion_index()
-                                && !assertion_holds(
-                                    dense.assertion_by_index(assertion_index),
-                                    end_pos,
-                                )
-                            {
-                                continue;
-                            }
-                            let next_state = edge.next_state as usize;
-                            if scratch.mark_visited(next_state) {
-                                work.push(edge.next_state);
-                            }
-                        }
+                        continue;
                     }
                     ResolvedClosure::Fallback => {
                         if let Some(fs_name) = dense.final_pattern(state) {
@@ -539,25 +473,21 @@ where
                                 start_token,
                             });
                         }
-                        for &edge in dense.epsilon_edges(state) {
-                            if let Some(assertion_index) = edge.assertion_index()
-                                && !assertion_holds(
-                                    dense.assertion_by_index(assertion_index),
-                                    end_pos,
-                                )
-                            {
-                                continue;
-                            }
-                            let next_state = edge.next_state as usize;
-                            if scratch.mark_visited(next_state) {
-                                work.push(edge.next_state);
-                            }
-                        }
+                        dense.epsilon_edges(state)
+                    }
+                };
+                for &edge in edges {
+                    if let Some(assertion_index) = edge.assertion_index()
+                        && !assertion_holds(dense.assertion_by_index(assertion_index), end_pos)
+                    {
+                        continue;
+                    }
+                    let next_state = edge.next_state as usize;
+                    if scratch.mark_visited(next_state) {
+                        work.push(edge.next_state);
                     }
                 }
             }
-
-            group_start = group_end;
         }
         scratch.closure_work = work;
 

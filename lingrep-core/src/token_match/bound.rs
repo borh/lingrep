@@ -987,7 +987,7 @@ impl<'a> BoundToken<'a> {
     }
 
     /// Reads one schema-bound typed value.
-    #[inline]
+    #[inline(always)]
     #[must_use]
     pub fn value(self, ordinal: AttributeOrdinal) -> Option<AttributeValueRef<'a>> {
         match self.values {
@@ -1229,8 +1229,8 @@ mod reproject_tests {
         let rel_key = AttributeKey::new("dep.rel").unwrap();
 
         // Bound to matching projection ordinals.
-        let mut bound_text = AttributeLocator::symbolic(text_key.clone());
-        bound_text.bind(complete.ordinal_key("text").unwrap());
+        let bound_text = AttributeLocator::for_projection(text_key.clone(), &complete);
+        assert_eq!(bound_text.ordinal(), complete.ordinal_key("text"));
         let mut bound_enhanced = AttributeLocator::symbolic(enhanced_key.clone());
         bound_enhanced.bind(complete.ordinal_key("dep.enhanced").unwrap());
         assert_eq!(
@@ -1260,7 +1260,9 @@ mod reproject_tests {
             TokenSequence::value_locator(&sentence, 0, &symbolic),
             Some(AttributeValueRef::Scalar("走る"))
         );
-        let absent = AttributeLocator::symbolic(AttributeKey::new("lemma").unwrap());
+        let absent =
+            AttributeLocator::for_projection(AttributeKey::new("lemma").unwrap(), &complete);
+        assert_eq!(absent.ordinal(), None);
         assert_eq!(TokenSequence::value_locator(&sentence, 0, &absent), None);
     }
 

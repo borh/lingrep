@@ -582,6 +582,8 @@ fn containment_and_regex_read_either_value_kind() {
         // Negation is "no entry matches", mirroring `not has`.
         ("p := [conllu.misc !~ Inf=一段].", 1),
         ("p := [conllu.misc !~ Inf=五段].", 0),
+        ("p := [conllu.misc !~ /Inf=五段/].", 0),
+        ("p := [conllu.misc !~ /Inf=一段/].", 1),
     ] {
         let compiled = compile_catalog(
             PatternSource::named("probe", source),
@@ -644,6 +646,8 @@ fn neither_polarity_holds_for_a_token_with_no_entries() {
     for (source, expected) in [
         ("p := [conllu.misc ~ Inf=].", 0),
         ("p := [conllu.misc !~ Inf=].", 0),
+        ("p := [conllu.misc !~ /Inf=/].", 0),
+        ("p := [!(conllu.misc !~ /Inf=/)].", 1),
         ("p := [!(conllu.misc ~ Inf=)].", 1),
     ] {
         let compiled = compile_catalog(

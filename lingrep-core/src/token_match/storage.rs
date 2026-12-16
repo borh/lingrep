@@ -10,6 +10,13 @@ pub struct AttributeLocator {
 }
 
 impl AttributeLocator {
+    pub fn for_projection(key: AttributeKey, projection: &super::BoundProjection) -> Self {
+        Self {
+            ordinal: projection.ordinal_for_key(&key),
+            key,
+        }
+    }
+
     pub(crate) fn symbolic(key: AttributeKey) -> Self {
         Self { key, ordinal: None }
     }

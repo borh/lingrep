@@ -35,7 +35,7 @@ use crate::output::{
 use crate::presentation::{
     ColorMode, OutputMode, ResultDelivery, resolve_match_context, resolve_match_limit,
 };
-use crate::protocol::query::matches::{borrowed_match_envelope, span_char_range};
+use crate::protocol::query::matches::{ProjectedTokens, borrowed_match_envelope, span_char_range};
 use crate::protocol::query::{
     CharSpan as ProtocolCharSpan, CommittedPrefix, Coverage, EvidenceWord, MatchEvidence,
     PublishedProjection, QueryComplete, QueryEnvelope, QueryEvent, QueryMode, Termination,
@@ -672,7 +672,7 @@ fn match_evidence(
 
 struct JsonlRecordFormat<'a> {
     requested_context: usize,
-    projection: &'a PublishedProjection,
+    tokens: ProjectedTokens<'a>,
     evidence: Option<&'a [lingrep_core::token_match::AttributeKey]>,
     char_offsets: bool,
 }
@@ -680,7 +680,6 @@ struct JsonlRecordFormat<'a> {
 impl JsonlRecordFormat<'_> {
     /// Writes one record as a JSONL line and returns whether the record lost
     /// its character offsets.
-    #[allow(clippy::too_many_arguments)]
     fn write_record<W: Write>(
         &self,
         writer: &mut W,
@@ -688,9 +687,9 @@ impl JsonlRecordFormat<'_> {
         surface: &mut String,
         sequence: u64,
         location: &lingrep_core::execution::SentenceLocation,
-        sentence: &dyn lingrep_core::token_match::TokenSequence,
         record: &RecordView<'_>,
     ) -> Result<bool, ExecutionError> {
+        let sentence = self.tokens.sentence();
         let start = record.start.min(sentence.len());
         let end = record.end.min(sentence.len()).max(start);
         matched_surface_into(sentence, record.start..record.end, location, surface)
@@ -706,11 +705,10 @@ impl JsonlRecordFormat<'_> {
             sequence,
             record,
             location,
-            sentence,
+            &self.tokens,
             start,
             end,
             self.requested_context,
-            self.projection,
             surface,
             char_span,
             self.evidence,
@@ -928,6 +926,32 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
         }))
     }
 
+    fn record_emission(
+        &mut self,
+        corpus_sentence_ordinal: u64,
+        count: u64,
+    ) -> Result<(), ExecutionError> {
+        let Some(last) = count.checked_sub(1) else {
+            return Ok(());
+        };
+        self.last_committed = Some(CommittedPrefix {
+            corpus_sentence_ordinal,
+            sequence: self
+                .sequence
+                .checked_add(last)
+                .ok_or(ExecutionError::ResourceAccounting)?,
+        });
+        self.sequence = self
+            .sequence
+            .checked_add(count)
+            .ok_or(ExecutionError::ResourceAccounting)?;
+        self.emitted = self
+            .emitted
+            .checked_add(count)
+            .ok_or(ExecutionError::ResourceAccounting)?;
+        Ok(())
+    }
+
     /// The one emission path both publication modes drive.
     ///
     /// Taking [`RecordView`] rather than `&Match` or `&PublishedRecord` is what
@@ -983,15 +1007,15 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                             .then(|| match_evidence(sentence, &record, location))
                             .transpose()?;
                         if let Some(slot) = retention.draw_slot()? {
+                            let tokens = ProjectedTokens::new(sentence, &self.projection);
                             let event = borrowed_match_envelope(
                                 self.sequence,
                                 &record,
                                 location,
-                                sentence,
+                                &tokens,
                                 start,
                                 end,
                                 self.requested_context,
-                                &self.projection,
                                 &self.surface_scratch,
                                 char_span,
                                 self.evidence.as_deref(),
@@ -1002,7 +1026,7 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                     } else {
                         let format = JsonlRecordFormat {
                             requested_context: self.requested_context,
-                            projection: &self.projection,
+                            tokens: ProjectedTokens::new(sentence, &self.projection),
                             evidence: self.evidence.as_deref(),
                             char_offsets: self.char_offsets,
                         };
@@ -1012,7 +1036,6 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                             &mut self.surface_scratch,
                             self.sequence,
                             location,
-                            sentence,
                             &record,
                         )?;
                         if offsets_missing {
@@ -1117,18 +1140,7 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                     self.flush_human_row(now())?;
                 }
             }
-            self.last_committed = Some(CommittedPrefix {
-                corpus_sentence_ordinal: location.corpus_sentence_ordinal,
-                sequence: self.sequence,
-            });
-            self.sequence = self
-                .sequence
-                .checked_add(1)
-                .ok_or(ExecutionError::ResourceAccounting)?;
-            self.emitted = self
-                .emitted
-                .checked_add(1)
-                .ok_or(ExecutionError::ResourceAccounting)?;
+            self.record_emission(location.corpus_sentence_ordinal, 1)?;
             records_emitted = records_emitted
                 .checked_add(1)
                 .ok_or(ExecutionError::ResourceAccounting)?;
@@ -1196,12 +1208,6 @@ impl<W: Write> DirectMatchSink<'_, W> {
                 .checked_add(records.len() as u64)
                 .ok_or(ExecutionError::ResourceAccounting)?;
         }
-        let format = JsonlRecordFormat {
-            requested_context: self.requested_context,
-            projection: &self.projection,
-            evidence: self.evidence.as_deref(),
-            char_offsets: self.char_offsets,
-        };
         let chunk = locations
             .len()
             .div_ceil(lingrep_core::execution::PARTITION_PUBLICATION_WIDTH)
@@ -1226,6 +1232,20 @@ impl<W: Write> DirectMatchSink<'_, W> {
                         .zip(records)
                         .zip(first_sequences)
                     {
+                        let tokens = ProjectedTokens::new(sentence, &self.projection)
+                            .reuse_overlaps(
+                                records.iter().map(|record| {
+                                    let record = view(record);
+                                    record.start..record.end
+                                }),
+                                self.requested_context,
+                            );
+                        let format = JsonlRecordFormat {
+                            tokens,
+                            requested_context: self.requested_context,
+                            evidence: self.evidence.as_deref(),
+                            char_offsets: self.char_offsets,
+                        };
                         let mut offsets_omitted = 0;
                         for (record, sequence) in records.iter().zip(*first_sequence..) {
                             match format.write_record(
@@ -1234,7 +1254,6 @@ impl<W: Write> DirectMatchSink<'_, W> {
                                 &mut surface,
                                 sequence,
                                 location,
-                                sentence,
                                 &view(record),
                             ) {
                                 Ok(offsets_missing) => {
@@ -1288,17 +1307,7 @@ impl<W: Write> DirectMatchSink<'_, W> {
                     .map_err(|error| execution_output_error(error.into()))?;
                 written = end;
                 let records_emitted = records.len();
-                if let Some(last) = (records_emitted as u64).checked_sub(1) {
-                    self.last_committed = Some(CommittedPrefix {
-                        corpus_sentence_ordinal: location.corpus_sentence_ordinal,
-                        sequence: self.sequence + last,
-                    });
-                    self.sequence += records_emitted as u64;
-                    self.emitted = self
-                        .emitted
-                        .checked_add(records_emitted as u64)
-                        .ok_or(ExecutionError::ResourceAccounting)?;
-                }
+                self.record_emission(location.corpus_sentence_ordinal, records_emitted as u64)?;
                 self.offsets_omitted = self.offsets_omitted.saturating_add(offsets_omitted);
                 controls.push(SinkControl::Continue { records_emitted });
                 if cancel.is_cancelled() {
@@ -1868,7 +1877,7 @@ mod tests {
 
     #[test]
     fn a_partition_of_canonical_matches_publishes_what_its_sentences_do() {
-        let counts = [2, 0, 4, 1, 0, 3, 1, 1, 0, 5, 2];
+        let counts = [2, 0, 4, 1, 0, 3, 1, 1, 0, 5, 2, 0, 0];
         let locations = (0..counts.len() as u64)
             .map(|ordinal| lingrep_core::execution::SentenceLocation {
                 corpus_sentence_ordinal: ordinal,
@@ -1911,10 +1920,52 @@ mod tests {
             sentence_counters
         );
         assert_eq!(sink.emitted, 19);
+        let prefix = sink.last_committed.unwrap();
+        assert_eq!(prefix.corpus_sentence_ordinal, 10);
+        assert_eq!(prefix.sequence, 18);
         assert_eq!(
             String::from_utf8(by_partition).unwrap(),
             String::from_utf8(by_sentence).unwrap()
         );
+    }
+
+    #[test]
+    fn dense_json_does_not_commit_a_cancelled_or_failed_write() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let mut full: &mut [u8] = &mut [];
+        let mut sink = sink_over(&mut full, MatchSinkOutput::Jsonl);
+        sink.requested_context = 1;
+        let locations = [sink_test_location()];
+        let sentences = [sink_test_sentence()];
+        let records = [sink_test_matches(4)];
+        let cancel = CancellationFlag::new();
+        cancel.cancel();
+        let (controls, cancelled) = sink
+            .push_partition(&pool, &locations, &sentences, &records, &cancel)
+            .unwrap();
+        assert!(cancelled && controls.is_empty());
+        assert_eq!(sink.emitted, 0);
+        let error = sink
+            .push_partition(
+                &pool,
+                &locations,
+                &sentences,
+                &records,
+                &CancellationFlag::new(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ExecutionError::Output {
+                kind: io::ErrorKind::WriteZero,
+                ..
+            }
+        ));
+        assert_eq!(sink.emitted, 0);
+        assert!(sink.last_committed.is_none());
     }
 
     #[test]
@@ -2345,15 +2396,15 @@ mod tests {
                 evidence: evidence_owned,
             }));
 
+            let tokens = ProjectedTokens::new(&bound, &projection);
             let borrowed = borrowed_match_envelope(
                 7,
                 &record,
                 &location,
-                &bound,
+                &tokens,
                 start,
                 end,
                 requested_context,
-                &projection,
                 &surface,
                 char_span,
                 published_keys,
