@@ -56,7 +56,8 @@ pub fn compile_web_pattern(source: &str) -> Result<CompileOutput, CompileError> 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct QuestionDefinition {
     pub name: String,
-    /// True for a keyed, single-token definition with no lookaround, graph, or ordering constraints.
+    /// True when every definition publishing this name is a keyed single-token
+    /// test without lookaround, graph, or ordering constraints.
     pub count_only: bool,
 }
 
@@ -67,16 +68,24 @@ pub fn question_definitions(source: &str) -> Vec<QuestionDefinition> {
     let Ok(compiled) = compile_web_pattern(source) else {
         return Vec::new();
     };
-    let single_token = compiled.analysis.single_token_definitions();
+    let single_token: std::collections::HashSet<_> = compiled
+        .analysis
+        .single_token_definitions()
+        .iter()
+        .map(compact_str::CompactString::as_str)
+        .collect();
     let policy = compiled.matcher.catalog_policy();
-    crate::pattern_catalog::pattern_metadata_pairs(&compiled.matcher)
+    let mut counts = indexmap::IndexMap::new();
+    for (name, _) in compiled.matcher.definition_metadata() {
+        let keyed_token = single_token.contains(name)
+            && policy.get(name).is_some_and(|entry| !entry.key.is_empty());
+        *counts.entry(policy.published_name(name)).or_insert(true) &= keyed_token;
+    }
+    counts
         .into_iter()
-        .map(|(name, _)| QuestionDefinition {
-            count_only: single_token.iter().any(|single| *single == name)
-                && policy
-                    .get(&name)
-                    .is_some_and(|policy| !policy.key.is_empty()),
-            name,
+        .map(|(name, count_only)| QuestionDefinition {
+            name: name.to_owned(),
+            count_only,
         })
         .collect()
 }
@@ -353,6 +362,36 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_counts_leave_the_phrase_as_the_default_question() {
+        let source = r#"output_name: "counts"
+key: [upos]
+all_words := [].
+output_name: "counts"
+key: [upos]
+nouns := [upos=NOUN].
+phrase := [] []."#;
+        let definitions = question_definitions(source);
+        assert_eq!(definitions.len(), 2);
+        assert_eq!(definitions[0].name, "counts");
+        assert!(definitions[0].count_only);
+        assert_eq!(
+            default_question_definition(source).as_deref(),
+            Some("phrase")
+        );
+    }
+
+    #[test]
+    fn a_shared_name_with_a_phrase_is_not_count_only() {
+        let source = r#"key: [upos]
+shared := [].
+output_name: "shared"
+phrase := [] []."#;
+        let definitions = question_definitions(source);
+        assert_eq!(definitions.len(), 1);
+        assert!(!definitions[0].count_only);
+    }
 
     #[test]
     fn diagnostics_use_one_web_source_identity() {

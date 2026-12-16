@@ -1,19 +1,32 @@
+use std::borrow::Cow;
+
 pub(crate) const TRUNCATION_MARKER: &str = "…[truncated]";
+
+pub(super) fn split_cell(text: &str, limit: usize) -> (&str, &str) {
+    if text.len() <= limit {
+        return (text, "");
+    }
+    let end = text
+        .char_indices()
+        .nth(limit)
+        .map_or(text.len(), |(i, _)| i);
+    text.split_at(end)
+}
 
 /// Truncate `text` to at most `limit` characters. When truncation happens and
 /// `limit` leaves room for the marker, the returned value ends with
 /// `TRUNCATION_MARKER` and is still ≤ `limit` characters; if `limit` is smaller
 /// than the marker, the value is a bare `limit`-char prefix.
-pub(crate) fn truncate_cell(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
+pub(super) fn truncate_cell<'a>(text: impl Into<Cow<'a, str>>, limit: usize) -> String {
+    let text = text.into();
+    let (prefix, rest) = split_cell(&text, limit);
+    if rest.is_empty() {
+        return text.into_owned();
     }
-    let marker_len = TRUNCATION_MARKER.chars().count();
-    if limit < marker_len {
-        return text.chars().take(limit).collect();
-    }
-    let keep = limit - marker_len;
-    let mut out: String = text.chars().take(keep).collect();
+    let Some(keep) = limit.checked_sub(TRUNCATION_MARKER.chars().count()) else {
+        return prefix.to_owned();
+    };
+    let mut out = split_cell(prefix, keep).0.to_owned();
     out.push_str(TRUNCATION_MARKER);
     out
 }
@@ -27,13 +40,13 @@ mod tests {
     }
     #[test]
     fn truncated_value_is_at_most_limit_chars_including_marker() {
-        let out = truncate_cell(&"あ".repeat(100), 20);
+        let out = truncate_cell("あ".repeat(100), 20);
         assert!(out.chars().count() <= 20, "len {}", out.chars().count());
         assert!(out.ends_with(TRUNCATION_MARKER));
     }
     #[test]
     fn limit_smaller_than_marker_truncates_without_marker() {
-        let out = truncate_cell(&"あ".repeat(100), 3);
+        let out = truncate_cell("あ".repeat(100), 3);
         assert_eq!(out.chars().count(), 3);
         assert!(!out.ends_with(TRUNCATION_MARKER));
     }

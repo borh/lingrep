@@ -540,6 +540,7 @@ pub(crate) struct ParsedRole {
 /// One named lingrep patterns definition and its source-level annotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedDefinition {
+    pub(crate) expression_range: Option<Range<u32>>,
     pub(crate) has_value_binding: bool,
     pub(crate) parameter: Option<CompactString>,
     pub(crate) measures: Box<[ParsedMeasure]>,
@@ -1369,6 +1370,7 @@ pub(crate) struct BoundProgram {
 /// A validated definition with stable identity and no source-buffer borrow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundDefinition {
+    pub(crate) expression_range: Option<Range<u32>>,
     pub(crate) measures: Box<[BoundMeasure]>,
     pub(crate) interpretation: Option<ParsedInterpretation>,
     pub(crate) id: DefinitionId,

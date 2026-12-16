@@ -1652,6 +1652,27 @@ impl ProvenanceView {
             observation.validate().map_err(CorpusError::Io)?;
         }
         drop(observations);
+        // Open already checked the integer primary key bounds and document
+        // tiling. Counting valid rows therefore proves coverage, including
+        // interior gaps. Leave noncanonical JSON and all errors to the sweep.
+        let flat: i64 = sqlx::query_scalar(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM divisions) THEN 0 ELSE
+                (SELECT count(*) FROM sentence_provenance sp
+                 JOIN document_metadata dm ON dm.document_id=sp.document_id
+                 WHERE typeof(sp.sentence_id)='integer'
+                   AND typeof(sp.document_id)='integer' AND sp.document_id>=0
+                   AND sp.division_ids_json='[]' COLLATE BINARY
+                   AND sp.sentence_id>=dm.first_sentence
+                   AND sp.sentence_id<dm.first_sentence+dm.sentence_count)=?
+             END",
+        )
+        .bind(sqlite_integer(self.sentence_count, "sentence count")?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(database)?;
+        if flat == 1 {
+            return Ok(());
+        }
         let mut sweep = DivisionSweep::default();
         let mut sentence = 0u64;
         let mut last_read: Option<(u64, String)> = None;
@@ -1925,12 +1946,52 @@ impl ProvenanceView {
         &self,
         first_sentence: u64,
     ) -> Result<Vec<DocumentMetadataRow>, CorpusError> {
+        let first = sqlite_integer(first_sentence, "first sentence")?;
+        // Send one page across the SQLite worker channel. At 2 KiB per row,
+        // even sixfold JSON escaping fits the page budget. A null row signals
+        // that the original byte-limited reader must handle this page.
+        let packed: Vec<u8> = sqlx::query_scalar(
+            "SELECT CAST(json_group_array(CASE
+                WHEN typeof(document_id)='integer' AND typeof(first_sentence)='integer'
+                 AND typeof(sentence_count)='integer'
+                 AND (metadata_json IS NULL OR (typeof(metadata_json)='text'
+                      AND length(CAST(metadata_json AS BLOB))<=2048))
+                THEN json_array(document_id, first_sentence, sentence_count, metadata_json)
+              END) AS BLOB)
+             FROM (SELECT document_id, first_sentence, sentence_count, metadata_json
+                   FROM document_metadata WHERE first_sentence>=? ORDER BY first_sentence LIMIT 256)",
+        )
+        .bind(first)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(database)?;
+        type PageRow = (i64, i64, i64, Option<String>);
+        if let Ok(page) = serde_json::from_slice::<Vec<PageRow>>(&packed) {
+            return page
+                .into_iter()
+                .map(|(id, start, count, metadata_json)| {
+                    Ok(DocumentMetadataRow {
+                        document_id: DocumentId::new(sqlite_u64(id, "document ID")?),
+                        first_sentence: sqlite_u64(start, "first sentence")?,
+                        sentence_count: sqlite_u64(count, "sentence count")?,
+                        metadata_json,
+                    })
+                })
+                .collect();
+        }
+        self.large_document_metadata_page(first).await
+    }
+
+    async fn large_document_metadata_page(
+        &self,
+        first: i64,
+    ) -> Result<Vec<DocumentMetadataRow>, CorpusError> {
         use futures::TryStreamExt;
         let mut stream = sqlx::query(
             "SELECT document_id, first_sentence, sentence_count,CASE WHEN length(CAST(metadata_json AS BLOB))<=1048576 THEN metadata_json END AS metadata_json,COALESCE(length(CAST(metadata_json AS BLOB)),0) AS metadata_bytes
              FROM document_metadata WHERE first_sentence>=? ORDER BY first_sentence LIMIT 256",
         )
-        .bind(sqlite_integer(first_sentence, "first sentence")?)
+        .bind(first)
         .fetch(&self.pool)
         ;
         let mut rows = Vec::new();

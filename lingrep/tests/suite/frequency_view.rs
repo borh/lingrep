@@ -1330,9 +1330,12 @@ fn cli_and_server_reject_tables_with_partial_coverage() {
     let documents = table.documents().collect::<Vec<_>>();
     assert!(names.len() > 1 && documents.len() > 1);
 
+    let mut extra = names.clone();
+    extra.push("unexpected_definition".into());
     for (label, names, documents, expected) in [
         ("document", &names[..], &documents[..1], "whole corpus"),
         ("pattern", &names[..1], &documents[..], "whole catalog"),
+        ("extra", &extra[..], &documents[..], "whole catalog"),
     ] {
         let path = fixture.directory.path().join(format!("{label}.lingtable"));
         CountTableWriter::create::<&str>(

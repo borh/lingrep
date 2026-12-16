@@ -33,6 +33,7 @@ thiserror.workspace = true
 # The provenance recorder thread drives a runtime with SQLx's timer.
 tokio = { version = "1", features = ["rt", "time"] }
 lingrep-core.workspace = true
+yoke = { version = "0.8.4", features = ["derive"] }
 zstd.workspace = true
 
 [dev-dependencies]

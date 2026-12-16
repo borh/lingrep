@@ -7,7 +7,7 @@ use super::{
     CaptureOrdinal, InspectionProjector, MatchInspection, ResolvedCapture, TokenInspection,
 };
 use crate::corpus_runtime::{BoundCorpusReader, CorpusReadError, CorpusReader};
-use crate::snapshot::{CompletedSnapshot, MatchRef, PatternKey};
+use crate::snapshot::{CaptureDescriptor, CaptureSpanRef, CompletedSnapshot, MatchRef, PatternKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum InspectionError {
@@ -50,13 +50,8 @@ impl SnapshotInspector {
         reference_ordinal: usize,
         context: usize,
     ) -> Result<MatchInspection, InspectionError> {
-        let (tokens, reference, captures) = self.resolve_match(pattern, reference_ordinal).await?;
-        Ok(InspectionProjector::project_match(
-            &tokens,
-            reference.span,
-            &captures,
-            context,
-        ))
+        let (tokens, reference) = self.resolve_match(pattern, reference_ordinal).await?;
+        self.project_reference(&tokens, reference, context)
     }
 
     pub fn reader_clone(&self) -> BoundCorpusReader {
@@ -72,10 +67,15 @@ impl SnapshotInspector {
         reference: &MatchRef,
         context: usize,
     ) -> Result<MatchInspection, InspectionError> {
-        if reference.span.start > reference.span.end || reference.span.end > tokens.len() {
-            return Err(InspectionError::InvalidSpan);
-        }
-        let captures = self.resolve_captures(reference)?;
+        let mut captures = Vec::with_capacity(reference.captures.len());
+        self.check_reference(reference, tokens.len(), |descriptor, capture| {
+            captures.push(ResolvedCapture {
+                ordinal: CaptureOrdinal::new(captures.len()),
+                name: descriptor.name.clone(),
+                path: descriptor.path.clone(),
+                span: capture.span.clone(),
+            });
+        })?;
         Ok(InspectionProjector::project_match(
             tokens,
             reference.span.clone(),
@@ -83,34 +83,40 @@ impl SnapshotInspector {
             context,
         ))
     }
-    fn resolve_captures(
+
+    pub(crate) fn reference_text(
+        &self,
+        tokens: &dyn lingrep_core::token_match::TokenSequence,
+        reference: &MatchRef,
+    ) -> Result<(String, String, String), InspectionError> {
+        self.check_reference(reference, tokens.len(), |_, _| {})?;
+        Ok(super::kwic_orth_split(tokens, reference.span.clone()))
+    }
+
+    fn check_reference(
         &self,
         reference: &MatchRef,
-    ) -> Result<Vec<ResolvedCapture>, InspectionError> {
-        reference
-            .captures
-            .iter()
-            .enumerate()
-            .map(|(index, capture)| {
-                let descriptor = self
-                    .snapshot
-                    .capture(capture.capture_key)
-                    .ok_or(InspectionError::InvalidSpan)?;
-                if descriptor.pattern_key != reference.pattern_key
-                    || capture.span.start > capture.span.end
-                    || capture.span.start < reference.span.start
-                    || capture.span.end > reference.span.end
-                {
-                    return Err(InspectionError::InvalidSpan);
-                }
-                Ok(ResolvedCapture {
-                    ordinal: CaptureOrdinal::new(index),
-                    name: descriptor.name.clone(),
-                    path: descriptor.path.clone(),
-                    span: capture.span.clone(),
-                })
-            })
-            .collect()
+        token_count: usize,
+        mut visit: impl FnMut(&CaptureDescriptor, &CaptureSpanRef),
+    ) -> Result<(), InspectionError> {
+        if reference.span.start > reference.span.end || reference.span.end > token_count {
+            return Err(InspectionError::InvalidSpan);
+        }
+        for capture in &reference.captures {
+            let descriptor = self
+                .snapshot
+                .capture(capture.capture_key)
+                .ok_or(InspectionError::InvalidSpan)?;
+            if descriptor.pattern_key != reference.pattern_key
+                || capture.span.start > capture.span.end
+                || capture.span.start < reference.span.start
+                || capture.span.end > reference.span.end
+            {
+                return Err(InspectionError::InvalidSpan);
+            }
+            visit(descriptor, capture);
+        }
+        Ok(())
     }
 
     pub async fn token(
@@ -120,7 +126,8 @@ impl SnapshotInspector {
         token_index: usize,
         context: usize,
     ) -> Result<TokenInspection, InspectionError> {
-        let (tokens, reference, _captures) = self.resolve_match(pattern, reference_ordinal).await?;
+        let (tokens, reference) = self.resolve_match(pattern, reference_ordinal).await?;
+        self.check_reference(reference, tokens.len(), |_, _| {})?;
         let visible = reference.span.start.saturating_sub(context)
             ..reference.span.end.saturating_add(context).min(tokens.len());
         if !visible.contains(&token_index) {
@@ -133,7 +140,7 @@ impl SnapshotInspector {
         &self,
         pattern: PatternKey,
         reference_ordinal: usize,
-    ) -> Result<(TokenInfoSentence, MatchRef, Vec<ResolvedCapture>), InspectionError> {
+    ) -> Result<(TokenInfoSentence, &MatchRef), InspectionError> {
         self.snapshot
             .pattern(pattern)
             .ok_or(InspectionError::UnknownPattern)?;
@@ -147,11 +154,7 @@ impl SnapshotInspector {
             .await
             .map_err(map_cache_error)?
             .ok_or(InspectionError::InvalidSpan)?;
-        if reference.span.start > reference.span.end || reference.span.end > tokens.len() {
-            return Err(InspectionError::InvalidSpan);
-        }
-        let captures = self.resolve_captures(reference)?;
-        Ok((tokens, reference.clone(), captures))
+        Ok((tokens, reference))
     }
 }
 

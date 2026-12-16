@@ -925,7 +925,37 @@ fn check_assertion_spawn_budget(
     Ok(())
 }
 
+/// Byte ranges in the original source, before expression rewriting.
+pub struct DefinitionSource<'a> {
+    pub name: &'a str,
+    pub source: Arc<str>,
+    pub declaration: std::ops::Range<usize>,
+    /// Lexicons have no pattern expression.
+    pub expression: Option<std::ops::Range<usize>>,
+}
+
 impl CompileOutput {
+    /// Emitting patterns and lexicons in declaration order, excluding internal policy rules.
+    pub fn definition_sources(&self) -> impl Iterator<Item = DefinitionSource<'_>> {
+        let program = self.no_match.program();
+        program
+            .definitions
+            .iter()
+            .filter(|d| d.is_emitting() && !crate::fsm::policy::is_hidden(&d.name))
+            .map(|d| {
+                let range = d.span.byte_range();
+                DefinitionSource {
+                    name: d.name.as_str(),
+                    source: program.sources.source_label(d.span.source()),
+                    declaration: range.start as usize..range.end as usize,
+                    expression: d
+                        .expression_range
+                        .as_ref()
+                        .map(|r| r.start as usize..r.end as usize),
+                }
+            })
+    }
+
     /// Restricts publication to one published name, after evaluating catalog policy.
     ///
     /// # Errors

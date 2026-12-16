@@ -14,60 +14,57 @@ fn sanitize_one(raw: &str, index: usize) -> String {
     }
 }
 
-/// One Excel-legal, unique sheet name per input, aligned by index. "About" is
-/// reserved (sheet 1), so a pattern that sanitises to "About" is de-duplicated.
-pub(crate) fn sanitize_sheet_names(pattern_names: &[&str]) -> Vec<String> {
-    let mut used: HashSet<String> = HashSet::new();
-    used.insert("about".to_string());
-    let mut out = Vec::with_capacity(pattern_names.len());
-    for (index, raw) in pattern_names.iter().enumerate() {
-        let base = sanitize_one(raw, index);
+#[derive(Default)]
+pub(super) struct SheetNames {
+    used: HashSet<String>,
+}
+
+impl SheetNames {
+    pub(super) fn assign(&mut self, raw: &str) -> String {
+        let base = sanitize_one(raw, self.used.len());
         let mut candidate = base.clone();
         let mut suffix = 2;
-        while !used.insert(candidate.to_lowercase()) {
+        while candidate.eq_ignore_ascii_case("About") || !self.used.insert(candidate.to_lowercase())
+        {
             let tag = format!("~{suffix}");
             let keep = MAX_SHEET_CHARS.saturating_sub(tag.chars().count());
             let stem: String = base.chars().take(keep).collect();
             candidate = format!("{stem}{tag}");
             suffix += 1;
         }
-        out.push(candidate);
+        candidate
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn strips_forbidden_chars_and_trims() {
-        assert_eq!(sanitize_sheet_names(&["a/b:c?"]), vec!["abc".to_string()]);
-        assert_eq!(sanitize_sheet_names(&["  'x'  "]), vec!["x".to_string()]);
+        let mut names = SheetNames::default();
+        assert_eq!(names.assign("a/b:c?"), "abc");
+        assert_eq!(names.assign("  'x'  "), "x");
     }
+
     #[test]
     fn truncates_to_31_characters_not_bytes() {
-        let name = "あ".repeat(40);
         assert_eq!(
-            sanitize_sheet_names(&[name.as_str()])[0].chars().count(),
-            31
+            SheetNames::default().assign(&"あ".repeat(40)),
+            "あ".repeat(31)
         );
     }
+
     #[test]
     fn blank_name_falls_back_to_index() {
-        assert_eq!(
-            sanitize_sheet_names(&["***"]),
-            vec!["pattern-0".to_string()]
-        );
+        assert_eq!(SheetNames::default().assign("***"), "pattern-0");
     }
+
     #[test]
     fn dedups_case_insensitively_and_reserves_about() {
-        assert_eq!(
-            sanitize_sheet_names(&["verb", "VERB", "About"]),
-            vec![
-                "verb".to_string(),
-                "VERB~2".to_string(),
-                "About~2".to_string()
-            ]
-        );
+        let mut names = SheetNames::default();
+        assert_eq!(names.assign("verb"), "verb");
+        assert_eq!(names.assign("VERB"), "VERB~2");
+        assert_eq!(names.assign("About"), "About~2");
     }
 }

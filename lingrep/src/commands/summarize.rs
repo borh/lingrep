@@ -1,7 +1,7 @@
 //! Exact bounded `summarize` orchestration and deferred publication.
 
 use lingrep_core::fsm::metadata_projection::{
-    MetadataPattern, MetadataProjection, PatternMetadataSelection,
+    MetadataPattern, PatternMetadataSelection, coalesce_metadata,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -33,7 +33,7 @@ use super::query_support::{
     match_progress, projection_keys, publication, publish_run_and_definitions, query_run,
     with_run_id, write_vectors_notice, write_warning,
 };
-use crate::catalog_input::{AuthoredDefinition, load_and_compile_with_vectors};
+use crate::catalog_input::load_and_compile_with_vectors;
 use crate::cli::{ExecutionCliConfig, SummarizeArgs};
 use crate::error::{CliError, FailureCode};
 use crate::output::{SummaryTsvRow, sanitize_terminal, write_summary_tsv};
@@ -41,8 +41,8 @@ use crate::presentation::{OutputMode, ResultDelivery, resolve_summary_top};
 use crate::protocol::diagnostic::DiagnosticStage;
 use crate::protocol::query::summary::{take_summary_data, write_summary_json};
 use crate::protocol::query::{
-    Coverage, DocumentData, InventoryStats, QueryComplete, QueryEnvelope, QueryEvent, QueryMode,
-    Termination,
+    Coverage, DefinitionData, DocumentData, InventoryStats, PatternMetadataRequest, QueryComplete,
+    QueryEnvelope, QueryEvent, QueryMode, SectionPatternGroup, Termination,
 };
 use crate::protocol::{write_jsonl, write_jsonl_buffered};
 use crate::summary::TableAggregation;
@@ -623,49 +623,106 @@ impl FinalizedSummarizeOutput<'_, '_> {
     }
 }
 
-fn published_pattern_ordinals(
-    policy: &CatalogPolicy,
-    descriptors: &[AuthoredDefinition],
-) -> BTreeMap<String, u64> {
-    policy
-        .published_entries(
-            descriptors
-                .iter()
-                .map(|descriptor| (descriptor.name.as_str(), descriptor.catalog_ordinal)),
-        )
-        .map(|(name, ordinal)| (name.to_owned(), ordinal))
-        .collect()
+struct SectionMetadata<'a> {
+    request: PatternMetadataRequest,
+    groups: Vec<SectionPatternGroup>,
+    group_by_pattern: BTreeMap<&'a str, usize>,
 }
 
-fn pattern_metadata_projection(
+impl SectionMetadata<'_> {
+    fn apply(&self, section: &mut crate::protocol::query::SectionData) {
+        let mut groups = self.groups.clone();
+        if self.request.group_by.is_some() {
+            for pattern in section.patterns.drain(..) {
+                let group = &mut groups[self.group_by_pattern[pattern.pattern.as_str()]];
+                group.matches += pattern.matches;
+                group.pattern_sentences += pattern.sentences_matched;
+            }
+            groups.sort_by(|left, right| {
+                right
+                    .pattern_sentences
+                    .cmp(&left.pattern_sentences)
+                    .then_with(|| left.value.cmp(&right.value))
+            });
+        }
+        section.pattern_metadata = Some(crate::protocol::query::SectionPatternMetadata {
+            selection: self.request.clone(),
+            groups,
+        });
+    }
+}
+
+fn summary_selection<'a>(
     args: &SummarizeArgs,
-    policy: &CatalogPolicy,
-    descriptors: &[AuthoredDefinition],
-) -> Result<MetadataProjection, CliError> {
+    names: &[&'a str],
+    descriptors: &[DefinitionData],
+) -> Result<(BTreeSet<u64>, Option<SectionMetadata<'a>>), CliError> {
+    if args.pattern_filter.is_none() && args.group_patterns_by.is_none() {
+        let mut seen = BTreeSet::new();
+        let selected = names
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, name)| seen.insert(*name).then_some(ordinal as u64))
+            .collect();
+        return Ok((selected, None));
+    }
+
     let selection = PatternMetadataSelection::parse(
         args.pattern_filter.as_deref(),
         args.group_patterns_by.as_deref(),
     )
     .map_err(CliError::InvalidArgs)?;
-    let patterns = lingrep_core::fsm::metadata_projection::coalesce_metadata(
-        descriptors.iter().map(|descriptor| MetadataPattern {
+    let keys = selection
+        .filter
+        .iter()
+        .map(|(key, _)| key)
+        .chain(selection.group_by.iter());
+    let patterns = coalesce_metadata(descriptors.iter().map(|descriptor| {
+        MetadataPattern {
             ordinal: descriptor.catalog_ordinal,
-            name: policy.published_name(descriptor.name.as_str()).to_owned(),
-            strings: descriptor
-                .metadata
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|value| (key.clone(), value.to_owned()))
+            name: names[descriptor.catalog_ordinal as usize].to_owned(),
+            strings: keys
+                .clone()
+                .filter_map(|key| {
+                    let value = descriptor.metadata.get(key)?.as_str()?;
+                    Some((key.clone(), value.to_owned()))
                 })
                 .collect(),
             ambiguous: BTreeSet::new(),
-        }),
-    );
-    selection
+        }
+    }));
+    let projection = selection
         .project(&patterns)
-        .map_err(|error| CliError::InvalidArgs(error.to_string()))
+        .map_err(|error| CliError::InvalidArgs(error.to_string()))?;
+    let mut metadata = SectionMetadata {
+        request: PatternMetadataRequest {
+            filter: args.pattern_filter.clone(),
+            group_by: args.group_patterns_by.clone(),
+            omitted_patterns: projection.omitted as u64,
+        },
+        groups: Vec::new(),
+        group_by_pattern: BTreeMap::new(),
+    };
+    if selection.group_by.is_some() {
+        for row in projection.rows {
+            let mut patterns = Vec::with_capacity(row.members.len());
+            for ordinal in row.members {
+                let name = names[ordinal as usize];
+                metadata
+                    .group_by_pattern
+                    .insert(name, metadata.groups.len());
+                patterns.push(name.to_owned());
+            }
+            patterns.sort_unstable();
+            metadata.groups.push(SectionPatternGroup {
+                value: row.name,
+                patterns,
+                matches: 0,
+                pattern_sentences: 0,
+            });
+        }
+    }
+    Ok((projection.selected, Some(metadata)))
 }
 
 /// Whether a group can key on surface text: `--by-span`, or a multi-token
@@ -856,62 +913,11 @@ impl<'a> SummaryAccumulator<'a> {
     }
 }
 
-/// Replaces a section's per-pattern rows with the `--group-patterns-by` groups.
-fn section_pattern_metadata(
-    section: &mut crate::protocol::query::SectionData,
-    projection: &MetadataProjection,
-    pattern_names: &[&str],
-    selection: crate::protocol::query::PatternMetadataRequest,
-) {
-    let mut groups = Vec::new();
-    if selection.group_by.is_some() {
-        let by_name = section
-            .patterns
-            .iter()
-            .map(|pattern| (pattern.pattern.as_str(), pattern))
-            .collect::<BTreeMap<_, _>>();
-        groups = projection
-            .rows
-            .iter()
-            .map(|row| {
-                let names = row
-                    .members
-                    .iter()
-                    .map(|ordinal| pattern_names[*ordinal as usize])
-                    .collect::<BTreeSet<_>>();
-                let members = names
-                    .iter()
-                    .filter_map(|name| by_name.get(name))
-                    .collect::<Vec<_>>();
-                crate::protocol::query::SectionPatternGroup {
-                    value: row.name.clone(),
-                    patterns: names.into_iter().map(str::to_owned).collect(),
-                    matches: members.iter().map(|pattern| pattern.matches).sum(),
-                    pattern_sentences: members
-                        .iter()
-                        .map(|pattern| pattern.sentences_matched)
-                        .sum(),
-                }
-            })
-            .collect();
-        groups.sort_by(|left, right| {
-            right
-                .pattern_sentences
-                .cmp(&left.pattern_sentences)
-                .then_with(|| left.value.cmp(&right.value))
-        });
-        section.patterns.clear();
-    }
-    section.pattern_metadata =
-        Some(crate::protocol::query::SectionPatternMetadata { selection, groups });
-}
-
 /// The per-run values the `document`, `section` and `metadata_value` records read.
 struct ExtrasContext<'a> {
     pattern_names: &'a [&'a str],
     grouping_coverage: Option<crate::summary::GroupingCoverageRows>,
-    projection: &'a MetadataProjection,
-    pattern_request: Option<&'a crate::protocol::query::PatternMetadataRequest>,
+    section_metadata: Option<&'a SectionMetadata<'a>>,
 }
 
 fn publish_row_extras<W: Write>(
@@ -947,13 +953,8 @@ fn publish_row_extras<W: Write>(
         }
         RowExtras::Sections(mut sections) => {
             while let Some(mut section) = sections.next_record().map_err(CliError::Aggregation)? {
-                if let Some(request) = context.pattern_request {
-                    section_pattern_metadata(
-                        &mut section,
-                        context.projection,
-                        context.pattern_names,
-                        request.clone(),
-                    );
+                if let Some(metadata) = context.section_metadata {
+                    metadata.apply(&mut section);
                 }
                 write(QueryEvent::Section(section))?;
             }
@@ -1062,12 +1063,28 @@ pub fn run(
     )?;
     write_vectors_notice(&catalog, config)?;
     let word_vectors = super::query_support::word_vectors_report(&catalog);
-    let descriptors = catalog.authored_definitions()?;
-    let catalog_fingerprint = catalog.fingerprint.clone();
+    let descriptors = if output == OutputMode::Jsonl && args.by_window.is_none() {
+        catalog.authored_definitions()?
+    } else {
+        Vec::new()
+    };
+    let catalog_fingerprint = catalog.fingerprint;
     let mut compiled = catalog.output;
     compiled.matcher = compiled.matcher.with_overlaps(args.overlaps.into());
     let catalog_policy = compiled.matcher.catalog_policy();
-    let pattern_ordinals = published_pattern_ordinals(catalog_policy, &descriptors);
+    let definitions = compiled
+        .definition_sources()
+        .map(|definition| definition.name)
+        .collect::<Vec<_>>();
+    let pattern_ordinals = catalog_policy
+        .published_entries(
+            definitions
+                .iter()
+                .enumerate()
+                .map(|(ordinal, name)| (*name, ordinal as u64)),
+        )
+        .map(|(name, ordinal)| (name.to_owned(), ordinal))
+        .collect::<BTreeMap<_, _>>();
 
     if let Some(size) = args.by_window {
         return super::window_counts::run(
@@ -1086,7 +1103,11 @@ pub fn run(
         cached_run_attributes(&compiled.matcher),
         [attribute_key("surface")],
     );
-    let pattern_projection = pattern_metadata_projection(args, catalog_policy, &descriptors)?;
+    let pattern_names = definitions
+        .into_iter()
+        .map(|name| catalog_policy.published_name(name))
+        .collect::<Vec<_>>();
+    let (selected, section_metadata) = summary_selection(args, &pattern_names, &descriptors)?;
 
     // Parsed before any input is opened: a clause is authored text, so a bad
     // one is a usage error rather than a run that reads a corpus and fails.
@@ -1157,14 +1178,6 @@ pub fn run(
         config,
         &run_id,
     )?;
-    let pattern_request =
-        (args.pattern_filter.is_some() || args.group_patterns_by.is_some()).then(|| {
-            crate::protocol::query::PatternMetadataRequest {
-                filter: args.pattern_filter.clone(),
-                group_by: args.group_patterns_by.clone(),
-                omitted_patterns: pattern_projection.omitted as u64,
-            }
-        });
     let run = QueryEnvelope::new(QueryEvent::Run(Box::new(query_run(
         &session,
         config,
@@ -1177,11 +1190,13 @@ pub fn run(
                 ..Default::default()
             },
             catalog_fingerprint: catalog_fingerprint.clone(),
-            definition_count: descriptors.len(),
+            definition_count: pattern_names.len(),
             word_vectors,
             overlaps: args.overlaps,
             sample,
-            pattern_metadata: pattern_request.clone(),
+            pattern_metadata: section_metadata
+                .as_ref()
+                .map(|metadata| metadata.request.clone()),
             // `summarize` publishes counts, never token evidence.
             published_attributes: Vec::new(),
             published_source_metadata: mode
@@ -1201,30 +1216,24 @@ pub fn run(
         let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());
         let mut scratch = Vec::new();
         if output == OutputMode::Jsonl {
-            publish_run_and_definitions(&mut writer, &run, &descriptors)?;
+            publish_run_and_definitions(&mut writer, &run, descriptors)?;
         }
 
-        let (accumulator, grouping_coverage) = match plan.open(
-            args.grouping_coverage
-                .then_some(&pattern_projection.selected),
-            config,
-            &run_id,
-        ) {
-            Ok(opened) => opened,
-            Err(_) if terminal.cancellation().is_cancelled() => {
-                return Ok(CommandOutcome::Cancelled);
-            }
-            Err(error) => return Err(error),
-        };
+        let (accumulator, grouping_coverage) =
+            match plan.open(args.grouping_coverage.then_some(&selected), config, &run_id) {
+                Ok(opened) => opened,
+                Err(_) if terminal.cancellation().is_cancelled() => {
+                    return Ok(CommandOutcome::Cancelled);
+                }
+                Err(error) => return Err(error),
+            };
         let mut sink = SummarySink {
             span_grouping: SpanGrouping::new(args.by_span.as_deref()),
             by_token_width: args.by_token_width,
             grouping_coverage,
             accumulator,
             pattern_ordinals: &pattern_ordinals,
-            selected_patterns: pattern_request
-                .is_some()
-                .then_some(&pattern_projection.selected),
+            selected_patterns: section_metadata.is_some().then_some(&selected),
             policy: compiled.matcher.catalog_policy(),
             records_unkeyed: 0,
             definition_hits: (output == OutputMode::Jsonl).then(DefinitionHits::default),
@@ -1289,15 +1298,7 @@ pub fn run(
             compiled.definition_coverage(&hits)
         });
 
-        let pattern_names = descriptors
-            .iter()
-            .map(|descriptor| catalog_policy.published_name(descriptor.name.as_str()))
-            .collect::<Vec<_>>();
-        let published = pattern_projection
-            .selected
-            .iter()
-            .copied()
-            .collect::<Vec<_>>();
+        let published = selected.iter().copied().collect::<Vec<_>>();
         let finished = completed.finish(
             Coverage::Full,
             || terminal.try_claim_completion(),
@@ -1380,8 +1381,7 @@ pub fn run(
             ExtrasContext {
                 pattern_names: &pattern_names,
                 grouping_coverage,
-                projection: &pattern_projection,
-                pattern_request: pattern_request.as_ref(),
+                section_metadata: section_metadata.as_ref(),
             },
             complete,
             &mut SummaryOutput {
@@ -2106,6 +2106,14 @@ impl SummarySink<'_> {
     }
 }
 
+fn record_published_hits(hits: &mut Option<DefinitionHits>, records: &[PublishedRecord]) {
+    if let Some(hits) = hits {
+        for record in records {
+            hits.record(&record.raw.pattern);
+        }
+    }
+}
+
 impl MatchSink for SummarySink<'_> {
     type Error = ExecutionError;
 
@@ -2179,11 +2187,7 @@ impl MatchSink for SummarySink<'_> {
         records: Vec<PublishedRecord>,
     ) -> Result<SinkControl, ExecutionError> {
         self.observe_sentence(location, sentence)?;
-        if let Some(hits) = &mut self.definition_hits {
-            for record in &records {
-                hits.record(&record.raw.pattern);
-            }
-        }
+        record_published_hits(&mut self.definition_hits, &records);
         let groups = self.project_sentence(location, sentence, records.into_iter())?;
         self.commit_sentence(location, sentence.len(), groups)
     }
@@ -2202,7 +2206,7 @@ impl MatchSink for SummarySink<'_> {
             .len()
             .div_ceil(lingrep_core::execution::PARTITION_PUBLICATION_WIDTH)
             .max(1);
-        let grouped = pool.install(|| {
+        let (groups, hits): (Vec<_>, Vec<_>) = pool.install(|| {
             locations
                 .par_chunks(chunk)
                 .zip(sentences.par_chunks(chunk))
@@ -2217,23 +2221,18 @@ impl MatchSink for SummarySink<'_> {
                         .zip(sentences)
                         .zip(records)
                         .map(|((location, sentence), records)| {
-                            if let Some(hits) = &mut hits {
-                                for record in &records {
-                                    hits.record(&record.raw.pattern);
-                                }
-                            }
+                            record_published_hits(&mut hits, &records);
                             self.project_sentence(location, sentence, records.into_iter())
                         })
                         .collect::<Vec<_>>();
                     (groups, hits)
                 })
-                .collect::<Vec<_>>()
+                .unzip()
         });
 
         // Parallel preparation is speculative. Aggregation, errors, and
         // cancellation remain observable only in corpus order.
         let mut controls = Vec::with_capacity(locations.len());
-        let (groups, hits): (Vec<_>, Vec<_>) = grouped.into_iter().unzip();
         if let Some(total) = &mut self.definition_hits {
             for hits in hits.into_iter().flatten() {
                 total.merge(hits);
@@ -2294,11 +2293,7 @@ impl BlockSink for SummarySink<'_> {
         }
         let routed = match records {
             BlockSentenceRecords::Published(records) => {
-                if let Some(hits) = &mut block.definition_hits {
-                    for record in &records {
-                        hits.record(&record.raw.pattern);
-                    }
-                }
+                record_published_hits(&mut block.definition_hits, &records);
                 self.project_sentence(location, sentence, records.into_iter())?
             }
             BlockSentenceRecords::Raw(matches) => {

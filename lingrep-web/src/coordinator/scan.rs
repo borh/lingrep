@@ -410,7 +410,7 @@ pub(super) async fn prepare_scan(
             });
         }
     };
-    let pattern_count = crate::pattern_catalog::pattern_metadata_pairs(&compiled.matcher).len();
+    let pattern_count = compiled.matcher.published_names().count();
 
     let provenance = match ready.provenance().await {
         Ok(view) => view,

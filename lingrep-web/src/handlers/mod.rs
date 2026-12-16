@@ -362,31 +362,52 @@ fn provenance_or_degrade(
     }
 }
 
-/// `runtime` and `ready` must be the pair returned by [`bound_inspector`]
-/// for this request so corruption is attributed to the artifact read.
-// `Err = Response` is the axum idiom: the error path already owns a fully formed
-// HTTP response, and every caller returns it directly. Boxing it to satisfy
-// `result_large_err` would add an allocation to each error path and force the
-// callers to unbox before returning, with no benefit at this call depth.
-#[allow(clippy::result_large_err)]
+async fn inspect_reference(
+    runtime: &CorpusRuntime,
+    ready: &ReadyCorpus,
+    inspector: &SnapshotInspector,
+    reference: &MatchRef,
+) -> Result<crate::inspection::MatchInspection, Response> {
+    let reader = inspector.reader_clone();
+    let index = reference.sentence_index;
+    let tokens = match tokio::task::spawn_blocking(move || reader.decode_sentences(&[index])).await
+    {
+        Ok(Ok(mut rows)) => rows
+            .pop()
+            .flatten()
+            .ok_or_else(invalid_provenance_response)?,
+        Ok(Err(_)) => return Err(corrupt_artifact_response(runtime, ready).await),
+        Err(error) => return Err(server_error(error)),
+    };
+    match inspector.project_reference(
+        &tokens,
+        reference,
+        crate::inspection::WHOLE_SENTENCE_CONTEXT,
+    ) {
+        Ok(view) => Ok(view),
+        Err(InspectionError::InvalidSpan) => Err(invalid_provenance_response()),
+        Err(_) => Err(corrupt_artifact_response(runtime, ready).await),
+    }
+}
+
 pub(crate) async fn decode_refs(
     runtime: &CorpusRuntime,
     ready: &ReadyCorpus,
     inspector: &SnapshotInspector,
     refs: &[&MatchRef],
-) -> Result<HashMap<u64, Option<lingrep_core::token_match::TokenInfoSentence>>, Response> {
+) -> Result<HashMap<u64, lingrep_core::token_match::BoundTokenSentence>, Response> {
     let mut unique: Vec<u64> = refs.iter().map(|r| r.sentence_index).collect();
+    unique.retain(|&index| index < ready.artifact.sentence_count());
     unique.sort_unstable();
     unique.dedup();
 
-    let mut map: HashMap<u64, Option<lingrep_core::token_match::TokenInfoSentence>> =
-        HashMap::new();
+    let mut map = HashMap::with_capacity(unique.len());
     for chunk in unique.chunks(crate::corpus_runtime::CORPUS_DECODE_CHUNK) {
         let reader = inspector.reader_clone();
         let chunk_vec = chunk.to_vec();
         // One blocking job PER chunk; the await between chunks yields the worker.
         let decoded =
-            tokio::task::spawn_blocking(move || reader.decode_sentences(&chunk_vec)).await;
+            tokio::task::spawn_blocking(move || reader.decode_display_sentences(&chunk_vec)).await;
         match decoded {
             Ok(Ok(values)) => {
                 for (index, value) in chunk.iter().zip(values) {

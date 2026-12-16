@@ -375,7 +375,7 @@ impl PatternCatalog {
         }
         let component_names = components
             .iter()
-            .map(|key| self.patterns[key.index()].name.clone())
+            .map(|key| self.patterns[key.index()].name.as_str())
             .collect::<Vec<_>>();
         let mut source_categories = Vec::new();
         for key in components {
@@ -611,11 +611,7 @@ impl SentenceScratch {
     /// Joins one match's surface into the scratch, keeping the prefix
     /// distinct.
     ///
-    /// The join is `lingrep_core::token_match::push_display_text`, and
-    /// `inspection::kwic_orth_split` builds the KWIC key a reader clicks from
-    /// the same per-token texts and spaces. Two derivations of one string is a
-    /// hazard: a divergence would silently leave a selectable variation with
-    /// no counted row.
+    /// Counts and clickable KWIC keys share the same display-text join.
     fn stage_surface(
         &mut self,
         pattern: PatternKey,
@@ -920,19 +916,21 @@ impl SnapshotSink {
         &mut self,
         records: impl Iterator<Item = RecordView<'a>>,
     ) -> Result<(Vec<lingrep_core::fsm::Match>, Vec<bool>), ExecutionError> {
-        let component_matches = records
+        let mut component_matches = records
             .map(|matched| {
                 let key = self.catalog.key_of(matched.pattern)?;
                 Ok((key, matched.start, matched.end))
             })
             .collect::<Result<Vec<_>, ExecutionError>>()?;
         let derived = contiguous_chains(&component_matches).map_err(compound_limit)?;
+        // Policy trims can reorder spans. Derive first so in_chain still
+        // indexes the input records, then order the coincidence lookup.
+        if !derived.chains.is_empty() {
+            component_matches.sort_unstable_by_key(|&(_, start, end)| (start, end));
+        }
         let mut compounds = Vec::with_capacity(derived.chains.len());
         for chain in derived.chains {
             let key = self.catalog.add_compound(&chain.components)?;
-            // Published matches arrive in canonical `(start, end, pattern)`
-            // order, so the authored matches on exactly this span are one
-            // contiguous run.
             let same_span = component_matches
                 .partition_point(|&(_, start, end)| (start, end) < (chain.start, chain.end))..;
             for &(authored, start, end) in &component_matches[same_span] {
@@ -2554,6 +2552,23 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn compound_coincidences_use_published_spans_after_trimming() {
+        let mut sink = compound_sink(&["a".into(), "b".into(), "whole".into()]);
+        let raw = [
+            a_span_match("a", 0..1),
+            a_span_match("b", 0..2),
+            a_span_match("whole", 0..2),
+        ];
+        let mut published = raw.each_ref().map(RecordView::raw);
+        published[1].start = 1;
+        let (_, in_chain) = sink.derive_chains(published.into_iter()).unwrap();
+        assert_eq!(in_chain, [true, true, false]);
+        let compound = PatternKey::new(3).unwrap();
+        let whole = PatternKey::new(2).unwrap();
+        assert_eq!(sink.catalog.coincidences.get(&(compound, whole)), Some(&1));
     }
 
     #[test]

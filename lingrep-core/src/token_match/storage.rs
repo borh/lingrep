@@ -205,6 +205,7 @@ impl<S: TokenSequence + ?Sized> TokenInfoTrait for SequenceToken<'_, S> {
         self.sequence.value_key(self.index, key)
     }
 
+    #[inline(always)]
     fn value_locator(&self, locator: &AttributeLocator) -> Option<AttributeValueRef<'_>> {
         self.sequence.value_locator(self.index, locator)
     }

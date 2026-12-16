@@ -117,7 +117,7 @@ impl MatchingQuerySession {
                 if cancel.is_cancelled() {
                     return Ok(MatchingRunOutcome::Cancelled);
                 }
-                max_tokenized_bytes = max_tokenized_bytes.max(batch.charged_bytes);
+                max_tokenized_bytes = max_tokenized_bytes.max(batch.peak_partition_bytes);
                 for (count, summary, result) in batch.blocks {
                     if cancel.is_cancelled() {
                         return Ok(MatchingRunOutcome::Cancelled);

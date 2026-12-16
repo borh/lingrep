@@ -8,7 +8,6 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use compact_str::CompactString;
 use lingrep_core::corpus::SentenceId;
 use lingrep_core::execution::{
     CancellationFlag, ExecutionError, OversizedSentenceOmissions, RunOutcome,
@@ -21,7 +20,7 @@ use crate::export::workbook::{AboutMeta, WorkbookLocale, build_workbook};
 use crate::patterns::compile_web_pattern;
 use crate::provenance_view::section_labels;
 use crate::revision::{RevisionId, WorkbenchId};
-use crate::snapshot::RunOptions;
+use crate::snapshot::{PatternDescriptor, RunOptions};
 use crate::state::RequestStore;
 
 use super::{BoundProvenance, read_provenance};
@@ -63,7 +62,7 @@ pub fn routes() -> Router<RequestStore> {
 /// unit-testable without a live cache.
 fn classify_outcome(
     outcome: Result<RunOutcome, ExecutionError>,
-    sink: ExportSink,
+    sink: ExportSink<'_>,
 ) -> Result<ExportScanData, ExportScanError> {
     match outcome {
         Ok(RunOutcome::Completed(_)) => Ok(sink.finish()),
@@ -80,55 +79,22 @@ fn classify_outcome(
     }
 }
 
-/// Runs the export scan to completion, owning `cancel`. Recompiles the accepted
-/// source, projects KWIC inline through [`ExportSink`], and classifies the
-/// outcome. Only `Completed` yields data.
-#[cfg(test)]
 fn run_export_scan(
-    source: &str,
-    artifact: &lingrep_corpus::CorpusArtifact,
-    pool: &Arc<rayon::ThreadPool>,
-    cancel: &CancellationFlag,
-) -> Result<ExportScanData, ExportScanError> {
-    run_export_scan_with_compounds(
-        source,
-        artifact,
-        pool,
-        cancel,
-        RunOptions::default(),
-        Default::default(),
-        export_rows_per_pattern(1),
-    )
-    .map(|(data, _omissions)| data)
-}
-
-fn run_export_scan_with_compounds(
     source: &str,
     artifact: &lingrep_corpus::CorpusArtifact,
     pool: &Arc<rayon::ThreadPool>,
     cancel: &CancellationFlag,
     options: RunOptions,
     scope: crate::search_scope::BoundScope,
-    rows_per_pattern: usize,
+    catalog: &[PatternDescriptor],
 ) -> Result<(ExportScanData, Option<OversizedSentenceOmissions>), ExportScanError> {
     let mut output = compile_web_pattern(source)
         .map_err(|error| ExportScanError::Compile(format!("{error}")))?;
     output.matcher = output.matcher.with_overlaps(options.overlaps);
-    // Seeded from PUBLISHED names, not from `patterns()`. A record relabeled by
-    // `output_name` carries a name `patterns()` does not contain, and this sink
-    // rejects an unknown name with a hard execution error — so seeding the
-    // other way would fail the whole run for any catalog declaring a rename.
-    let policy = output.matcher.catalog_policy();
-    let names: Vec<String> = policy
-        .published_names(output.matcher.patterns().keys().map(CompactString::as_str))
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut sink = ExportSink::new_with_compounds(
-        &name_refs,
+    let mut sink = ExportSink::new(
+        catalog,
         MAX_EXPORT_ROWS,
-        rows_per_pattern,
+        export_rows_per_pattern(catalog.len()),
         EXPORT_KWIC_CHAR_CAP,
         options.compounds,
     );
@@ -145,7 +111,7 @@ fn run_export_scan_with_compounds(
                 ScanSetupError::Bind(error) => ExportScanError::Bind(format!("{error}")),
             }
         })?;
-    let mut progress = |_, _: &ExportSink| {};
+    let mut progress = |_, _: &ExportSink<'_>| {};
     let (outcome, omissions) = bound_scan.execute(
         pool,
         cancel,
@@ -297,9 +263,7 @@ async fn export(
         armed: true,
     };
 
-    let source = Arc::clone(&snapshot.source);
-    let run_options = snapshot.run_options;
-    let rows_per_pattern = export_rows_per_pattern(snapshot.patterns.len());
+    let displayed = Arc::clone(&snapshot);
     let artifact = Arc::clone(&ready.artifact);
     let pool = Arc::clone(&ready.pool);
     let scan_cancel = cancel.clone();
@@ -312,14 +276,14 @@ async fn export(
     };
     let scan = tokio::task::spawn_blocking(move || {
         let _permit = permit; // released when the scan ends, not when the future drops
-        run_export_scan_with_compounds(
-            &source,
+        run_export_scan(
+            &displayed.source,
             &artifact,
             &pool,
             &scan_cancel,
-            run_options,
+            displayed.run_options,
             scope,
-            rows_per_pattern,
+            &displayed.patterns,
         )
     })
     .await;
@@ -415,7 +379,7 @@ async fn export(
         .to_string();
 
     let bytes = match tokio::task::spawn_blocking(move || {
-        build_workbook(&about, &data.patterns, &sections, &exported_at)
+        build_workbook(&about, data.patterns, &sections, &exported_at)
     })
     .await
     {
@@ -448,7 +412,8 @@ async fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::sink::ExportSink;
+    use crate::export::sink::test_catalog;
+    use crate::snapshot::Compounds;
     use lingrep_core::execution::{ExecutionError, RunOutcome};
     use lingrep_core::execution::{ExecutionLimits, PolicySelection, SentenceAdmission};
     use lingrep_core::testing::execution::execute_fixture;
@@ -485,27 +450,22 @@ mod tests {
     fn scan_full_export_for_test(
         ready: &crate::corpus_runtime::ReadyCorpus,
         source: &str,
+        catalog: &[PatternDescriptor],
     ) -> ExportScanData {
         let output = crate::patterns::compile_web_pattern(source).unwrap();
-        let policy = output.matcher.catalog_policy();
-        let names: Vec<String> = policy
-            .published_names(output.matcher.patterns().keys().map(CompactString::as_str))
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut sink = ExportSink::new(
-            &name_refs,
+            catalog,
             MAX_EXPORT_ROWS,
-            export_rows_per_pattern(name_refs.len()),
+            export_rows_per_pattern(catalog.len()),
             EXPORT_KWIC_CHAR_CAP,
+            Compounds::Off,
         );
         let schema = ready.artifact.token_schema().unwrap();
         let projection = schema
             .bind_projection(schema.keys().iter().cloned())
             .unwrap();
         let execution_source = ready.artifact.bound_sentence_source(&projection).unwrap();
-        let mut progress = |_, _: &ExportSink| {};
+        let mut progress = |_, _: &ExportSink<'_>| {};
         let mut observer = |_: lingrep_core::execution::TokenizedBatchObservation| Ok(());
         let outcome = execute_fixture(
             execution_source,
@@ -545,14 +505,18 @@ mod tests {
         let source = "transform: [{op: \"truncate_before\", stop: \"[upos=SCONJ]\"}]\n\
                       pattern p := ^ []+ $.";
 
-        let projected = run_export_scan(
+        let catalog = test_catalog(&["p"]);
+        let (projected, _) = run_export_scan(
             source,
             &ready.artifact,
             &ready.pool,
             &CancellationFlag::new(),
+            RunOptions::default(),
+            Default::default(),
+            &catalog,
         )
         .expect("projected production export must complete");
-        let full = scan_full_export_for_test(&ready, source);
+        let full = scan_full_export_for_test(&ready, source, &catalog);
 
         assert_eq!(projected.exact_matches, full.exact_matches);
         assert_eq!(projected.exported_rows, full.exported_rows);
@@ -582,7 +546,8 @@ mod tests {
         use lingrep_core::fsm::Match;
         use lingrep_core::token_match::TokenInfo;
 
-        let mut sink = ExportSink::new(&["p"], 10, 10, 1_024);
+        let catalog = test_catalog(&["p"]);
+        let mut sink = ExportSink::new(&catalog, 10, 10, 1_024, Compounds::Off);
         sink.push(
             &lingrep_core::execution::SentenceLocation {
                 lookaround_divisions: None,
@@ -614,7 +579,8 @@ mod tests {
 
     #[test]
     fn only_confirmed_corruption_requests_recovery() {
-        let make_sink = || ExportSink::new(&["p"], 10, 10, 1_024);
+        let catalog = test_catalog(&["p"]);
+        let make_sink = || ExportSink::new(&catalog, 10, 10, 1_024, Compounds::Off);
         let bad_component = lingrep_corpus::CorpusError::ComponentChecksumMismatch {
             component: "tokens.v1.zst",
         };
@@ -650,6 +616,9 @@ mod tests {
             &ready.artifact,
             &ready.pool,
             &CancellationFlag::new(),
+            RunOptions::default(),
+            Default::default(),
+            &test_catalog(&["p"]),
         );
 
         assert!(matches!(outcome, Err(ExportScanError::Bind(_))));
@@ -657,7 +626,8 @@ mod tests {
 
     #[test]
     fn completed_yields_data() {
-        let sink = ExportSink::new(&["p"], 10, 10, 1_024);
+        let catalog = test_catalog(&["p"]);
+        let sink = ExportSink::new(&catalog, 10, 10, 1_024, Compounds::Off);
         assert!(classify_outcome(Ok(RunOutcome::Completed(Default::default())), sink).is_ok());
     }
 

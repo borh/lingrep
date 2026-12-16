@@ -1845,7 +1845,7 @@ impl CorpusArtifact {
             self.enhanced.clone(),
             locations,
             &self.logical_token_schema,
-            projection.clone(),
+            projection,
         )
     }
 

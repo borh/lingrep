@@ -30,7 +30,8 @@ use crate::fsm::types::{Match, Pattern};
 use crate::token_match::{AttributeKey, AttributeKind, TokenSequence};
 use compact_str::CompactString;
 use indexmap::IndexMap;
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 #[cfg(feature = "bench-instrumentation")]
 use std::time::{Duration, Instant};
@@ -300,7 +301,7 @@ pub struct CompiledLexiconDefinition {
     pub(crate) name: CompactString,
     pub(crate) by: Box<[AttributeKey]>,
     pub(crate) members: Box<[CompactString]>,
-    pub(crate) metadata: std::collections::HashMap<CompactString, serde_json::Value>,
+    pub(crate) metadata: HashMap<CompactString, Value>,
 }
 
 impl CompiledLexiconDefinition {
@@ -320,7 +321,7 @@ impl CompiledLexiconDefinition {
     }
 
     #[must_use]
-    pub fn metadata(&self) -> &std::collections::HashMap<CompactString, serde_json::Value> {
+    pub fn metadata(&self) -> &HashMap<CompactString, Value> {
         &self.metadata
     }
 }
@@ -707,11 +708,8 @@ impl CompiledCatalog {
 
     pub(crate) fn select_published_name(&mut self, name: &str) -> bool {
         let exists = self
-            .patterns()
-            .keys()
-            .map(CompactString::as_str)
-            .chain(self.lexicons().iter().map(CompiledLexiconDefinition::name))
-            .any(|definition| self.catalog_policy().published_name(definition) == name);
+            .definition_metadata()
+            .any(|(definition, _)| self.catalog_policy().published_name(definition) == name);
         if exists {
             Arc::make_mut(&mut self.shared)
                 .catalog_policy
@@ -870,7 +868,7 @@ impl CompiledCatalog {
     ) -> Result<SentenceExplanation, crate::fsm::policy::AnchorResolutionError> {
         let policy = &self.shared.catalog_policy;
         let policy_declared = policy.declared();
-        let mut published_by_raw = std::collections::HashMap::<Match, Vec<Match>>::new();
+        let mut published_by_raw = HashMap::<Match, Vec<Match>>::new();
 
         if policy_declared {
             let anchors = self.anchor_positions(tokens);
@@ -1335,6 +1333,29 @@ impl CompiledCatalog {
                 })
             })
             .collect()
+    }
+
+    /// Authored names and metadata before publication, with ordinary patterns
+    /// followed by lexicons. Every contributor to a shared output name is present.
+    pub fn definition_metadata(
+        &self,
+    ) -> impl Iterator<Item = (&str, &HashMap<CompactString, Value>)> {
+        self.patterns()
+            .iter()
+            .map(|(name, pattern)| (name.as_str(), &pattern.metadata))
+            .chain(
+                self.lexicons()
+                    .iter()
+                    .map(|lexicon| (lexicon.name(), lexicon.metadata())),
+            )
+    }
+
+    /// Distinct names after publication selection and renaming, in the order
+    /// of their first occurrence in [`Self::definition_metadata`].
+    pub fn published_names(&self) -> impl Iterator<Item = &str> {
+        self.catalog_policy()
+            .published_entries(self.definition_metadata())
+            .map(|(name, _)| name)
     }
 
     /// Inline lexical definitions in catalog order.

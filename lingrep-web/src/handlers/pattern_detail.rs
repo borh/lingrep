@@ -5,7 +5,7 @@ use axum::{
     routing::get,
 };
 
-use crate::inspection::{InspectionError, MatchInspection, TokenRole, WHOLE_SENTENCE_CONTEXT};
+use crate::inspection::{MatchInspection, TokenRole};
 use crate::pattern_detail::{PatternDetailProjection, RetainedHitText};
 use crate::provenance_view::HitProvenance;
 use crate::provenance_view::section_labels;
@@ -55,20 +55,9 @@ async fn hit_detail(
     let Some(reference) = snapshot.match_ref(key, reference_ordinal) else {
         return super::inspection_response(EndpointInspectionError::UnknownReference);
     };
-    let refs = vec![reference];
-    let sentences = match super::decode_refs(&runtime, &ready, &inspector, &refs).await {
-        Ok(values) => values,
-        Err(response) => return response,
-    };
-    let Some(Some(tokens)) = sentences.get(&reference.sentence_index) else {
-        return super::invalid_provenance_response();
-    };
-    let view = match inspector.project_reference(tokens, reference, WHOLE_SENTENCE_CONTEXT) {
+    let view = match super::inspect_reference(&runtime, &ready, &inspector, reference).await {
         Ok(view) => view,
-        Err(InspectionError::InvalidSpan) => return super::invalid_provenance_response(),
-        Err(_) => {
-            return super::corrupt_artifact_response(&runtime, &ready).await;
-        }
+        Err(response) => return response,
     };
     let provenance_view = super::read_provenance(
         provenance.as_ref(),
@@ -265,33 +254,26 @@ async fn pattern_detail(
         .map(|reference| SentenceId::new(reference.sentence_index))
         .collect::<Vec<_>>();
     let provenance_page = super::read_provenance(provenance.as_ref(), &sentence_ids).await;
-    let labels_by_ref = provenance_page
-        .into_iter()
-        .map(|entry| {
-            entry.map_or_else(
-                || Box::<[String]>::from([]),
-                |sentence| section_labels(&sentence.active_regions),
-            )
-        })
-        .collect::<Vec<_>>();
     let mut hits = Vec::with_capacity(refs.len());
-    for (reference_ordinal, reference) in refs.iter().enumerate() {
-        let Some(Some(tokens)) = sentences.get(&reference.sentence_index) else {
+    for (reference_ordinal, (reference, provenance)) in refs.iter().zip(provenance_page).enumerate()
+    {
+        let Some(tokens) = sentences.get(&reference.sentence_index) else {
             return super::invalid_provenance_response();
         };
-        let view = match inspector.project_reference(tokens, reference, WHOLE_SENTENCE_CONTEXT) {
-            Ok(view) => view,
-            Err(InspectionError::InvalidSpan) => return super::invalid_provenance_response(),
-            Err(_) => {
-                return super::corrupt_artifact_response(&runtime, &ready).await;
-            }
+        let Ok((left, key, right)) = inspector.reference_text(tokens, reference) else {
+            return super::invalid_provenance_response();
         };
-        hits.push(retained_hit_text(
+        hits.push(RetainedHitText {
             reference_ordinal,
-            &view,
-            labels_by_ref[reference_ordinal].clone(),
-            reference.in_chain,
-        ));
+            left,
+            key,
+            right,
+            section_labels: provenance.map_or_else(
+                || Box::<[String]>::from([]),
+                |sentence| section_labels(&sentence.active_regions),
+            ),
+            in_chain: reference.in_chain,
+        });
     }
     let mut projection = PatternDetailProjection::new(hits, &snapshot.sections, key);
     let overlaps = match super::overlaps::inspect(
@@ -421,23 +403,6 @@ fn near_test_view(test: &lingrep_core::fsm::NearTest) -> crate::templates::NearT
             .map(ToString::to_string)
             .collect(),
         more: test.values.len().saturating_sub(NEAR_VALUES_SHOWN),
-    }
-}
-
-fn retained_hit_text(
-    reference_ordinal: usize,
-    inspection: &MatchInspection,
-    section_labels: Box<[String]>,
-    in_chain: bool,
-) -> RetainedHitText {
-    let (left, key, right) = crate::inspection::kwic_orth_split(inspection);
-    RetainedHitText {
-        reference_ordinal,
-        left,
-        key,
-        right,
-        section_labels,
-        in_chain,
     }
 }
 

@@ -1057,7 +1057,7 @@ fn serving_a_named_corpus_serves_its_artifact() {
         .spawn()
         .unwrap();
     let mut listening = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
+    std::io::BufReader::new(child.stdout.as_mut().unwrap())
         .read_line(&mut listening)
         .unwrap();
     crate::support::signal_child(&child, libc::SIGINT).unwrap();

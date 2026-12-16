@@ -89,6 +89,7 @@ class SelectedCargoTests(unittest.TestCase):
     def test_terminal_colored_summaries_count_as_executed_tests(self):
         for label, summary in [
             ("terminfo sgr0", r"test result: \x1b[32mok\x1b(B\x1b[m. 1 passed;"),
+            ("shift in after reset", r"test result: \x1b[32mok\x1b[m\x0f. 1 passed;"),
             ("plain reset", r"test result: \x1b[32mok\x1b[0m. 1 passed;"),
         ]:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:

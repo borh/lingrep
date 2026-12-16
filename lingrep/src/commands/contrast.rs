@@ -5,8 +5,6 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Instant;
 
-use compact_str::CompactString;
-use lingrep_core::fsm::CompiledLexiconDefinition;
 use lingrep_core::scope::ScopeClause;
 use lingrep_core::spill::{SpillPolicy, TempBudget};
 use lingrep_corpus::{
@@ -107,21 +105,14 @@ pub fn run(
     let top = resolve_summary_top(output, args.top);
     let where_clause = document_clause("contrast --where", args.clause.as_deref())?;
     let versus_clause = document_clause("contrast --versus", args.versus.as_deref())?;
-    if let (CountTableInput::Recompute { .. }, Some(selected)) = (&input, args.select.as_deref()) {
-        let matcher = &catalog.output.matcher;
-        let definitions = matcher.patterns().keys().map(CompactString::as_str).chain(
-            matcher
-                .lexicons()
-                .iter()
-                .map(CompiledLexiconDefinition::name),
-        );
-        if !matcher
-            .catalog_policy()
-            .published_names(definitions)
-            .contains(&selected)
-        {
-            return Err(unknown_pattern(selected));
-        }
+    if let (CountTableInput::Recompute { .. }, Some(selected)) = (&input, args.select.as_deref())
+        && !catalog
+            .output
+            .matcher
+            .published_names()
+            .any(|name| name == selected)
+    {
+        return Err(unknown_pattern(selected));
     }
     let artifact = CorpusArtifact::open(&args.corpus)?;
     let key = count_table_key(&artifact, &catalog.fingerprint);

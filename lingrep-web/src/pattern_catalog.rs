@@ -94,19 +94,9 @@ pub struct PatternCatalogProjection {
 pub fn pattern_metadata_pairs(
     matcher: &lingrep_core::fsm::CompiledCatalog,
 ) -> Vec<(String, Box<[(String, PatternMetadataValue)]>)> {
-    let definitions = matcher
-        .patterns()
-        .iter()
-        .map(|(name, pattern)| (name.as_str(), &pattern.metadata))
-        .chain(
-            matcher
-                .lexicons()
-                .iter()
-                .map(|lexicon| (lexicon.name(), lexicon.metadata())),
-        );
     matcher
         .catalog_policy()
-        .published_entries(definitions)
+        .published_entries(matcher.definition_metadata())
         .map(|(name, metadata)| {
             let mut metadata = metadata
                 .iter()
@@ -134,31 +124,23 @@ pub(crate) fn pattern_metadata_conflicts(
     matcher: &lingrep_core::fsm::CompiledCatalog,
 ) -> std::collections::BTreeMap<String, Box<[String]>> {
     use lingrep_core::fsm::metadata_projection::{MetadataPattern, coalesce_metadata};
-    let definitions = matcher
-        .patterns()
-        .iter()
-        .map(|(name, pattern)| (name.as_str(), &pattern.metadata))
-        .chain(
-            matcher
-                .lexicons()
-                .iter()
-                .map(|lexicon| (lexicon.name(), lexicon.metadata())),
-        );
-    let aliases = coalesce_metadata(definitions.enumerate().map(|(ordinal, (name, metadata))| {
-        MetadataPattern {
-            ordinal: ordinal as u64,
-            name: matcher.catalog_policy().published_name(name).to_owned(),
-            strings: metadata
-                .iter()
-                .filter_map(|(key, value)| {
-                    value
-                        .as_str()
-                        .map(|value| (key.to_string(), value.to_owned()))
-                })
-                .collect(),
-            ambiguous: Default::default(),
-        }
-    }));
+    let aliases = coalesce_metadata(matcher.definition_metadata().enumerate().map(
+        |(ordinal, (name, metadata))| {
+            MetadataPattern {
+                ordinal: ordinal as u64,
+                name: matcher.catalog_policy().published_name(name).to_owned(),
+                strings: metadata
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        value
+                            .as_str()
+                            .map(|value| (key.to_string(), value.to_owned()))
+                    })
+                    .collect(),
+                ambiguous: Default::default(),
+            }
+        },
+    ));
     aliases
         .into_iter()
         .filter(|alias| !alias.ambiguous.is_empty())

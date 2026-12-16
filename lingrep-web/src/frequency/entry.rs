@@ -93,7 +93,11 @@ impl EntryMatcher {
                     division_kinds: output.matcher.lookaround_division_kinds(),
                     bound,
                 },
-                published_names(&output.matcher),
+                output
+                    .matcher
+                    .published_names()
+                    .map(str::to_owned)
+                    .collect(),
             ))
         })?;
         Ok(Self {
@@ -183,22 +187,6 @@ fn compile_each<'p, T>(
         compiled.insert(pattern.to_owned(), catalog);
     }
     Ok(compiled)
-}
-
-fn published_names(catalog: &lingrep_core::fsm::CompiledCatalog) -> Vec<String> {
-    let policy = catalog.catalog_policy();
-    catalog
-        .patterns()
-        .keys()
-        .map(compact_str::CompactString::as_str)
-        .chain(
-            catalog
-                .lexicons()
-                .iter()
-                .map(lingrep_core::fsm::CompiledLexiconDefinition::name),
-        )
-        .map(|name| policy.published_name(name).to_owned())
-        .collect()
 }
 
 enum RecordGroup<'r> {

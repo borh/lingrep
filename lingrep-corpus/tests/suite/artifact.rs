@@ -514,7 +514,7 @@ async fn enhanced_graph_component_round_trips_and_stays_lazy_for_morphology() {
         .next_batch(&ExecutionLimits::default())
         .unwrap()
         .unwrap();
-    let ExecutionBatch::BoundTokenized { sentences, .. } = batch else {
+    let ExecutionBatch::BoundTokenized { sentences, charges } = batch else {
         panic!("graph projection returned the wrong execution batch");
     };
     assert_eq!(sentences.len(), 2);
@@ -548,6 +548,30 @@ async fn enhanced_graph_component_round_trips_and_stays_lazy_for_morphology() {
         )
     );
     assert_eq!(graph.enhanced_decoded_block_count(), 1);
+
+    assert!(charges[0] > charges[1]);
+    let mut bounded = artifact
+        .bound_sentence_source(&projection)
+        .unwrap()
+        .with_tokenized_admission(lingrep_core::execution::TokenizedAdmission::Omit);
+    let limits = ExecutionLimits {
+        max_tokenized_bytes: charges[1],
+        ..ExecutionLimits::default()
+    };
+    let Some(ExecutionBatch::BoundTokenized {
+        sentences: kept,
+        charges: kept_charges,
+    }) = bounded.next_batch(&limits).unwrap()
+    else {
+        panic!("expected the sentence without an enhanced graph");
+    };
+    assert_eq!(kept, sentences[1..]);
+    assert_eq!(kept_charges, charges[1..]);
+    let skipped = bounded.oversized_omissions().unwrap();
+    assert_eq!(
+        (skipped.count, skipped.first_ordinal, skipped.first_actual),
+        (1, 0, charges[0])
+    );
     assert_eq!(
         artifact.enhanced_graph_observation(0).unwrap(),
         Some(parsed.enhanced_graph().clone())

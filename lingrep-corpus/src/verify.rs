@@ -183,8 +183,7 @@ impl CorpusArtifact {
                 return Err(location_document_mismatch(ordinal));
             }
             for _ in 0..count {
-                let location = locations.sentence(ordinal)?;
-                if sqlite_document != location.document_id.get() {
+                if sqlite_document != locations.document_id(ordinal)?.get() {
                     return Err(location_document_mismatch(ordinal));
                 }
                 ordinal =

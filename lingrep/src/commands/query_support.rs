@@ -10,7 +10,6 @@ use lingrep_core::execution::{
 use lingrep_core::token_match::AttributeKey;
 use rand::random;
 
-use crate::catalog_input::{AuthoredDefinition, AuthoredDefinitionBody};
 use crate::cli::{DiagnosticFormat, ExecutionCliConfig};
 use crate::direct_source::{OversizedSentenceOmissionSummary, encode_digest};
 use crate::error::{CliError, FailureCode};
@@ -20,10 +19,10 @@ use crate::protocol::diagnostic::{
     DiagnosticData, DiagnosticEnvelope, DiagnosticEvent, DiagnosticSeverity, DiagnosticStage,
 };
 use crate::protocol::query::{
-    DefinitionBody, DefinitionData, ExecutionLimits, InventoryStats, MatchOrder, OverlapsReport,
+    DefinitionData, ExecutionLimits, InventoryStats, MatchOrder, OverlapsReport,
     PatternMetadataRequest, PublishedProjection, QueryEnvelope, QueryEvent, QueryMode, QueryRun,
-    QuerySelection, SampleReport, SourceSpan, SpanConvention, TemporaryStorageLimits,
-    TokenAttributes, TokenEvidence, WordVectorsReport,
+    QuerySelection, SampleReport, SpanConvention, TemporaryStorageLimits, TokenAttributes,
+    TokenEvidence, WordVectorsReport,
 };
 use crate::protocol::write_jsonl;
 use crate::terminal::{PresentationProgress, RunStderr};
@@ -207,33 +206,13 @@ pub(crate) fn publish_query_jsonl<W: Write>(
 pub(crate) fn publish_run_and_definitions<W: Write>(
     writer: &mut W,
     run: &QueryEnvelope,
-    descriptors: &[AuthoredDefinition],
+    descriptors: Vec<DefinitionData>,
 ) -> Result<(), CliError> {
     publish_query_jsonl(writer, run)?;
     for descriptor in descriptors {
         publish_query_jsonl(
             writer,
-            &QueryEnvelope::new(QueryEvent::Definition(DefinitionData {
-                name: descriptor.name.clone(),
-                catalog_ordinal: descriptor.catalog_ordinal,
-                body: match &descriptor.body {
-                    AuthoredDefinitionBody::Pattern { expression } => DefinitionBody::Pattern {
-                        expression: expression.clone(),
-                    },
-                    AuthoredDefinitionBody::Lexicon { by, member_count } => {
-                        DefinitionBody::Lexicon {
-                            by: by.clone(),
-                            member_count: *member_count,
-                        }
-                    }
-                },
-                metadata: descriptor.metadata.clone(),
-                source_file: descriptor.source_file.clone(),
-                source_span: SourceSpan {
-                    start: descriptor.source_span.start,
-                    end: descriptor.source_span.end,
-                },
-            })),
+            &QueryEnvelope::new(QueryEvent::Definition(descriptor)),
         )?;
     }
     Ok(())

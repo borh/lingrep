@@ -392,6 +392,15 @@ impl BoundCorpusReader {
             .map(|mut values| values.pop().flatten())
     }
 
+    pub(crate) fn decode_display_sentences(
+        &self,
+        indices: &[u64],
+    ) -> Result<Vec<lingrep_core::token_match::BoundTokenSentence>, CorpusReadError> {
+        self.tokens
+            .decode_display_sentences(&self.pool, indices)
+            .map_err(CorpusReadError::Corruption)
+    }
+
     pub fn decode_sentences(
         &self,
         indices: &[u64],

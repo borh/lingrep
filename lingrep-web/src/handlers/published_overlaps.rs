@@ -8,7 +8,6 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::inspection::{InspectionError, WHOLE_SENTENCE_CONTEXT};
 use crate::published_overlaps::{OverlapRelation, OverlapReport, PAGE_SIZE, compare};
 use crate::revision::{RevisionId, WorkbenchId};
 use crate::snapshot::PatternKey;
@@ -185,17 +184,9 @@ async fn indexed_hit(
         Err(error) => return super::server_error(error),
     };
     let reference = &row.reference;
-    let sentences = match super::decode_refs(&runtime, &ready, &inspector, &[reference]).await {
-        Ok(sentences) => sentences,
-        Err(response) => return response,
-    };
-    let Some(Some(tokens)) = sentences.get(&reference.sentence_index) else {
-        return super::invalid_provenance_response();
-    };
-    let view = match inspector.project_reference(tokens, reference, WHOLE_SENTENCE_CONTEXT) {
+    let view = match super::inspect_reference(&runtime, &ready, &inspector, reference).await {
         Ok(view) => view,
-        Err(InspectionError::InvalidSpan) => return super::invalid_provenance_response(),
-        Err(_) => return super::corrupt_artifact_response(&runtime, &ready).await,
+        Err(response) => return response,
     };
     if let Err(error) = store
         .coordinators

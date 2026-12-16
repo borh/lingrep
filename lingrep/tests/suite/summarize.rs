@@ -4007,7 +4007,30 @@ fn pattern_metadata_section_groups_sum_members_without_deduplicating_cross_patte
     let directory = tempfile::tempdir().unwrap();
     let artifact = sectioned_artifact(&directory, &dictionary);
     let catalog = directory.path().join("metadata.lx");
-    fs::write(&catalog, "aspect: \"perfect\"\npattern a := [text=猫].\naspect: \"perfect\"\npattern b := [text=猫].\naspect: \"progressive\"\npattern c := [text=犬].\npattern missing := [text=鳥].\naspect: 42\npattern numeric := [text=鳥].\n").unwrap();
+    fs::write(
+        &catalog,
+        r#"aspect: "perfect"
+class: "animal"
+output_name: "b"
+note: "first"
+pattern first := [text=猫].
+aspect: "perfect"
+class: "animal"
+pattern a := [text=猫].
+aspect: "perfect"
+class: "animal"
+output_name: "b"
+note: "second"
+pattern second := [text=犬].
+aspect: "progressive"
+class: "animal"
+pattern c := [text=犬].
+pattern missing := [text=鳥].
+aspect: 42
+pattern numeric := [text=鳥].
+"#,
+    )
+    .unwrap();
     let run = |extra: &[&str]| {
         let output = lingrep_without_dictionary()
             .args(["--json", "summarize", "--by-section", "--corpus"])
@@ -4061,6 +4084,19 @@ fn pattern_metadata_section_groups_sum_members_without_deduplicating_cross_patte
             );
         }
     }
+    let combined = run(&[
+        "--pattern-filter",
+        "aspect=perfect",
+        "--group-patterns-by",
+        "class",
+    ]);
+    assert!(!combined.is_empty());
+    for section in combined {
+        let groups = section["pattern_metadata"]["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["value"], "animal");
+        assert_eq!(groups[0]["patterns"], serde_json::json!(["a", "b"]));
+    }
     let filtered = run(&["--pattern-filter", "aspect=perfect"]);
     for section in filtered {
         assert_eq!(section["pattern_metadata"]["omitted_patterns"], 3);
@@ -4071,7 +4107,7 @@ fn pattern_metadata_section_groups_sum_members_without_deduplicating_cross_patte
                 .iter()
                 .map(|row| row["pattern"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["a", "b"]
+            ["b", "a"]
         );
     }
     let empty = run(&["--pattern-filter", "aspect=absent"]);
@@ -4129,7 +4165,7 @@ fn pattern_metadata_section_groups_sum_members_without_deduplicating_cross_patte
             .iter()
             .map(|entry| entry["pattern"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["a", "b"]
+        ["b", "a"]
     );
     for entry in coverage {
         assert_eq!(entry["records_unkeyed"], 0);
@@ -5003,14 +5039,35 @@ fn summary_routes_agree_on_published_groups_and_coverage() {
         let rows = summary_events(&events);
         assert!(!rows.is_empty());
         assert!(complete["grouping_coverage"].is_array());
-        serde_json::json!([
-            rows,
-            complete["counters"],
-            complete["grouping_coverage"],
-            complete["definition_coverage"],
-            complete["policy_drops"]
-        ])
+        serde_json::json!({
+            "rows": rows,
+            "counters": complete["counters"],
+            "grouping_coverage": complete["grouping_coverage"],
+            "definition_coverage": complete["definition_coverage"],
+            "policy_drops": complete["policy_drops"]
+        })
     };
+
+    fs::write(
+        &fixture.patterns,
+        r#"output_name: "pets"
+pattern cat := [text=猫].
+output_name: "pets"
+pattern dog := [text=犬].
+output_name: "pets"
+pattern bird := [text=鳥].
+"#,
+    )
+    .unwrap();
+    let shared = run(false, &[]);
+    assert_eq!(
+        shared["definition_coverage"]["emitting"],
+        serde_json::json!({
+            "with_matches": 2, "without_matches": ["bird"]
+        })
+    );
+    assert_eq!(run(true, &[]), shared);
+    assert_eq!(run(true, &["--trace-policy", "1"]), shared);
 
     for source in [
         "pattern animal := [text in {猫, 犬}].",

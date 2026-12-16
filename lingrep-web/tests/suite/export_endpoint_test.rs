@@ -89,6 +89,35 @@ async fn complete(store: &RequestStore, workbench: &WorkbenchId, source: &str) -
     revision
 }
 
+async fn complete_with_compounds(
+    store: &RequestStore,
+    workbench: &WorkbenchId,
+    source: &str,
+) -> RevisionId {
+    use lingrep_web::coordinator::RevisionRequest;
+    use lingrep_web::snapshot::{CompoundCategory, Compounds, RunOptions};
+
+    let slot = store.corpora.resolve(None).unwrap();
+    let revision = store
+        .coordinators
+        .accept_revision(
+            workbench.clone(),
+            slot,
+            RevisionRequest {
+                source: source.into(),
+                run_options: RunOptions {
+                    compounds: Compounds::Derive(CompoundCategory::Compound),
+                    ..RunOptions::default()
+                },
+                ..RevisionRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    await_displayed(store, workbench, revision).await;
+    revision
+}
+
 async fn await_displayed(store: &RequestStore, workbench: &WorkbenchId, revision: RevisionId) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -184,6 +213,45 @@ async fn export_returns_a_well_formed_xlsx_with_headers() {
 }
 
 #[tokio::test]
+async fn export_preserves_lexicon_and_compound_names_in_display_order() {
+    let sentence = vec![
+        TokenInfo::default().with_orth("甲"),
+        TokenInfo::default().with_orth("乙"),
+    ];
+    let (store, _dir) = store_with_sentences(vec![sentence; 3], 1).await;
+    let workbench = WorkbenchId::new("export-lexicon");
+    let revision = complete_with_compounds(
+        &store,
+        &workbench,
+        r#"a := [text=甲].
+output_name: "複合項目〔a ＋ b〕"
+whole := [text=甲] [text=乙].
+output_name: "b"
+lexicon letters by [text] := {"乙"}."#,
+    )
+    .await;
+    let snapshot = store
+        .coordinators
+        .displayed_snapshot(&workbench, revision)
+        .await
+        .unwrap();
+    let names = snapshot
+        .patterns
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 4);
+    assert_eq!(names[2..], ["b", "複合項目〔a ＋ b〕〔2〕"]);
+    let response = get(&store, &export_uri(&workbench, revision)).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let mut workbook = open(body_bytes(response).await);
+    assert_eq!(&workbook.sheet_names()[1..], names.as_slice());
+    for name in names {
+        assert_eq!(workbook.worksheet_range(name).unwrap().height(), 4);
+    }
+}
+
+#[tokio::test]
 async fn export_exceeds_display_retention_but_counts_every_match() {
     // Display retention (max_kwic) is 2, yet 25 sentences match: the export scan
     // is independent of display retention, so the sheet carries all 25 rows and
@@ -225,32 +293,12 @@ async fn export_exceeds_display_retention_but_counts_every_match() {
 
 #[tokio::test]
 async fn export_includes_a_compound_after_the_authored_pattern_reaches_its_row_limit() {
-    use lingrep_web::coordinator::RevisionRequest;
-    use lingrep_web::snapshot::{CompoundCategory, Compounds, RunOptions};
-
     let token = TokenInfo::default().with_orth("食べる").with_pos("VERB");
     let mut sentences = vec![vec![token.clone()]; 100_000];
     sentences.push(vec![token; 2]);
     let (store, _dir) = store_with_sentences(sentences, 2).await;
-    let slot = store.corpora.resolve(None).unwrap();
     let workbench = WorkbenchId::new("export-late-compound");
-    let revision = store
-        .coordinators
-        .accept_revision(
-            workbench.clone(),
-            slot,
-            RevisionRequest {
-                source: "verb := [upos=VERB].".into(),
-                run_options: RunOptions {
-                    compounds: Compounds::Derive(CompoundCategory::Compound),
-                    ..RunOptions::default()
-                },
-                ..RevisionRequest::default()
-            },
-        )
-        .await
-        .unwrap();
-    await_displayed(&store, &workbench, revision).await;
+    let revision = complete_with_compounds(&store, &workbench, "verb := [upos=VERB].").await;
     let snapshot = store
         .coordinators
         .displayed_snapshot(&workbench, revision)

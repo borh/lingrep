@@ -2,9 +2,9 @@ use std::collections::HashMap;
 
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 
-use crate::export::names::sanitize_sheet_names;
+use crate::export::names::SheetNames;
 use crate::export::sink::PatternScan;
-use crate::export::text::truncate_cell;
+use crate::export::text::{split_cell, truncate_cell};
 
 const EXCEL_CELL_LIMIT: usize = 32_767;
 
@@ -111,26 +111,26 @@ pub(crate) struct AboutMeta {
 
 /// Every string cell goes through this so the writer — not the caller — owns the
 /// Excel-limit invariant.
-fn write_cell(sheet: &mut Worksheet, row: u32, col: u16, text: &str) -> Result<(), XlsxError> {
+fn write_cell<'a>(
+    sheet: &mut Worksheet,
+    row: u32,
+    col: u16,
+    text: impl Into<std::borrow::Cow<'a, str>>,
+) -> Result<(), XlsxError> {
     sheet.write_string(row, col, truncate_cell(text, EXCEL_CELL_LIMIT))?;
     Ok(())
 }
 
 pub(crate) fn build_workbook(
     about: &AboutMeta,
-    patterns: &[PatternScan],
+    patterns: Vec<PatternScan>,
     sections: &HashMap<u64, String>,
     exported_at: &str,
 ) -> Result<Vec<u8>, XlsxError> {
     let mut workbook = Workbook::new();
     let bold = Format::new().set_bold();
 
-    let represented: Vec<&PatternScan> = patterns.iter().filter(|p| !p.rows.is_empty()).collect();
-    let represented_names: Vec<&str> = represented.iter().map(|p| p.name.as_str()).collect();
-    let sheet_names = sanitize_sheet_names(&represented_names);
-
-    // ----- About -----
-    {
+    let mut r = {
         let sheet = workbook.add_worksheet();
         sheet.set_name("About")?;
         let mut r = 0u32;
@@ -183,26 +183,24 @@ pub(crate) fn build_workbook(
         )?;
         r += 1;
 
-        // pattern source, preserved across continuation rows (never destroyed)
-        let chars: Vec<char> = about.pattern_source.chars().collect();
-        if chars.is_empty() {
-            write_cell(sheet, r, 0, about.locale.text("pattern"))?;
-            write_cell(sheet, r, 1, "")?;
+        let mut source = about.pattern_source.as_str();
+        let mut label = "pattern";
+        loop {
+            let (value, remaining) = split_cell(source, EXCEL_CELL_LIMIT);
+            write_cell(sheet, r, 0, about.locale.text(label))?;
+            write_cell(sheet, r, 1, value)?;
             r += 1;
-        } else {
-            for (i, chunk) in chars.chunks(EXCEL_CELL_LIMIT).enumerate() {
-                let key = if i == 0 { "pattern" } else { "pattern (cont.)" };
-                let value: String = chunk.iter().collect();
-                write_cell(sheet, r, 0, about.locale.text(key))?;
-                write_cell(sheet, r, 1, &value)?;
-                r += 1;
+            if remaining.is_empty() {
+                break;
             }
+            label = "pattern (cont.)";
+            source = remaining;
         }
 
         // per-pattern breakdown
         r += 1;
         for (i, h) in ["pattern", "sheet", "exact_matches", "exported_rows"]
-            .iter()
+            .into_iter()
             .enumerate()
         {
             sheet.write_string_with_format(
@@ -212,26 +210,24 @@ pub(crate) fn build_workbook(
                 &bold,
             )?;
         }
-        r += 1;
-        for p in patterns {
-            let sheet_name = represented
-                .iter()
-                .position(|rp| std::ptr::eq(*rp, p))
-                .map_or("—".to_string(), |idx| sheet_names[idx].clone());
-            write_cell(sheet, r, 0, &p.name)?;
-            write_cell(sheet, r, 1, &sheet_name)?;
-            sheet.write_number(r, 2, p.exact_matches as f64)?;
-            sheet.write_number(r, 3, p.rows.len() as f64)?;
-            r += 1;
-        }
-    }
+        r + 1
+    };
 
-    // ----- per-pattern sheets -----
-    for (p, name) in represented.iter().zip(&sheet_names) {
+    let mut names = SheetNames::default();
+    for p in patterns {
+        let name = (!p.rows.is_empty()).then(|| names.assign(&p.name));
+        let summary = workbook.worksheet_from_index(0)?;
+        write_cell(summary, r, 0, p.name)?;
+        write_cell(summary, r, 1, name.as_deref().unwrap_or("—"))?;
+        summary.write_number(r, 2, p.exact_matches as f64)?;
+        summary.write_number(r, 3, p.rows.len() as f64)?;
+        r += 1;
+
+        let Some(name) = name else { continue };
         let sheet = workbook.add_worksheet();
         sheet.set_name(name)?;
         for (c, h) in ["sentence", "left", "key", "right", "sections"]
-            .iter()
+            .into_iter()
             .enumerate()
         {
             sheet.write_string_with_format(
@@ -242,12 +238,12 @@ pub(crate) fn build_workbook(
             )?;
         }
         sheet.set_freeze_panes(1, 0)?;
-        for (i, row) in p.rows.iter().enumerate() {
+        for (i, row) in p.rows.into_iter().enumerate() {
             let rr = (i + 1) as u32;
             sheet.write_number(rr, 0, row.sentence_index as f64)?;
-            write_cell(sheet, rr, 1, &row.left)?;
-            write_cell(sheet, rr, 2, &row.key)?;
-            write_cell(sheet, rr, 3, &row.right)?;
+            write_cell(sheet, rr, 1, row.left)?;
+            write_cell(sheet, rr, 2, row.key)?;
+            write_cell(sheet, rr, 3, row.right)?;
             write_cell(
                 sheet,
                 rr,
@@ -311,7 +307,7 @@ mod tests {
         let mut sections = HashMap::new();
         sections.insert(142u64, "methods".to_string());
         sections.insert(207u64, "results".to_string());
-        let bytes = build_workbook(&about(), &patterns, &sections, "2026-07-23T14:20:31Z").unwrap();
+        let bytes = build_workbook(&about(), patterns, &sections, "2026-07-23T14:20:31Z").unwrap();
         let mut wb = open(bytes);
         assert_eq!(
             wb.sheet_names(),
@@ -344,7 +340,7 @@ mod tests {
 
     #[test]
     fn every_cell_stays_within_excel_limit_and_source_is_preserved_in_continuations() {
-        let big = "字".repeat(80_000);
+        let big = "字A🦊e\u{301}".repeat(16_000);
         let mut meta = about();
         meta.pattern_source = big.clone();
         let patterns = vec![PatternScan {
@@ -359,7 +355,7 @@ mod tests {
         }];
         let bytes = build_workbook(
             &meta,
-            &patterns,
+            patterns,
             &std::collections::HashMap::new(),
             "2026-07-23T14:20:31Z",
         )
@@ -379,21 +375,63 @@ mod tests {
             }
         }
         let about_sheet = wb.worksheet_range("About").unwrap();
-        let recovered: usize = about_sheet
+        let recovered: String = about_sheet
             .rows()
-            .filter(|r| matches!(r.first(), Some(Data::String(k)) if k.starts_with("Pattern")))
-            .map(|r| {
-                if let Some(Data::String(v)) = r.get(1) {
-                    v.chars().count()
-                } else {
-                    0
-                }
+            .take_while(|row| !matches!(row.get(1), Some(Data::String(s)) if s == "Sheet"))
+            .filter(|row| matches!(row.first(), Some(Data::String(k)) if k == "Pattern" || k == "Pattern (continued)"))
+            .filter_map(|row| match row.get(1) {
+                Some(Data::String(value)) => Some(value.as_str()),
+                _ => None,
             })
-            .sum();
-        assert!(
-            recovered >= big.chars().count(),
-            "source not fully preserved: {recovered}"
+            .collect();
+        assert_eq!(recovered, big);
+    }
+
+    #[test]
+    fn the_breakdown_names_only_sheets_with_rows_in_pattern_order() {
+        let cases = [
+            ("noun", None),
+            ("About", Some("About~2")),
+            ("About~2", None),
+            ("about", Some("about~3")),
+            ("*/", Some("pattern-2")),
+        ];
+        let patterns = cases
+            .into_iter()
+            .map(|(name, sheet)| PatternScan {
+                name: name.into(),
+                exact_matches: 42,
+                rows: sheet
+                    .into_iter()
+                    .map(|_| ExportRowRaw {
+                        sentence_index: 3,
+                        left: String::new(),
+                        key: name.into(),
+                        right: String::new(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let bytes =
+            build_workbook(&about(), patterns, &HashMap::new(), "2026-07-23T14:20:31Z").unwrap();
+        let mut wb = open(bytes);
+        assert_eq!(
+            wb.sheet_names(),
+            ["About", "About~2", "about~3", "pattern-2"]
         );
+        let summary = wb.worksheet_range("About").unwrap();
+        let mut rows = summary.rows().rev();
+        for (name, sheet) in cases.into_iter().rev() {
+            let row = rows.next().unwrap();
+            assert_eq!(row[0], Data::String(name.into()));
+            assert_eq!(row[1], Data::String(sheet.unwrap_or("—").into()));
+            assert_eq!(row[2], Data::Float(42.0));
+            assert_eq!(row[3], Data::Float(if sheet.is_some() { 1.0 } else { 0.0 }));
+            if let Some(sheet) = sheet {
+                let hits = wb.worksheet_range(sheet).unwrap();
+                assert_eq!(hits.get_value((1, 2)), Some(&Data::String(name.into())));
+            }
+        }
     }
 
     #[test]
@@ -404,70 +442,12 @@ mod tests {
                 exported_rows: 0,
                 ..about()
             },
-            &[],
+            vec![],
             &std::collections::HashMap::new(),
             "2026-07-23T14:20:31Z",
         )
         .unwrap();
         assert_eq!(open(bytes).sheet_names(), vec!["About".to_string()]);
-    }
-
-    #[test]
-    fn zero_row_pattern_shown_in_breakdown_with_dash() {
-        // A pattern with matches but zero exported rows (crowded out by the cap)
-        // gets NO sheet, yet must still appear in the About breakdown with
-        // sheet = "—" and its true exact_matches — so starvation is visible.
-        let patterns = vec![
-            PatternScan {
-                name: "verb".into(),
-                exact_matches: 1,
-                rows: vec![ExportRowRaw {
-                    sentence_index: 3,
-                    left: String::new(),
-                    key: "走った".into(),
-                    right: String::new(),
-                }],
-            },
-            PatternScan {
-                name: "noun".into(),
-                exact_matches: 42,
-                rows: vec![],
-            },
-        ];
-        let bytes = build_workbook(
-            &about(),
-            &patterns,
-            &std::collections::HashMap::new(),
-            "2026-07-23T14:20:31Z",
-        )
-        .unwrap();
-        let mut wb = open(bytes);
-        // Only the represented pattern gets a sheet.
-        assert_eq!(
-            wb.sheet_names(),
-            vec!["About".to_string(), "verb".to_string()]
-        );
-        // The starved pattern's breakdown row: name, sheet = "—", exact = 42.
-        let about_sheet = wb.worksheet_range("About").unwrap();
-        let dash_row = about_sheet
-            .rows()
-            .find(|r| matches!(r.first(), Some(Data::String(name)) if name == "noun"))
-            .expect("noun appears in the breakdown");
-        assert_eq!(
-            dash_row.get(1),
-            Some(&Data::String("—".into())),
-            "sheet cell is a dash"
-        );
-        assert_eq!(
-            dash_row.get(2),
-            Some(&Data::Float(42.0)),
-            "true exact_matches retained"
-        );
-        assert_eq!(
-            dash_row.get(3),
-            Some(&Data::Float(0.0)),
-            "zero exported rows"
-        );
     }
 
     #[test]
@@ -484,7 +464,7 @@ mod tests {
         }];
         let bytes = build_workbook(
             &about(),
-            &patterns,
+            patterns,
             &std::collections::HashMap::new(),
             "2026-07-23T14:20:31Z",
         )
@@ -532,7 +512,7 @@ mod tests {
             exact_matches: ROWS as u64,
             rows,
         }];
-        let bytes = build_workbook(&about(), &patterns, &sections, "2026-07-23T14:20:31Z").unwrap();
+        let bytes = build_workbook(&about(), patterns, &sections, "2026-07-23T14:20:31Z").unwrap();
         eprintln!("workbook bytes: {}", bytes.len());
         assert!(!bytes.is_empty());
     }

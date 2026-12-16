@@ -2105,6 +2105,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
                     )
                 })?;
             return Ok(ParsedDefinition {
+                expression_range: None,
                 has_value_binding: false,
                 parameter: None,
                 measures: Box::default(),
@@ -2248,6 +2249,7 @@ impl<'a, 'src> Lowerer<'a, 'src> {
         }
 
         let mut definition = ParsedDefinition {
+            expression_range: Some(self.span_of(pattern_node)?.byte_range()),
             has_value_binding: false,
             parameter,
             measures,

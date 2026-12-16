@@ -383,6 +383,7 @@ pub(super) fn bind(
             test_uses.insert(id, used_tests);
         }
         bound_definitions.push(BoundDefinition {
+            expression_range: definition.expression_range,
             measures,
             interpretation: definition.interpretation,
             id,
@@ -2226,6 +2227,7 @@ mod tests {
 
     fn definition(name: &str, expr: ParsedExpr, source: u32, start: usize) -> ParsedDefinition {
         ParsedDefinition {
+            expression_range: None,
             has_value_binding: false,
             parameter: None,
             measures: Box::default(),
@@ -2253,6 +2255,7 @@ mod tests {
         start: usize,
     ) -> ParsedDefinition {
         ParsedDefinition {
+            expression_range: None,
             has_value_binding: false,
             parameter: None,
             measures: Box::default(),
@@ -2432,6 +2435,7 @@ mod tests {
     fn preserves_shared_metadata_and_reused_definition_edges_without_expansion() {
         let shared_metadata = metadata();
         let root = ParsedDefinition {
+            expression_range: None,
             has_value_binding: false,
             parameter: None,
             measures: Box::default(),
@@ -2657,6 +2661,7 @@ mod set_sharing_tests {
             )
         };
         let definition = |name: &str, expr: ParsedExpr, start: usize| ParsedDefinition {
+            expression_range: None,
             has_value_binding: false,
             parameter: None,
             measures: Box::default(),

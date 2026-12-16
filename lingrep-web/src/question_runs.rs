@@ -1709,9 +1709,10 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
 /// it does not compile.
 fn catalog_definitions(source: &str) -> Vec<String> {
     crate::patterns::compile_web_pattern(source).map_or_default(|compiled| {
-        crate::pattern_catalog::pattern_metadata_pairs(&compiled.matcher)
-            .into_iter()
-            .map(|(name, _)| name)
+        compiled
+            .matcher
+            .published_names()
+            .map(str::to_owned)
             .collect()
     })
 }

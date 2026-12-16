@@ -86,20 +86,10 @@ pub(crate) struct MappedLocations {
     documents_offset: u64,
     strings_offset: u64,
     directory_checksum: [u8; 32],
-    /// One bit per block, set once that block's payload checksum has been
-    /// verified by this mapping.
-    ///
-    /// [`Self::sentence`] is called once per sentence and a block holds 1024 of
-    /// them, so checking the payload on every call hashed each block 1024 times
-    /// over. The guarantee is per block and does not become stronger by being
-    /// re-established: a block is verified before any record is read from it,
-    /// and every block a run touches is still verified. This is the same
-    /// boundary the token side draws, where `preflight_block` checks each block
-    /// a run admits from, once.
-    ///
-    /// Relaxed ordering is sufficient because the bit guards no data. A racing
-    /// pair of readers may both verify the same block, which is idempotent, and
-    /// a stale `false` costs a redundant hash rather than an unverified read.
+    /// A set bit means the immutable block has canonical record offsets and
+    /// a valid payload checksum. Explicit verification always rechecks both.
+    /// Relaxed ordering suffices because no data is published with the bit.
+    /// Concurrent readers can only repeat the same check.
     verified_blocks: Box<[AtomicU64]>,
 }
 
@@ -437,10 +427,9 @@ impl LocationWriter {
             .sentence_count
             .checked_sub(record_count)
             .ok_or_else(|| invalid("block start underflow"))?;
-        let records_len = checked_mul(start, RECORD_LEN)?;
         let block = BlockEntry {
             start,
-            record_offset: checked_add(HEADER_LEN, records_len)?,
+            record_offset: record_offset(start)?,
             record_count,
             checksum: *blake3::hash(&self.current_block).as_bytes(),
         };
@@ -492,9 +481,8 @@ impl MappedLocations {
         let documents_offset = read_u64(&map, 80)?;
         let strings_offset = read_u64(&map, 88)?;
         let directory_checksum = read_array(&map, 96)?;
-        let expected_blocks_offset =
-            checked_add(HEADER_LEN, checked_mul(sentence_count, RECORD_LEN)?)?;
-        let block_count = block_count(sentence_count)?;
+        let expected_blocks_offset = record_offset(sentence_count)?;
+        let block_count = sentence_count.div_ceil(RECORDS_PER_BLOCK);
         let expected_documents_offset = checked_add(
             expected_blocks_offset,
             checked_mul(block_count, BLOCK_ENTRY_LEN)?,
@@ -619,25 +607,38 @@ impl MappedLocations {
         read_u64(self.record(ordinal)?, 8)
     }
 
+    pub(crate) fn document_id(&self, ordinal: u64) -> Result<DocumentId, CorpusError> {
+        Ok(DocumentId::new(read_u64(self.record(ordinal)?, 0)?))
+    }
+
     fn record(&self, ordinal: u64) -> Result<&[u8], CorpusError> {
-        let (block_ordinal, slot) = record_block(self.sentence_count, ordinal)?;
+        let block = record_block(self.sentence_count, ordinal)?;
+        if !self.block_already_verified(block) {
+            self.verify_block(block, Some(ordinal))?;
+        }
+        self.range(record_offset(ordinal)?, RECORD_LEN)
+    }
+
+    fn verify_block(
+        &self,
+        block_ordinal: u64,
+        requested: Option<u64>,
+    ) -> Result<&[u8], CorpusError> {
         let block = self.block(block_ordinal)?;
         block.validate_layout(self.sentence_count, block_ordinal)?;
-        let payload_len = checked_mul(block.record_count, RECORD_LEN)?;
-        let payload = self.range(block.record_offset, payload_len)?;
-        if !self.block_already_verified(block_ordinal) {
-            let checksum = *blake3::hash(payload).as_bytes();
-            if checksum != block.checksum {
-                return Err(CorpusError::VerificationMismatch {
-                    component: COMPONENT,
-                    sentence_ordinal: Some(ordinal),
-                    message: "location block checksum mismatch".into(),
-                });
-            }
-            self.mark_block_verified(block_ordinal);
+        let payload = self.range(
+            block.record_offset,
+            checked_mul(block.record_count, RECORD_LEN)?,
+        )?;
+        if blake3::hash(payload).as_bytes() != &block.checksum {
+            return Err(CorpusError::VerificationMismatch {
+                component: COMPONENT,
+                sentence_ordinal: Some(requested.unwrap_or(block.start)),
+                message: "location block checksum mismatch".into(),
+            });
         }
-        let record_offset = checked_mul(slot, RECORD_LEN)?;
-        checked_subslice(payload, record_offset, RECORD_LEN)
+        self.mark_block_verified(block_ordinal);
+        Ok(payload)
     }
 
     /// Looks up a logical document name by its stable document ID.
@@ -656,9 +657,6 @@ impl MappedLocations {
 
     /// Returns one stored document by zero-based document ordinal.
     pub(crate) fn document(&self, ordinal: u64) -> Result<LocationDocument, CorpusError> {
-        if ordinal >= self.document_count {
-            return Err(invalid("document ordinal is outside the dense relation"));
-        }
         let entry = self.document_entry(ordinal)?;
         if entry.document_ordinal != ordinal {
             return Err(invalid(
@@ -702,27 +700,11 @@ impl MappedLocations {
         }
 
         self.verify_document_table(file_len)?;
-        for block_ordinal in 0..block_count(self.sentence_count)? {
-            let block = self.block(block_ordinal)?;
-            block.validate_layout(self.sentence_count, block_ordinal)?;
-            let payload = self.range(
-                block.record_offset,
-                checked_mul(block.record_count, RECORD_LEN)?,
-            )?;
-            let payload_checksum = *blake3::hash(payload).as_bytes();
-            if payload_checksum != block.checksum {
-                return Err(CorpusError::VerificationMismatch {
-                    component: COMPONENT,
-                    sentence_ordinal: Some(block.start),
-                    message: "location block checksum mismatch".into(),
-                });
-            }
-            for index in 0..block.record_count {
-                let record =
-                    checked_subslice(payload, checked_mul(index, RECORD_LEN)?, RECORD_LEN)?;
-                let document_id = DocumentId::new(read_u64(record, 0)?);
-                let document = self.document_entry_for_id(document_id)?;
-                if read_u64(record, 8)? != document.document_ordinal {
+        for block_ordinal in 0..self.sentence_count.div_ceil(RECORDS_PER_BLOCK) {
+            let payload = self.verify_block(block_ordinal, None)?;
+            for record in payload.as_chunks::<{ RECORD_LEN as usize }>().0 {
+                let document = self.document_entry(read_u64(record, 8)?)?;
+                if read_u64(record, 0)? != document.document_id {
                     return Err(invalid(
                         "sentence document ordinal differs from document table",
                     ));
@@ -788,10 +770,10 @@ impl MappedLocations {
         )))
     }
 
-    fn block(&self, ordinal: u64) -> Result<DecodedBlockEntry, CorpusError> {
+    fn block(&self, ordinal: u64) -> Result<BlockEntry, CorpusError> {
         let offset = checked_add(self.blocks_offset, checked_mul(ordinal, BLOCK_ENTRY_LEN)?)?;
         let bytes = self.range(offset, BLOCK_ENTRY_LEN)?;
-        Ok(DecodedBlockEntry {
+        Ok(BlockEntry {
             start: read_u64(bytes, 0)?,
             record_offset: read_u64(bytes, 8)?,
             record_count: read_u64(bytes, 16)?,
@@ -800,6 +782,9 @@ impl MappedLocations {
     }
 
     fn document_entry(&self, ordinal: u64) -> Result<DecodedDocumentEntry, CorpusError> {
+        if ordinal >= self.document_count {
+            return Err(invalid("document ordinal is outside the dense relation"));
+        }
         let offset = checked_add(
             self.documents_offset,
             checked_mul(ordinal, DOCUMENT_ENTRY_LEN)?,
@@ -817,32 +802,17 @@ impl MappedLocations {
     }
 
     fn range(&self, offset: u64, len: u64) -> Result<&[u8], CorpusError> {
-        let end = checked_add(offset, len)?;
-        let len = checked_usize(len)?;
-        let start = checked_usize(offset)?;
-        let end_usize = checked_usize(end)?;
-        self.map
-            .get(start..end_usize)
-            .filter(|bytes| bytes.len() == len)
-            .ok_or_else(|| truncated(offset))
+        checked_subslice(&self.map, offset, len)
     }
 }
 
-struct DecodedBlockEntry {
-    start: u64,
-    record_offset: u64,
-    record_count: u64,
-    checksum: [u8; 32],
-}
-
-impl DecodedBlockEntry {
+impl BlockEntry {
     fn validate_layout(&self, sentence_count: u64, block_ordinal: u64) -> Result<(), CorpusError> {
         let expected_start = checked_mul(block_ordinal, RECORDS_PER_BLOCK)?;
         let expected_count = checked_sub(sentence_count, expected_start)?.min(RECORDS_PER_BLOCK);
         if self.start != expected_start
             || self.record_count != expected_count
-            || self.record_offset
-                != checked_add(HEADER_LEN, checked_mul(expected_start, RECORD_LEN)?)?
+            || self.record_offset != record_offset(expected_start)?
         {
             return Err(invalid("invalid block directory entry"));
         }
@@ -961,22 +931,15 @@ fn ensure_range(file_len: u64, offset: u64, len: u64) -> Result<(), CorpusError>
     Ok(())
 }
 
-fn block_count(sentence_count: u64) -> Result<u64, CorpusError> {
-    if sentence_count == 0 {
-        return Ok(0);
-    }
-    sentence_count
-        .checked_sub(1)
-        .and_then(|count| count.checked_div(RECORDS_PER_BLOCK))
-        .and_then(|count| count.checked_add(1))
-        .ok_or_else(|| invalid("block count overflow"))
+fn record_offset(ordinal: u64) -> Result<u64, CorpusError> {
+    checked_add(HEADER_LEN, checked_mul(ordinal, RECORD_LEN)?)
 }
 
-fn record_block(sentence_count: u64, ordinal: u64) -> Result<(u64, u64), CorpusError> {
+fn record_block(sentence_count: u64, ordinal: u64) -> Result<u64, CorpusError> {
     if ordinal >= sentence_count {
         return Err(invalid("sentence ordinal is outside the dense relation"));
     }
-    Ok((ordinal / RECORDS_PER_BLOCK, ordinal % RECORDS_PER_BLOCK))
+    Ok(ordinal / RECORDS_PER_BLOCK)
 }
 
 fn checked_u64(value: usize) -> Result<u64, CorpusError> {
@@ -1019,8 +982,8 @@ fn truncated(offset: u64) -> CorpusError {
 #[cfg(kani)]
 mod proofs {
     use super::{
-        DecodedBlockEntry, HEADER_LEN, RECORD_LEN, RECORDS_PER_BLOCK, block_count,
-        checked_subslice, record_block,
+        BlockEntry, HEADER_LEN, RECORD_LEN, RECORDS_PER_BLOCK, checked_subslice, record_block,
+        record_offset,
     };
 
     #[kani::proof]
@@ -1046,12 +1009,13 @@ mod proofs {
         let ordinal: u64 = kani::any();
         let found = record_block(count, ordinal);
         assert_eq!(found.is_ok(), ordinal < count);
-        if let Ok((block, slot)) = found {
-            assert!(block_count(count).is_ok_and(|blocks| block < blocks));
-            assert!(slot < RECORDS_PER_BLOCK);
+        if let Ok(block) = found {
+            assert!(block < count.div_ceil(RECORDS_PER_BLOCK));
             let start = u128::from(block) * u128::from(RECORDS_PER_BLOCK);
-            assert_eq!(start + u128::from(slot), u128::from(ordinal));
-            assert!(u128::from(slot) < u128::from(count) - start);
+            let slot = u128::from(ordinal) - start;
+            assert!(slot < u128::from(RECORDS_PER_BLOCK));
+            let offset = u128::from(HEADER_LEN) + (start + slot) * u128::from(RECORD_LEN);
+            assert_eq!(record_offset(ordinal).ok(), u64::try_from(offset).ok());
         }
     }
 
@@ -1059,10 +1023,10 @@ mod proofs {
     fn block_layout_accepts_only_canonical_entries() {
         let count: u64 = kani::any();
         let ordinal: u64 = kani::any();
-        let Ok((block, _)) = record_block(count, ordinal) else {
+        let Ok(block) = record_block(count, ordinal) else {
             return;
         };
-        let entry = DecodedBlockEntry {
+        let entry = BlockEntry {
             start: kani::any(),
             record_offset: kani::any(),
             record_count: kani::any(),

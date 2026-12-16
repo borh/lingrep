@@ -13,9 +13,8 @@ use std::io::{BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use compact_str::CompactString;
 use lingrep_core::execution::CancellationFlag;
-use lingrep_core::fsm::{CompiledCatalog, CompiledLexiconDefinition};
+use lingrep_core::fsm::CompiledCatalog;
 use lingrep_core::spill::{SortedDrain, SortedRunCounts, SpillPolicy, TempBudget};
 use memmap2::{Mmap, MmapMut, MmapOptions};
 use rayon::prelude::*;
@@ -1759,15 +1758,8 @@ impl CountTable {
         if sentences != artifact.sentence_count() {
             return Err(CountTableError::IncompleteCoverage { scope: "corpus" });
         }
-        let definitions = matcher.patterns().keys().map(CompactString::as_str).chain(
-            matcher
-                .lexicons()
-                .iter()
-                .map(CompiledLexiconDefinition::name),
-        );
-        let expected = matcher.catalog_policy().published_names(definitions);
-        let actual = self.pattern_names().collect::<BTreeSet<_>>();
-        if expected.len() != actual.len() || expected.iter().any(|name| !actual.contains(name)) {
+        let mut remaining = self.pattern_names().collect::<BTreeSet<_>>();
+        if !matcher.published_names().all(|name| remaining.remove(name)) || !remaining.is_empty() {
             return Err(CountTableError::IncompleteCoverage { scope: "catalog" });
         }
         Ok(())

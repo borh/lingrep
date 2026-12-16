@@ -63,20 +63,10 @@ pub fn run(
         .map(|definition| DefinitionDescriptor {
             name: definition.name,
             catalog_ordinal: definition.catalog_ordinal,
-            body: match definition.body {
-                crate::catalog_input::AuthoredDefinitionBody::Pattern { expression } => {
-                    crate::protocol::query::DefinitionBody::Pattern { expression }
-                }
-                crate::catalog_input::AuthoredDefinitionBody::Lexicon { by, member_count } => {
-                    crate::protocol::query::DefinitionBody::Lexicon { by, member_count }
-                }
-            },
+            body: definition.body,
             metadata: definition.metadata,
             source_file: definition.source_file,
-            source_span: SourceSpan {
-                start: definition.source_span.start,
-                end: definition.source_span.end,
-            },
+            source_span: definition.source_span,
         })
         .collect();
     let examples = args

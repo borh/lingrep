@@ -1734,6 +1734,7 @@ mod tests {
     fn program(expr: BoundExpr) -> BoundProgram {
         BoundProgram {
             definitions: vec![BoundDefinition {
+                expression_range: None,
                 measures: Box::default(),
                 interpretation: None,
                 id: DefinitionId::new(0),
@@ -1807,6 +1808,7 @@ mod tests {
     fn sequence_returns_exclusive_end_and_full_context() {
         let program = BoundProgram {
             definitions: vec![BoundDefinition {
+                expression_range: None,
                 measures: Box::default(),
                 interpretation: None,
                 id: DefinitionId::new(0),
@@ -1945,6 +1947,7 @@ mod tests {
     fn definition_edges_resolve_by_id() {
         let mut program = program(token_expr("a"));
         program.definitions.push(BoundDefinition {
+            expression_range: None,
             measures: Box::default(),
             interpretation: None,
             id: DefinitionId::new(1),
@@ -2179,6 +2182,7 @@ mod tests {
                 },
             };
             definitions.push(BoundDefinition {
+                expression_range: None,
                 measures: Box::default(),
                 interpretation: None,
                 id: DefinitionId::new(u32::try_from(id).expect("four definitions fit u32")),

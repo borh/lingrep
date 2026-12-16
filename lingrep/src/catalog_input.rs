@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,15 +8,15 @@ use compact_str::CompactString;
 pub(crate) use lingrep_core::fsm::catalog_fingerprint;
 use lingrep_core::fsm::policy_program::Overlaps;
 use lingrep_core::fsm::{
-    CompileLimits, CompileOutput, CompiledCatalog, Inspection, NearQuery, PatternSource,
-    WordVectors, catalog_fingerprint_with_vectors, compile_catalog_for_inspection,
-    normalize_inline_pattern,
+    CompileLimits, CompileOutput, Inspection, NearQuery, PatternSource, WordVectors,
+    catalog_fingerprint_with_vectors, compile_catalog_for_inspection, normalize_inline_pattern,
 };
 use lingrep_corpus::word_vectors::VectorTable;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Parser;
 use tree_sitter_lingrep::LANGUAGE;
 
 use crate::error::CliError;
+use crate::protocol::query::{DefinitionBody, DefinitionData, SourceSpan};
 use crate::word_vectors::LoadedVectors;
 
 /// Names the word-vector file for `near` tests when `--vectors` is absent.
@@ -47,20 +46,6 @@ pub(crate) struct LoadedCatalog {
     pub(crate) vectors: Option<LoadedVectors>,
     /// Whether the catalog is a `--patterns` file and not an inline pattern.
     pub(crate) authored_file: bool,
-}
-
-pub(crate) struct AuthoredDefinition {
-    pub(crate) name: String,
-    pub(crate) catalog_ordinal: u64,
-    pub(crate) body: AuthoredDefinitionBody,
-    pub(crate) metadata: serde_json::Value,
-    pub(crate) source_file: String,
-    pub(crate) source_span: Range<u64>,
-}
-
-pub(crate) enum AuthoredDefinitionBody {
-    Pattern { expression: String },
-    Lexicon { by: Vec<String>, member_count: u64 },
 }
 
 pub(crate) fn load_and_compile(input: &CatalogInput) -> Result<LoadedCatalog, CliError> {
@@ -299,97 +284,65 @@ fn validate_inline_catalog_shape(source: &str) -> Result<(), CliError> {
 }
 
 impl LoadedCatalog {
-    pub(crate) fn authored_definitions(&self) -> Result<Vec<AuthoredDefinition>, CliError> {
+    pub(crate) fn authored_definitions(&self) -> Result<Vec<DefinitionData>, CliError> {
         let matcher = &self.output.matcher;
-        let mut parser = Parser::new();
-        parser
-            .set_language(&LANGUAGE.into())
-            .map_err(|error| CliError::PatternParse(error.to_string()))?;
-        let parser_text = self.source.text.replace('\r', "\n");
-        let tree = parser.parse(&parser_text, None).ok_or_else(|| {
-            CliError::PatternParse("failed to parse lingrep patterns catalog".into())
-        })?;
-        let mut definitions =
-            Vec::with_capacity(matcher.patterns().len() + matcher.lexicons().len());
-        let mut stack = vec![tree.root_node()];
-        while let Some(node) = stack.pop() {
-            if matches!(node.kind(), "pattern_definition" | "lexicon_definition") {
-                if let Some(descriptor) =
-                    descriptor_from_definition(&self.source, matcher, node, definitions.len())?
-                {
-                    definitions.push(descriptor);
-                }
-                continue;
-            }
-            let mut cursor = node.walk();
-            let children = node.named_children(&mut cursor).collect::<Vec<_>>();
-            stack.extend(children.into_iter().rev());
+        let mut lexicons = matcher.lexicons().iter();
+        let expected = matcher.patterns().len() + lexicons.len();
+        let mut definitions = Vec::with_capacity(expected);
+        let mismatch =
+            || CliError::PatternParse("compiled and authored catalog definitions differ".into());
+        for definition in self.output.definition_sources() {
+            let (body, metadata) = if let Some(range) = definition.expression {
+                let pattern = matcher
+                    .patterns()
+                    .get(definition.name)
+                    .ok_or_else(mismatch)?;
+                let expression = self.source.text.get(range).ok_or_else(|| {
+                    CliError::PatternParse("lingrep patterns source span is not valid UTF-8".into())
+                })?;
+                (
+                    DefinitionBody::Pattern {
+                        expression: expression.to_owned(),
+                    },
+                    &pattern.metadata,
+                )
+            } else {
+                let lexicon = lexicons
+                    .next()
+                    .filter(|entry| entry.name() == definition.name)
+                    .ok_or_else(mismatch)?;
+                (
+                    DefinitionBody::Lexicon {
+                        by: lexicon
+                            .by()
+                            .iter()
+                            .map(|attribute| attribute.pattern_key().to_owned())
+                            .collect(),
+                        member_count: lexicon.member_count() as u64,
+                    },
+                    lexicon.metadata(),
+                )
+            };
+            let metadata = metadata
+                .iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect::<BTreeMap<_, _>>();
+            definitions.push(DefinitionData {
+                name: definition.name.to_owned(),
+                catalog_ordinal: definitions.len() as u64,
+                body,
+                metadata: serde_json::to_value(metadata)
+                    .expect("lingrep patterns metadata values are JSON-compatible"),
+                source_file: definition.source.to_string(),
+                source_span: SourceSpan {
+                    start: definition.declaration.start as u64,
+                    end: definition.declaration.end as u64,
+                },
+            });
         }
-        if definitions.len() != matcher.patterns().len() + matcher.lexicons().len() {
-            return Err(CliError::PatternParse(
-                "compiled and authored catalog definitions differ".into(),
-            ));
+        if definitions.len() != expected {
+            return Err(mismatch());
         }
         Ok(definitions)
     }
-}
-
-fn descriptor_from_definition(
-    source: &CatalogSource,
-    matcher: &CompiledCatalog,
-    node: Node<'_>,
-    ordinal: usize,
-) -> Result<Option<AuthoredDefinition>, CliError> {
-    let name_node = node
-        .child_by_field_name("name")
-        .ok_or_else(|| CliError::PatternParse("definition is missing its name".into()))?;
-    let name = source_slice(&source.text, name_node)?.to_owned();
-    let (body, metadata) = if node.kind() == "lexicon_definition" {
-        let Some(lexicon) = matcher.lexicons().iter().find(|entry| entry.name() == name) else {
-            return Ok(None);
-        };
-        (
-            AuthoredDefinitionBody::Lexicon {
-                by: lexicon
-                    .by()
-                    .iter()
-                    .map(|attribute| attribute.pattern_key().to_owned())
-                    .collect(),
-                member_count: lexicon.member_count() as u64,
-            },
-            lexicon.metadata(),
-        )
-    } else {
-        let pattern_node = node
-            .child_by_field_name("pattern")
-            .ok_or_else(|| CliError::PatternParse("definition is missing its expression".into()))?;
-        let Some(pattern) = matcher.patterns().get(name.as_str()) else {
-            return Ok(None);
-        };
-        (
-            AuthoredDefinitionBody::Pattern {
-                expression: source_slice(&source.text, pattern_node)?.to_owned(),
-            },
-            &pattern.metadata,
-        )
-    };
-    let metadata = metadata
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.clone()))
-        .collect::<BTreeMap<_, _>>();
-    Ok(Some(AuthoredDefinition {
-        name,
-        catalog_ordinal: ordinal as u64,
-        body,
-        metadata: serde_json::to_value(metadata)
-            .expect("lingrep patterns metadata values are JSON-compatible"),
-        source_file: source.name.clone(),
-        source_span: node.start_byte() as u64..node.end_byte() as u64,
-    }))
-}
-
-fn source_slice<'a>(source: &'a str, node: Node<'_>) -> Result<&'a str, CliError> {
-    source.get(node.byte_range()).ok_or_else(|| {
-        CliError::PatternParse("lingrep patterns source span is not valid UTF-8".into())
-    })
 }

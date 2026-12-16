@@ -281,27 +281,63 @@ fn verifying_one_block_does_not_excuse_a_later_corrupt_one() {
             ordinal
         );
     }
+    let requested = RECORDS_PER_BLOCK + 700;
     // Entering block 1 anywhere must still verify it. Start away from its first
     // record, since the checksum covers the block and not the record read.
     assert!(matches!(
-        mapped.sentence(RECORDS_PER_BLOCK + 700),
+        mapped.sentence(requested),
         Err(CorpusError::VerificationMismatch {
             component: "locations.v1",
+            sentence_ordinal: Some(ordinal),
             ..
-        })
+        }) if ordinal == requested
     ));
     assert!(matches!(
         mapped.sentence(RECORDS_PER_BLOCK),
         Err(CorpusError::VerificationMismatch { .. })
     ));
-    // The untouched third block still reads.
-    assert_eq!(
-        mapped
-            .sentence(RECORDS_PER_BLOCK * 2 + 1)
-            .unwrap()
-            .corpus_sentence_ordinal,
-        RECORDS_PER_BLOCK * 2 + 1
-    );
+    let last = total - 1;
+    let ordinals = [last, 0, last, last - 1];
+    let batch = mapped.sentences(&ordinals).unwrap();
+    for (location, ordinal) in batch.iter().zip(ordinals) {
+        assert_eq!(location.document_sentence_ordinal, ordinal);
+    }
+    assert!(mapped.sentence(total).is_err());
+    assert!(matches!(
+        mapped.verify_integrity(),
+        Err(CorpusError::VerificationMismatch {
+            sentence_ordinal: Some(RECORDS_PER_BLOCK),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn verified_sentence_document_ids_must_match_their_dense_ordinals() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("locations.v1");
+    write_fixture(&path, analysis(1));
+    let original = std::fs::read(&path).unwrap();
+    for wrong_ordinal in [1_u64, 2, u64::MAX] {
+        let mut bytes = original.clone();
+        let records = usize::try_from(read_u64(&bytes, 64)).unwrap();
+        let blocks = usize::try_from(read_u64(&bytes, 72)).unwrap();
+        bytes[records + 8..records + 16].copy_from_slice(&wrong_ordinal.to_le_bytes());
+        let hash = blake3::hash(&bytes[records..blocks]);
+        bytes[blocks + 24..blocks + 56].copy_from_slice(hash.as_bytes());
+        rewrite_directory_checksum(&mut bytes);
+        std::fs::write(&path, bytes).unwrap();
+
+        let mapped = MappedLocations::open(&path, &analysis(1)).unwrap();
+        assert_eq!(mapped.document_ordinal(0).unwrap(), wrong_ordinal);
+        assert!(matches!(
+            mapped.verify_integrity(),
+            Err(CorpusError::InvalidFormat {
+                component: "locations.v1",
+                ..
+            })
+        ));
+    }
 }
 
 #[test]

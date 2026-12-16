@@ -1,17 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
+use indexmap::IndexSet;
 use lingrep_core::test_scale::ScaleKnob;
 
 use crate::snapshot::PatternKey;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DerivedMatch {
     pub(crate) components: Vec<PatternKey>,
     pub(crate) start: usize,
     pub(crate) end: usize,
 }
 
-pub(crate) fn compound_name(names: &[String], exists: impl Fn(&str) -> bool) -> String {
+pub(crate) fn compound_name(names: &[&str], exists: impl Fn(&str) -> bool) -> String {
     let base = format!("複合項目〔{}〕", names.join(" ＋ "));
     if !exists(&base) {
         return base;
@@ -41,9 +42,8 @@ pub(crate) fn max_derived_patterns() -> usize {
 pub(crate) struct CompoundLimitExceeded;
 
 fn chain_bytes(components: usize) -> usize {
-    std::mem::size_of::<DerivedMatch>()
-        + std::mem::size_of::<(Vec<PatternKey>, usize, usize)>()
-        + 2 * components * std::mem::size_of::<PatternKey>()
+    // Keep the original two-copy charge per attempted path, including duplicates.
+    2 * (size_of::<DerivedMatch>() + components * size_of::<PatternKey>())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl AdjacencyTally {
 }
 
 pub(crate) struct ContiguousChains {
-    pub(crate) chains: Vec<DerivedMatch>,
+    pub(crate) chains: IndexSet<DerivedMatch>,
     /// Per input match, whether it is a component of any chain.
     pub(crate) in_chain: Vec<bool>,
 }
@@ -115,39 +115,38 @@ pub(crate) struct ContiguousChains {
 pub(crate) fn contiguous_chains(
     matches: &[(PatternKey, usize, usize)],
 ) -> Result<ContiguousChains, CompoundLimitExceeded> {
-    let mut seen = HashSet::new();
-    let chains = enumerate_chains(matches, &mut seen);
-    #[cfg(any(test, feature = "testing"))]
-    held_chains::record(seen.len());
-    chains
-}
-
-fn enumerate_chains(
-    matches: &[(PatternKey, usize, usize)],
-    seen: &mut HashSet<(Vec<PatternKey>, usize, usize)>,
-) -> Result<ContiguousChains, CompoundLimitExceeded> {
     let mut output = ContiguousChains {
-        chains: Vec::new(),
+        chains: IndexSet::new(),
         in_chain: vec![false; matches.len()],
     };
+    if matches.windows(2).all(|pair| pair[0].2 < pair[1].1) {
+        return Ok(output);
+    }
     let mut budget = ScaleKnob::CompoundChainBytes.or(MAX_SENTENCE_CHAIN_BYTES);
     let mut starts = HashMap::<usize, Vec<usize>>::new();
     for (index, &(_, start, _)) in matches.iter().enumerate() {
         starts.entry(start).or_default().push(index);
     }
-    for (index, &(key, start, end)) in matches.iter().enumerate() {
-        let mut path = vec![(index, key)];
-        extend(
-            matches,
-            &starts,
-            start,
-            end,
-            &mut path,
-            seen,
-            &mut budget,
-            &mut output,
-        )?;
-    }
+    let mut path = Vec::new();
+    let result = matches
+        .iter()
+        .enumerate()
+        .try_for_each(|(index, &(key, start, end))| {
+            path.clear();
+            path.push((index, key));
+            extend(
+                matches,
+                &starts,
+                start,
+                end,
+                &mut path,
+                &mut budget,
+                &mut output,
+            )
+        });
+    #[cfg(any(test, feature = "testing"))]
+    held_chains::record(output.chains.len());
+    result?;
     Ok(output)
 }
 
@@ -174,7 +173,6 @@ fn extend(
     start: usize,
     end: usize,
     path: &mut Vec<(usize, PatternKey)>,
-    seen: &mut HashSet<(Vec<PatternKey>, usize, usize)>,
     budget: &mut usize,
     output: &mut ContiguousChains,
 ) -> Result<(), CompoundLimitExceeded> {
@@ -191,23 +189,19 @@ fn extend(
         *budget = budget
             .checked_sub(chain_bytes(path.len()))
             .ok_or(CompoundLimitExceeded)?;
-        let components = path.iter().map(|(_, key)| *key).collect::<Vec<_>>();
-        if seen.insert((components.clone(), start, end)) {
-            output.chains.push(DerivedMatch {
-                components,
-                start,
-                end,
-            });
-        }
+        output.chains.insert(DerivedMatch {
+            components: path.iter().map(|(_, key)| *key).collect(),
+            start,
+            end,
+        });
     }
-    let last_index = path.last().map(|(index, _)| *index);
     for &index in starts.get(&end).into_iter().flatten() {
         let (key, _, next_end) = matches[index];
-        if Some(index) == last_index || next_end <= end {
+        if next_end <= end {
             continue;
         }
         path.push((index, key));
-        extend(matches, starts, start, next_end, path, seen, budget, output)?;
+        extend(matches, starts, start, next_end, path, budget, output)?;
         path.pop();
     }
     Ok(())
@@ -262,15 +256,27 @@ mod tests {
                     chain.end,
                 )
             })
-            .collect::<HashSet<_>>();
+            .collect::<Vec<_>>();
         assert_eq!(
             sequences,
-            HashSet::from([
+            [
                 (vec![0, 1], 0, 3),
                 (vec![0, 1, 2], 0, 5),
                 (vec![1, 2], 2, 5),
-            ])
+            ]
         );
+    }
+
+    #[test]
+    #[ignore = "release benchmark for compound enumeration"]
+    fn measure_compound_enumeration() {
+        let matches = (0..12)
+            .flat_map(|i| [(key(0), i, i + 1), (key(1), i, i + 1)])
+            .collect::<Vec<_>>();
+        for _ in 0..64 {
+            let derived = contiguous_chains(std::hint::black_box(&matches)).unwrap();
+            assert_eq!(derived.chains.len(), 16_332);
+        }
     }
 
     #[test]

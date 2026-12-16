@@ -254,7 +254,10 @@ pub(super) fn run_with_writers(
             "matches --tsv does not accept lexicon definitions; use --json or human output".into(),
         ));
     }
-    let descriptors = catalog.authored_definitions()?;
+    let definition_count = matcher.patterns().len() + matcher.lexicons().len();
+    let descriptors = (output == OutputMode::Jsonl)
+        .then(|| catalog.authored_definitions())
+        .transpose()?;
     let catalog_fingerprint = catalog.fingerprint.clone();
     let mut compiled = catalog.output;
     compiled.matcher = compiled.matcher.with_overlaps(args.overlaps.into());
@@ -355,7 +358,7 @@ pub(super) fn run_with_writers(
                 opportunities: args.opportunities.clone(),
             },
             catalog_fingerprint,
-            definition_count: descriptors.len(),
+            definition_count,
             word_vectors,
             overlaps: args.overlaps,
             sample,
@@ -383,8 +386,8 @@ pub(super) fn run_with_writers(
             ),
             None => (&mut stdout_writer, None),
         };
-        if output == OutputMode::Jsonl {
-            publish_run_and_definitions(&mut writer, &run, &descriptors)?;
+        if let Some(descriptors) = descriptors {
+            publish_run_and_definitions(&mut writer, &run, descriptors)?;
         }
 
         let mut sink = DirectMatchSink::new(

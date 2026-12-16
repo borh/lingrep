@@ -1156,11 +1156,19 @@ async fn document_metadata_cursor_visits_each_document_across_a_full_page() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("provenance.sqlite");
     let mut writer = ProvenanceWriter::create(&path, &[]).await.unwrap();
+    let metadata = |document| match document {
+        0 => None,
+        255 => Some(serde_json::json!({"tag": "猫".repeat(6000)}).to_string()),
+        _ => Some(serde_json::json!({"tag":[document,"quoted \" / 猫\n"]}).to_string()),
+    };
     for ordinal in 0..520 {
         writer
             .push_sentence(
                 &location(ordinal, "documents.jsonl", ordinal / 2, ordinal % 2),
-                &rich(),
+                &RichSentenceMetadata {
+                    metadata_json: metadata(ordinal / 2),
+                    ..rich()
+                },
             )
             .await
             .unwrap();
@@ -1173,6 +1181,12 @@ async fn document_metadata_cursor_visits_each_document_across_a_full_page() {
 
     for expected in [0..256, 256..260] {
         let page = pages.next_page().await.unwrap().unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|row| row.metadata_json.clone())
+                .collect::<Vec<_>>(),
+            expected.clone().map(metadata).collect::<Vec<_>>()
+        );
         assert_eq!(
             page.iter()
                 .map(|row| (
@@ -1188,6 +1202,32 @@ async fn document_metadata_cursor_visits_each_document_across_a_full_page() {
     }
     assert!(pages.next_page().await.unwrap().is_none());
     assert!(pages.next_page().await.unwrap().is_none());
+    drop(view);
+
+    let gap = path.with_file_name("gap.sqlite");
+    std::fs::copy(&path, &gap).unwrap();
+    let mut database = connection(&gap).await;
+    sqlx::query("DELETE FROM sentence_provenance WHERE sentence_id=511")
+        .execute(&mut database)
+        .await
+        .unwrap();
+    database.close().await.unwrap();
+    assert!(matches!(
+        ProvenanceView::open(&gap, &analysis_identity()).await,
+        Err(CorpusError::SentenceCountMismatch { .. })
+    ));
+
+    let mut database = connection(&path).await;
+    sqlx::query("UPDATE document_metadata SET sentence_count=4 WHERE first_sentence=510")
+        .execute(&mut database)
+        .await
+        .unwrap();
+    database.close().await.unwrap();
+    assert!(matches!(
+        ProvenanceView::open(&path, &analysis_identity()).await,
+        Err(CorpusError::VerificationMismatch { message, .. })
+            if message == "document metadata ranges are not contiguous"
+    ));
 }
 
 #[tokio::test]

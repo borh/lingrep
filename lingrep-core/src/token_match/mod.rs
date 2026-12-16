@@ -363,15 +363,37 @@ pub fn push_display_text<S: TokenSequence + ?Sized>(
     tokens: &S,
     span: std::ops::Range<usize>,
 ) {
+    push_display_text_bounded(text, tokens, span, usize::MAX);
+}
+
+/// Like [`push_display_text`], but stop at the last character boundary that
+/// fits within `max_bytes`, including any text already in the buffer.
+/// An existing prefix longer than the limit is left unchanged. Returns
+/// `false` if the byte limit stopped the traversal early.
+pub fn push_display_text_bounded<S: TokenSequence + ?Sized>(
+    text: &mut String,
+    tokens: &S,
+    span: std::ops::Range<usize>,
+    max_bytes: usize,
+) -> bool {
     let end = span.end.min(tokens.len());
     for index in span.start.min(end)..end {
+        if text.len() >= max_bytes {
+            return false;
+        }
         if index > span.start && display_space_before(tokens, index) {
             text.push(' ');
         }
         if let Some(surface) = display_surface(tokens, index) {
+            let remaining = max_bytes - text.len();
+            if surface.len() > remaining {
+                text.push_str(surface.split_at(surface.floor_char_boundary(remaining)).0);
+                return false;
+            }
             text.push_str(surface);
         }
     }
+    true
 }
 
 /// [`push_display_text`] into a new string.
@@ -460,6 +482,21 @@ mod tests {
     use crate::token_match::TokenInfoTrait;
 
     use crate::testing::helpers::placed_tokens as placed;
+
+    #[test]
+    fn bounded_display_preserves_prefix_and_stops_at_character_boundaries() {
+        let words = placed("a 🦊あ z", &["a", "🦊あ", "z"]);
+        let full = "> a 🦊あ z";
+        for limit in 0..=full.len() + 1 {
+            let mut text = String::from("> ");
+            let complete = super::push_display_text_bounded(&mut text, &words, 0..3, limit);
+            assert_eq!(
+                text,
+                full.split_at(full.floor_char_boundary(limit).max(2)).0
+            );
+            assert_eq!(complete, limit >= full.len());
+        }
+    }
 
     #[test]
     fn display_text_keeps_the_spaces_the_source_has_between_tokens() {

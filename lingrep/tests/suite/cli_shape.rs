@@ -1405,9 +1405,14 @@ fn check_output_failure_after_completion_claim_exits_one() {
 #[test]
 fn check_descriptors_preserve_each_authored_expression_and_span() {
     let directory = tempfile::tempdir().unwrap();
-    let catalog = directory.path().join("two.lx");
-    let source = "a := [text=a].\nb := [text=b].\n";
-    std::fs::write(&catalog, source).unwrap();
+    let catalog = directory.path().join("mixed.lx");
+    let source = r#"fragment base := [text=甲].
+a := ( @base ).
+lexicon words by [text] := {"乙", "丙"}.
+b := [text=b].
+"#
+    .replace('\n', "\r\n");
+    std::fs::write(&catalog, &source).unwrap();
 
     let output = lingrep()
         .args(["--json", "check", "--patterns", catalog.to_str().unwrap()])
@@ -1427,16 +1432,22 @@ fn check_descriptors_preserve_each_authored_expression_and_span() {
     )
     .unwrap();
     let patterns = value["data"]["definitions"].as_array().unwrap();
-    assert_eq!(patterns[0]["body"]["expression"], "[text=a]");
-    assert_eq!(patterns[1]["body"]["expression"], "[text=b]");
+    assert_eq!(patterns.len(), 3);
+    for (ordinal, definition) in patterns.iter().enumerate() {
+        assert_eq!(definition["catalog_ordinal"], ordinal);
+    }
+    assert_eq!(patterns[0]["body"]["expression"], "( @base )");
+    assert_eq!(patterns[1]["name"], "words");
+    assert_eq!(patterns[1]["body"]["member_count"], 2);
+    assert_eq!(patterns[2]["body"]["expression"], "[text=b]");
     assert_eq!(
         &source[patterns[0]["source_span"]["start"].as_u64().unwrap() as usize
             ..patterns[0]["source_span"]["end"].as_u64().unwrap() as usize],
-        "a := [text=a]."
+        "a := ( @base )."
     );
     assert_eq!(
-        &source[patterns[1]["source_span"]["start"].as_u64().unwrap() as usize
-            ..patterns[1]["source_span"]["end"].as_u64().unwrap() as usize],
+        &source[patterns[2]["source_span"]["start"].as_u64().unwrap() as usize
+            ..patterns[2]["source_span"]["end"].as_u64().unwrap() as usize],
         "b := [text=b]."
     );
 }

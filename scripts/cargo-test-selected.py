@@ -8,9 +8,8 @@ import sys
 
 
 SUMMARY = re.compile(rb"^test result: ok\. (\d+) passed;")
-# CSI sequences (ECMA-48) and the ESC ( B charset reset that libtest's
-# terminfo colors emit around "ok".
-ESCAPE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()][0-~])")
+# Some terminfo entries append Shift In to the color reset around "ok".
+ESCAPE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()][0-~])\x0f?")
 
 
 def passed_count(line):

@@ -178,6 +178,36 @@ fn a_catalog_compiled_for_one_pattern_publishes_the_same_matches_of_it_as_the_wh
 }
 
 #[test]
+fn published_names_follow_selection_without_losing_alias_contributors() {
+    let source = r#"lexicon words by [text] := {"y"}.
+output_name: "shared"
+first := [text=a].
+output_name: "shared"
+second := [text=b]."#;
+    let mut output = compile_catalog(
+        PatternSource::named("p.lx", source),
+        CompileLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        output.matcher.published_names().collect::<Vec<_>>(),
+        ["shared", "words"]
+    );
+    for name in ["words", "shared"] {
+        output.select_publication(name).unwrap();
+        assert_eq!(output.matcher.published_names().collect::<Vec<_>>(), [name]);
+        assert_eq!(
+            output
+                .matcher
+                .definition_metadata()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            ["first", "second", "words"]
+        );
+    }
+}
+
+#[test]
 fn a_catalog_compiled_for_a_published_name_matches_every_definition_publishing_it() {
     let source = "pattern a := [text=x].\n\
                   output_name: \"shared\"\npattern b := [text=y].\n\

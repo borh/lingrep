@@ -6,7 +6,6 @@ use lingrep_corpus::word_vectors::VectorTable;
 use crate::catalog_input::{CatalogInput, CatalogSource, LoadedCatalog, compile, load};
 use crate::error::CliError;
 use crate::protocol::check::{DuplicateSite, EquivalenceData, SourceLocation};
-use crate::protocol::query::SourceSpan;
 
 fn bodies(catalog: &LoadedCatalog) -> Result<BTreeMap<String, PatternBody>, CliError> {
     catalog
@@ -151,10 +150,7 @@ pub(super) fn duplicates(
                 name: definition.name,
                 location: SourceLocation {
                     source_file: definition.source_file,
-                    source_span: SourceSpan {
-                        start: definition.source_span.start,
-                        end: definition.source_span.end,
-                    },
+                    source_span: definition.source_span,
                 },
             };
             let variants = groups.entry(body).or_default();

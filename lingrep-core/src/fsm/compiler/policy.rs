@@ -1710,6 +1710,7 @@ pub(crate) fn synthesize_hidden_emitters(
         let span = fragments[&fragment];
         let hidden = CompactString::new(format!("{HIDDEN_PREFIX}{fragment}"));
         program.definitions.push(ParsedDefinition {
+            expression_range: None,
             has_value_binding: false,
             parameter: None,
             measures: Box::default(),
