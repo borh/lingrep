@@ -4842,6 +4842,51 @@ fn summarize_reports_published_token_widths_for_span_keys_and_windows() {
 }
 
 #[test]
+fn prepared_summary_routes_agree_on_published_groups_and_coverage() {
+    let fixture = QueryFixture::new();
+    let run = |extra: &[&str]| {
+        let output = lingrep()
+            .args([
+                "summarize",
+                "--json",
+                "--workers",
+                "2",
+                "--by-document",
+                "--grouping-coverage",
+                "--patterns",
+            ])
+            .arg(&fixture.patterns)
+            .arg("--corpus")
+            .arg(&fixture.artifact)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let events = parse_jsonl(&output.stdout);
+        let complete = &event(&events, "complete")["data"];
+        let rows = summary_events(&events);
+        assert!(!rows.is_empty());
+        assert!(complete["grouping_coverage"].is_array());
+        serde_json::json!([
+            rows,
+            complete["counters"],
+            complete["grouping_coverage"],
+            complete["definition_coverage"],
+            complete["policy_drops"]
+        ])
+    };
+
+    for source in [
+        "pattern animal := [text in {猫, 犬}].",
+        "key: [text]\noutput_name: \"pets\"\npattern animal := [text in {猫, 犬}].",
+        "pattern first := [].\npattern second := [].\npolicy\nresolve all rank: [longest, start, end, pattern].\nend",
+    ] {
+        fs::write(&fixture.patterns, source).unwrap();
+        assert_eq!(run(&[]), run(&["--trace-policy", "1"]), "{source}");
+    }
+}
+
+#[test]
 fn prepared_summary_retries_a_single_sentence_block_after_batch_output_exhaustion() {
     let dictionary = MiniDictionary::new();
     let temp = tempfile::tempdir().unwrap();
@@ -4885,6 +4930,7 @@ fn prepared_summary_retries_a_single_sentence_block_after_batch_output_exhaustio
     let reference = run(&["--trace-policy", "1"]);
     let wave = run(&[]);
     assert_eq!(event(&wave, "document"), event(&reference, "document"));
+    assert_eq!(summary_events(&wave), summary_events(&reference));
     let counters = |rows: &[serde_json::Value]| event(rows, "complete")["data"]["counters"].clone();
     assert_eq!(counters(&wave), counters(&reference));
     assert_eq!(counters(&wave)["matches_found"], 257);

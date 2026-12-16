@@ -26,7 +26,7 @@ use crate::protocol::query::{
     TokenAttributes, TokenEvidence, WordVectorsReport,
 };
 use crate::protocol::write_jsonl;
-use crate::terminal::{PresentationProgress, RunStderr, TerminalArbiter};
+use crate::terminal::{PresentationProgress, RunStderr};
 
 use super::query_resolution::MatchingQuerySession;
 
@@ -262,25 +262,11 @@ pub(crate) enum Finished<T> {
 /// cancellation, then fail when `omissions` reports skipped oversized
 /// sentences. `finalize` returns `None` when cancellation interrupted it.
 /// A failure at any step skips every later step.
-pub(crate) fn finish_run<V, T>(
-    terminal: &TerminalArbiter,
-    validate: impl FnOnce() -> Result<V, CliError>,
-    finalize: impl FnOnce(&V) -> Result<Option<T>, CliError>,
-    omissions: impl FnOnce() -> Option<OversizedSentenceOmissionSummary>,
-) -> Result<Finished<(V, T)>, CliError> {
-    finish_run_with_claim(
-        || terminal.try_claim_completion(),
-        validate,
-        finalize,
-        omissions,
-    )
-}
-
-pub(super) fn finish_run_with_claim<V, T>(
+pub(super) fn finish_run<V, T>(
     claim: impl FnOnce() -> bool,
     validate: impl FnOnce() -> Result<V, CliError>,
     finalize: impl FnOnce(&V) -> Result<Option<T>, CliError>,
-    omissions: impl FnOnce() -> Option<OversizedSentenceOmissionSummary>,
+    omissions: impl FnOnce(&V) -> Option<OversizedSentenceOmissionSummary>,
 ) -> Result<Finished<(V, T)>, CliError> {
     let validated = validate()?;
     let Some(finalized) = finalize(&validated)? else {
@@ -289,7 +275,7 @@ pub(super) fn finish_run_with_claim<V, T>(
     if !claim() {
         return Ok(Finished::Cancelled);
     }
-    if let Some(summary) = omissions() {
+    if let Some(summary) = omissions(&validated) {
         return Err(oversized_omissions_error(summary));
     }
     Ok(Finished::Publish((validated, finalized)))
@@ -569,6 +555,7 @@ pub(super) fn wait_for_child(
 
 #[cfg(test)]
 mod tests {
+    use crate::terminal::TerminalArbiter;
     use std::cell::Cell;
 
     use super::*;
@@ -589,12 +576,12 @@ mod tests {
         let omission_read = Cell::new(false);
 
         let error = finish_run(
-            &terminal,
+            || terminal.try_claim_completion(),
             || Err::<(), CliError>(CliError::Execution(ExecutionError::InventoryMismatch)),
             |()| -> Result<Option<()>, CliError> {
                 panic!("a failed validation must not finalize")
             },
-            || {
+            |_| {
                 omission_read.set(true);
                 None
             },
@@ -614,13 +601,13 @@ mod tests {
         let terminal = TerminalArbiter::new();
 
         let outcome = finish_run(
-            &terminal,
+            || terminal.try_claim_completion(),
             || Ok("validated"),
             |_| {
                 assert!(terminal.try_cancel(1));
                 Ok(Some("finalized"))
             },
-            || Some(omission()),
+            |_| Some(omission()),
         )
         .unwrap();
 
@@ -632,10 +619,10 @@ mod tests {
         let terminal = TerminalArbiter::new();
 
         let outcome = finish_run(
-            &terminal,
+            || terminal.try_claim_completion(),
             || Ok("validated"),
             |_| Ok(None::<()>),
-            || panic!("a cancelled finalization must not read omission stats"),
+            |_| panic!("a cancelled finalization must not read omission stats"),
         )
         .unwrap();
 
@@ -648,10 +635,10 @@ mod tests {
         let terminal = TerminalArbiter::new();
 
         let error = finish_run(
-            &terminal,
+            || terminal.try_claim_completion(),
             || Ok("validated"),
             |_| Ok(Some("finalized")),
-            || Some(omission()),
+            |_| Some(omission()),
         )
         .unwrap_err();
 
@@ -667,10 +654,10 @@ mod tests {
         let terminal = TerminalArbiter::new();
 
         let outcome = finish_run(
-            &terminal,
+            || terminal.try_claim_completion(),
             || Ok("validated"),
             |validated| Ok(Some(format!("{validated} then finalized"))),
-            || None,
+            |_| None,
         )
         .unwrap();
 

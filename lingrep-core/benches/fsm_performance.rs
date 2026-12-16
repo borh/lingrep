@@ -108,6 +108,12 @@ fn regular_foundations(c: &mut Criterion) {
     bench_case(&mut group, "finite_set", compile(set), &finite);
     bench_case(
         &mut group,
+        "capture_sequence",
+        compile("p := unit:[text=ある] [] same_as($unit, by=text)."),
+        &finite,
+    );
+    bench_case(
+        &mut group,
         "literal_regex",
         compile("p := [text~/^(?:ある|有る|あり|有り|あっ|有っ|あら|有ら)$/]."),
         &finite,

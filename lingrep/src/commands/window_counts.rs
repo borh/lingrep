@@ -11,18 +11,15 @@ use lingrep_core::token_match::TokenSequence;
 use lingrep_corpus::SentenceWindows;
 
 use super::CommandOutcome;
-use super::query_completion::FilesystemCompletion;
 use super::query_resolution::{
     MatchingQuerySession, MatchingQuerySpec, MatchingRunOutcome, QueryProjection, QuerySampling,
     SentenceVisits, SourceProfile,
 };
-use super::query_support::{
-    Finished, execution_output_error, execution_output_io, finish_run, with_run_id,
-};
+use super::query_support::{Finished, execution_output_error, execution_output_io, with_run_id};
 use crate::cli::{ExecutionCliConfig, SummarizeArgs};
 use crate::error::CliError;
 use crate::presentation::{OutputMode, ResultDelivery};
-use crate::protocol::query::{QueryMode, RunCorpus};
+use crate::protocol::query::{Coverage, QueryMode, RunCorpus};
 use crate::protocol::window_counts::{
     WindowCountsComplete, WindowCountsData, WindowCountsEnvelope, WindowCountsEvent,
     WindowCountsRun, WindowPositionBasis,
@@ -137,23 +134,14 @@ pub(super) fn run(
         completed
             .metrics
             .write_post_run_notices(compiled, config, false, None, false)?;
-        let finished = finish_run(
-            terminal,
-            || {
-                completed.lifecycle.complete(
-                    FilesystemCompletion::Full,
-                    completed.metrics.source_stats.filesystem_observation(),
-                )
-            },
-            |_| Ok(Some(())),
-            || {
-                completed
-                    .metrics
-                    .source_stats
-                    .oversized_sentence_omissions()
-            },
-        )?;
-        if finished == Finished::Cancelled {
+        if matches!(
+            completed.finish(
+                Coverage::Full,
+                || terminal.try_claim_completion(),
+                |_| Ok(Some(())),
+            )?,
+            Finished::Cancelled
+        ) {
             return Ok(CommandOutcome::Cancelled);
         }
         sink.publish_window()?;

@@ -12,10 +12,14 @@ use std::thread::JoinHandle;
 use compact_str::CompactString;
 use crossbeam_channel::{Receiver, Sender};
 use indexmap::{IndexMap, IndexSet};
-use lingrep_core::execution::CancellationFlag;
-use lingrep_core::fsm::{LexicalProjectedKeyField, LexicalProjectedKeyValue, ProjectedKeyField};
+use lingrep_core::execution::{CancellationFlag, ExecutionError, SentenceLocation, surface_group};
+use lingrep_core::fsm::{
+    CatalogPolicy, GroupBy, LexicalProjectedKeyField, LexicalProjectedKeyValue, ProjectedKeyField,
+    PublishedRecord, RecordView,
+};
 use lingrep_core::spill::{SortedDrain, SortedRunCounts, SpillPolicy, TempBudget};
 use lingrep_core::test_scale::ScaleKnob;
+use lingrep_core::token_match::TokenSequence;
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 
@@ -478,7 +482,29 @@ pub(crate) enum OwnedAggregationInput {
     LexicalKey(Vec<LexicalProjectedKeyField>),
 }
 
-impl AggregationInput<'_> {
+impl<'a> AggregationInput<'a> {
+    pub(crate) fn from_record(
+        policy: &CatalogPolicy,
+        location: &SentenceLocation,
+        sentence: &dyn TokenSequence,
+        record: &RecordView<'a>,
+    ) -> Result<Option<Self>, ExecutionError> {
+        Ok(match record.group_by(policy) {
+            None => None,
+            Some(GroupBy::Key) => record.key.map(Self::Key),
+            Some(GroupBy::LexicalKey) => record.lexical_key.map(Self::LexicalKey),
+            Some(GroupBy::Unit) => record.unit.map(Self::Unit),
+            Some(GroupBy::Term) => record
+                .lexical
+                .map(|lexical| Self::Term(lexical.term.as_str())),
+            Some(GroupBy::Surface) => Some(Self::Surface(surface_group(
+                sentence,
+                record.start..record.end,
+                location,
+            )?)),
+        })
+    }
+
     pub(crate) fn into_group(self) -> AggregationGroup {
         match self {
             Self::Surface(value) => AggregationGroup::Surface(value),
@@ -489,13 +515,7 @@ impl AggregationInput<'_> {
         }
     }
 
-    /// The owned form of this group, for the inline tally or a shard channel.
-    ///
-    /// The parallel publication path never calls this — its workers build
-    /// owned groups by moving fields out of the record — so the clone here is
-    /// paid only by the serial ingress: traced runs, the pre-engagement
-    /// window, and tests.
-    fn into_owned(self) -> OwnedAggregationInput {
+    pub(crate) fn into_owned(self) -> OwnedAggregationInput {
         match self {
             Self::Surface(value) => OwnedAggregationInput::Surface(value),
             Self::Unit(value) => OwnedAggregationInput::Unit(value.to_owned()),
@@ -507,6 +527,27 @@ impl AggregationInput<'_> {
 }
 
 impl OwnedAggregationInput {
+    pub(crate) fn from_published(
+        policy: &CatalogPolicy,
+        location: &SentenceLocation,
+        sentence: &dyn TokenSequence,
+        record: PublishedRecord,
+    ) -> Result<Option<Self>, ExecutionError> {
+        let group_by = RecordView::published(&record).group_by(policy);
+        Ok(match group_by {
+            None => None,
+            Some(GroupBy::Key) => record.key.map(Self::Key),
+            Some(GroupBy::LexicalKey) => record.lexical_key.map(Self::LexicalKey),
+            Some(GroupBy::Unit) => record.unit.map(Self::Unit),
+            Some(GroupBy::Term) => record.raw.lexical.map(|lexical| Self::Term(lexical.term)),
+            Some(GroupBy::Surface) => Some(Self::Surface(surface_group(
+                sentence,
+                record.start..record.end,
+                location,
+            )?)),
+        })
+    }
+
     /// Borrows this group back as the reference-shaped input a shard's
     /// [`GroupStore`] interns from.
     fn as_input(&self) -> AggregationInput<'_> {

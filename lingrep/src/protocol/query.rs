@@ -1,3 +1,6 @@
+pub(crate) mod matches;
+pub(crate) mod summary;
+
 pub use lingrep_cli_common::protocol::query::*;
 
 pub(crate) fn contract() -> super::discovery::ContractSpec {

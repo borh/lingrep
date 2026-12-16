@@ -2637,6 +2637,28 @@ fn completed_stdin_reports_stream_digest_but_no_corpus_identity() {
 }
 
 #[test]
+fn limited_stdin_keeps_stream_identity_without_claiming_a_full_digest() {
+    let dictionary = MiniDictionary::new();
+    let output = lingrep()
+        .args(["--json", "matches", "--dict-path"])
+        .arg(dictionary.path())
+        .args(["--pattern", "[].", "--limit", "1", "-"])
+        .write_stdin("猫。\n犬。\n")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    validate_query_jsonl(&output.stdout).unwrap();
+    let events = parse_jsonl(&output.stdout);
+    let run = &events[0]["data"];
+    let complete = &events.last().unwrap()["data"];
+    assert!(run["stream_id"].is_string());
+    assert_eq!(complete["stream_id"], run["stream_id"]);
+    assert_eq!(complete["coverage"], "prefix");
+    assert_eq!(complete["termination"], "result_limit");
+    assert!(complete["observed_content_digest"].is_null());
+}
+
+#[test]
 fn stdin_requires_the_explicit_dash_root() {
     fn run(root: Option<&str>) -> Output {
         let dictionary = MiniDictionary::new();

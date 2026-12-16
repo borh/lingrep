@@ -12,9 +12,9 @@ use lingrep_core::corpus::{
     SectionPolicy, SourceMetadataProjection,
 };
 use lingrep_core::execution::{
-    AnalysisBinding, CancellationFlag, CorpusSample, ExecutionError, ExecutionProgress,
-    ExecutionReport, ExecutionRun, MatchSink, NativeAnalysisSource, Publication, RunOutcome,
-    SampledSentences, SentenceAdmission, TokenizedAdmission, execute_observed,
+    AnalysisBinding, BlockMatcher, CancellationFlag, CorpusSample, ExecutionError,
+    ExecutionProgress, ExecutionReport, ExecutionRun, MatchSink, NativeAnalysisSource, Publication,
+    RunOutcome, SampledSentences, SentenceAdmission, TokenizedAdmission, execute_observed,
 };
 use lingrep_core::fsm::{BoundCatalog, CompileOutput, CompiledCatalog, SentenceFilter};
 use lingrep_core::scope::ScopeClause;
@@ -25,12 +25,12 @@ use lingrep_corpus::{
 };
 use rayon::ThreadPool;
 
-use super::query_completion::CompletionObservation;
+use super::query_completion::{CompletionObservation, FilesystemCompletion};
 use super::query_scope::resolve_prepared_scope;
 use super::query_source::{BoxQuerySource, QueryInputStats, QuerySentenceSource};
 use super::query_support::{
-    build_worker_pool, protocol_execution_limits, protocol_inventory, random_id,
-    write_binding_notice, write_token_schema_notice,
+    Finished, build_worker_pool, finish_run, protocol_execution_limits, protocol_inventory,
+    random_id, write_binding_notice, write_token_schema_notice,
 };
 use crate::analyzer_selection::{CliAnalyzerPlan, InputAnalyzer, ResolvedInputAnalyzer};
 use crate::cli::{AnalyzerCliConfig, ExecutionCliConfig, QueryInputArgs};
@@ -40,8 +40,9 @@ use crate::direct_source::{
 };
 use crate::error::CliError;
 use crate::protocol::query::{
-    AnalyzerRun, QueryMode, ResourceHighWater, RunCounters, SampleReport, SentenceExclusionsReport,
-    TemporaryStorageLimits, TraversalLimits,
+    AnalyzerRun, CompleteCorpus, Coverage, InventoryStats, QueryMode, ResourceHighWater,
+    RunCounters, SampleReport, ScopeReport, SentenceExclusionsReport, TemporaryStorageLimits,
+    TraversalLimits,
 };
 use crate::section_diagnostics::refuse_unanswerable;
 use crate::terminal::TerminalArbiter;
@@ -940,7 +941,7 @@ pub(crate) struct MatchingQuerySpec<'a> {
 pub(crate) struct MatchingQuerySession {
     pub(crate) pool: Arc<ThreadPool>,
     pub(crate) run_id: String,
-    pub(crate) source: BoxQuerySource,
+    source: BoxQuerySource,
     pub(crate) lifecycle: CompletionObservation,
     pub(crate) analysis: ResolvedAnalysis,
     pub(crate) bound: BoundCatalog,
@@ -956,16 +957,16 @@ pub(crate) enum MatchingRunOutcome {
 }
 
 pub(crate) struct CompletedMatchingQuery {
-    pub(crate) lifecycle: CompletionObservation,
+    lifecycle: CompletionObservation,
     pub(crate) metrics: QueryCompletionMetrics,
 }
 
 pub(crate) struct QueryCompletionMetrics {
     pub(crate) report: ExecutionReport,
-    pub(crate) max_tokenized_bytes: usize,
-    pub(crate) source_stats: QueryInputStats,
-    pub(crate) scope: QueryScope,
-    pub(crate) run_id: String,
+    max_tokenized_bytes: usize,
+    source_stats: QueryInputStats,
+    scope: QueryScope,
+    run_id: String,
 }
 
 impl MatchingQuerySession {
@@ -1064,8 +1065,24 @@ impl MatchingQuerySession {
         ))
     }
 
-    pub(crate) fn has_sentence_sample(&self) -> bool {
-        self.sentence_sample.is_some()
+    pub(super) fn prepared_blocks<'a>(
+        &'a mut self,
+        publication: Publication,
+        cancel: &'a CancellationFlag,
+    ) -> Option<(
+        &'a mut PreparedSentenceSource,
+        BlockMatcher<'a>,
+        &'a ThreadPool,
+    )> {
+        if self.sentence_sample.is_some() {
+            return None;
+        }
+        let source = self.source.as_prepared_mut()?;
+        if !source.supports_block_local_waves() {
+            return None;
+        }
+        let matcher = BlockMatcher::new(&self.bound, publication, cancel)?;
+        Some((source, matcher, &self.pool))
     }
 
     pub(crate) fn into_completed(
@@ -1088,7 +1105,7 @@ impl MatchingQuerySession {
     /// Runs `execute_observed` over the session's bound catalog and corpus,
     /// tracking tokenized-batch high-water bytes and honoring scope admission.
     pub(crate) fn execute<S>(
-        self,
+        mut self,
         publication: impl Into<Publication>,
         config: &ExecutionCliConfig,
         terminal: &TerminalArbiter,
@@ -1113,7 +1130,6 @@ impl MatchingQuerySession {
             .prepared_scope
             .as_ref()
             .map_or(&SentenceAdmission::All, |resolved| &resolved.admission);
-        let mut source = self.source;
         let outcome = execute_observed(
             ExecutionRun {
                 binding,
@@ -1123,7 +1139,7 @@ impl MatchingQuerySession {
                 admission,
                 publication: publication.into(),
             },
-            SampledSentences::new(&mut source, self.sentence_sample),
+            SampledSentences::new(&mut self.source, self.sentence_sample),
             &self.pool,
             terminal.cancellation(),
             sink,
@@ -1132,23 +1148,63 @@ impl MatchingQuerySession {
         )?;
         match outcome {
             RunOutcome::Cancelled(_) => Ok(MatchingRunOutcome::Cancelled),
-            RunOutcome::Completed(report) => Ok(MatchingRunOutcome::Completed(Box::new(
-                CompletedMatchingQuery {
-                    lifecycle: self.lifecycle,
-                    metrics: QueryCompletionMetrics {
-                        report,
-                        max_tokenized_bytes,
-                        source_stats: source.into_stats(),
-                        scope: self.scope,
-                        run_id: self.run_id,
-                    },
-                },
-            ))),
+            RunOutcome::Completed(report) => Ok(self.into_completed(report, max_tokenized_bytes)),
         }
     }
 }
 
+pub(super) struct ValidatedQuery {
+    pub(super) corpus: CompleteCorpus,
+    pub(super) inventory: Option<InventoryStats>,
+    pub(super) metrics: QueryCompletionMetrics,
+}
+
+impl CompletedMatchingQuery {
+    pub(super) fn finish<T>(
+        self,
+        coverage: Coverage,
+        claim: impl FnOnce() -> bool,
+        finalize: impl FnOnce(&CompleteCorpus) -> Result<Option<T>, CliError>,
+    ) -> Result<Finished<(ValidatedQuery, T)>, CliError> {
+        let filesystem = match coverage {
+            Coverage::Full => FilesystemCompletion::Full,
+            Coverage::Prefix => FilesystemCompletion::PrefixUnavailable,
+        };
+        finish_run(
+            claim,
+            || {
+                let (corpus, inventory) = self.lifecycle.complete(
+                    filesystem,
+                    self.metrics.source_stats.filesystem_observation(),
+                )?;
+                Ok(ValidatedQuery {
+                    corpus,
+                    inventory,
+                    metrics: self.metrics,
+                })
+            },
+            |query| finalize(&query.corpus),
+            |query| query.metrics.source_stats.oversized_sentence_omissions(),
+        )
+    }
+}
+
 impl QueryCompletionMetrics {
+    pub(super) fn scope_report(
+        &self,
+        clause: Option<&ScopeClause>,
+        limited: bool,
+        config: &ExecutionCliConfig,
+    ) -> Result<Option<ScopeReport>, CliError> {
+        self.scope.report_after_run(
+            clause,
+            self.source_stats.scope_counts(),
+            limited,
+            config,
+            &self.run_id,
+        )
+    }
+
     pub(crate) fn write_post_run_notices(
         &self,
         compiled: &CompileOutput,

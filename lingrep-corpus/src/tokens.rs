@@ -498,6 +498,18 @@ pub(crate) struct TokenReader {
     verified_blocks: AtomicUsize,
 }
 
+struct BlockSelection {
+    entry: DirectoryEntry,
+    locals: Vec<usize>,
+    start: usize,
+}
+
+impl BlockSelection {
+    fn range(&self) -> std::ops::Range<usize> {
+        self.start..self.start + self.locals.len()
+    }
+}
+
 impl TokenReader {
     pub(crate) fn open(
         path: &Path,
@@ -727,6 +739,84 @@ impl TokenReader {
         )
     }
 
+    fn plan_blocks(
+        &self,
+        ordinals: &[u64],
+        mut enqueue: impl FnMut(BlockSelection),
+    ) -> Result<(), OrdinalError> {
+        let mut cursor = 0;
+        while cursor < ordinals.len() {
+            let start = cursor;
+            let first = ordinals[start];
+            let (_, entry) = self
+                .block_for_sentence(first)
+                .map_err(|error| (first, error))?;
+            let end = entry.first_sentence + entry.sentence_count;
+            while cursor < ordinals.len() && ordinals[cursor] < end {
+                if ordinals[cursor] < entry.first_sentence {
+                    return Err((
+                        ordinals[cursor],
+                        invalid("sentence ordinals must be nondecreasing"),
+                    ));
+                }
+                cursor += 1;
+            }
+            let locals = ordinals[start..cursor]
+                .iter()
+                .map(|ordinal| {
+                    usize::try_from(*ordinal - entry.first_sentence)
+                        .map_err(|_| (first, invalid("block-local sentence ordinal exceeds usize")))
+                })
+                .collect::<Result<Vec<_>, OrdinalError>>()?;
+            enqueue(BlockSelection {
+                entry,
+                locals,
+                start,
+            });
+        }
+        Ok(())
+    }
+
+    fn decode_selection(
+        &self,
+        block: BlockSelection,
+        projection: &BoundProjection,
+        char_offsets: bool,
+        graphs: Option<&[EnhancedGraphObservation]>,
+        cached: Option<LoadedBlock>,
+        keep: bool,
+    ) -> Result<(Vec<BoundTokenSentence>, Option<LoadedBlock>), CorpusError> {
+        let entry = block.entry;
+        let (raw, index) = match cached {
+            Some(loaded) if loaded.first_sentence == entry.first_sentence => {
+                (loaded.raw, Some(loaded.index))
+            }
+            _ => (self.load_block(entry)?, None),
+        };
+        let (sentences, built) = decode_block_indexed(
+            &raw,
+            entry,
+            &self.schema,
+            projection,
+            &block.locals,
+            char_offsets,
+            None,
+            index.as_ref(),
+            graphs.map(|g| &g[block.range()]),
+        )?;
+        let loaded =
+            if keep && (block.locals[block.locals.len() - 1] as u64 + 1) < entry.sentence_count {
+                built.or(index).map(|index| LoadedBlock {
+                    first_sentence: entry.first_sentence,
+                    raw,
+                    index,
+                })
+            } else {
+                None
+            };
+        Ok((sentences, loaded))
+    }
+
     /// Decodes physical columns into a compatible logical projection and
     /// keeps a partially read block in `last` for the next batch.
     fn decode_bound_ordinals_reusing(
@@ -760,62 +850,13 @@ impl TokenReader {
             return Err(invalid("logical projection reconstruction failed"));
         }
         let mut blocks = Vec::new();
-        let mut cursor = 0;
-        while cursor < ordinals.len() {
-            let (_, entry) = self.block_for_sentence(ordinals[cursor])?;
-            let end = entry.first_sentence + entry.sentence_count;
-            let start = cursor;
-            while cursor < ordinals.len() && ordinals[cursor] < end {
-                if ordinals[cursor] < entry.first_sentence {
-                    return Err(invalid("sentence ordinals must be nondecreasing"));
-                }
-                cursor += 1;
-            }
-            let locals = ordinals[start..cursor]
-                .iter()
-                .map(|ordinal| {
-                    usize::try_from(*ordinal - entry.first_sentence)
-                        .map_err(|_| invalid("block-local sentence ordinal exceeds usize"))
-                })
-                .collect::<Result<Vec<_>, CorpusError>>()?;
-            blocks.push((entry, locals, start));
-        }
-        let incoming = last.take();
+        self.plan_blocks(ordinals, |block| blocks.push(block))
+            .map_err(|(_, error)| error)?;
+        let mut incoming = last.take();
         let block_count = blocks.len();
-        let decode = |((entry, locals, start), cached, keep): (
-            (DirectoryEntry, Vec<usize>, usize),
-            Option<LoadedBlock>,
-            bool,
-        )| {
-            let (raw, index) = match cached {
-                Some(loaded) if loaded.first_sentence == entry.first_sentence => {
-                    (loaded.raw, Some(loaded.index))
-                }
-                _ => (self.load_block(entry)?, None),
-            };
-            let (sentences, built) = decode_block_indexed(
-                &raw,
-                entry,
-                &self.schema,
-                projection,
-                &locals,
-                char_offsets,
-                None,
-                index.as_ref(),
-                graphs.map(|g| &g[start..start + locals.len()]),
-            )?;
-            let loaded = if keep && (locals[locals.len() - 1] as u64 + 1) < entry.sentence_count {
-                built.or(index).map(|index| LoadedBlock {
-                    first_sentence: entry.first_sentence,
-                    raw,
-                    index,
-                })
-            } else {
-                None
-            };
-            Ok::<_, CorpusError>((sentences, loaded))
+        let decode = |(block, cached, keep)| {
+            self.decode_selection(block, projection, char_offsets, graphs, cached, keep)
         };
-        let mut incoming = incoming;
         let work = blocks
             .into_iter()
             .enumerate()
@@ -1521,17 +1562,41 @@ impl PreparedSentenceSource {
 }
 
 impl PreparedSentenceSource {
-    fn next_decoded_batch(
-        &mut self,
-        limits: &ExecutionLimits,
-    ) -> Result<Option<ExecutionBatch>, ExecutionError> {
+    fn check_read(&self, limits: &ExecutionLimits) -> Result<(), ExecutionError> {
         if let Some(message) = &self.terminal_failure {
             return Err(ExecutionError::Source {
                 ordinal: self.walk.position(),
                 message: format!("previous V1 token decode failure: {message}"),
             });
         }
-        limits.validate()?;
+        limits.validate()
+    }
+
+    fn plan_batch(&mut self, limits: &ExecutionLimits) -> Result<Vec<u64>, ExecutionError> {
+        let start = self.walk.position();
+        let packed = self
+            .pack_next(limits)
+            .map_err(|(ordinal, error)| self.fail(ordinal, error))?;
+        if let Some(ordinal) = packed.deferred {
+            self.walk.rewind(ordinal);
+        }
+        if packed.ordinals.is_empty() {
+            if self.walk.position() == start {
+                return Err(ExecutionError::Source {
+                    ordinal: start,
+                    message: "V1 source made no progress".into(),
+                });
+            }
+            return Ok(packed.ordinals);
+        }
+        self.drop_proven_absent(packed.ordinals, limits)
+    }
+
+    fn next_decoded_batch(
+        &mut self,
+        limits: &ExecutionLimits,
+    ) -> Result<Option<ExecutionBatch>, ExecutionError> {
+        self.check_read(limits)?;
         while !self.walk.is_finished() {
             if self
                 .cancel
@@ -1540,23 +1605,7 @@ impl PreparedSentenceSource {
             {
                 return Ok(None);
             }
-            let start = self.walk.position();
-            let packed = self
-                .pack_next(limits)
-                .map_err(|(ordinal, error)| self.fail(ordinal, error))?;
-            if let Some(ordinal) = packed.deferred {
-                self.walk.rewind(ordinal);
-            }
-            if packed.ordinals.is_empty() {
-                if self.walk.position() == start {
-                    return Err(ExecutionError::Source {
-                        ordinal: start,
-                        message: "V1 source made no progress".into(),
-                    });
-                }
-                continue;
-            }
-            let ordinals = self.drop_proven_absent(packed.ordinals, limits)?;
+            let ordinals = self.plan_batch(limits)?;
             if ordinals.is_empty() {
                 continue;
             }
@@ -1685,14 +1734,10 @@ impl PreparedSentenceSource {
                 graph_observations.as_deref(),
             )
             .map_err(|error| self.fail(ordinals[0], error))?;
-        let mut locations = Vec::with_capacity(ordinals.len());
-        for ordinal in &ordinals {
-            let location = self
-                .locations
-                .sentence_after(*ordinal, locations.last())
-                .map_err(|error| self.fail(ordinals[0], error))?;
-            locations.push(location);
-        }
+        let mut locations = self
+            .locations
+            .sentences(&ordinals)
+            .map_err(|error| self.fail(ordinals[0], error))?;
         if let Some(metadata) = &self.source_metadata {
             let reader = self
                 .provenance
@@ -1824,34 +1869,13 @@ impl PreparedSentenceSource {
                 );
             }
 
-            let keep = charges
-                .iter()
-                .map(|charge| *charge <= limits.max_tokenized_bytes)
-                .collect::<Vec<_>>();
-            locations = locations
-                .into_iter()
-                .zip(&keep)
-                .filter_map(|(location, keep)| keep.then_some(location))
-                .collect();
-            decoded = decoded
-                .into_iter()
-                .zip(&keep)
-                .filter_map(|(sentence, keep)| keep.then_some(sentence))
-                .collect();
-            if let Some(observations) = graph_observations.take() {
-                graph_observations = Some(
-                    observations
-                        .into_iter()
-                        .zip(&keep)
-                        .filter_map(|(observation, keep)| keep.then_some(observation))
-                        .collect(),
-                );
-            }
-            charges = charges
-                .into_iter()
-                .zip(&keep)
-                .filter_map(|(charge, keep)| keep.then_some(charge))
-                .collect();
+            retain_within_budget(
+                &mut locations,
+                &mut decoded,
+                graph_observations.as_mut(),
+                &mut charges,
+                limits.max_tokenized_bytes,
+            );
             if charges.is_empty() {
                 return Ok(None);
             }
@@ -1907,13 +1931,7 @@ impl PreparedSentenceSource {
         T: Send,
         F: Fn(&PreparedBlock) -> Result<T, ExecutionError> + Sync,
     {
-        if let Some(message) = &self.terminal_failure {
-            return Err(ExecutionError::Source {
-                ordinal: self.walk.position(),
-                message: format!("previous V1 token decode failure: {message}"),
-            });
-        }
-        limits.validate()?;
+        self.check_read(limits)?;
         if !self.supports_block_local_waves() {
             return Err(ExecutionError::Source {
                 ordinal: self.walk.position(),
@@ -1931,23 +1949,7 @@ impl PreparedSentenceSource {
             {
                 return Ok(None);
             }
-            let start = self.walk.position();
-            let packed = self
-                .pack_next(limits)
-                .map_err(|(ordinal, error)| self.fail(ordinal, error))?;
-            if let Some(ordinal) = packed.deferred {
-                self.walk.rewind(ordinal);
-            }
-            if packed.ordinals.is_empty() {
-                if self.walk.position() == start {
-                    return Err(ExecutionError::Source {
-                        ordinal: start,
-                        message: "V1 source made no progress".into(),
-                    });
-                }
-                continue;
-            }
-            let ordinals = self.drop_proven_absent(packed.ordinals, limits)?;
+            let ordinals = self.plan_batch(limits)?;
             if !ordinals.is_empty() {
                 wave_ordinals.push(ordinals);
             }
@@ -1960,8 +1962,7 @@ impl PreparedSentenceSource {
 
         struct BlockWork {
             batch_index: usize,
-            entry: DirectoryEntry,
-            locals: Vec<usize>,
+            block: BlockSelection,
             ordinals: Vec<u64>,
             cached: Option<LoadedBlock>,
             keep: bool,
@@ -1988,41 +1989,17 @@ impl PreparedSentenceSource {
 
         let mut work = Vec::new();
         for (batch_index, ordinals) in wave_ordinals.into_iter().enumerate() {
-            let mut cursor = 0;
-            while cursor < ordinals.len() {
-                let (_, entry) = self
-                    .reader
-                    .block_for_sentence(ordinals[cursor])
-                    .map_err(|error| self.fail(ordinals[cursor], error))?;
-                let end = entry.first_sentence + entry.sentence_count;
-                let start = cursor;
-                while cursor < ordinals.len() && ordinals[cursor] < end {
-                    if ordinals[cursor] < entry.first_sentence {
-                        return Err(self.fail(
-                            ordinals[cursor],
-                            invalid("sentence ordinals must be nondecreasing"),
-                        ));
-                    }
-                    cursor += 1;
-                }
-                let slice = &ordinals[start..cursor];
-                let locals = slice
-                    .iter()
-                    .map(|ordinal| {
-                        usize::try_from(*ordinal - entry.first_sentence)
-                            .map_err(|_| invalid("block-local sentence ordinal exceeds usize"))
-                    })
-                    .collect::<Result<Vec<_>, CorpusError>>()
-                    .map_err(|error| self.fail(slice[0], error))?;
-                work.push(BlockWork {
-                    batch_index,
-                    entry,
-                    locals,
-                    ordinals: slice.to_vec(),
-                    cached: None,
-                    keep: false,
-                });
-            }
+            self.reader
+                .plan_blocks(&ordinals, |block| {
+                    work.push(BlockWork {
+                        batch_index,
+                        ordinals: ordinals[block.range()].to_vec(),
+                        block,
+                        cached: None,
+                        keep: false,
+                    });
+                })
+                .map_err(|(ordinal, error)| self.fail(ordinal, error))?;
         }
         if let Some(first) = work.first_mut() {
             first.cached = self.last_block.take();
@@ -2044,58 +2021,28 @@ impl PreparedSentenceSource {
                 return Ok(BlockOutcome::Cancelled);
             }
             let first_ordinal = item.ordinals[0];
-            let (raw, index) = match item.cached {
-                Some(loaded) if loaded.first_sentence == item.entry.first_sentence => {
-                    (loaded.raw, Some(loaded.index))
-                }
-                _ => (
-                    reader
-                        .load_block(item.entry)
-                        .map_err(|error| BlockFailure::Corpus {
-                            ordinal: first_ordinal,
-                            error,
-                        })?,
+            let (mut sentences, loaded) = reader
+                .decode_selection(
+                    item.block,
+                    projection,
+                    char_offsets,
                     None,
-                ),
-            };
-            let (mut sentences, built) = decode_block_indexed(
-                &raw,
-                item.entry,
-                reader.schema(),
-                projection,
-                &item.locals,
-                char_offsets,
-                None,
-                index.as_ref(),
-                None,
-            )
-            .map_err(|error| BlockFailure::Corpus {
-                ordinal: first_ordinal,
-                error,
-            })?;
+                    item.cached,
+                    item.keep,
+                )
+                .map_err(|error| BlockFailure::Corpus {
+                    ordinal: first_ordinal,
+                    error,
+                })?;
             let decoded_count = sentences.len();
-            let loaded = if item.keep
-                && (item.locals[item.locals.len() - 1] as u64 + 1) < item.entry.sentence_count
-            {
-                built.or(index).map(|index| LoadedBlock {
-                    first_sentence: item.entry.first_sentence,
-                    raw,
-                    index,
-                })
-            } else {
-                None
-            };
 
-            let mut locations = Vec::with_capacity(item.ordinals.len());
-            for ordinal in &item.ordinals {
-                let location = locations_map
-                    .sentence_after(*ordinal, locations.last())
+            let mut locations =
+                locations_map
+                    .sentences(&item.ordinals)
                     .map_err(|error| BlockFailure::Corpus {
                         ordinal: first_ordinal,
                         error,
                     })?;
-                locations.push(location);
-            }
 
             let mut charges = Vec::with_capacity(sentences.len());
             let mut oversized = Vec::new();
@@ -2133,25 +2080,13 @@ impl PreparedSentenceSource {
                                 actual,
                             ));
                         }
-                        let keep: Vec<bool> = charges
-                            .iter()
-                            .map(|charge| *charge <= max_tokenized_bytes)
-                            .collect();
-                        locations = locations
-                            .into_iter()
-                            .zip(&keep)
-                            .filter_map(|(loc, keep)| keep.then_some(loc))
-                            .collect();
-                        sentences = sentences
-                            .into_iter()
-                            .zip(&keep)
-                            .filter_map(|(sent, keep)| keep.then_some(sent))
-                            .collect();
-                        charges = charges
-                            .into_iter()
-                            .zip(&keep)
-                            .filter_map(|(charge, keep)| keep.then_some(charge))
-                            .collect();
+                        retain_within_budget(
+                            &mut locations,
+                            &mut sentences,
+                            None,
+                            &mut charges,
+                            max_tokenized_bytes,
+                        );
                     }
                 }
             }
@@ -2267,6 +2202,33 @@ impl PreparedSentenceSource {
         batches.retain(|batch| batch.sentence_count > 0);
         Ok(Some(batches))
     }
+}
+
+fn retain_within_budget(
+    locations: &mut Vec<crate::SentenceLocation>,
+    sentences: &mut Vec<BoundTokenSentence>,
+    graphs: Option<&mut Vec<EnhancedGraphObservation>>,
+    charges: &mut Vec<usize>,
+    limit: usize,
+) {
+    fn filter<T>(rows: &mut Vec<T>, keep: &[bool]) {
+        debug_assert_eq!(rows.len(), keep.len());
+        *rows = std::mem::take(rows)
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(row, keep)| keep.then_some(row))
+            .collect();
+    }
+    let keep = charges
+        .iter()
+        .map(|charge| *charge <= limit)
+        .collect::<Vec<_>>();
+    filter(locations, &keep);
+    filter(sentences, &keep);
+    if let Some(graphs) = graphs {
+        filter(graphs, &keep);
+    }
+    filter(charges, &keep);
 }
 
 impl SentenceBatchSource for PreparedSentenceSource {
@@ -3979,6 +3941,32 @@ mod tests {
                 .build()
                 .unwrap(),
         );
+        let mut sparse = open(None).with_ordinals(listed.to_vec()).unwrap();
+        let limits = ExecutionLimits {
+            max_tokenized_bytes: 2 * sparse.reader.resident_size(listed[0]).unwrap(),
+            ..ExecutionLimits::default()
+        };
+        let mut batches = Vec::new();
+        while let Some(wave) = sparse
+            .run_block_wave(&limits, 1, &pool, |block| {
+                Ok(block
+                    .locations
+                    .iter()
+                    .map(|location| location.corpus_sentence_ordinal)
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+        {
+            for batch in wave {
+                batches.push(batch.blocks.into_iter().flatten().collect::<Vec<_>>());
+            }
+        }
+        assert_eq!(
+            batches,
+            listed[..listed.len() - 1].chunks(2).collect::<Vec<_>>()
+        );
+        assert_eq!(sparse.decoded_block_count(), containing);
+
         let mut parallel = open(None).with_decode_pool(pool);
         assert_eq!(drain(&mut parallel, 257), all_ordinals);
         assert_eq!(parallel.decoded_block_count(), blocks.len());
@@ -4945,5 +4933,28 @@ mod tests {
             wave_source.decoded_sentence_count(),
             reference_source.decoded_sentence_count()
         );
+
+        let limits = ExecutionLimits {
+            max_tokenized_bytes: 1,
+            ..limits
+        };
+        let sparse = || {
+            open_source()
+                .with_ordinals(vec![7, 256, 530])
+                .unwrap()
+                .with_tokenized_admission(TokenizedAdmission::Omit)
+        };
+        let mut reference = sparse();
+        assert!(reference.next_batch(&limits).unwrap().is_none());
+        let mut waves = sparse();
+        while let Some(batches) = waves
+            .run_block_wave::<(), _>(&limits, 2, &pool, |_| panic!("omitted block published"))
+            .unwrap()
+        {
+            assert!(batches.is_empty());
+        }
+        let omissions = waves.oversized_omissions().unwrap();
+        assert_eq!((omissions.count, omissions.first_ordinal), (3, 7));
+        assert_eq!(Some(omissions), reference.oversized_omissions());
     }
 }

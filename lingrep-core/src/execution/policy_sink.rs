@@ -140,26 +140,21 @@ enum PolicyMode {
     Passthrough,
 }
 
+impl PolicyMode {
+    fn for_selection(policy: &CatalogPolicy, selection: PolicySelection) -> Self {
+        match selection {
+            PolicySelection::Apply if policy.declared() => Self::Apply,
+            PolicySelection::Raw if !policy.hidden().is_empty() => Self::Raw,
+            _ if policy.has_selection() => Self::Raw,
+            _ => Self::Passthrough,
+        }
+    }
+}
+
 impl<'a, S: MatchSink> PolicySink<'a, S> {
     /// Applies publication policy; `anchors` must come from the same compiled catalog as `policy`, or pushes fail with `ExecutionError::PolicyAnchor`.
     pub fn new(inner: S, policy: CatalogPolicy, anchors: AnchorEvaluator<'a>) -> Self {
-        let mode = if policy.declared() {
-            PolicyMode::Apply
-        } else if policy.has_selection() {
-            PolicyMode::Raw
-        } else {
-            PolicyMode::Passthrough
-        };
-        let program_stats = ProgramStats::for_program(policy.program());
-        Self {
-            inner,
-            policy,
-            anchors,
-            mode,
-            stats: PolicyStats::default(),
-            program_stats,
-            trace: None,
-        }
+        Self::with_selection(inner, policy, anchors, PolicySelection::Apply)
     }
 
     /// Publishes the canonical stream, applying no policy (`--raw-matches`).
@@ -170,22 +165,19 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
     /// is also always safe to install, rather than something the caller has to
     /// remember to install only when `hidden` is non-empty.
     ///
-    /// `anchors` is never evaluated here: raw publication applies no policy, so
-    /// no `admit` is consulted and no position is read. It is taken anyway
-    /// rather than made optional, for three reasons that outlive the symmetry.
-    /// [`Self::with_selection`] dispatches to either constructor and would
-    /// otherwise have to supply two different shapes. An
-    /// `Option<AnchorEvaluator<'a>>` would leave `'a` unconstrained in this
-    /// function, so every caller passing `None` would need a turbofish. And it
-    /// would put a `None` into the field that the applying mode then has to
-    /// interpret — and the only reading available to it is "measure against the
-    /// raw sentence end", silently changing admission.
+    /// Raw publication never evaluates the catalog's anchors.
     pub fn raw(inner: S, policy: CatalogPolicy, anchors: AnchorEvaluator<'a>) -> Self {
-        let mode = if policy.hidden().is_empty() && !policy.has_selection() {
-            PolicyMode::Passthrough
-        } else {
-            PolicyMode::Raw
-        };
+        Self::with_selection(inner, policy, anchors, PolicySelection::Raw)
+    }
+
+    /// Selects publication once for the run, with independent statistics per sink.
+    pub fn with_selection(
+        inner: S,
+        policy: CatalogPolicy,
+        anchors: AnchorEvaluator<'a>,
+        selection: PolicySelection,
+    ) -> Self {
+        let mode = PolicyMode::for_selection(&policy, selection);
         let program_stats = ProgramStats::for_program(policy.program());
         Self {
             inner,
@@ -195,20 +187,6 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
             stats: PolicyStats::default(),
             program_stats,
             trace: None,
-        }
-    }
-
-    /// Calls [`Self::new`] for [`PolicySelection::Apply`] and [`Self::raw`]
-    /// for [`PolicySelection::Raw`].
-    pub fn with_selection(
-        inner: S,
-        policy: CatalogPolicy,
-        anchors: AnchorEvaluator<'a>,
-        selection: PolicySelection,
-    ) -> Self {
-        match selection {
-            PolicySelection::Apply => Self::new(inner, policy, anchors),
-            PolicySelection::Raw => Self::raw(inner, policy, anchors),
         }
     }
 
@@ -541,24 +519,7 @@ impl<'a> BlockMatcher<'a> {
             return None;
         }
         let policy = compiled.catalog_policy().clone();
-        let mode = match publication.selection() {
-            PolicySelection::Apply => {
-                if policy.declared() {
-                    PolicyMode::Apply
-                } else if policy.has_selection() {
-                    PolicyMode::Raw
-                } else {
-                    PolicyMode::Passthrough
-                }
-            }
-            PolicySelection::Raw => {
-                if policy.hidden().is_empty() && !policy.has_selection() {
-                    PolicyMode::Passthrough
-                } else {
-                    PolicyMode::Raw
-                }
-            }
-        };
+        let mode = PolicyMode::for_selection(&policy, publication.selection());
         let span_kinds = compiled.span_constraint_kinds().keys().cloned().collect();
         Some(Self {
             catalog,

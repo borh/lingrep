@@ -351,6 +351,40 @@ struct Candidate {
     any_order_branches: Vec<Box<[usize]>>,
 }
 
+impl Candidate {
+    fn bind_capture<S: TokenSequence + ?Sized>(
+        &mut self,
+        id: CaptureId,
+        start: usize,
+        relations: &[RuntimeRelation],
+        tokens: &S,
+        trace: bool,
+    ) -> bool {
+        self.slots[id.index()] = Some((start, self.position));
+        if trace {
+            self.history.push((id, start, self.position));
+        }
+        relations.iter().all(|relation| {
+            let RuntimeRelationTarget::Captured {
+                capture: dependent,
+                polarity: RelationPolarity::Positive,
+            } = &relation.target
+            else {
+                return true;
+            };
+            match (
+                self.slots[relation.head.index()],
+                self.slots[dependent.index()],
+            ) {
+                (Some((head, _)), Some((dependent, _))) => {
+                    relation_matches_token(relation, tokens, dependent, head)
+                }
+                _ => true,
+            }
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ProgramMatch {
     pub(crate) witnesses: Box<[Witness]>,
@@ -4465,7 +4499,23 @@ fn evaluate<
         RuntimeExpr::Sequence(expressions) => {
             let mut candidates = vec![candidate];
             for expression in expressions {
-                if let RuntimeExpr::Token(predicate) = expression {
+                // A single token produces at most one successor. Value searches
+                // still need the separate charges for a capture and its child.
+                let (step, capture) = match expression {
+                    RuntimeExpr::Capture {
+                        id,
+                        expr,
+                        relations,
+                    } if !V::HAS_VALUES => (expr.as_ref(), Some((*id, relations.as_ref()))),
+                    _ => (expression, None),
+                };
+                #[cfg(test)]
+                let step = if tests::UNPRUNED_ORACLE.get() {
+                    expression
+                } else {
+                    step
+                };
+                if let RuntimeExpr::Token(predicate) = step {
                     if V::HAS_VALUES
                         && candidates
                             .first()
@@ -4482,8 +4532,22 @@ fn evaluate<
                             );
                         #[cfg(feature = "bench-instrumentation")]
                         predicates.record_candidates(usize::from(matched), usize::from(matched));
+                        let start = candidate.position;
                         candidate.position += usize::from(matched);
-                        matched
+                        let Some((id, relations)) = capture else {
+                            return matched;
+                        };
+                        let retained = matched
+                            && candidate.bind_capture(
+                                id,
+                                start,
+                                relations,
+                                tokens,
+                                variable.trace(),
+                            );
+                        #[cfg(feature = "bench-instrumentation")]
+                        predicates.record_candidates(usize::from(retained), usize::from(retained));
+                        retained
                     });
                 } else {
                     candidates = match <[Candidate; 1]>::try_from(candidates) {
@@ -4635,28 +4699,7 @@ fn evaluate<
                 variable.reborrow(),
             );
             captured.retain_mut(|candidate| {
-                candidate.slots[id.index()] = Some((start, candidate.position));
-                if variable.trace() {
-                    candidate.history.push((*id, start, candidate.position));
-                }
-                relations.iter().all(|relation| {
-                    let RuntimeRelationTarget::Captured {
-                        capture: dependent,
-                        polarity: RelationPolarity::Positive,
-                    } = &relation.target
-                    else {
-                        return true;
-                    };
-                    match (
-                        candidate.slots[relation.head.index()],
-                        candidate.slots[dependent.index()],
-                    ) {
-                        (Some((head, _)), Some((dependent, _))) => {
-                            relation_matches_token(relation, tokens, dependent, head)
-                        }
-                        _ => true,
-                    }
-                })
+                candidate.bind_capture(*id, start, relations, tokens, variable.trace())
             });
             captured
         }
@@ -5085,6 +5128,8 @@ mod tests {
     }
 
     const DIRECTED_SHAPES: &str = r"
+        pattern echo := unit:[] []{0,2} same_as($unit, by=text).
+        pattern bounded := h:[] []{0,2} d:[upos=NOUN] where $h -[*]-> $d.
         pattern pair := (?<h> [upos=VERB]) []* (?<d> [upos=NOUN]) where $h -[obj]-> $d.
         pattern pair_any := any_order((?<h> []), (?<d> [upos=NOUN])) where $h -[obj|nmod]-> $d.
         pattern nested := (?<a> []) []* (?<b> []) []* (?<c> []) []* (?<d> [])

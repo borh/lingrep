@@ -579,9 +579,17 @@ impl MappedLocations {
         self.sentence_after(ordinal, None)
     }
 
+    pub(crate) fn sentences(&self, ordinals: &[u64]) -> Result<Vec<SentenceLocation>, CorpusError> {
+        let mut locations = Vec::with_capacity(ordinals.len());
+        for &ordinal in ordinals {
+            locations.push(self.sentence_after(ordinal, locations.last())?);
+        }
+        Ok(locations)
+    }
+
     /// Reads one sentence's location, sharing the source name of `previous`
     /// when both sentences belong to the same document.
-    pub(crate) fn sentence_after(
+    fn sentence_after(
         &self,
         ordinal: u64,
         previous: Option<&SentenceLocation>,
