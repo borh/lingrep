@@ -443,6 +443,7 @@ struct OpenEntry {
 }
 
 struct Streams {
+    document_pairs: MmapMut,
     entry_keys: Staged,
     entry_key_offsets: Staged,
     entry_pair_offsets: Staged,
@@ -454,6 +455,94 @@ struct Streams {
     entry_totals: Staged,
 }
 
+/// A staged dictionary. Value ranks are byte-order positions in the same
+/// files that the finished table will publish.
+pub struct CountTableVocabulary {
+    offsets: Option<Mmap>,
+    text: Option<Mmap>,
+    staging: StagingDirectory,
+    destination: PathBuf,
+}
+
+impl CountTableVocabulary {
+    /// Streams distinct, ascending values. The empty string has a valid rank
+    /// even when the entire text file is empty.
+    pub fn stage<S: AsRef<str>>(
+        destination: &Path,
+        values: impl IntoIterator<Item = std::io::Result<S>>,
+    ) -> Result<Self, CountTableError> {
+        if destination.exists() {
+            return Err(CountTableError::DestinationExists(
+                destination.to_path_buf(),
+            ));
+        }
+        let staging = StagingDirectory::create_beside(destination)?
+            .ok_or_else(|| writer_error("destination has no file name"))?;
+        let mut offsets = Staged::create(&staging.path, VALUE_OFFSETS)?;
+        let mut text = Staged::create(&staging.path, VALUES)?;
+        offsets.u64(0)?;
+        let mut bytes = 0u64;
+        let mut previous: Option<S> = None;
+        for (rank, value) in values.into_iter().enumerate() {
+            let value = value?;
+            if rank >= u32::MAX as usize {
+                return Err(writer_error("more than 2^32-1 values"));
+            }
+            if previous
+                .as_ref()
+                .is_some_and(|last| last.as_ref() >= value.as_ref())
+            {
+                return Err(writer_error("values are not strictly ascending"));
+            }
+            text.writer.write_all(value.as_ref().as_bytes())?;
+            bytes += value.as_ref().len() as u64;
+            offsets.u64(bytes)?;
+            previous = Some(value);
+        }
+        Ok(Self {
+            offsets: map_file(&File::open(offsets.finish()?)?)?,
+            text: map_file(&File::open(text.finish()?)?)?,
+            staging,
+            destination: destination.to_owned(),
+        })
+    }
+
+    /// Looks up a value while the scan's local ranks are being reconciled.
+    pub fn rank(&self, value: &str) -> Result<u32, CountTableError> {
+        self.rank_near(value, u32::MAX)
+    }
+
+    /// Checks a previous rank and its successor before searching. A stale
+    /// hint, including one from another field, cannot change the result.
+    pub fn rank_near(&self, value: &str, previous: u32) -> Result<u32, CountTableError> {
+        let offsets = cast::<u64>(self.offsets.as_ref(), VALUE_OFFSETS)?;
+        let bytes = self.text.as_deref().unwrap_or_default();
+        let mut low = 0;
+        let mut high = offsets.len() - 1;
+        let index = previous as usize;
+        if index < high {
+            let start = offsets[index] as usize;
+            let end = offsets[index + 1] as usize;
+            if &bytes[start..end] == value.as_bytes() {
+                return Ok(previous);
+            }
+            if index + 1 < high && &bytes[end..offsets[index + 2] as usize] == value.as_bytes() {
+                return Ok(previous + 1);
+            }
+        }
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let text = &bytes[offsets[mid] as usize..offsets[mid + 1] as usize];
+            match text.cmp(value.as_bytes()) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => return Ok(mid as u32),
+            }
+        }
+        Err(writer_error("value is absent from the staged vocabulary"))
+    }
+}
+
 /// Writes one table from a stream of entries in (pattern, key) order, each
 /// followed by the sentences it occurs in, in ascending order.
 ///
@@ -461,7 +550,6 @@ struct Streams {
 /// [`StagedCountTable::publish`] succeeds; dropping the writer or the staged
 /// table earlier removes the staging directory.
 pub struct CountTableWriter {
-    staging: StagingDirectory,
     destination: PathBuf,
     key: CountTableKey,
     patterns: Vec<PatternHeader>,
@@ -471,7 +559,8 @@ pub struct CountTableWriter {
     documents: u64,
     streams: Option<Streams>,
     current_pattern: Option<usize>,
-    document_pairs: Vec<u64>,
+    document_ids: Option<Mmap>,
+    staging: StagingDirectory,
     entries: u64,
     key_words: u64,
     pairs: u64,
@@ -515,60 +604,70 @@ impl CountTableWriter {
         values: &[S],
         documents: &[DocumentTotals],
     ) -> Result<Self, CountTableError> {
-        if destination.exists() {
-            return Err(CountTableError::DestinationExists(
-                destination.to_path_buf(),
-            ));
-        }
-        if u32::try_from(documents.len()).is_err() {
-            return Err(writer_error("more than 2^32-1 documents"));
-        }
-        if documents
-            .windows(2)
-            .any(|pair| pair[0].document_id >= pair[1].document_id)
-        {
-            return Err(writer_error("document IDs are not strictly ascending"));
-        }
-        if u32::try_from(values.len()).is_err() {
-            return Err(writer_error("more than 2^32-1 values"));
-        }
-        if values
-            .windows(2)
-            .any(|pair| pair[0].as_ref() >= pair[1].as_ref())
-        {
-            return Err(writer_error("values are not strictly ascending"));
-        }
+        let vocabulary = CountTableVocabulary::stage(destination, values.iter().map(Ok))?;
+        Self::from_vocabulary(
+            vocabulary,
+            key,
+            patterns,
+            schemas,
+            documents.iter().copied().map(Ok),
+        )
+    }
+
+    /// Starts a writer from staged vocabulary and a stream of document
+    /// totals in strictly ascending document ID order.
+    pub fn from_vocabulary(
+        vocabulary: CountTableVocabulary,
+        key: CountTableKey,
+        patterns: Vec<String>,
+        schemas: Vec<GroupSchema>,
+        documents: impl IntoIterator<Item = std::io::Result<DocumentTotals>>,
+    ) -> Result<Self, CountTableError> {
         if u32::try_from(patterns.len()).is_err() {
             return Err(writer_error("more than 2^32-1 patterns"));
         }
-        let staging = StagingDirectory::create_beside(destination)?
-            .ok_or_else(|| writer_error("destination has no file name"))?;
-        let staging_path = staging.path.clone();
-        let staging_path = staging_path.as_path();
-        let mut value_offsets = Staged::create(staging_path, VALUE_OFFSETS)?;
-        let mut value_text = Staged::create(staging_path, VALUES)?;
-        let mut value_bytes = 0u64;
-        value_offsets.u64(0)?;
-        for value in values {
-            let value = value.as_ref().as_bytes();
-            value_text.writer.write_all(value)?;
-            value_bytes += value.len() as u64;
-            value_offsets.u64(value_bytes)?;
-        }
-        value_offsets.finish()?;
-        value_text.finish()?;
+        let CountTableVocabulary {
+            offsets,
+            text,
+            staging,
+            destination,
+        } = vocabulary;
+        let values = cast::<u64>(offsets.as_ref(), VALUE_OFFSETS)?.len() as u64 - 1;
+        let value_bytes = text.as_deref().unwrap_or_default().len() as u64;
+        let staging_path = &staging.path;
         let mut ids = Staged::create(staging_path, DOCUMENT_IDS)?;
         let mut sentences = Staged::create(staging_path, DOCUMENT_SENTENCES)?;
         let mut tokens = Staged::create(staging_path, DOCUMENT_TOKENS)?;
+        let mut pairs = Staged::create(staging_path, DOCUMENT_PAIR_OFFSETS)?;
+        pairs.u64(0)?;
+        let mut previous = None;
+        let mut document_count = 0u32;
         for document in documents {
+            let document = document?;
+            document_count = document_count
+                .checked_add(1)
+                .ok_or_else(|| writer_error("more than 2^32-1 documents"))?;
+            if previous.is_some_and(|id| id >= document.document_id) {
+                return Err(writer_error("document IDs are not strictly ascending"));
+            }
+            previous = Some(document.document_id);
             ids.u64(document.document_id)?;
             sentences.u64(document.sentences)?;
             tokens.u64(document.tokens)?;
+            pairs.u64(0)?;
         }
-        ids.finish()?;
+        let document_ids = map_file(&File::open(ids.finish()?)?)?;
         sentences.finish()?;
         tokens.finish()?;
+        let documents = u64::from(document_count);
+        let pairs = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pairs.finish()?)?;
+        // SAFETY: only this writer accesses the private, zero-initialized offsets file.
+        let document_pairs = unsafe { MmapMut::map_mut(&pairs)? };
         let mut streams = Streams {
+            document_pairs,
             entry_keys: Staged::create(staging_path, ENTRY_KEYS)?,
             entry_key_offsets: Staged::create(staging_path, ENTRY_KEY_OFFSETS)?,
             entry_pair_offsets: Staged::create(staging_path, ENTRY_PAIR_OFFSETS)?,
@@ -586,7 +685,7 @@ impl CountTableWriter {
             streams: Some(streams),
             current_pattern: None,
             staging,
-            destination: destination.to_path_buf(),
+            destination,
             key,
             patterns: patterns
                 .into_iter()
@@ -596,10 +695,10 @@ impl CountTableWriter {
                 })
                 .collect(),
             schemas,
-            values: values.len() as u64,
+            values,
             value_bytes,
-            documents: documents.len() as u64,
-            document_pairs: vec![0; documents.len()],
+            documents,
+            document_ids,
             entries: 0,
             key_words: 0,
             pairs: 0,
@@ -631,6 +730,21 @@ impl CountTableWriter {
         self.streams
             .as_mut()
             .ok_or_else(|| writer_error("writer already finished"))
+    }
+
+    /// Resolves an admitted document's ID without retaining a second document index.
+    pub fn document_index(&self, id: u64) -> Result<u32, CountTableError> {
+        let ids = cast::<u64>(self.document_ids.as_ref(), DOCUMENT_IDS)?;
+        // The ID column can have gaps when the scan skipped documents.
+        if let Some(first) = ids.first()
+            && let Some(index) = id.checked_sub(*first).and_then(|n| usize::try_from(n).ok())
+            && ids.get(index) == Some(&id)
+        {
+            return Ok(index as u32);
+        }
+        ids.binary_search(&id)
+            .map(|index| index as u32)
+            .map_err(|_| writer_error("document ID is absent from the table"))
     }
 
     fn skip_patterns(&mut self, before: usize) {
@@ -770,7 +884,7 @@ impl CountTableWriter {
         let streams = self.streams()?;
         streams.pair_documents.u32(document)?;
         streams.pair_counts.u32(count)?;
-        self.document_pairs[document as usize] += 1;
+        pair_offsets(&mut streams.document_pairs)?[document as usize + 1] += 1;
         self.pairs += 1;
         Ok(())
     }
@@ -829,7 +943,7 @@ impl CountTableWriter {
         check_cancellation(cancellation)?;
         self.write_ranking(cancellation)?;
         pause_for_test("transpose", cancellation);
-        self.write_document_major(cancellation, window_pairs)?;
+        self.write_document_major(cancellation, window_pairs, streams.document_pairs)?;
         check_cancellation(cancellation)?;
         let header = Header {
             format: COUNT_TABLE_FORMAT.to_owned(),
@@ -914,24 +1028,20 @@ impl CountTableWriter {
         &mut self,
         cancellation: &CancellationFlag,
         window_pairs: usize,
+        mut document_pairs: MmapMut,
     ) -> Result<(), CountTableError> {
-        let mut offsets = Vec::with_capacity(self.document_pairs.len() + 1);
-        let mut running = 0u64;
-        offsets.push(0);
-        for pairs in &self.document_pairs {
-            running += pairs;
-            offsets.push(running);
+        let offsets = pair_offsets(&mut document_pairs)?;
+        for index in 1..offsets.len() {
+            if index.is_multiple_of(CANCELLATION_INTERVAL) {
+                check_cancellation(cancellation)?;
+            }
+            offsets[index] += offsets[index - 1];
         }
-        let mut offsets_file = Staged::create(&self.staging.path, DOCUMENT_PAIR_OFFSETS)?;
-        for offset in &offsets {
-            offsets_file.u64(*offset)?;
-        }
-        offsets_file.finish()?;
         let entries_file = sized_file(&self.staging.path.join(DOCUMENT_ENTRIES), self.pairs * 4)?;
         let counts_file = sized_file(&self.staging.path.join(DOCUMENT_COUNTS), self.pairs * 4)?;
         if self.pairs > 0 {
             self.transpose_document_pairs(
-                &offsets[..self.document_pairs.len()],
+                offsets,
                 &entries_file,
                 &counts_file,
                 cancellation,
@@ -940,10 +1050,11 @@ impl CountTableWriter {
             let (entries_map, counts_map) = (map_file(&entries_file)?, map_file(&counts_file)?);
             let out_entries: &[u32] = cast(entries_map.as_ref(), DOCUMENT_ENTRIES)?;
             let out_counts: &[u32] = cast(counts_map.as_ref(), DOCUMENT_COUNTS)?;
-            self.write_document_patterns(&offsets, out_entries, out_counts, cancellation)?;
+            self.write_document_patterns(offsets, out_entries, out_counts, cancellation)?;
         } else {
-            self.write_document_patterns(&offsets, &[], &[], cancellation)?;
+            self.write_document_patterns(offsets, &[], &[], cancellation)?;
         }
+        document_pairs.flush()?;
         entries_file.sync_all()?;
         counts_file.sync_all()?;
         Ok(())
@@ -951,7 +1062,7 @@ impl CountTableWriter {
 
     fn transpose_document_pairs(
         &self,
-        document_starts: &[u64],
+        cursor: &mut [u64],
         entries_file: &File,
         counts_file: &File,
         cancellation: &CancellationFlag,
@@ -973,7 +1084,6 @@ impl CountTableWriter {
             pairs: self.pairs,
             window_pairs,
         };
-        let mut cursor = document_starts.to_vec();
         let windows_per_pass = TRANSPOSE_WINDOWS_PER_PASS as u64;
         let pairs_per_pass = window_pairs as u64 * windows_per_pass;
         let windows = self.pairs.div_ceil(window_pairs as u64);
@@ -990,9 +1100,8 @@ impl CountTableWriter {
         let Some(_scratch) = reservation else {
             for first_pair in (0..self.pairs).step_by(window_pairs) {
                 check_cancellation(cancellation)?;
-                cursor.copy_from_slice(document_starts);
                 output.write(first_pair, |entries, counts| {
-                    input.visit(&mut cursor, cancellation, |at, entry, pair| {
+                    input.visit(cursor, cancellation, |at, entry, pair| {
                         if let Some(index) = at.checked_sub(first_pair)
                             && index < entries.len() as u64
                         {
@@ -1019,8 +1128,7 @@ impl CountTableWriter {
                     ))
                 })
                 .collect::<Result<Vec<_>, std::io::Error>>()?;
-            cursor.copy_from_slice(document_starts);
-            input.visit(&mut cursor, cancellation, |at, entry, pair| {
+            input.visit(cursor, cancellation, |at, entry, pair| {
                 if (first_pair..end_pair).contains(&at) {
                     let offset = at - first_pair;
                     let bucket = (offset / window_pairs as u64) as usize;
@@ -1101,6 +1209,11 @@ impl CountTableWriter {
     }
 }
 
+fn pair_offsets(bytes: &mut [u8]) -> Result<&mut [u64], CountTableError> {
+    bytemuck::try_cast_slice_mut(bytes)
+        .map_err(|error| writer_error(format!("document pair offsets: {error}")))
+}
+
 struct EntryMajorPairs<'a> {
     offsets: &'a [u64],
     documents: &'a [u32],
@@ -1127,6 +1240,10 @@ impl EntryMajorPairs<'_> {
                 write(at, entry as u32, start + offset)?;
             }
         }
+        // Each cursor has advanced to the next document's start. Restore
+        // the offset table for the next pass and for final publication.
+        cursor.rotate_right(1);
+        cursor[0] = 0;
         Ok(())
     }
 }
@@ -1206,8 +1323,8 @@ fn map_file(file: &File) -> Result<Option<Mmap>, CountTableError> {
     if file.metadata()?.len() == 0 {
         return Ok(None);
     }
-    // SAFETY: a published table is immutable for every open reader, as an
-    // artifact's components are (crate documentation).
+    // SAFETY: published tables are immutable. Private staging components are
+    // mapped for reading only after their writers have finished.
     Ok(Some(unsafe { Mmap::map(file)? }))
 }
 
@@ -1735,8 +1852,9 @@ impl CountTable {
         let bytes = self
             .values
             .map
-            .as_ref()
-            .and_then(|map| map.get(start as usize..end as usize))
+            .as_deref()
+            .unwrap_or_default()
+            .get(start as usize..end as usize)
             .ok_or_else(|| corrupt("value offsets out of range"))?;
         std::str::from_utf8(bytes).map_err(|_| corrupt("value is not UTF-8"))
     }
@@ -1995,10 +2113,63 @@ impl CountTable {
         Ok(result)
     }
 
+    /// Joins an entry's ascending document postings with the metadata cursor.
+    /// A table counts each matching document once, including multi-hit documents.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on malformed postings, spill failure or cancellation.
+    pub fn entry_metadata(
+        &self,
+        entry: u32,
+        metadata: crate::MetadataIndex,
+        mut admits: impl FnMut(u64) -> bool,
+        cancellation: &CancellationFlag,
+    ) -> Result<(Admission, crate::MetadataRows), CountTableError> {
+        check_cancellation(cancellation)?;
+        let mut groups = metadata.into_document_tally()?;
+        let (documents, counts) = self.entry_documents(entry)?;
+        let mut postings = documents
+            .iter()
+            .copied()
+            .zip(counts.iter().copied())
+            .peekable();
+        let (admission, _) = self.admission_with(|index| {
+            check_cancellation(cancellation)?;
+            let count = postings
+                .next_if(|&(doc, _)| doc as usize == index)
+                .map_or(0, |(_, count)| count);
+            let id = self.document_ids[index];
+            if !admits(id) {
+                return Ok(false);
+            }
+            groups.observe_document(
+                DocumentTotals {
+                    document_id: id,
+                    sentences: self.document_sentences[index],
+                    tokens: self.document_tokens[index],
+                },
+                count as usize,
+            )?;
+            Ok(true)
+        })?;
+        if postings.next().is_some() {
+            return Err(corrupt("entry documents out of order or out of range"));
+        }
+        Ok((admission, groups.finish()?))
+    }
+
     fn admission(&self, mask: &DocumentMask) -> Result<(Admission, u64), CountTableError> {
         if mask.table != self.instance {
             return Err(corrupt("mask was built for a different table"));
         }
+        self.admission_with(|index| Ok(mask.admitted[index]))
+    }
+
+    fn admission_with(
+        &self,
+        mut admits: impl FnMut(usize) -> Result<bool, CountTableError>,
+    ) -> Result<(Admission, u64), CountTableError> {
         let document_offsets = self.u64s(&self.document_pair_offsets)?;
         let mut admission = Admission {
             documents_admitted: 0,
@@ -2006,8 +2177,8 @@ impl CountTable {
             tokens_admitted: 0,
         };
         let mut admitted_pairs = 0u64;
-        for (document, admitted) in mask.admitted.iter().enumerate() {
-            if *admitted {
+        for document in 0..self.document_ids.len() {
+            if admits(document)? {
                 admission.documents_admitted += 1;
                 admission.sentences_admitted = checked_sum(
                     admission.sentences_admitted,
@@ -2765,10 +2936,70 @@ mod transpose_tests {
     use super::*;
 
     #[test]
+    fn a_table_with_only_an_empty_value_can_be_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("empty");
+        let key = CountTableKey {
+            analysis_identity: AnalysisIdentity::from_bytes([0x0a; 32]),
+            catalog_fingerprint: "catalog".into(),
+            matcher_revision: "matcher".into(),
+        };
+        let mut writer = CountTableWriter::create(
+            &path,
+            key.clone(),
+            vec!["word".into()],
+            vec![GroupSchema {
+                kind: GroupKind::Surface,
+                names: Vec::new(),
+            }],
+            &[""],
+            &[DocumentTotals {
+                document_id: 1,
+                sentences: 1,
+                tokens: 1,
+            }],
+        )
+        .unwrap();
+        writer.begin_entry(0, 0, &[0]).unwrap();
+        writer.add_sentence(0, 0, 1).unwrap();
+        writer
+            .finish(&CancellationFlag::new())
+            .unwrap()
+            .publish()
+            .unwrap();
+        let table = CountTable::open(&path, &key).unwrap();
+        assert_eq!(table.group(0).unwrap(), Group::Surface(""));
+    }
+
+    #[test]
     fn document_major_counts_preserve_a_document_larger_than_one_window() {
         check_transpose(1, u64::MAX, 168);
         check_transpose(1, 0, 0);
         check_transpose(8, u64::MAX, 0);
+    }
+
+    #[test]
+    fn staged_vocabulary_ranks_values_and_rejects_unsorted_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("table");
+        let long = "猫".repeat(1 << 18);
+        let values = ["", "a", "a\0", "あ", &long];
+        {
+            let vocabulary =
+                CountTableVocabulary::stage(&path, values.into_iter().map(Ok)).unwrap();
+            for (rank, value) in values.iter().enumerate() {
+                assert_eq!(vocabulary.rank(value).unwrap(), rank as u32);
+                for hint in [0, 1, 2, 3, 4, u32::MAX] {
+                    assert_eq!(vocabulary.rank_near(value, hint).unwrap(), rank as u32);
+                    assert!(vocabulary.rank_near("missing", hint).is_err());
+                }
+            }
+            assert!(vocabulary.rank("missing").is_err());
+        }
+        for bad in [["a", "a"], ["b", "a"]] {
+            assert!(CountTableVocabulary::stage(&path, bad.into_iter().map(Ok)).is_err());
+        }
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     fn check_transpose(window_pairs: usize, limit: u64, expected_peak: u64) {
@@ -2799,6 +3030,15 @@ mod transpose_tests {
         )
         .expect("writer")
         .with_temp_budget(Arc::clone(&budget));
+        for (index, document) in documents.iter().enumerate() {
+            assert_eq!(
+                writer.document_index(document.document_id).unwrap(),
+                index as u32
+            );
+        }
+        for missing in [0, 102, 405, u64::MAX] {
+            assert!(writer.document_index(missing).is_err());
+        }
         for entry in 0..10u32 {
             writer
                 .begin_entry(usize::from(entry >= 6), 0, &[entry])

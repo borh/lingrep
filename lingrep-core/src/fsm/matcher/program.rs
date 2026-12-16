@@ -23,6 +23,8 @@ use crate::fsm::compiler::model::{
 use crate::fsm::compiler::model::{DependentRequirement, NodeComparison, NodeConstraint};
 use crate::fsm::{AttrValueType, Capture, GraphBinding, GraphNodeAttribute, PositionAssertion};
 use crate::fsm::{Witness, WitnessKind, compiler::model::WitnessSite};
+#[cfg(feature = "bench-instrumentation")]
+use crate::pipeline_work::{self, Counter};
 use crate::token_match::{
     AttributeKey, AttributeLocator, AttributeValueRef, BoundProjection, TokenSequence,
 };
@@ -342,7 +344,7 @@ struct CaptureDescriptor {
     path: compact_str::CompactString,
 }
 
-#[derive(Clone)]
+#[cfg_attr(not(feature = "bench-instrumentation"), derive(Clone))]
 struct Candidate {
     history: Vec<(CaptureId, usize, usize)>,
     position: usize,
@@ -353,7 +355,27 @@ struct Candidate {
     any_order_branches: Vec<Box<[usize]>>,
 }
 
+#[cfg(feature = "bench-instrumentation")]
+impl Clone for Candidate {
+    fn clone(&self) -> Self {
+        pipeline_work::add(Counter::CandidateCopies, 1);
+        self.record_state_copy();
+        Self {
+            history: self.history.clone(),
+            position: self.position,
+            slots: self.slots.clone(),
+            any_order_branches: self.any_order_branches.clone(),
+        }
+    }
+}
+
 impl Candidate {
+    #[cfg(feature = "bench-instrumentation")]
+    fn record_state_copy(&self) {
+        pipeline_work::add(Counter::CandidateSlotsCopied, self.slots.len());
+        pipeline_work::add(Counter::HistoryEntriesCopied, self.history.len());
+    }
+
     fn bind_capture<S: TokenSequence + ?Sized>(
         &mut self,
         id: CaptureId,
@@ -364,6 +386,8 @@ impl Candidate {
     ) -> bool {
         self.slots[id.index()] = Some((start, self.position));
         if trace {
+            #[cfg(feature = "bench-instrumentation")]
+            pipeline_work::add(Counter::HistoryEntriesAdded, 1);
             self.history.push((id, start, self.position));
         }
         relations.iter().all(|relation| {
@@ -2697,6 +2721,8 @@ impl<'a> SentenceGraphIndex<'a> {
         budget: &mut MatchBudget<'_>,
     ) -> Result<Self, MatchResourceError> {
         let n = tokens.len();
+        #[cfg(feature = "bench-instrumentation")]
+        pipeline_work::add(Counter::GraphIndexesBuilt, 1);
         let regular_basic = program
             .enhanced_relations
             .iter()
@@ -2902,6 +2928,8 @@ impl<'a> SentenceGraphIndex<'a> {
 
     #[inline]
     fn basic_children(&self, head: usize) -> &[u32] {
+        #[cfg(feature = "bench-instrumentation")]
+        pipeline_work::add(Counter::GraphAdjacencyLookups, 1);
         let Some(&start) = self.basic_by_head_offsets.get(head) else {
             return &[];
         };
@@ -2911,6 +2939,8 @@ impl<'a> SentenceGraphIndex<'a> {
 
     #[inline]
     fn enh_edges_for_head(&self, node: EnhancedNodeId) -> &[u32] {
+        #[cfg(feature = "bench-instrumentation")]
+        pipeline_work::add(Counter::GraphAdjacencyLookups, 1);
         match node {
             EnhancedNodeId::Word { token_index }
                 if token_index + 1 < self.enh_by_head_offsets.len() =>
@@ -2925,6 +2955,8 @@ impl<'a> SentenceGraphIndex<'a> {
 
     #[inline]
     fn enh_edges_for_dep(&self, node: EnhancedNodeId) -> &[u32] {
+        #[cfg(feature = "bench-instrumentation")]
+        pipeline_work::add(Counter::GraphAdjacencyLookups, 1);
         match node {
             EnhancedNodeId::Word { token_index }
                 if token_index + 1 < self.enh_by_dep_offsets.len() =>
@@ -4462,33 +4494,16 @@ fn evaluate<
         }
         RuntimeExpr::AnyOrder(operands) => {
             let mut found = Vec::new();
-            for first in 0..operands.len() {
-                let remaining = (0..operands.len())
-                    .filter(|index| *index != first)
-                    .collect::<Vec<_>>();
-                for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                    &operands[first],
-                    predicates,
-                    tokens,
-                    candidate.clone(),
-                    assertions,
-                    variable.reborrow(),
-                ) {
-                    let order = vec![first];
-                    found.extend(
-                        evaluate_any_order_tail::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                            operands,
-                            &remaining,
-                            &order,
-                            predicates,
-                            tokens,
-                            next,
-                            assertions,
-                            variable.reborrow(),
-                        ),
-                    );
-                }
-            }
+            evaluate_any_order::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                operands,
+                &mut Vec::new(),
+                &mut found,
+                predicates,
+                tokens,
+                &candidate,
+                assertions,
+                variable.reborrow(),
+            );
             found
         }
         RuntimeExpr::Repeat { expr, min, max } => repeat::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
@@ -4558,11 +4573,7 @@ fn evaluate<
     result
 }
 
-/// Places each remaining node after the previously consumed node, allowing an
-/// arbitrary token gap. The first node is handled by `evaluate` at the
-/// caller's exact start boundary, so the complete match has no implicit outer
-/// gap and spans precisely from its earliest node to its latest.
-fn evaluate_any_order_tail<
+fn evaluate_any_order<
     const TOKEN_SITE: usize,
     const PREVIOUS_SITE: usize,
     S: TokenSequence + ?Sized,
@@ -4570,59 +4581,90 @@ fn evaluate_any_order_tail<
     V: ValueSearch,
 >(
     operands: &[RuntimeExpr],
-    remaining: &[usize],
-    order: &[usize],
+    order: &mut Vec<usize>,
+    found: &mut Vec<Candidate>,
     predicates: &PredicateSession<'_>,
     tokens: &S,
-    candidate: Candidate,
+    candidate: &Candidate,
     assertions: &mut A,
     mut variable: V,
-) -> Vec<Candidate> {
-    if remaining.is_empty() {
-        let mut candidate = candidate;
-        candidate.any_order_branches.push(order.into());
-        return vec![candidate];
-    }
-
-    let mut found = Vec::new();
-    for (choice, operand_index) in remaining.iter().copied().enumerate() {
-        let mut next_remaining = remaining.to_vec();
-        next_remaining.remove(choice);
-        let mut next_order = order.to_vec();
-        next_order.push(operand_index);
-        // Mirrors the explicit spelling `operand []* operand`: the gap is
-        // greedy, so equal-end candidates prefer the latest viable next node.
-        for position in (candidate.position..tokens.len()).rev() {
-            let placed = Candidate {
-                position,
-                slots: candidate.slots.clone(),
-                history: candidate.history.clone(),
-                any_order_branches: candidate.any_order_branches.clone(),
-            };
-            for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                &operands[operand_index],
-                predicates,
-                tokens,
-                placed,
-                assertions,
-                variable.reborrow(),
-            ) {
-                found.extend(
-                    evaluate_any_order_tail::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                        operands,
-                        &next_remaining,
-                        &next_order,
-                        predicates,
-                        tokens,
-                        next,
-                        assertions,
-                        variable.reborrow(),
-                    ),
+) {
+    let end = if order.is_empty() {
+        candidate.position + 1
+    } else {
+        tokens.len()
+    };
+    for (index, operand) in operands.iter().enumerate() {
+        if order.contains(&index) {
+            continue;
+        }
+        let mut accept = |mut next: Candidate, assertions: &mut A, variable: &mut V| {
+            order.push(index);
+            if order.len() == operands.len() {
+                next.any_order_branches.push(order.as_slice().into());
+                found.push(next);
+            } else {
+                evaluate_any_order::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                    operands,
+                    order,
+                    found,
+                    predicates,
+                    tokens,
+                    &next,
+                    assertions,
+                    variable.reborrow(),
                 );
+            }
+            order.pop();
+        };
+        #[cfg(test)]
+        let use_oracle = tests::UNPRUNED_ORACLE.get();
+        #[cfg(not(test))]
+        let use_oracle = false;
+        if !V::HAS_VALUES
+            && !use_oracle
+            && let RuntimeExpr::Capture {
+                id,
+                expr,
+                relations,
+            } = operand
+            && let RuntimeExpr::Token(predicate) = expr.as_ref()
+        {
+            for position in (candidate.position..end).rev() {
+                if position >= tokens.len()
+                    || !predicates.matches_at_site::<TOKEN_SITE, _>(*predicate, tokens, position)
+                {
+                    continue;
+                }
+                #[cfg(feature = "bench-instrumentation")]
+                predicates.record_candidates(1, 1);
+                let mut next = candidate.clone();
+                next.position = position + 1;
+                if next.bind_capture(*id, position, relations, tokens, variable.trace()) {
+                    #[cfg(feature = "bench-instrumentation")]
+                    predicates.record_candidates(1, 1);
+                    accept(next, assertions, &mut variable);
+                }
+            }
+        } else {
+            for position in (candidate.position..end).rev() {
+                let placed = Candidate {
+                    position,
+                    ..candidate.clone()
+                };
+                for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                    operand,
+                    predicates,
+                    tokens,
+                    placed,
+                    assertions,
+                    variable.reborrow(),
+                ) {
+                    accept(next, assertions, &mut variable);
+                }
             }
         }
     }
-    found
 }
 
 fn repeat<
@@ -4717,6 +4759,8 @@ fn deduplicate(candidates: Vec<Candidate>) -> Vec<Candidate> {
     candidates
         .into_iter()
         .filter(|candidate| {
+            #[cfg(feature = "bench-instrumentation")]
+            candidate.record_state_copy();
             seen.insert((
                 candidate.position,
                 candidate.slots.clone(),
@@ -5046,6 +5090,7 @@ mod tests {
         pattern bounded := h:[] []{0,2} d:[upos=NOUN] where $h -[*]-> $d.
         pattern pair := (?<h> [upos=VERB]) []* (?<d> [upos=NOUN]) where $h -[obj]-> $d.
         pattern pair_any := any_order((?<h> []), (?<d> [upos=NOUN])) where $h -[obj|nmod]-> $d.
+        pattern filtered_any := any_order(h:[], d:[upos=NOUN]) where $h -[*]-> $d, not $h -[nmod]-> _.
         pattern reversed := a:[] []* b:[] []* c:[] []* d:[]
             where $b -[*]-> $d, $a -[*]-> $c.
         pattern nested := (?<a> []) []* (?<b> []) []* (?<c> []) []* (?<d> [])

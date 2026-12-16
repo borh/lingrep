@@ -1,7 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
-use lingrep_corpus::SectionCoverage;
+use lingrep_corpus::{SectionCoverage, SectionOverlap, SectionSweep, SectionSweepError};
 
 use crate::section_tally::span_events::{SpanEvents, SpanStreamError};
 use crate::section_tally::surface::{SurfaceSections, SurfaceTally, SurfaceTallyBuilder};
@@ -39,35 +36,7 @@ pub enum SectionAvailability {
     VocabularyTooLarge(SectionRefusal),
 }
 
-/// Why a sweep stopped counting. Every variant is a hard failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SectionTallyError {
-    OutOfOrderSentence { previous: u64, found: u64 },
-    OverlappingSpan { slot: u32, ordinal: u64 },
-    Stream(SpanStreamError),
-}
-
-impl std::fmt::Display for SectionTallyError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::OutOfOrderSentence { previous, found } => write!(
-                formatter,
-                "sentence ordinals must not decrease: {previous} then {found}"
-            ),
-            Self::OverlappingSpan { slot, ordinal } => write!(
-                formatter,
-                "section slot {slot} already had an open span at sentence {ordinal}"
-            ),
-            Self::Stream(error) => write!(formatter, "{error}"),
-        }
-    }
-}
-
-impl From<SpanStreamError> for SectionTallyError {
-    fn from(error: SpanStreamError) -> Self {
-        Self::Stream(error)
-    }
-}
+pub type SectionTallyError = SectionSweepError<SpanStreamError>;
 
 /// Conservative allocation size for one owned label.
 fn label_allocation(label: &str) -> usize {
@@ -166,11 +135,7 @@ pub struct SectionTallyBuilder {
     counts: Vec<Vec<u64>>,
     universe: Box<[u64]>,
     events: SpanEvents,
-    /// `end` ordinal of each open span, soonest first.
-    open: BinaryHeap<Reverse<(u64, u32)>>,
-    active: Box<[bool]>,
-    active_slots: Vec<u32>,
-    previous_ordinal: Option<u64>,
+    sweep: SectionSweep,
     surfaces: SurfaceTallyBuilder,
 }
 
@@ -241,10 +206,7 @@ impl SectionTallyBuilder {
             counts: (0..patterns).map(|_| vec![0; slots]).collect(),
             universe: vec![0; slots].into_boxed_slice(),
             events,
-            open: BinaryHeap::new(),
-            active: vec![false; slots].into_boxed_slice(),
-            active_slots: Vec::new(),
-            previous_ordinal: None,
+            sweep: SectionSweep::new(slots, SectionOverlap::Reject),
             surfaces: SurfaceTallyBuilder::new(patterns, slots),
         }
     }
@@ -346,29 +308,25 @@ impl SectionTallyBuilder {
         surfaces: &[(PatternKey, String)],
         chained: &[PatternKey],
     ) -> Result<(), SectionTallyError> {
-        if let Some(previous) = self.previous_ordinal
-            && ordinal <= previous
-        {
-            return Err(SectionTallyError::OutOfOrderSentence {
-                previous,
-                found: ordinal,
-            });
-        }
-        self.previous_ordinal = Some(ordinal);
-        self.retire(ordinal);
-        self.admit_spans(ordinal)?;
+        self.sweep.advance(ordinal, || {
+            let event = self.events.peek()?;
+            if event.is_some() {
+                self.events.take();
+            }
+            Ok::<_, SpanStreamError>(event)
+        })?;
         // Once per sentence, before the per-slot pass below: a sentence inside
         // two sections is recorded in two slots and is still one sentence, so
         // the whole-corpus figure per surface has to be counted here.
         for (pattern, surface) in surfaces {
             self.surfaces.record_sentence(*pattern, surface);
         }
-        if self.active_slots.is_empty() {
+        if self.sweep.active_slots().is_empty() {
             let none_slot = self.slots.len() - 1;
             self.record(none_slot, matched, surfaces, chained);
         } else {
-            for index in 0..self.active_slots.len() {
-                let slot = self.active_slots[index] as usize;
+            for index in 0..self.sweep.active_slots().len() {
+                let slot = self.sweep.active_slots()[index] as usize;
                 self.record(slot, matched, surfaces, chained);
             }
         }
@@ -380,8 +338,7 @@ impl SectionTallyBuilder {
     ///
     /// Draining is required for liveness: trailing events left unread park the
     /// producer on a full channel while the coordinator waits to join it.
-    /// Consuming `self` is required for the memory bound: the channel, the
-    /// open-span heap and the active-slot list must not reach the snapshot.
+    /// The retained snapshot excludes the channel and sweep state.
     /// It validates ordering and termination only — an event after the
     /// observed universe never becomes active, so it can affect neither a
     /// count nor the open-span bound.
@@ -439,54 +396,6 @@ impl SectionTallyBuilder {
                 *cell += 1;
             }
         }
-    }
-
-    fn retire(&mut self, ordinal: u64) {
-        while let Some(Reverse((end, slot))) = self.open.peek().copied() {
-            if end > ordinal {
-                break;
-            }
-            self.open.pop();
-            self.active[slot as usize] = false;
-            if let Some(position) = self.active_slots.iter().position(|value| *value == slot) {
-                self.active_slots.swap_remove(position);
-            }
-        }
-    }
-
-    fn admit_spans(&mut self, ordinal: u64) -> Result<(), SectionTallyError> {
-        while let Some(event) = self.events.peek()? {
-            if event.first > ordinal {
-                break;
-            }
-            self.events.take();
-            if event.end <= ordinal {
-                // Wholly behind the cursor: it covered only sentences the run
-                // omitted as oversized. It never becomes active, so it is not
-                // checked for overlap either — overlap is a property of two
-                // spans being active at one sentence, and this one has no
-                // sentence to be active at. It can therefore affect neither a
-                // count nor the `<= S` open-span bound.
-                continue;
-            }
-            let slot = event.slot as usize;
-            if self.active.get(slot).copied().unwrap_or(false) {
-                return Err(SectionTallyError::OverlappingSpan {
-                    slot: event.slot,
-                    ordinal,
-                });
-            }
-            let Some(flag) = self.active.get_mut(slot) else {
-                return Err(SectionTallyError::OverlappingSpan {
-                    slot: event.slot,
-                    ordinal,
-                });
-            };
-            *flag = true;
-            self.active_slots.push(event.slot);
-            self.open.push(Reverse((event.end, event.slot)));
-        }
-        Ok(())
     }
 }
 

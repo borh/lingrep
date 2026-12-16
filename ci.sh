@@ -97,7 +97,8 @@ run_common_checks() {
         scripts/test/test_lx_catalog_guard.py \
         scripts/test/test_cargo_test_selected.py scripts/test/test_rewind_test.py \
         scripts/test/test_web_file_limit.py \
-        scripts/test/test_corpus_pressure.py scripts/test/test_release_notices.py \
+        scripts/test/test_corpus_pressure.py scripts/test/test_bench_prepared.py \
+        scripts/test/test_release_notices.py \
         scripts/test/test_soranoha_archives.py scripts/test/test_merge_smoke.py \
         scripts/test/test_private_corpora.py \
         scripts/test/test_profile_cpu.py
@@ -271,6 +272,8 @@ run_screen_lane() {
     {
         cargo test "${packages[@]}" "${targets[@]}" --config "$runner" --quiet
         cargo test "${packages[@]}" --doc --quiet
+        cargo test --config .cargo/test.toml --locked -p lingrep --features bench-instrumentation \
+            --test suite --quiet -- ::instrumentation_
     } 2>&1 | tee "${TMPDIR:-/tmp}/cargo-test-screen.log"
 }
 

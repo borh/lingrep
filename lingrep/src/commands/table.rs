@@ -11,7 +11,7 @@ use lingrep_core::scope::ScopeClause;
 use lingrep_core::spill::{SpillPolicy, TempBudget};
 use lingrep_corpus::{
     Admission, BlockingProvenance, CorpusArtifact, CountTable, CountTableError, CountTableKey,
-    FieldValue, Group, GroupKind, GroupSchema, KeyEquals, TopRow, ValueSlots,
+    FieldValue, Group, GroupKind, GroupSchema, KeyEquals, TopRow,
 };
 
 use roaring::RoaringTreemap;
@@ -365,11 +365,35 @@ pub fn run(
                     .as_ref()
                     .is_none_or(|admitted| admitted.contains(id))
             };
-            let documents = document_values(&reader, by_metadata)?;
-            let queried = Instant::now();
-            let records =
-                entry_by_metadata(&table, pattern, entry, by_metadata, documents, admits)?;
-            let admission = table.top(&table.mask(admits), 0).map_err(table_error)?;
+            let group_entry = || {
+                let documents = document_values(
+                    &reader,
+                    by_metadata,
+                    MERGE_FAN_IN,
+                    Arc::new(TempBudget::new(args.max_temp_bytes)),
+                    terminal.cancellation(),
+                )?;
+                let queried = Instant::now();
+                let (admission, rows) = table
+                    .entry_metadata(entry, documents, admits, terminal.cancellation())
+                    .map_err(|error| match error {
+                        CountTableError::Io(error)
+                            if error.kind() == io::ErrorKind::StorageFull =>
+                        {
+                            CliError::Aggregation(error)
+                        }
+                        error => table_error(error),
+                    })?;
+                Ok((admission, rows, queried))
+            };
+            let (admission, mut rows, queried) = match group_entry() {
+                Ok(grouped) => grouped,
+                Err(_) if terminal.cancellation().is_cancelled() => {
+                    return Ok(CommandOutcome::Cancelled);
+                }
+                Err(error) => return Err(error),
+            };
+            let group = group_data(&table.group(entry).map_err(table_error)?);
             let query_millis = (lookup + queried.elapsed())
                 .as_millis()
                 .try_into()
@@ -409,7 +433,28 @@ pub fn run(
                     key: Vec::new(),
                 }),
             )?;
-            for record in records {
+            loop {
+                let next = rows.next_record();
+                if terminal.cancellation().is_cancelled() {
+                    return Ok(CommandOutcome::Cancelled);
+                }
+                let Some(row) = next.map_err(CliError::Aggregation)? else {
+                    break;
+                };
+                let hits = row.patterns.first();
+                let record = TableMetadataValue {
+                    key: by_metadata.to_owned(),
+                    value: row.value,
+                    documents_admitted: row.admission.documents_admitted,
+                    sentences_admitted: row.admission.sentences_admitted,
+                    tokens_admitted: row.admission.tokens_admitted,
+                    entry: TableEntryCount {
+                        pattern: pattern.to_owned(),
+                        group: group.clone(),
+                        count: hits.map_or(0, |hit| hit.matches),
+                        works: hits.map_or(0, |hit| hit.matching_units),
+                    },
+                };
                 emit_buffered(&mut writer, &mut scratch, TableEvent::MetadataValue(record))?;
             }
             if !terminal.try_claim_completion() {
@@ -1055,61 +1100,6 @@ fn find_entry<'a>(
         ))
     })?;
     Ok((pattern_name, entry))
-}
-
-fn entry_by_metadata(
-    table: &CountTable,
-    pattern_name: &str,
-    entry: u32,
-    by: &str,
-    documents: Vec<(u64, std::ops::Range<u64>, Vec<String>)>,
-    admits: impl Fn(u64) -> bool,
-) -> Result<Vec<TableMetadataValue>, CliError> {
-    let corpus_index = documents
-        .iter()
-        .enumerate()
-        .map(|(index, (id, _, _))| (*id, index))
-        .collect::<std::collections::HashMap<_, _>>();
-    let slots = ValueSlots::number(documents.into_iter().map(|(_, _, values)| values))
-        .map_err(CliError::corpus)?;
-    let slots = slots.select(
-        table
-            .document_ids()
-            .iter()
-            .map(|id| corpus_index.get(id).copied()),
-    );
-    let (entry_documents, entry_counts) = table.entry_documents(entry).map_err(table_error)?;
-    let counts = table
-        .value_counts(
-            &slots,
-            &table.mask(admits),
-            entry_documents
-                .iter()
-                .zip(entry_counts)
-                .map(|(document, count)| (*document as usize, u64::from(*count))),
-        )
-        .map_err(table_error)?;
-
-    let group = group_data(&table.group(entry).map_err(table_error)?);
-    let records = counts
-        .into_iter()
-        .enumerate()
-        .filter(|(_, sums)| sums.admission.documents_admitted > 0)
-        .map(|(slot, sums)| TableMetadataValue {
-            key: by.to_owned(),
-            value: slots.value(slot).map(str::to_owned),
-            documents_admitted: sums.admission.documents_admitted,
-            sentences_admitted: sums.admission.sentences_admitted,
-            tokens_admitted: sums.admission.tokens_admitted,
-            entry: TableEntryCount {
-                pattern: pattern_name.to_owned(),
-                group: group.clone(),
-                count: sums.count,
-                works: sums.works,
-            },
-        })
-        .collect();
-    Ok(records)
 }
 
 pub(super) fn group_data(group: &Group<'_>) -> SummaryGroupData {

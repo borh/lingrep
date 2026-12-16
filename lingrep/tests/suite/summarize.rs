@@ -484,9 +484,7 @@ fn a_spill_layout_fits_fewer_shards_then_a_narrower_merge() {
 
 #[test]
 fn shard_count_does_not_change_published_rows() {
-    // Shard-local interners assign schedule-dependent ids; the canonical
-    // global ranks the snapshot handshake computes are what publication
-    // orders by, so any shard count publishes identical rows.
+    // Compare frozen and unfrozen vocabularies against one resident shard.
     let groups = [
         AggregationGroup::Surface("ん".into()),
         AggregationGroup::Surface("あ".into()),
@@ -497,8 +495,8 @@ fn shard_count_does_not_change_published_rows() {
         AggregationGroup::Surface("ん".into()),
         projected_group(&["a", "b"]),
     ];
-    let rows_with = |shards: usize| {
-        let mut summary = SummaryAggregator::with_limits(1, 2, u64::MAX, shards).unwrap();
+    let rows_with = |shards: usize, limit| {
+        let mut summary = SummaryAggregator::with_limits(limit, 2, u64::MAX, shards).unwrap();
         for (ordinal, group) in groups.iter().enumerate() {
             summary
                 .add(
@@ -517,9 +515,16 @@ fn shard_count_does_not_change_published_rows() {
             .unwrap();
         rows
     };
-    let single = rows_with(1);
-    assert_eq!(single, rows_with(2));
-    assert_eq!(single, rows_with(5));
+    let single = rows_with(1, 32);
+    for limit in [1, 3, 8, 32] {
+        for shards in [1, 2, 5] {
+            assert_eq!(
+                single,
+                rows_with(shards, limit),
+                "shards={shards}, limit={limit}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -700,12 +705,7 @@ fn top_one_publishes_one_row_for_each_pattern_and_keeps_exact_counts() {
         2
     );
     let complete = event(&events, "complete");
-    assert!(
-        complete["data"]["resources"]["temporary_storage_bytes"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
+    assert_eq!(complete["data"]["resources"]["temporary_storage_bytes"], 0);
     assert!(
         complete["data"]["resources"]["temporary_storage_bytes"]
             .as_u64()
@@ -775,6 +775,7 @@ fn temp_exhaustion_after_run_publishes_no_summary_or_complete() {
         .arg(&patterns)
         .args(["--dict-path"])
         .arg(dictionary.path())
+        .env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", "1")
         .args(["--max-temp-bytes", "1"])
         .arg("-")
         .write_stdin("猫。\n犬。\n")
@@ -1349,13 +1350,18 @@ fn by_section_counts_matches_and_matched_sentences_under_every_active_label() {
         "pattern cat := [text=猫].\npattern bird := [text=鳥].\n",
     )
     .unwrap();
-    let output = lingrep_without_dictionary()
-        .args(["--json", "summarize", "--by-section", "--corpus"])
-        .arg(&artifact)
-        .arg("--patterns")
-        .arg(&catalog)
-        .output()
-        .unwrap();
+    let run = |keys: &str, budget: &str| {
+        lingrep_without_dictionary()
+            .args(["--json", "summarize", "--by-section", "--corpus"])
+            .arg(&artifact)
+            .arg("--patterns")
+            .arg(&catalog)
+            .env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", keys)
+            .args(["--max-temp-bytes", budget])
+            .output()
+            .unwrap()
+    };
+    let output = run("1024", "4194304");
     assert_success(&output);
     validate_query_jsonl(&output.stdout).unwrap();
     let events = parse_jsonl(&output.stdout);
@@ -1364,6 +1370,30 @@ fn by_section_counts_matches_and_matched_sentences_under_every_active_label() {
         .filter(|record| record["type"] == "section")
         .map(|record| record["data"].clone())
         .collect::<Vec<_>>();
+    let spilled = run("1", "4194304");
+    assert_success(&spilled);
+    let records = parse_jsonl(&spilled.stdout);
+    assert!(
+        event(&records, "complete")["data"]["resources"]["temporary_storage_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["type"] == "section")
+            .map(|record| record["data"].clone())
+            .collect::<Vec<_>>(),
+        sections
+    );
+    let exhausted = run("1", "1");
+    assert_eq!(exhausted.status.code(), Some(1));
+    assert_eq!(
+        parse_jsonl(&exhausted.stderr)[0]["data"]["code"],
+        "temp_budget_exceeded"
+    );
+    assert!(exhausted.stdout.is_empty());
     let pattern = |name: &str, matches: u64, sentences: u64| serde_json::json!({"pattern": name, "matches": matches, "sentences_matched": sentences});
     let tokens = |label: Option<&str>| {
         sections
@@ -1846,6 +1876,96 @@ fn by_metadata_rejects_other_owners_tsv_output_direct_input_and_other_groupings(
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{case}");
         assert!(output.stdout.is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn metadata_groups_spill_even_without_hits_and_charge_both_commands() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("values.jsonl");
+    let label = |i: usize| format!("文書-{}", 1000 - i);
+    let documents = (0..520)
+        .map(|i| {
+            serde_json::json!({
+                "text": if i == 519 { "猫。" } else { "犬。" },
+                "metadata": { "tags": [label(i), "all", label(i)] }
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&input, documents).unwrap();
+    let artifact = directory.path().join("values.lingcorpus");
+    assert_success(
+        &lingrep()
+            .args(["corpus", "build", "--dict-path"])
+            .arg(dictionary.path())
+            .arg("--output")
+            .arg(&artifact)
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+    let catalog = directory.path().join("cat.lx");
+    fs::write(&catalog, "cat := [text=猫].").unwrap();
+    let table = directory.path().join("values.lingtable");
+    write_table(&artifact, &catalog, &table);
+    for command in ["summarize", "table"] {
+        let run = |budget| {
+            let mut cmd = lingrep_without_dictionary();
+            cmd.args(["--json", command]);
+            if command == "table" {
+                cmd.arg(&table).args(["--entry", "cat=猫"]);
+            }
+            cmd.env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", "64")
+                .args([
+                    "--by-metadata",
+                    "@document.tags",
+                    "--max-temp-bytes",
+                    budget,
+                    "--patterns",
+                ])
+                .arg(&catalog)
+                .arg("--corpus")
+                .arg(&artifact)
+                .output()
+                .unwrap()
+        };
+        let ok = run("10000000");
+        assert_success(&ok);
+        let values = parse_jsonl(&ok.stdout)
+            .into_iter()
+            .filter(|row| row["type"] == "metadata_value")
+            .map(|row| row["data"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(values.len(), 521);
+        for (i, row) in values.iter().enumerate() {
+            let expected = if i == 1 {
+                "all".to_owned()
+            } else {
+                label(i.saturating_sub(1))
+            };
+            assert_eq!(row["value"], expected);
+            assert_eq!(row["documents_admitted"], if i == 1 { 520 } else { 1 });
+            let count = if command == "table" {
+                &row["entry"]["count"]
+            } else {
+                &row["patterns"][0]["matches"]
+            };
+            assert_eq!(*count, u64::from(i == 1 || i == 520));
+        }
+        let failed = run("1");
+        assert_eq!(failed.status.code(), Some(1), "{command}");
+        assert_eq!(
+            parse_jsonl(&failed.stderr)[0]["data"]["code"],
+            "temp_budget_exceeded"
+        );
+        assert!(
+            parse_jsonl(&failed.stdout)
+                .iter()
+                .all(|r| r["type"] != "metadata_value" && r["type"] != "complete")
+        );
     }
 }
 
@@ -3562,6 +3682,17 @@ fn write_table_spills_beside_a_relative_destination_without_system_temp() {
     assert_success(&output);
     let table = output_dir.join("t.lingtable");
     assert!(table.join("header.json").is_file());
+    let resident = directory.path().join("resident.lingtable");
+    write_table(&artifact, &catalog, &resident);
+    for file in fs::read_dir(&resident).unwrap() {
+        let file = file.unwrap();
+        assert_eq!(
+            fs::read(file.path()).unwrap(),
+            fs::read(table.join(file.file_name())).unwrap(),
+            "{:?}",
+            file.file_name(),
+        );
+    }
     assert_eq!(fs::read_dir(output_dir).unwrap().count(), 1);
 }
 
@@ -4142,6 +4273,7 @@ fn grouping_coverage_counts_post_policy_records_and_rejects_incomplete_runs() {
     let run = |source: &str, extra: &[&str]| {
         fs::write(&patterns, source).unwrap();
         lingrep_without_dictionary()
+            .env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", "1")
             .args([
                 "--json",
                 "summarize",
@@ -4842,25 +4974,29 @@ fn summarize_reports_published_token_widths_for_span_keys_and_windows() {
 }
 
 #[test]
-fn prepared_summary_routes_agree_on_published_groups_and_coverage() {
+fn summary_routes_agree_on_published_groups_and_coverage() {
     let fixture = QueryFixture::new();
-    let run = |extra: &[&str]| {
-        let output = lingrep()
-            .args([
-                "summarize",
-                "--json",
-                "--workers",
-                "2",
-                "--by-document",
-                "--grouping-coverage",
-                "--patterns",
-            ])
-            .arg(&fixture.patterns)
-            .arg("--corpus")
-            .arg(&fixture.artifact)
-            .args(extra)
-            .output()
-            .unwrap();
+    let run = |prepared: bool, extra: &[&str]| {
+        let mut cmd = lingrep();
+        cmd.args([
+            "summarize",
+            "--json",
+            "--workers",
+            "2",
+            "--by-document",
+            "--grouping-coverage",
+            "--patterns",
+        ])
+        .arg(&fixture.patterns)
+        .args(extra);
+        if prepared {
+            cmd.arg("--corpus").arg(&fixture.artifact);
+        } else {
+            cmd.arg("--dict-path")
+                .arg(fixture.dictionary.path())
+                .arg(&fixture.root);
+        }
+        let output = cmd.output().unwrap();
         assert_success(&output);
         let events = parse_jsonl(&output.stdout);
         let complete = &event(&events, "complete")["data"];
@@ -4879,10 +5015,13 @@ fn prepared_summary_routes_agree_on_published_groups_and_coverage() {
     for source in [
         "pattern animal := [text in {猫, 犬}].",
         "key: [text]\noutput_name: \"pets\"\npattern animal := [text in {猫, 犬}].",
+        "key: [dep.rel]\npattern missing := [].\npattern present := [].",
         "pattern first := [].\npattern second := [].\npolicy\nresolve all rank: [longest, start, end, pattern].\nend",
     ] {
         fs::write(&fixture.patterns, source).unwrap();
-        assert_eq!(run(&[]), run(&["--trace-policy", "1"]), "{source}");
+        let expected = run(false, &[]);
+        assert_eq!(run(true, &[]), expected, "{source}");
+        assert_eq!(run(true, &["--trace-policy", "1"]), expected, "{source}");
     }
 }
 
@@ -4904,16 +5043,16 @@ fn prepared_summary_retries_a_single_sentence_block_after_batch_output_exhaustio
             .unwrap(),
     );
 
-    let run = |options: &[&str]| {
+    let run = |workers: &str, batch: &str, options: &[&str]| {
         let result = lingrep()
             .env("LINGREP_TEST_MATCH_OUTPUT_BYTES", "4096")
             .args([
                 "--json",
                 "summarize",
                 "--workers",
-                "1",
+                workers,
                 "--batch-sentences",
-                "257",
+                batch,
                 "--by-document",
                 "--pattern",
                 "cats := [text=猫]+.",
@@ -4927,11 +5066,167 @@ fn prepared_summary_retries_a_single_sentence_block_after_batch_output_exhaustio
         parse_jsonl(&result.stdout)
     };
 
-    let reference = run(&["--trace-policy", "1"]);
-    let wave = run(&[]);
-    assert_eq!(event(&wave, "document"), event(&reference, "document"));
-    assert_eq!(summary_events(&wave), summary_events(&reference));
     let counters = |rows: &[serde_json::Value]| event(rows, "complete")["data"]["counters"].clone();
-    assert_eq!(counters(&wave), counters(&reference));
-    assert_eq!(counters(&wave)["matches_found"], 257);
+    for (workers, batch) in [("1", "257"), ("2", "256"), ("2", "31")] {
+        let reference = run(workers, batch, &["--trace-policy", "1"]);
+        let wave = run(workers, batch, &[]);
+        assert_eq!(event(&wave, "document"), event(&reference, "document"));
+        assert_eq!(summary_events(&wave), summary_events(&reference));
+        assert_eq!(counters(&wave), counters(&reference));
+        assert_eq!(counters(&wave)["matches_found"], 257);
+    }
+}
+
+#[cfg(feature = "bench-instrumentation")]
+#[test]
+fn instrumentation_window_rollover_materializes_only_global_winners() {
+    use std::fmt::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("rollover.conllu");
+    let work = dir.path().join("work.json");
+    let mut corpus = String::new();
+    for i in 0..=65_536 {
+        let word = i % 128 + 1;
+        writeln!(corpus, "{word}\tword{i}\t_\tNOUN\t_\t_\t0\troot\t_\t_").unwrap();
+        if word == 128 {
+            corpus.push('\n');
+        }
+    }
+    corpus.push('\n');
+    fs::write(&input, corpus).unwrap();
+    let output = lingrep_without_dictionary()
+        .env("LINGREP_PIPELINE_WORK", &work)
+        .args([
+            "summarize",
+            "--json",
+            "--workers",
+            "1",
+            "--input-format",
+            "conllu",
+            "--top",
+            "1",
+            "--pattern",
+            "key: [text]\npattern word := [].",
+        ])
+        .arg(input)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let metrics: serde_json::Value = serde_json::from_slice(&fs::read(work).unwrap()).unwrap();
+    assert_eq!(metrics["window_partial_keys"], 65_537);
+    assert_eq!(metrics["window_rows_materialized"], 1);
+    assert_eq!(metrics["summary_values_interned"], 0);
+    assert!(metrics["spill_records_encoded"].as_u64().unwrap() >= 65_537);
+    assert_eq!(
+        metrics["spill_records_decoded"],
+        metrics["spill_records_encoded"]
+    );
+    assert_eq!(summary_events(&parse_jsonl(&output.stdout)).len(), 1);
+}
+
+#[cfg(feature = "bench-instrumentation")]
+#[test]
+fn instrumentation_summary_interns_only_after_shard_migration() {
+    for (limit, interned, reused, expanded) in [(2, 3, 1, 2), (3, 0, 0, 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work.json");
+        let output = lingrep_without_dictionary()
+            .env("LINGREP_PIPELINE_WORK", &work)
+            .env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", limit.to_string())
+            .args([
+                "summarize",
+                "--json",
+                "--workers",
+                "1",
+                "--input-format",
+                "conllu",
+                "--pattern",
+                "key: [text, upos]\npattern noun := [upos=NOUN].",
+                "-",
+            ])
+            .write_stdin(
+                "1\t猫\t_\tNOUN\t_\t_\t0\troot\t_\t_\n\n1\t犬\t_\tNOUN\t_\t_\t0\troot\t_\t_\n\n",
+            )
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let metrics: serde_json::Value = serde_json::from_slice(&fs::read(work).unwrap()).unwrap();
+        assert_eq!(metrics["summary_values_interned"], interned);
+        assert_eq!(metrics["summary_values_reused"], reused);
+        assert_eq!(metrics["summary_keys_expanded"], expanded);
+        assert_eq!(summary_events(&parse_jsonl(&output.stdout)).len(), 2);
+        if limit == 3 {
+            assert_eq!(metrics["spill_records_encoded"], 0);
+        }
+    }
+}
+
+#[cfg(feature = "bench-instrumentation")]
+#[test]
+fn instrumentation_counts_sorted_runs_and_merges_under_a_four_key_limit() {
+    use std::fmt::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("work.json");
+    let mut input = String::new();
+    for word in 0..48 {
+        writeln!(input, "1\titem{word}\t_\tNOUN\t_\t_\t0\troot\t_\t_\n").unwrap();
+    }
+    let output = lingrep_without_dictionary()
+        .env("LINGREP_PIPELINE_WORK", &report)
+        .env("LINGREP_TEST_SUMMARY_RESIDENT_KEYS", "4")
+        .env("LINGREP_TEST_SUMMARY_MERGE_FAN_IN", "2")
+        .args([
+            "summarize",
+            "--json",
+            "--workers",
+            "1",
+            "--input-format",
+            "conllu",
+            "--pattern",
+            "key: [text, upos]\npattern noun := [upos=NOUN].",
+            "-",
+        ])
+        .write_stdin(input)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let work: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(work["spill_peak_pending_keys"], 4);
+    let runs = work["spill_runs"].as_u64().unwrap();
+    let merges = work["spill_merges"].as_u64().unwrap();
+    assert!(merges > 0 && runs > merges);
+    assert!(work["spill_run_bytes"].as_u64().unwrap() > runs);
+}
+
+#[cfg(feature = "bench-instrumentation")]
+#[test]
+fn instrumentation_postings_retain_one_offset_per_distinct_lemma() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("items.conllu");
+    let artifact = dir.path().join("items.lingcorpus");
+    let report = dir.path().join("work.json");
+    fs::write(&input, "1\ta\tx\tNOUN\t_\t_\t0\troot\t_\t_\n2\tb\tx\tNOUN\t_\t_\t1\tdep\t_\t_\n3\tc\ty\tNOUN\t_\t_\t1\tdep\t_\t_\n\n").unwrap();
+    assert_success(
+        &lingrep_without_dictionary()
+            .args(["corpus", "build", "--input-format", "conllu", "--output"])
+            .arg(&artifact)
+            .arg(input)
+            .output()
+            .unwrap(),
+    );
+    let output = lingrep_without_dictionary()
+        .env("LINGREP_PIPELINE_WORK", &report)
+        .args([
+            "summarize",
+            "--json",
+            "--pattern",
+            "absent := [upos=VERB].",
+            "--corpus",
+        ])
+        .arg(artifact)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let work: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(work["postings_directory_heap_bytes"], 2 * size_of::<u32>());
 }

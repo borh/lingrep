@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use lingrep_core::fsm::RecordView;
+#[cfg(feature = "bench-instrumentation")]
+use lingrep_core::pipeline_work::{self, Counter};
 use lingrep_core::token_match::{AttributeValueRef, SentenceSpan, TokenSequence};
 use serde::{Serialize, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -311,6 +313,8 @@ struct BorrowedTokenAttributes<'a> {
 impl Serialize for BorrowedTokenAttributes<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
+        #[cfg(feature = "bench-instrumentation")]
+        pipeline_work::add(Counter::JsonTokensEncoded, 1);
         let mut map = serializer.serialize_map(None)?;
         for key in self.projection.attributes() {
             if let Some(value) = self.sentence.value_key(self.index, key) {
@@ -346,6 +350,8 @@ impl Serialize for BorrowedTokenSlice<'_> {
                 continue;
             };
             if let Some(json) = slot.get() {
+                #[cfg(feature = "bench-instrumentation")]
+                pipeline_work::add(Counter::JsonTokensReused, 1);
                 seq.serialize_element(json)?;
             } else if self.tokens.remaining.get() == 0 {
                 seq.serialize_element(&token)?;

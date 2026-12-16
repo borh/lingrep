@@ -80,10 +80,10 @@ done
 
 # --- unselected instrumentation tests -----------------------------------------
 #
-# ci.sh runs the lingrep-core tests gated on `bench-instrumentation` by the
+# ci.sh selects core and CLI tests gated on `bench-instrumentation` by the
 # name filter `::instrumentation_`, so a gated test without that prefix is
 # compiled by clippy and run by no lane.
-unselected="$(find lingrep-core/src -name '*.rs' -print0 | xargs -0 awk '
+unselected="$(find lingrep-core/src lingrep/tests/suite -name '*.rs' -print0 | xargs -0 awk '
     FNR == 1 { gated = 0; test = 0 }
     /#\[cfg\(feature = "bench-instrumentation"\)\]/ { gated = FNR }
     /#\[test\]/ { test = (gated && FNR - gated <= 2) }

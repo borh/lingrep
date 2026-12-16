@@ -5,6 +5,8 @@
 //! canonical match stream is this decorator's input and never its output, so
 //! policy cannot change which sentences match or alter the raw stream.
 
+use std::borrow::Cow;
+
 use rayon::prelude::*;
 
 use super::runner::publish_ordered;
@@ -19,9 +21,7 @@ use crate::fsm::MatchResourceError;
 use crate::fsm::ProgramStats;
 use crate::fsm::PublishedRecord;
 use crate::fsm::matcher::resource::{OutputBudget, SharedOutputBudget};
-use crate::fsm::policy::{
-    CatalogPolicy, PolicyStats, apply_policy_records, publish_candidates, strip_hidden,
-};
+use crate::fsm::policy::{CatalogPolicy, PolicyStats, publish_candidates, strip_hidden};
 use crate::fsm::policy_trace::PolicyTrace;
 use crate::fsm::types::Match;
 use crate::token_match::{BoundTokenSentence, TokenSequence};
@@ -40,12 +40,7 @@ use crate::token_match::{BoundTokenSentence, TokenSequence};
 /// wired against the wrong catalog's, and the anchor is what decides admission.
 pub struct PolicySink<'a, S> {
     inner: S,
-    policy: CatalogPolicy,
-    /// The compiled catalog's anchor programs, borrowed rather than owned so
-    /// that per-sentence evaluation can happen inside [`MatchSink::push`],
-    /// which cannot reach a `&CompiledCatalog` any other way.
-    anchors: AnchorEvaluator<'a>,
-    mode: PolicyMode,
+    policy: SentencePolicy<'a>,
     stats: PolicyStats,
     /// Per-operation counters for the declared policy program, accumulated
     /// across every sentence this sink sees.
@@ -124,32 +119,65 @@ impl From<PolicySelection> for Publication {
     }
 }
 
-/// What this sink does to the records passing through it.
-///
-/// `Passthrough` exists so every execution surface can wrap unconditionally.
-/// Without it, a caller would need an enum or a boxed sink to keep the run
-/// path's sink type uniform across "policy" and "no policy", and a
-/// policy-free catalog would pay a per-sentence copy for a transformation
-/// that is the identity. Selecting it is not a caller decision: it is
-/// derived from the policy itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PolicyMode {
-    /// Apply the declared policy.
-    Apply,
-    /// Strip synthesized records only (`--raw-matches`).
-    Raw,
-    /// Forward untouched — nothing is declared and nothing was synthesized.
+enum SentencePolicy<'a> {
+    Apply(RecordPolicy<'a>),
+    Raw(CatalogPolicy),
     Passthrough,
 }
 
-impl PolicyMode {
-    fn for_selection(policy: &CatalogPolicy, selection: PolicySelection) -> Self {
-        match selection {
-            PolicySelection::Apply if policy.declared() => Self::Apply,
-            PolicySelection::Raw if !policy.hidden().is_empty() => Self::Raw,
-            _ if policy.has_selection() => Self::Raw,
-            _ => Self::Passthrough,
+impl<'a> SentencePolicy<'a> {
+    fn new(
+        policy: CatalogPolicy,
+        anchors: AnchorEvaluator<'a>,
+        selection: PolicySelection,
+    ) -> Self {
+        if selection == PolicySelection::Apply && policy.declared() {
+            Self::Apply(RecordPolicy {
+                catalog: policy,
+                anchors,
+            })
+        } else if policy.has_selection()
+            || (selection == PolicySelection::Raw && !policy.hidden().is_empty())
+        {
+            Self::Raw(policy)
+        } else {
+            Self::Passthrough
         }
+    }
+}
+
+struct RecordPolicy<'a> {
+    catalog: CatalogPolicy,
+    anchors: AnchorEvaluator<'a>,
+}
+
+impl RecordPolicy<'_> {
+    fn evaluate<S: TokenSequence + ?Sized>(
+        &self,
+        sentence: &S,
+        matches: Cow<'_, [Match]>,
+        stats: &mut PolicyStats,
+        program: &mut ProgramStats,
+        trace: Option<(&mut PolicyTrace, &SentenceLocation)>,
+    ) -> Result<Vec<PublishedRecord>, ExecutionError> {
+        let anchors = self.anchors.positions(sentence);
+        let trace = trace.map(|(trace, location)| {
+            trace.begin_sentence(&format!(
+                "{}:{}",
+                location.source_name, location.document_sentence_ordinal
+            ));
+            trace
+        });
+        publish_candidates(
+            &self.catalog,
+            matches,
+            sentence,
+            &anchors,
+            stats,
+            program,
+            trace,
+        )
+        .map_err(ExecutionError::PolicyAnchor)
     }
 }
 
@@ -179,13 +207,10 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
         anchors: AnchorEvaluator<'a>,
         selection: PolicySelection,
     ) -> Self {
-        let mode = PolicyMode::for_selection(&policy, selection);
         let program_stats = ProgramStats::for_program(policy.program());
         Self {
             inner,
-            policy,
-            anchors,
-            mode,
+            policy: SentencePolicy::new(policy, anchors, selection),
             stats: PolicyStats::default(),
             program_stats,
             trace: None,
@@ -242,7 +267,7 @@ impl<'a, S: MatchSink> PolicySink<'a, S> {
     /// catalog with nothing to strip reports `false`, because there is no
     /// observable difference between raw and applied for it.
     pub fn is_raw(&self) -> bool {
-        self.mode == PolicyMode::Raw
+        matches!(self.policy, SentencePolicy::Raw(_))
     }
 
     /// The decorated sink, for run facts it owns.
@@ -259,8 +284,7 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
     type Error = ExecutionError;
 
     fn counts_token_windows(&self) -> bool {
-        self.mode == PolicyMode::Apply
-            && !self.policy.has_selection()
+        matches!(&self.policy, SentencePolicy::Apply(records) if !records.catalog.has_selection())
             && self.trace.is_none()
             && self.inner.counts_token_windows()
     }
@@ -298,57 +322,24 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
         sentence: &dyn TokenSequence,
         matches: &[Match],
     ) -> Result<SinkControl, ExecutionError> {
-        let published = match self.mode {
-            // No copy at all: a policy-free catalog must not pay for the
-            // engine's existence.
-            PolicyMode::Passthrough => {
-                return self
-                    .inner
-                    .push(location, sentence, matches)
-                    .map_err(Into::into);
+        match &self.policy {
+            SentencePolicy::Passthrough => self.inner.push(location, sentence, matches),
+            SentencePolicy::Raw(policy) => {
+                self.inner
+                    .push(location, sentence, &strip_hidden(policy, matches))
             }
-            PolicyMode::Raw => strip_hidden(&self.policy, matches),
-            // The only mode with derived fields to offer, and so the only one
-            // that takes the record-carrying entry point. Its default projects
-            // back to `push`, so a sink that ignores derived fields sees the
-            // same stream as the other two modes.
-            PolicyMode::Apply => {
-                // `positions` returns before building a session for a catalog
-                // declaring no anchor, which is most of them: `Apply` is
-                // selected by declaring *any* policy, not by declaring an
-                // anchor, so this arm must stay free for the anchor-free case.
-                let anchors = self.anchors.positions(sentence);
-                // The engine is in `fsm` and `SentenceLocation` is an
-                // `execution` type. This sink is the one place holding both, so
-                // it formats the label and the layer below stays free of the
-                // layer above. `source_name:document_sentence_ordinal` locates a
-                // sentence in the file a researcher has open, which the corpus
-                // ordinal does not.
-                if let Some(trace) = self.trace.as_mut() {
-                    trace.begin_sentence(&format!(
-                        "{}:{}",
-                        location.source_name, location.document_sentence_ordinal
-                    ));
-                }
-                let records = apply_policy_records(
-                    &self.policy,
-                    matches,
+            SentencePolicy::Apply(policy) => {
+                let records = policy.evaluate(
                     sentence,
-                    &anchors,
+                    Cow::Borrowed(matches),
                     &mut self.stats,
                     &mut self.program_stats,
-                    self.trace.as_mut(),
-                )
-                .map_err(ExecutionError::PolicyAnchor)?;
-                return self
-                    .inner
-                    .push_records(location, sentence, records)
-                    .map_err(Into::into);
+                    self.trace.as_mut().map(|trace| (trace, location)),
+                )?;
+                self.inner.push_records(location, sentence, records)
             }
-        };
-        self.inner
-            .push(location, sentence, &published)
-            .map_err(Into::into)
+        }
+        .map_err(Into::into)
     }
 
     fn push_partition<V: TokenSequence + Sync>(
@@ -359,23 +350,28 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
         found: &[Vec<Match>],
         cancel: &CancellationFlag,
     ) -> Result<(Vec<SinkControl>, bool), ExecutionError> {
-        if self.mode == PolicyMode::Passthrough {
-            return self
-                .inner
-                .push_partition(pool, locations, sentences, found, cancel)
-                .map_err(Into::into);
-        }
-        if self.mode != PolicyMode::Apply
-            || self.trace.is_some()
-            || self.program_stats.counts_drops()
-            || !self.inner.wants_parallel_records_partition()
-        {
-            return publish_ordered(
-                locations.iter().zip(sentences).zip(found),
-                cancel,
-                |((location, sentence), matches)| self.push(location, sentence, matches),
-            );
-        }
+        let policy = match &self.policy {
+            SentencePolicy::Passthrough => {
+                return self
+                    .inner
+                    .push_partition(pool, locations, sentences, found, cancel)
+                    .map_err(Into::into);
+            }
+            SentencePolicy::Apply(policy)
+                if self.trace.is_none()
+                    && !self.program_stats.counts_drops()
+                    && self.inner.wants_parallel_records_partition() =>
+            {
+                policy
+            }
+            _ => {
+                return publish_ordered(
+                    locations.iter().zip(sentences).zip(found),
+                    cancel,
+                    |((location, sentence), matches)| self.push(location, sentence, matches),
+                );
+            }
+        };
 
         struct AppliedSentence {
             records: Vec<crate::fsm::PublishedRecord>,
@@ -383,8 +379,6 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
             program_stats: ProgramStats,
         }
 
-        let policy = &self.policy;
-        let anchors = &self.anchors;
         // Bounded fan-out: at most PARTITION_PUBLICATION_WIDTH concurrent
         // tasks, however wide the shared pool is.
         let chunk = sentences
@@ -400,24 +394,21 @@ impl<S: MatchSink> MatchSink for PolicySink<'_, S> {
                         .iter()
                         .zip(found)
                         .map(|(sentence, matches)| {
-                            let positions = anchors.positions(sentence);
                             let mut stats = PolicyStats::default();
-                            let mut program_stats = ProgramStats::for_program(policy.program());
-                            apply_policy_records(
-                                policy,
-                                matches,
+                            let mut program_stats =
+                                ProgramStats::for_program(policy.catalog.program());
+                            let records = policy.evaluate(
                                 sentence,
-                                &positions,
+                                Cow::Borrowed(matches),
                                 &mut stats,
                                 &mut program_stats,
                                 None,
-                            )
-                            .map(|records| AppliedSentence {
+                            )?;
+                            Ok(AppliedSentence {
                                 records,
                                 stats,
                                 program_stats,
                             })
-                            .map_err(ExecutionError::PolicyAnchor)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -494,9 +485,7 @@ pub struct EvaluatedBlockSummary {
 
 pub struct BlockMatcher<'a> {
     catalog: &'a BoundCatalog,
-    policy: CatalogPolicy,
-    anchors: AnchorEvaluator<'a>,
-    mode: PolicyMode,
+    policy: SentencePolicy<'a>,
     span_kinds: Box<[String]>,
     cancel: &'a CancellationFlag,
 }
@@ -520,14 +509,15 @@ impl<'a> BlockMatcher<'a> {
         {
             return None;
         }
-        let policy = compiled.catalog_policy().clone();
-        let mode = PolicyMode::for_selection(&policy, publication.selection());
+        let policy = SentencePolicy::new(
+            catalog.catalog_policy().clone(),
+            catalog.anchor_evaluator(),
+            publication.selection(),
+        );
         let span_kinds = compiled.span_constraint_kinds().keys().cloned().collect();
         Some(Self {
             catalog,
             policy,
-            anchors: compiled.anchor_evaluator(),
-            mode,
             span_kinds,
             cancel,
         })
@@ -545,7 +535,7 @@ impl<'a> BlockMatcher<'a> {
     #[must_use]
     pub fn initial_report(&self) -> ExecutionReport {
         ExecutionReport {
-            program_stats: ProgramStats::for_program(self.policy.program()),
+            program_stats: ProgramStats::for_program(self.catalog.catalog_policy().program()),
             ..ExecutionReport::default()
         }
     }
@@ -586,7 +576,7 @@ impl<'a> BlockMatcher<'a> {
         let mut tokens_scanned = 0usize;
         let mut matches_found = 0usize;
         let mut policy_stats = PolicyStats::default();
-        let mut program_stats = ProgramStats::for_program(self.policy.program());
+        let mut program_stats = ProgramStats::for_program(self.catalog.catalog_policy().program());
         let mut span_kinds_observed = if self.span_kinds.is_empty() {
             Vec::new()
         } else {
@@ -621,27 +611,20 @@ impl<'a> BlockMatcher<'a> {
                 }
             }
 
-            let records = match self.mode {
-                PolicyMode::Passthrough => BlockSentenceRecords::Raw(matches),
-                PolicyMode::Raw => {
+            let records = match &self.policy {
+                SentencePolicy::Passthrough => BlockSentenceRecords::Raw(matches),
+                SentencePolicy::Raw(policy) => {
                     let mut matches = matches;
-                    matches.retain(|record| self.policy.includes_raw(record));
+                    matches.retain(|record| policy.includes_raw(record));
                     BlockSentenceRecords::Raw(matches)
                 }
-                PolicyMode::Apply => {
-                    let positions = self.anchors.positions(sentence);
-                    let records = publish_candidates(
-                        &self.policy,
-                        std::borrow::Cow::Owned(matches),
-                        sentence,
-                        &positions,
-                        &mut policy_stats,
-                        &mut program_stats,
-                        None,
-                    )
-                    .map_err(ExecutionError::PolicyAnchor)?;
-                    BlockSentenceRecords::Published(records)
-                }
+                SentencePolicy::Apply(policy) => BlockSentenceRecords::Published(policy.evaluate(
+                    sentence,
+                    Cow::Owned(matches),
+                    &mut policy_stats,
+                    &mut program_stats,
+                    None,
+                )?),
             };
             on_sentence(index, sentence, records)?;
         }

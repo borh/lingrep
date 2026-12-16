@@ -98,6 +98,23 @@ fn run_process() -> i32 {
         }
         result => result,
     };
+    #[cfg(feature = "bench-instrumentation")]
+    let command_result = command_result.and_then(|outcome| {
+        if matches!(outcome, CommandOutcome::Success)
+            && let Some(path) = std::env::var_os("LINGREP_PIPELINE_WORK")
+        {
+            std::fs::File::create_new(path)
+                .and_then(|file| {
+                    serde_json::to_writer(file, &lingrep_core::pipeline_work::snapshot())
+                        .map_err(io::Error::other)
+                })
+                .map_err(|error| CliError::CommandFailure {
+                    code: FailureCode::Io,
+                    message: format!("could not write the pipeline work report: {error}"),
+                })?;
+        }
+        Ok(outcome)
+    });
     let termination = match command_result {
         Ok(CommandOutcome::Success) => Termination::Success,
         Ok(CommandOutcome::Failure) => Termination::Failure,

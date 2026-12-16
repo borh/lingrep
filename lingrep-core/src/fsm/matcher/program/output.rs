@@ -100,6 +100,11 @@ impl Program {
             }
         }
         captures.sort_by_key(|capture| (capture.start, capture.end));
+        #[cfg(feature = "bench-instrumentation")]
+        crate::pipeline_work::add(
+            crate::pipeline_work::Counter::CapturesMaterialized,
+            captures.len(),
+        );
         Ok(captures.into_boxed_slice())
     }
 

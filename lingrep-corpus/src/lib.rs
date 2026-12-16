@@ -42,12 +42,16 @@ mod mapped_index;
 pub mod mining;
 pub use count_table::{
     Admission, COUNT_TABLE_FORMAT, COUNT_TABLE_VERSION, Contrast, ContrastRow, ContrastRows,
-    CountTable, CountTableError, CountTableKey, CountTableStats, CountTableWriter, Direction,
-    DocumentMask, DocumentTotals, FieldValue, Group, GroupKind, GroupSchema, KeyEquals,
-    KeyFieldError, KeySubset, PatternTop, PatternTotal, RankedContrast, ScopeCount, ScopeRelation,
-    Scopes, StagedCountTable, TableRows, TopResult, TopRow, ValueCount,
+    CountTable, CountTableError, CountTableKey, CountTableStats, CountTableVocabulary,
+    CountTableWriter, Direction, DocumentMask, DocumentTotals, FieldValue, Group, GroupKind,
+    GroupSchema, KeyEquals, KeyFieldError, KeySubset, PatternTop, PatternTotal, RankedContrast,
+    ScopeCount, ScopeRelation, Scopes, StagedCountTable, TableRows, TopResult, TopRow, ValueCount,
 };
+mod metadata_groups;
 mod value_slots;
+pub use metadata_groups::{
+    MetadataHits, MetadataIndex, MetadataRow, MetadataRows, MetadataTally, weighted_pattern_counts,
+};
 pub use value_slots::{DocumentSlots, TooManyValues, ValueSlots};
 mod enhanced;
 mod error;
@@ -61,6 +65,7 @@ mod postings;
 mod provenance;
 mod publication;
 mod reading;
+mod sections;
 pub use fs_capability::rename_noreplace;
 pub use publication::{
     PublicationError, StagingDirectory, StagingLeftover, StagingStatus, staging_leftovers,
@@ -70,6 +75,7 @@ pub use reading::{
     ReadingDocument, ReadingPage, ReadingSidecar, ReadingSidecarError, ReadingSidecarKey,
     ReadingSidecarStats, ReadingSidecarWriter, SentenceAnchor, StagedReadingSidecar,
 };
+pub use sections::{SectionOverlap, SectionSpan, SectionSpans, SectionSweep, SectionSweepError};
 mod scratch;
 mod sentence_walk;
 mod sentence_windows;

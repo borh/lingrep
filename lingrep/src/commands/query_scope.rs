@@ -139,22 +139,26 @@ pub(crate) fn build_scope_report(
     })
 }
 
-/// Each document's ID, corpus sentence range and values of `key`
-/// (`@document.NAME`) as `--where` compares them, in corpus order; a document
-/// with no value lists none.
 pub(crate) fn document_values(
     provenance: &lingrep_corpus::BlockingProvenance,
     key: &str,
-) -> Result<Vec<(u64, std::ops::Range<u64>, Vec<String>)>, CliError> {
+    merge_fan_in: usize,
+    budget: std::sync::Arc<lingrep_core::spill::TempBudget>,
+    cancellation: &lingrep_core::execution::CancellationFlag,
+) -> Result<lingrep_corpus::MetadataIndex, CliError> {
     use lingrep_core::corpus::{MetadataScalar, MetadataValue};
     let name = key
         .strip_prefix("@document.")
         .expect("--by-metadata names a @document key");
-    let mut documents = Vec::new();
+    let mut documents = lingrep_corpus::MetadataIndex::new(
+        crate::summary::metadata_policy(crate::summary::resident_keys(), merge_fan_in),
+        budget,
+        cancellation.clone(),
+    )
+    .map_err(CliError::Aggregation)?;
     let mut pages = provenance.view().document_metadata_pages();
     while let Some(page) = provenance.block_on(pages.next_page())? {
         for row in page {
-            let end = row.first_sentence + row.sentence_count;
             let metadata = lingrep_corpus::scope_resolution::document_metadata(&row)
                 .map_err(|error| CliError::Corpus(error.message))?;
             let values = match metadata.iter().find(|(candidate, _)| candidate == name) {
@@ -171,7 +175,13 @@ pub(crate) fn document_values(
                     )));
                 }
             };
-            documents.push((row.document_id.get(), row.first_sentence..end, values));
+            let end = row
+                .first_sentence
+                .checked_add(row.sentence_count)
+                .ok_or_else(|| CliError::Corpus("document sentence range overflow".into()))?;
+            documents
+                .add_document(row.document_id.get(), row.first_sentence..end, values)
+                .map_err(CliError::Aggregation)?;
         }
     }
     Ok(documents)

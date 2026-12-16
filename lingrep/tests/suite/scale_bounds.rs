@@ -159,15 +159,13 @@ fn artifact_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// The `pattern` and `summary` records of a JSON Lines summary, without the
-/// fields that differ between any two runs.
 fn summary_records(output: &Output) -> Vec<Value> {
     parse_jsonl(&output.stdout)
         .into_iter()
         .filter(|record| {
             matches!(
                 record["type"].as_str(),
-                Some("pattern" | "summary" | "metadata_value")
+                Some("pattern" | "summary" | "metadata_value" | "section")
             )
         })
         .map(|mut record| {
@@ -449,5 +447,57 @@ fn window_summary_fits_its_merge_under_a_low_file_limit() {
             && stderr.contains("merges")
             && !stderr.contains("shard"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn section_spans_use_the_merge_width_that_fits_the_file_limit() {
+    let dictionary = MiniDictionary::new();
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("sections.md");
+    fs::write(
+        &input,
+        "# Methods {.methods}\n\n猫。\n\n# Results {.results}\n\n猫。\n\n".repeat(32),
+    )
+    .unwrap();
+    let (built, artifact) = build_corpus(
+        directory.path(),
+        &dictionary,
+        &input,
+        "sections.lingcorpus",
+        &[],
+    );
+    assert_success(&built.output);
+    let run = |limit| {
+        let result = ling(
+            directory.path(),
+            &[
+                "--json".as_ref(),
+                "summarize".as_ref(),
+                "--workers".as_ref(),
+                "1".as_ref(),
+                "--by-section".as_ref(),
+                "--pattern".as_ref(),
+                "missing := [text=犬].".as_ref(),
+                "--corpus".as_ref(),
+                artifact.as_os_str(),
+            ],
+            &[
+                (ScaleKnob::SummaryResidentKeys, 1),
+                (ScaleKnob::SummaryMergeFanIn, 16),
+            ],
+            limit,
+        );
+        assert_success(&result.output);
+        result
+    };
+    let wide = run(SUMMARY_OPEN_FILE_LIMIT);
+    let narrow = run(40);
+    assert_eq!(wide.spill_files.peak_open, 17);
+    assert!(narrow.spill_files.peak_open < wide.spill_files.peak_open);
+    assert!(narrow.spill_files.peak_open >= 3);
+    assert_eq!(
+        summary_records(&wide.output),
+        summary_records(&narrow.output)
     );
 }

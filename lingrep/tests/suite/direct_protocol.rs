@@ -278,6 +278,98 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
     assert_eq!(summaries[0]["data"]["count"], 1);
 }
 
+#[cfg(feature = "bench-instrumentation")]
+#[test]
+fn instrumentation_shares_the_graph_index_and_counts_candidate_work() {
+    let directory = TempDir::new().unwrap();
+    let report = directory.path().join("graph.json");
+    let patterns = r"
+        key: [$h.lemma]
+        pattern pair := h:[] []* d:[] where $h -[case]-> $d.
+        pattern dual := h:[] []* d:[] where $h -[case]-> $d.
+        pattern bounded := h:[] []{0,2} d:[upos=ADP] where $h -[case]-> $d.
+    ";
+    let output = lingrep()
+        .env("LINGREP_PIPELINE_WORK", &report)
+        .args(["matches", "--json", "--limit", "all", "--pattern", patterns])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ud-ja-authored.conllu"))
+        .output()
+        .unwrap();
+    crate::support::assert_success(&output);
+    assert_eq!(match_events(&output).len(), 6);
+    let work: Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    assert_eq!(work["prepared_projected_columns"], 0);
+    assert_eq!(work["graph_indexes_built"], 1);
+    assert!(work["graph_adjacency_lookups"].as_u64().unwrap() > 0);
+    assert!(work["candidate_copies"].as_u64().unwrap() > 0);
+    assert!(work["candidate_slots_copied"].as_u64().unwrap() > 0);
+    assert_eq!(work["captures_materialized"], 12);
+    assert_eq!(work["policy_components_cloned"], 12);
+    assert_eq!(work["policy_matches_cloned"], 6);
+}
+
+#[cfg(feature = "bench-instrumentation")]
+#[test]
+fn instrumentation_distinguishes_owned_summary_and_borrowed_json_evidence() {
+    let directory = TempDir::new().unwrap();
+    let artifact = directory.path().join("tokens.lingcorpus");
+    tokio::runtime::Runtime::new().unwrap().block_on(
+        crate::support::build_single_sentence_artifact(&artifact, "x", &[token("x")]),
+    );
+    let patterns = r"
+        key: [text]
+        pattern one := [text=x].
+        pattern two := [text=x].
+        pattern three := [text=x].
+    ";
+    let run = |command, workers, report: &Path| {
+        lingrep_without_dictionary()
+            .env("LINGREP_PIPELINE_WORK", report)
+            .args([command, "--json"])
+            .args(["--workers", workers, "--pattern", patterns, "--corpus"])
+            .arg(&artifact)
+            .args(if command == "matches" {
+                &["--limit", "all"][..]
+            } else {
+                &[]
+            })
+            .output()
+            .unwrap()
+    };
+    for workers in ["1", "2"] {
+        for command in ["matches", "summarize"] {
+            let report = directory.path().join(format!("{command}-{workers}.json"));
+            let output = run(command, workers, &report);
+            crate::support::assert_success(&output);
+            validate_query_jsonl(&output.stdout).unwrap();
+            let work: Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+            assert!(work["prepared_projected_columns"].as_u64().unwrap() > 0);
+            assert_eq!(work["prepared_strings_materialized"], 1);
+            assert_eq!(work["prepared_string_bytes"], 1);
+            if command == "matches" {
+                assert_eq!(match_events(&output).len(), 3);
+                assert_eq!(work["policy_matches_cloned"], 3);
+                assert_eq!(work["policy_matches_moved"], 0);
+                assert_eq!(work["json_tokens_encoded"], 1);
+                assert_eq!(work["json_tokens_reused"], 2);
+            } else {
+                assert_eq!(work["policy_matches_moved"], 3);
+                assert_eq!(work["policy_matches_cloned"], 0);
+                assert_eq!(work["json_tokens_encoded"], 0);
+            }
+        }
+    }
+    let existing = directory.path().join("existing.json");
+    std::fs::write(&existing, b"keep").unwrap();
+    let output = run("matches", "1", &existing);
+    assert!(!output.status.success());
+    assert_eq!(std::fs::read(existing).unwrap(), b"keep");
+    assert_eq!(
+        parse_jsonl(&output.stderr).last().unwrap()["data"]["code"],
+        "io"
+    );
+}
+
 #[test]
 fn object_counts_and_summary_keys_survive_batch_and_storage_boundaries() {
     use std::collections::BTreeMap;

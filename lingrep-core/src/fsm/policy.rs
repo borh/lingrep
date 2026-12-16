@@ -12,6 +12,8 @@
 //! current state. The policy program decides survival and span before
 //! [`apply_policy_records`] applies record transforms.
 
+#[cfg(feature = "bench-instrumentation")]
+use crate::pipeline_work::{self, Counter};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter, Write as _};
@@ -2102,6 +2104,8 @@ pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
         } else {
             raw.captures.clone()
         };
+        #[cfg(feature = "bench-instrumentation")]
+        pipeline_work::add(Counter::PolicyComponentsCloned, components.len());
         let mut record = PublishedRecord {
             start,
             end,
@@ -2122,6 +2126,14 @@ pub(crate) fn publish_candidates<S: TokenSequence + ?Sized>(
         }
         record
     };
+    #[cfg(feature = "bench-instrumentation")]
+    pipeline_work::add(
+        match &candidates {
+            Cow::Borrowed(_) => Counter::PolicyMatchesCloned,
+            Cow::Owned(_) => Counter::PolicyMatchesMoved,
+        },
+        surviving.len(),
+    );
     Ok(match candidates {
         Cow::Borrowed(matches) => surviving
             .into_iter()

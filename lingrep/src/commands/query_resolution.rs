@@ -1,5 +1,9 @@
 //! Unified direct/prepared corpus resolution and matching-query execution session.
 
+mod blocks;
+
+pub(super) use blocks::BlockSink;
+
 use lingrep_core::corpus::document_relations::DocumentLinkRequirements;
 
 use std::collections::BTreeSet;
@@ -12,9 +16,9 @@ use lingrep_core::corpus::{
     SectionPolicy, SourceMetadataProjection,
 };
 use lingrep_core::execution::{
-    AnalysisBinding, BlockMatcher, CancellationFlag, CorpusSample, ExecutionError,
-    ExecutionProgress, ExecutionReport, ExecutionRun, MatchSink, NativeAnalysisSource, Publication,
-    RunOutcome, SampledSentences, SentenceAdmission, TokenizedAdmission, execute_observed,
+    AnalysisBinding, CancellationFlag, CorpusSample, ExecutionError, ExecutionProgress,
+    ExecutionReport, ExecutionRun, MatchSink, NativeAnalysisSource, Publication, RunOutcome,
+    SampledSentences, SentenceAdmission, TokenizedAdmission, execute_observed,
 };
 use lingrep_core::fsm::{BoundCatalog, CompileOutput, CompiledCatalog, SentenceFilter};
 use lingrep_core::scope::ScopeClause;
@@ -1065,27 +1069,7 @@ impl MatchingQuerySession {
         ))
     }
 
-    pub(super) fn prepared_blocks<'a>(
-        &'a mut self,
-        publication: Publication,
-        cancel: &'a CancellationFlag,
-    ) -> Option<(
-        &'a mut PreparedSentenceSource,
-        BlockMatcher<'a>,
-        &'a ThreadPool,
-    )> {
-        if self.sentence_sample.is_some() {
-            return None;
-        }
-        let source = self.source.as_prepared_mut()?;
-        if !source.supports_block_local_waves() {
-            return None;
-        }
-        let matcher = BlockMatcher::new(&self.bound, publication, cancel)?;
-        Some((source, matcher, &self.pool))
-    }
-
-    pub(crate) fn into_completed(
+    fn into_completed(
         self,
         report: ExecutionReport,
         max_tokenized_bytes: usize,

@@ -5,6 +5,8 @@ pub mod digest;
 pub mod error;
 pub mod execution;
 pub mod fsm;
+#[cfg(feature = "bench-instrumentation")]
+pub mod pipeline_work;
 pub mod scope;
 pub mod spill;
 pub mod test_scale;

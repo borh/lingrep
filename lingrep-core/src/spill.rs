@@ -800,6 +800,9 @@ impl RunReader {
             .saturating_add(RECORD_LENGTH_PREFIX_LEN as u64)
             .saturating_add(payload_len as u64);
         metrics.records_read_total += 1;
+        #[cfg(feature = "bench-instrumentation")]
+        crate::pipeline_work::add(crate::pipeline_work::Counter::SpillRecordsDecoded, 1);
+
         Ok(Some(record))
     }
 }
@@ -869,6 +872,9 @@ impl RunWriter {
         // compression ratio without benefit.
         self.encoder.write_all(&self.frame)?;
         metrics.records_written_total += 1;
+        #[cfg(feature = "bench-instrumentation")]
+        crate::pipeline_work::add(crate::pipeline_work::Counter::SpillRecordsEncoded, 1);
+
         Ok(())
     }
 
@@ -910,6 +916,8 @@ impl RunWriter {
                 .len(),
             "charged bytes must equal bytes on disk"
         );
+        #[cfg(feature = "bench-instrumentation")]
+        crate::pipeline_work::record_run(level, bytes);
         let id = metrics.completed_run_id(level);
         Ok(RunFile {
             id,
@@ -1070,6 +1078,8 @@ where
                 })?;
             }
         }
+        #[cfg(feature = "bench-instrumentation")]
+        crate::pipeline_work::observe_pending_keys(self.pending.len());
         if self.pending.len() >= self.policy.max_pending_keys
             || self.pending_bytes >= self.policy.max_pending_bytes
         {
@@ -1091,6 +1101,8 @@ where
         *pending = current
             .checked_add(count)
             .ok_or_else(|| count_overflow(current, count))?;
+        #[cfg(feature = "bench-instrumentation")]
+        crate::pipeline_work::observe_pending_keys(self.pending.len());
         if self.pending.len() >= self.policy.max_pending_keys {
             self.flush()?;
         }
@@ -1204,6 +1216,31 @@ where
                 break;
             };
             visitor(&record.key, record.count).map_err(SpillVisitError::Visitor)?;
+        }
+        Ok(())
+    }
+
+    /// Consumes partial counts in unspecified order, opening one run at a time.
+    /// The caller must sum repeated keys with checked arithmetic before ranking.
+    pub fn visit_partials(
+        mut self,
+        mut visit: impl FnMut(K, usize) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for (key, count) in std::mem::take(&mut self.pending) {
+            visit(key, count)?;
+        }
+        self.pending_bytes = 0;
+        while let Some(run) = self.runs.last() {
+            let mut reader =
+                RunReader::open(run).map_err(|e| self.operation_error(SpillOperation::Visit, e))?;
+            while let Some(record) = reader
+                .next::<K>(&mut self.metrics)
+                .map_err(|e| self.operation_error(SpillOperation::Visit, e))?
+            {
+                visit(record.key, record.count)?;
+            }
+            drop(reader);
+            self.runs.pop();
         }
         Ok(())
     }
@@ -1703,6 +1740,78 @@ mod tests {
             budget.used_bytes() <= 1024,
             "no byte is written without being charged first"
         );
+    }
+
+    #[test]
+    fn ordering_rows_preserves_multiplicity_across_key_and_byte_spills() {
+        let mut input = (0..123)
+            .map(|n| format!("猫{:02}", n * 11 % 37))
+            .collect::<Vec<_>>();
+        input.extend([String::new(), "\0".to_owned(), "あ".repeat(128)]);
+        let mut expected = BTreeMap::new();
+        for key in &input {
+            *expected.entry(key.clone()).or_insert(0) += 1;
+        }
+        let expected: Vec<_> = expected.into_iter().collect();
+        for (max_pending_keys, max_pending_bytes, spills) in [
+            (1000, usize::MAX, false),
+            (7, usize::MAX, true),
+            (1000, 512, true),
+        ] {
+            let budget = Arc::new(TempBudget::new(1 << 20));
+            let mut rows = SortedRunCounts::with_policy(
+                SpillPolicy {
+                    max_pending_keys,
+                    max_pending_bytes,
+                    merge_fan_in: 3,
+                },
+                Arc::clone(&budget),
+            )
+            .unwrap();
+            for key in &input {
+                rows.add(key.clone(), 1).unwrap();
+            }
+            let mut drain = rows.into_sorted_drain().unwrap();
+            assert_eq!(drain.snapshot().compaction_merge_count() > 0, spills);
+            let mut actual = Vec::new();
+            while let Some(pair) = drain.next_entry().unwrap() {
+                actual.push(pair);
+            }
+            assert_eq!(actual, expected);
+            assert_eq!(drain.next_entry().unwrap(), None);
+            drop(drain);
+            assert_eq!(budget.used_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn partial_counts_recombine_across_runs_and_the_pending_buffer() {
+        let budget = Arc::new(TempBudget::new(u64::MAX));
+        let policy = SpillPolicy {
+            max_pending_bytes: usize::MAX,
+            max_pending_keys: 2,
+            merge_fan_in: 4,
+        };
+        let mut counts = SortedRunCounts::with_policy(policy, Arc::clone(&budget)).unwrap();
+        for key in [1, 2, 1, 3, 1] {
+            counts.add(key, 3).unwrap();
+        }
+        let mut parts = Vec::new();
+        let mut combined = SortedRunCounts::with_policy(policy, Arc::clone(&budget)).unwrap();
+        counts
+            .visit_partials(|key, count| {
+                parts.push((key, count));
+                combined.add(key, count)
+            })
+            .unwrap();
+        assert_eq!(parts.len(), 5);
+        let mut rows = combined.into_sorted_drain().unwrap();
+        for expected in [(1, 9), (2, 3), (3, 3)] {
+            assert_eq!(rows.next_entry().unwrap(), Some(expected));
+        }
+        assert!(rows.next_entry().unwrap().is_none());
+        drop(rows);
+        assert_eq!(budget.used_bytes(), 0);
     }
 
     #[test]

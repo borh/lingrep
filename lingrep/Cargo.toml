@@ -12,6 +12,7 @@ name = "ling"
 path = "src/main.rs"
 
 [features]
+bench-instrumentation = ["lingrep-core/bench-instrumentation", "lingrep-corpus/bench-instrumentation"]
 default = ["web"]
 # `ling serve`, which links the lingrep-web server.
 web = ["dep:lingrep-web"]

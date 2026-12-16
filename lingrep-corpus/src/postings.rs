@@ -27,7 +27,6 @@ const MAX_DIRECTORY: usize = 64 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 const ATTRIBUTES: [&str; 2] = ["lemma", "unidic.pos1"];
 
-#[derive(Clone)]
 struct Chunk {
     offset: u64,
     stored: u64,
@@ -37,15 +36,16 @@ struct Chunk {
     last: u64,
     hash: [u8; 32],
 }
-struct Entry {
+struct Entry<C> {
     frequency: u64,
     covered_bytes: u64,
-    chunks: Vec<Chunk>,
+    chunks: C,
 }
 pub(crate) struct PostingIndex {
     map: Mmap,
-    entries: Vec<((String, String), Entry)>,
-    coverage: Vec<String>,
+    directory_start: usize,
+    entries: Box<[u32]>,
+    coverage: [Option<&'static str>; ATTRIBUTES.len()],
     total_bytes: u64,
     sentences: u64,
 }
@@ -350,7 +350,7 @@ impl PostingsBuilder {
             .create_new(true)
             .open(root.join(NAME))?;
         file.write_all(MAGIC)?;
-        let mut entries = Vec::<((String, String), Entry)>::new();
+        let mut entries = Vec::<((String, String), Entry<Vec<Chunk>>)>::new();
         let mut raw = Vec::new();
         let mut previous = 0_u64;
         let mut first = 0;
@@ -548,16 +548,68 @@ impl<'a> Cursor<'a> {
             self.bytes(8)?.try_into().map_err(|_| invalid("integer"))?,
         ))
     }
-    fn string(&mut self) -> Result<String, CorpusError> {
+    fn string(&mut self) -> Result<&'a str, CorpusError> {
         let n = self.number()?;
         if n > MAX_DIRECTORY as u64 {
             return Err(invalid("directory string too large"));
         }
-        Ok(std::str::from_utf8(self.bytes(n as usize)?)
-            .map_err(|_| invalid("directory UTF-8"))?
-            .into())
+        std::str::from_utf8(self.bytes(n as usize)?).map_err(|_| invalid("directory UTF-8"))
+    }
+
+    fn key(&mut self) -> Result<(&'a str, &'a str), CorpusError> {
+        Ok((self.string()?, self.string()?))
+    }
+
+    fn entry(&mut self) -> Result<Entry<ChunkList>, CorpusError> {
+        Ok(Entry {
+            frequency: self.number()?,
+            covered_bytes: self.number()?,
+            chunks: ChunkList {
+                remaining: self.number()?,
+                at: self.at,
+            },
+        })
+    }
+
+    fn chunk(&mut self) -> Result<Chunk, CorpusError> {
+        Ok(Chunk {
+            offset: self.number()?,
+            stored: self.number()?,
+            raw: self.number()?,
+            count: self.number()?,
+            first: self.number()?,
+            last: self.number()?,
+            hash: self
+                .bytes(32)?
+                .try_into()
+                .map_err(|_| invalid("chunk hash"))?,
+        })
     }
 }
+
+#[derive(Default, Clone, Copy)]
+struct ChunkList {
+    at: usize,
+    remaining: u64,
+}
+
+impl ChunkList {
+    fn next(&mut self, index: &PostingIndex) -> Option<Chunk> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let mut cursor = index.cursor(self.at);
+        let chunk = cursor.chunk().expect("validated chunk descriptor");
+        self.at = cursor.at;
+        self.remaining -= 1;
+        Some(chunk)
+    }
+
+    fn iter(mut self, index: &PostingIndex) -> impl Iterator<Item = Chunk> {
+        std::iter::from_fn(move || self.next(index))
+    }
+}
+
 impl PostingIndex {
     pub(crate) fn open(
         path: &Path,
@@ -606,30 +658,38 @@ impl PostingIndex {
         if n == 0 || n > ATTRIBUTES.len() as u64 {
             return Err(invalid("coverage count"));
         }
-        let mut coverage = Vec::new();
-        for _ in 0..n {
+        let mut coverage = [None; ATTRIBUTES.len()];
+        for slot in 0..n as usize {
             let key = c.string()?;
-            if !ATTRIBUTES.contains(&key.as_str()) || coverage.contains(&key) {
+            let attribute = ATTRIBUTES
+                .into_iter()
+                .find(|&value| value == key)
+                .ok_or_else(|| invalid("coverage"))?;
+            if coverage.contains(&Some(attribute)) {
                 return Err(invalid("coverage"));
             }
-            coverage.push(key);
+            coverage[slot] = Some(attribute);
         }
         let count = c.number()?;
         if count > MAX_DIRECTORY as u64 / 40 {
             return Err(invalid("entry count"));
         }
-        let mut entries = Vec::<((String, String), Entry)>::new();
+        let mut entries = Vec::with_capacity((count as usize).min(data.len() / 40));
         let mut next_payload = 8;
+        let mut previous = None;
         for _ in 0..count {
-            let key = (c.string()?, c.string()?);
-            if !coverage.contains(&key.0)
-                || entries.last().is_some_and(|(previous, _)| previous >= &key)
-            {
+            entries.push(u32::try_from(c.at).map_err(|_| invalid("directory bound"))?);
+            let key = c.key()?;
+            if !coverage.contains(&Some(key.0)) || previous.is_some_and(|prior| prior >= key) {
                 return Err(invalid("vocabulary ordering/coverage"));
             }
-            let frequency = c.number()?;
-            let covered_bytes = c.number()?;
-            let n = c.number()?;
+            previous = Some(key);
+            let Entry {
+                frequency,
+                covered_bytes,
+                chunks,
+            } = c.entry()?;
+            let n = chunks.remaining;
             if frequency == 0
                 || frequency > sentences
                 || covered_bytes == 0
@@ -639,19 +699,10 @@ impl PostingIndex {
             {
                 return Err(invalid("frequency or list count"));
             }
-            let mut chunks = Vec::new();
             let mut seen = 0_u64;
             let mut last = None;
             for _ in 0..n {
-                let chunk = Chunk {
-                    offset: c.number()?,
-                    stored: c.number()?,
-                    raw: c.number()?,
-                    count: c.number()?,
-                    first: c.number()?,
-                    last: c.number()?,
-                    hash: c.bytes(32)?.try_into().map_err(|_| invalid("chunk hash"))?,
-                };
+                let chunk = c.chunk()?;
                 if chunk.offset != next_payload
                     || chunk.stored == 0
                     || chunk.stored > (2 * CHUNK) as u64
@@ -675,37 +726,54 @@ impl PostingIndex {
                 seen = seen
                     .checked_add(chunk.count)
                     .ok_or_else(|| invalid("posting count overflow"))?;
-                chunks.push(chunk);
             }
             if seen != frequency {
                 return Err(invalid("incomplete posting list"));
             }
-            entries.push((
-                key,
-                Entry {
-                    frequency,
-                    covered_bytes,
-                    chunks,
-                },
-            ));
         }
         if c.at != data.len() || next_payload != offset as u64 {
             return Err(invalid("unaccounted index bytes"));
         }
+        #[cfg(feature = "bench-instrumentation")]
+        lingrep_core::pipeline_work::add(
+            lingrep_core::pipeline_work::Counter::PostingsDirectoryHeapBytes,
+            std::mem::size_of_val(entries.as_slice()),
+        );
         Ok(Self {
             map,
-            entries,
+            directory_start: offset,
+            entries: entries.into_boxed_slice(),
             coverage,
             total_bytes,
             sentences,
         })
     }
-    fn entry(&self, key: &(String, String)) -> Option<&Entry> {
-        self.entries
-            .binary_search_by(|(candidate, _)| candidate.cmp(key))
-            .ok()
-            .map(|index| &self.entries[index].1)
+
+    fn cursor(&self, at: usize) -> Cursor<'_> {
+        Cursor {
+            data: &self.map[self.directory_start..self.map.len() - 48],
+            at,
+        }
     }
+
+    fn entry_at(&self, offset: u32) -> Entry<ChunkList> {
+        let mut cursor = self.cursor(offset as usize);
+        cursor.key().expect("validated vocabulary key");
+        cursor.entry().expect("validated posting entry")
+    }
+
+    fn entry(&self, key: (&str, &str)) -> Option<Entry<ChunkList>> {
+        self.entries
+            .binary_search_by(|&offset| {
+                self.cursor(offset as usize)
+                    .key()
+                    .expect("validated vocabulary key")
+                    .cmp(&key)
+            })
+            .ok()
+            .map(|index| self.entry_at(self.entries[index]))
+    }
+
     fn decode(&self, chunk: &Chunk) -> Result<Vec<u64>, CorpusError> {
         let bytes = &self.map[chunk.offset as usize..(chunk.offset + chunk.stored) as usize];
         if blake3::hash(bytes).as_bytes() != &chunk.hash {
@@ -765,7 +833,7 @@ impl PostingIndex {
             return None;
         };
         let entry = |term: &lingrep_core::fsm::SentenceFilterTerm| {
-            self.entry(&(term.attribute().to_string(), term.value().to_owned()))
+            self.entry((term.attribute().as_str(), term.value()))
         };
         let (left, right) = (entry(left)?, entry(right)?);
         let incumbent_cost = left
@@ -777,17 +845,17 @@ impl PostingIndex {
         }
         let stored = left
             .chunks
-            .iter()
-            .chain(&right.chunks)
+            .iter(self)
+            .chain(right.chunks.iter(self))
             .map(|chunk| chunk.stored)
             .sum::<u64>();
         if stored > MAX_POSTING_BYTES || stored > incumbent_cost / 16 {
             return None;
         }
-        let load = |entry: &Entry| -> Option<Vec<u64>> {
+        let load = |entry: Entry<ChunkList>| -> Option<Vec<u64>> {
             let mut values = Vec::with_capacity(entry.frequency as usize);
-            for chunk in &entry.chunks {
-                values.extend(self.decode(chunk).ok()?);
+            for chunk in entry.chunks.iter(self) {
+                values.extend(self.decode(&chunk).ok()?);
             }
             Some(values)
         };
@@ -798,8 +866,7 @@ impl PostingIndex {
         Some(Candidates {
             index: Arc::clone(self),
             lists: vec![ListCursor {
-                chunks: Vec::new(),
-                chunk: 0,
+                chunks: ChunkList::default(),
                 values,
                 at: 0,
             }],
@@ -813,44 +880,38 @@ impl PostingIndex {
     ) -> Result<Option<Candidates>, CorpusError> {
         let mut selected = Vec::new();
         let mut total = 0_u64;
-        for clause in filter.clauses() {
+        'clauses: for clause in filter.clauses() {
             let mut best = None;
             for term in clause {
-                if !self.coverage.iter().any(|a| a == term.attribute().as_str()) {
+                if !self.coverage.contains(&Some(term.attribute().as_str())) {
                     return Ok(None);
                 }
-                let key = (
-                    term.attribute().as_str().to_owned(),
-                    term.value().to_owned(),
-                );
-                let Some(entry) = self.entry(&key) else {
-                    best = Some((key, 0));
-                    break;
+                let key = (term.attribute().as_str(), term.value());
+                let Some(entry) = self.entry(key) else {
+                    continue 'clauses;
                 };
                 if best
                     .as_ref()
                     .is_none_or(|(_, cost)| entry.covered_bytes < *cost)
                 {
-                    best = Some((key, entry.covered_bytes));
+                    best = Some((entry.chunks, entry.covered_bytes));
                 }
             }
-            let Some((key, cost)) = best else {
+            let Some((chunks, cost)) = best else {
                 return Ok(None);
             };
             total = total.saturating_add(cost);
-            selected.push(key);
+            selected.push(chunks);
         }
         if self.total_bytes != 0 && total >= self.total_bytes.div_ceil(2) {
             return Ok(None);
         }
-        selected.sort();
-        selected.dedup();
+        selected.sort_unstable_by_key(|chunks| chunks.at);
+        selected.dedup_by_key(|chunks| chunks.at);
         let lists = selected
             .into_iter()
-            .filter_map(|key| self.entry(&key))
-            .map(|e| ListCursor {
-                chunks: e.chunks.clone(),
-                chunk: 0,
+            .map(|chunks| ListCursor {
+                chunks,
                 values: Vec::new(),
                 at: 0,
             })
@@ -862,9 +923,9 @@ impl PostingIndex {
         }))
     }
     pub(crate) fn verify(&self) -> Result<(), CorpusError> {
-        for (_, entry) in &self.entries {
-            for chunk in &entry.chunks {
-                self.decode(chunk)?;
+        for &offset in &self.entries {
+            for chunk in self.entry_at(offset).chunks.iter(self) {
+                self.decode(&chunk)?;
             }
         }
         Ok(())
@@ -901,8 +962,7 @@ fn intersect<'a>(mut left: &'a [u64], mut right: &'a [u64]) -> Vec<u64> {
 }
 
 struct ListCursor {
-    chunks: Vec<Chunk>,
-    chunk: usize,
+    chunks: ChunkList,
     values: Vec<u64>,
     at: usize,
 }
@@ -931,11 +991,12 @@ impl Candidates {
                     next = Some(next.map_or(candidate, |previous: u64| previous.min(candidate)));
                     break;
                 }
-                if list.chunk == list.chunks.len() {
+                let mut chunks = list.chunks;
+                let Some(chunk) = chunks.next(&self.index) else {
                     break;
-                }
-                list.values = self.index.decode(&list.chunks[list.chunk])?;
-                list.chunk += 1;
+                };
+                list.values = self.index.decode(&chunk)?;
+                list.chunks = chunks;
                 list.at = 0;
             }
         }
@@ -1035,9 +1096,14 @@ mod tests {
         )
         .unwrap();
         index.verify().unwrap();
-        let common = index.entry(&("lemma".into(), "common".into())).unwrap();
+        let common = index.entry(("lemma", "common")).unwrap();
         assert_eq!(common.frequency, 69_996);
-        assert_eq!(common.chunks.len(), 2);
+        assert_eq!(common.chunks.remaining, 2);
+        let ordinals = common
+            .chunks
+            .iter(&index)
+            .flat_map(|chunk| index.decode(&chunk).unwrap());
+        assert!(ordinals.eq((2..70_000).filter(|&n| n != 100 && n != 257)));
         assert_eq!(common.covered_bytes, index.total_bytes);
         assert_eq!(
             blake3::hash(&std::fs::read(root.path().join(NAME)).unwrap())
@@ -1099,7 +1165,7 @@ mod tests {
             PostingIndex::open(&root.path().join(NAME), &analysis, &schema_id, &hash, 3).unwrap();
         index.verify().unwrap();
         for (lemma, sentences) in [("a", 2), ("b", 2)] {
-            let entry = index.entry(&("lemma".into(), lemma.into())).unwrap();
+            let entry = index.entry(("lemma", lemma)).unwrap();
             assert_eq!(entry.frequency, sentences, "{lemma}");
         }
     }
@@ -1157,7 +1223,7 @@ mod tests {
             index.verify().unwrap();
             assert_eq!(index.entries.len(), keys.len());
             for key in keys {
-                assert_eq!(index.entry(&(key.into(), key.into())).unwrap().frequency, 1);
+                assert_eq!(index.entry((key, key)).unwrap().frequency, 1);
             }
         }
     }
@@ -1214,10 +1280,20 @@ mod tests {
                 .unwrap(),
         );
         index.verify().unwrap();
-        let rare_key = ("lemma".to_owned(), "rare".to_owned());
-        assert_eq!(index.entry(&rare_key).unwrap().frequency, 1);
+        for ordinal in 0..2048 {
+            let item = index
+                .entry(("lemma", &format!("unique-{ordinal}")))
+                .unwrap();
+            assert_eq!(item.frequency, 1);
+            assert_eq!(item.chunks.iter(&index).next().unwrap().first, ordinal);
+        }
+        assert_eq!(index.entries.len(), 2051);
+        assert!(std::mem::size_of_val(&*index.entries) <= 4 * index.entries.len());
+        let rare_key = ("lemma", "rare");
+        assert_eq!(index.entry(rare_key).unwrap().frequency, 1);
         let mut damaged = std::fs::read(root.path().join(NAME)).unwrap();
-        damaged[index.entry(&rare_key).unwrap().chunks[0].offset as usize] ^= 1;
+        let mut rare = index.entry(rare_key).unwrap();
+        damaged[rare.chunks.next(&index).unwrap().offset as usize] ^= 1;
         std::fs::write(root.path().join("damaged-selected"), damaged).unwrap();
         let selected_index = Arc::new(
             PostingIndex::open(
@@ -1235,6 +1311,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(selected.contains(0).is_err());
+        assert!(selected.contains(17).is_err());
         let bound = query(&schema, "p := [lemma=rare] | [lemma=other].");
         let mut candidates = index
             .candidates(bound.sentence_filter().unwrap())

@@ -43,6 +43,104 @@ correctness is the main risk. Characterize and test:
 Trust weakening, concurrency, unsafe code, and caching or freshness changes do
 not qualify for this fast path even when a local benchmark shows a large gain.
 
+### Count pipeline work in one CLI process
+
+Use an instrumented build to check which operations a query performs. Give
+each invocation a fresh report path. After a successful command, the CLI
+writes all counters, including zeros, to that JSON file. An existing path
+causes an I/O error and the file stays intact.
+
+```bash
+cargo build --locked -p lingrep --bin ling --features bench-instrumentation
+report_dir=$(mktemp -d)
+LINGREP_PIPELINE_WORK="$report_dir/work.json" target/debug/ling matches \
+  --patterns patterns/dependency-structure/basic-dependencies.lx \
+  --json --limit all lingrep/tests/fixtures/ud-ja-authored.conllu >/dev/null
+cat "$report_dir/work.json"
+```
+
+Use `--corpus` with a prepared artifact to measure V1 decoding. The projected
+column count sums physical source columns across blocks. String and UTF-8 byte
+counts cover dictionary values materialized during decoding, including set
+members. Candidate copies count whole clones. Slot and history counts also
+include copies for deduplication. Graph lookups count child and enhanced
+adjacency queries. JSON reuse counts tokens emitted from cached encodings.
+
+Policy counters distinguish matches moved into the result from matches and
+components cloned for publication. Each summary value lookup counts as
+either an insertion (`summary_values_interned`) or a hit
+(`summary_values_reused`). Expanding a key converts a compact group to text.
+`window_partial_keys` counts unranked keys carried across a symbol table
+rollover. `window_rows_materialized` counts named result rows, including rows
+sent to callbacks. Spill counters cover records encoded
+and decoded in both fixed-width window files and sorted count runs, including
+compaction.
+
+Totals include work across workers, retries and speculative execution. Use a
+default build for timing. It omits the counters and ignores
+`LINGREP_PIPELINE_WORK`.
+
+For sorted count runs, `spill_runs` includes both initial and merged runs.
+`spill_merges` counts merged runs, `spill_run_bytes` sums their compressed
+bytes and those of the initial runs, and `spill_peak_pending_keys` records
+the largest pending key count in any one buffer. `postings_directory_heap_bytes`
+counts heap storage for the directory index each time a corpus opens.
+It excludes mapped pages.
+
+### Compare prepared queries on Linux
+
+Use `scripts/bench_prepared.py` to isolate one workload before a
+[catalog campaign](#native-campaigns-on-linux-and-macos). Supply two optimized
+`ling` binaries, a prepared artifact and a new output directory. Build the
+performance tool separately so that its feature flags stay out of timed runs.
+
+```bash
+cargo build --release --locked -p lingrep-perf --features screen --target-dir target/perf-tool
+python3 scripts/bench_prepared.py unique stress.lingcorpus baseline/ling candidate/ling \
+    --estimator target/perf-tool/release/lingrep-perf --cpu 4 --blocks 5 --output target/unique
+```
+
+| Workload | Input |
+|---|---|
+| `open` | Artifact with postings. Measures `corpus inspect`, including startup and JSON output |
+| `zero` | CoNLL-U with no verbs |
+| `unique` | Same as `zero`, with one distinct `newdoc_id` per document |
+| `table` | CoNLL-U with distinct noun surfaces for a table keyed by text and lemma |
+| `repeated` | Soranoha with a repeated author, such as Akutagawa with Vibrato and CWJ |
+| `unidic` | [Japanese GSD](PERFORMANCE_REQUIREMENTS.md#enhanced-graphs-and-japanese-reading-predictors) with lemma, pronunciation and long-unit lemma annotations |
+| `sections` | Markdown with overlapping section labels |
+
+Generate inputs for the first four workloads and the section check in a fresh
+directory. Vary the document count to compare vocabulary sizes.
+
+```bash
+python3 - <<'PY'
+with open("stress.conllu", "x") as out:
+    for i in range(360000):
+        print(f"# newdoc id = doc{i}\n# sent_id = s{i}", file=out)
+        for j in range(5):
+            head = "1\tdep" if j else "0\troot"
+            print(f"{j+1}\tword{i*5+j:07d}\tlemma{i:07d}\tNOUN\t_\t_\t{head}\t_\t_", file=out)
+        print(file=out)
+with open("paper.md", "x") as out:
+    out.write("# Methods {.methods}\n\n猫が鳥を見る。\n\n")
+    out.write("::: {.discussion}\n犬も鳥を見る。\n:::\n\n" * 10000)
+PY
+ling corpus build --input-format conllu --output stress.lingcorpus stress.conllu
+ling corpus build --output sections.lingcorpus paper.md
+```
+
+The script pins both arms to one CPU. It checks each normalized JSONL digest
+and every count table file after timing. Add `--instrumented target/debug/ling`
+to collect `work.json` in a separate untimed run.
+`plan.json` records binary and manifest hashes and the fixed ABBA/BAAB order.
+`runs.jsonl` includes elapsed time, user CPU and peak RSS. Block -1 holds only
+warm-ups, with anonymous, file and shared RSS sampled every 5 ms. Samples can
+miss short peaks. `report.json` gives candidate/baseline ratios and 95% intervals
+for wall time and peak RSS from `lingrep-perf estimate`. Use the
+[pressure harness](#qualify-a-corpus-build-under-memory-pressure) for enforced
+memory limits.
+
 ### Compare text and packed word-vector bundles
 
 Build optimized baseline and candidate `ling` binaries. Pack the same pinned

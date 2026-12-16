@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use compact_str::CompactString;
 use lingrep_core::fsm::{ProjectedKeyField, TokenWindow};
-use lingrep_core::spill::{TempBudget, TempReservation};
+use lingrep_core::spill::{SortedDrain, SortedRunCounts, SpillPolicy, TempBudget, TempReservation};
 use lingrep_core::test_scale::{ScaleKnob, SpillFileGuard};
 use lingrep_core::token_match::{
     AttributeLocator, AttributeValueRef, BoundProjection, TokenSequence,
@@ -18,8 +18,8 @@ use rustc_hash::FxHashMap;
 use tempfile::TempPath;
 
 use crate::summary::{
-    AggregationGroup, FinalizedSummary, OwnedAggregationInput, SummaryAggregator, SummaryPartition,
-    SummaryRow, SummaryRows, VisitError,
+    AggregationGroup, RankedRows, SummaryOrder, SummaryPartition, SummaryRow, SummaryRows,
+    VisitError, rank_counts,
 };
 
 const MAX_WIDTH: usize = 8;
@@ -109,6 +109,11 @@ fn write_run<const N: usize>(
         for word in record {
             writer.write_all(&word.to_le_bytes())?;
         }
+        #[cfg(feature = "bench-instrumentation")]
+        lingrep_core::pipeline_work::add(
+            lingrep_core::pipeline_work::Counter::SpillRecordsEncoded,
+            1,
+        );
     }
     let file = writer
         .into_inner()
@@ -136,6 +141,12 @@ impl<const N: usize> Source<N> {
                 let mut bytes = [0_u8; 4 * ORDER_WORDS];
                 let bytes = &mut bytes[..4 * N];
                 reader.read_exact(bytes)?;
+                #[cfg(feature = "bench-instrumentation")]
+                lingrep_core::pipeline_work::add(
+                    lingrep_core::pipeline_work::Counter::SpillRecordsDecoded,
+                    1,
+                );
+
                 let mut record = [0_u32; N];
                 for (word, bytes) in record.iter_mut().zip(bytes.as_chunks::<4>().0) {
                     *word = u32::from_le_bytes(*bytes);
@@ -221,7 +232,7 @@ const SYMBOL_LIMIT: usize = 8;
 const SYMBOL_LIMIT: usize = 65_536;
 
 pub struct WindowTally {
-    partial: Option<(SummaryAggregator, u64)>,
+    partial: Option<PartialCounts>,
     groups: Vec<WindowGroupTally>,
     budget: Arc<TempBudget>,
     merge_fan_in: usize,
@@ -290,39 +301,43 @@ impl WindowPlan {
         let groups = self
             .groups
             .into_iter()
-            .map(|group| {
-                let width = group
-                    .patterns
-                    .iter()
-                    .map(|pattern| pattern.width)
-                    .max()
-                    .unwrap_or(0);
-                let counter = if width == 1 {
-                    GroupCounter::Unigram {
-                        counts: Vec::new(),
-                        absent: 0,
-                    }
-                } else {
-                    GroupCounter::Windows {
-                        sentence: Vec::new(),
-                        windows: Runs::new(&budget, merge_fan_in),
-                    }
-                };
-                WindowGroupTally {
-                    patterns: group.patterns,
-                    attributes: group.attributes,
-                    width,
-                    symbols: FxHashMap::default(),
-                    key: Vec::new(),
-                    counter,
-                }
-            })
+            .map(|group| group.tally(&budget, merge_fan_in))
             .collect();
         WindowTally {
             partial: None,
             groups,
             budget,
             merge_fan_in,
+        }
+    }
+}
+
+impl WindowGroupPlan {
+    fn tally(self, budget: &Arc<TempBudget>, merge_fan_in: usize) -> WindowGroupTally {
+        let width = self
+            .patterns
+            .iter()
+            .map(|pattern| pattern.width)
+            .max()
+            .unwrap_or(0);
+        let counter = if width == 1 {
+            GroupCounter::Unigram {
+                counts: Vec::new(),
+                absent: 0,
+            }
+        } else {
+            GroupCounter::Windows {
+                sentence: Vec::new(),
+                windows: Runs::new(budget, merge_fan_in),
+            }
+        };
+        WindowGroupTally {
+            patterns: self.patterns,
+            attributes: self.attributes,
+            width,
+            symbols: FxHashMap::default(),
+            key: Vec::new(),
+            counter,
         }
     }
 }
@@ -467,34 +482,60 @@ impl WindowGroupTally {
                 (limit, heaps)
             });
 
-        match self.counter {
+        self.counter
+            .drain_counts(pool, &self.patterns, unkeyed, |index, tokens, count| {
+                let mut record = [0_u32; ORDER_WORDS];
+                record[0] = self.patterns[index].ordinal;
+                record[1] = (!count >> 32) as u32;
+                record[2] = !count as u32;
+                for (slot, symbol) in record[3..].iter_mut().zip(tokens) {
+                    *slot = ranks[*symbol as usize];
+                }
+                if let Some((limit, heaps)) = &mut top_rows {
+                    let heap = &mut heaps[index];
+                    if heap.len() < *limit {
+                        heap.push(record);
+                    } else if let Some(mut worst) = heap.peek_mut()
+                        && record < *worst
+                    {
+                        *worst = record;
+                    }
+                } else {
+                    ordered.push(pool, record)?;
+                }
+                Ok(())
+            })?;
+        if let Some((_, heaps)) = top_rows {
+            for record in heaps.into_iter().flatten() {
+                ordered.push(pool, record)?;
+            }
+        }
+        Ok(FinalizedGroup {
+            patterns: self.patterns,
+            attributes: self.attributes.len(),
+            values,
+        })
+    }
+}
+
+impl GroupCounter {
+    fn drain_counts(
+        self,
+        pool: &rayon::ThreadPool,
+        patterns: &[Pattern],
+        unkeyed: &mut u64,
+        mut emit: impl FnMut(usize, &[u32], u64) -> io::Result<()>,
+    ) -> io::Result<()> {
+        match self {
             GroupCounter::Unigram { counts, absent } => {
-                *unkeyed += absent.saturating_mul(self.patterns.len() as u64);
+                *unkeyed += absent.saturating_mul(patterns.len() as u64);
                 for (slot, count) in counts.into_iter().enumerate() {
                     if count == 0 {
                         continue;
                     }
                     let symbol = FIRST_SYMBOL + slot as u32;
-                    let rank = ranks[symbol as usize];
-                    let inverted = !count;
-                    for (index, pattern) in self.patterns.iter().enumerate() {
-                        let mut record = [0_u32; ORDER_WORDS];
-                        record[0] = pattern.ordinal;
-                        record[1] = (inverted >> 32) as u32;
-                        record[2] = inverted as u32;
-                        record[3] = rank;
-                        if let Some((limit, heaps)) = &mut top_rows {
-                            let heap = &mut heaps[index];
-                            if heap.len() < *limit {
-                                heap.push(record);
-                            } else if let Some(mut worst) = heap.peek_mut()
-                                && record < *worst
-                            {
-                                *worst = record;
-                            }
-                        } else {
-                            ordered.push(pool, record)?;
-                        }
+                    for index in 0..patterns.len() {
+                        emit(index, &[symbol], count)?;
                     }
                 }
             }
@@ -506,7 +547,7 @@ impl WindowGroupTally {
                                  counts: &mut [u64; MAX_WIDTH + 1],
                                  from: usize|
                  -> io::Result<()> {
-                    for (index, pattern) in self.patterns.iter().enumerate() {
+                    for (index, pattern) in patterns.iter().enumerate() {
                         let count = counts[pattern.width];
                         if pattern.width <= from || count == 0 {
                             continue;
@@ -516,26 +557,7 @@ impl WindowGroupTally {
                             *unkeyed += count;
                             continue;
                         }
-                        let inverted = !count;
-                        let mut record = [0_u32; ORDER_WORDS];
-                        record[0] = pattern.ordinal;
-                        record[1] = (inverted >> 32) as u32;
-                        record[2] = inverted as u32;
-                        for (slot, symbol) in record[3..].iter_mut().zip(tokens) {
-                            *slot = ranks[*symbol as usize];
-                        }
-                        if let Some((limit, heaps)) = &mut top_rows {
-                            let heap = &mut heaps[index];
-                            if heap.len() < *limit {
-                                heap.push(record);
-                            } else if let Some(mut worst) = heap.peek_mut()
-                                && record < *worst
-                            {
-                                *worst = record;
-                            }
-                        } else {
-                            ordered.push(pool, record)?;
-                        }
+                        emit(index, tokens, count)?;
                     }
                     counts[from + 1..].fill(0);
                     Ok(())
@@ -560,16 +582,59 @@ impl WindowGroupTally {
                 drop(windows);
             }
         }
-        if let Some((_, heaps)) = top_rows {
-            for record in heaps.into_iter().flatten() {
-                ordered.push(pool, record)?;
-            }
+        Ok(())
+    }
+}
+
+// Field names are fixed by the pattern. Only its ordinal and ordered values
+// cross a vocabulary boundary. Symbol IDs never escape their source group.
+struct PartialCounts {
+    counts: SortedRunCounts<(u32, Vec<String>)>,
+    policy: SpillPolicy,
+    unkeyed: u64,
+}
+
+impl PartialCounts {
+    fn absorb(&mut self, pool: &rayon::ThreadPool, mut group: WindowGroupTally) -> io::Result<()> {
+        if let GroupCounter::Windows { windows, .. } = &mut group.counter {
+            windows.merge_fan_in = self.policy.merge_fan_in;
         }
-        Ok(FinalizedGroup {
-            patterns: self.patterns,
-            attributes: self.attributes.len(),
-            values,
-        })
+        let mut symbols = vec![Box::<[u8]>::default(); group.symbols.len()];
+        for (value, id) in group.symbols {
+            symbols[(id - FIRST_SYMBOL) as usize] = value;
+        }
+        group.counter.drain_counts(
+            pool,
+            &group.patterns,
+            &mut self.unkeyed,
+            |index, tokens, count| {
+                #[cfg(feature = "bench-instrumentation")]
+                lingrep_core::pipeline_work::add(
+                    lingrep_core::pipeline_work::Counter::WindowPartialKeys,
+                    1,
+                );
+                let pattern = &group.patterns[index];
+                let mut values = Vec::with_capacity(pattern.names.len());
+                for token in tokens {
+                    let bytes = &symbols[(*token - FIRST_SYMBOL) as usize];
+                    for value in bytes
+                        .split(|b| *b == VALUE_END)
+                        .take(group.attributes.len())
+                    {
+                        values.push(
+                            std::str::from_utf8(value)
+                                .map_err(|_| io::Error::other("window symbol is not UTF-8"))?
+                                .to_owned(),
+                        );
+                    }
+                }
+                self.counts.add(
+                    (pattern.ordinal, values),
+                    usize::try_from(count)
+                        .map_err(|_| io::Error::other("window count exceeds usize"))?,
+                )
+            },
+        )
     }
 }
 
@@ -589,77 +654,75 @@ impl WindowTally {
             .iter()
             .any(|group| group.symbols.len() >= SYMBOL_LIMIT)
         {
-            if self.partial.is_none() {
-                // The shard can compact its runs while the next local window merge reads.
+            let partial = if let Some(current) = &mut self.partial {
+                current
+            } else {
+                // A partial count run can compact while the local counter reads.
                 self.merge_fan_in = (self.merge_fan_in.saturating_sub(1) / 2).max(2);
-                for group in &mut self.groups {
-                    if let GroupCounter::Windows { windows, .. } = &mut group.counter {
-                        windows.merge_fan_in = self.merge_fan_in;
-                    }
+                let policy = SpillPolicy {
+                    // Overlapping windows can repeat long surfaces across many keys.
+                    max_pending_bytes: 8 << 20,
+                    max_pending_keys: SYMBOL_LIMIT,
+                    merge_fan_in: self.merge_fan_in,
+                };
+                self.partial.insert(PartialCounts {
+                    counts: SortedRunCounts::with_policy(policy, Arc::clone(&self.budget))?,
+                    policy,
+                    unkeyed: 0,
+                })
+            };
+            for group in &mut self.groups {
+                if group.symbols.len() < SYMBOL_LIMIT {
+                    continue;
                 }
+                let next = WindowGroupPlan {
+                    patterns: group.patterns.clone(),
+                    attributes: group.attributes.clone(),
+                }
+                .tally(&self.budget, self.merge_fan_in);
+                partial.absorb(pool, std::mem::replace(group, next))?;
             }
-            let next = WindowPlan {
-                groups: self
-                    .groups
-                    .iter()
-                    .map(|group| WindowGroupPlan {
-                        patterns: group.patterns.clone(),
-                        attributes: group.attributes.clone(),
-                    })
-                    .collect(),
-            }
-            .tally(Arc::clone(&self.budget), self.merge_fan_in);
-            let completed = std::mem::replace(self, next);
-            self.partial = Some(completed.merge_partial(pool)?);
         }
         Ok(total)
-    }
-
-    // A local runner-up can win globally. Drain every row before applying top.
-    fn merge_partial(mut self, pool: &rayon::ThreadPool) -> io::Result<(SummaryAggregator, u64)> {
-        let (mut aggregation, mut unkeyed) = self.partial.take().unwrap_or_else(|| {
-            (
-                SummaryAggregator::with_shared_budget(
-                    SYMBOL_LIMIT.min(8192),
-                    self.merge_fan_in,
-                    1,
-                    Arc::clone(&self.budget),
-                ),
-                0,
-            )
-        });
-        let mut local = self.finish_local(pool, None)?;
-        unkeyed += local.unkeyed;
-        local.visit(None, |row| {
-            let AggregationGroup::Key(fields) = row.group else {
-                return Err(io::Error::other("expected a token-window key"));
-            };
-            let count = usize::try_from(row.count)
-                .map_err(|_| io::Error::other("window count exceeds usize"))?;
-            aggregation.add_group(
-                row.partition,
-                OwnedAggregationInput::Key(fields),
-                None,
-                count,
-            )
-        })?;
-        Ok((aggregation, unkeyed))
     }
 
     pub fn finalize(
         self,
         pool: &rayon::ThreadPool,
         top: Option<u64>,
+    ) -> io::Result<RankedRows<FinalizedWindows>> {
+        RankedRows::prepare(top, |limit| self.finish(pool, limit))
+    }
+
+    fn finish(
+        mut self,
+        pool: &rayon::ThreadPool,
+        top: Option<u64>,
     ) -> io::Result<FinalizedWindows> {
-        if self.partial.is_none() {
+        let Some(mut partial) = self.partial.take() else {
             return self.finish_local(pool, top);
+        };
+        let mut names = BTreeMap::new();
+        for group in self.groups {
+            for pattern in &group.patterns {
+                names.insert(u64::from(pattern.ordinal), pattern.names.clone());
+            }
+            partial.absorb(pool, group)?;
         }
-        let budget = Arc::clone(&self.budget);
-        let (aggregate, unkeyed) = self.merge_partial(pool)?;
+        let ordered = rank_counts(
+            partial.counts.into_sorted_drain()?,
+            partial.policy,
+            Arc::clone(&self.budget),
+            top,
+            |(ordinal, values)| Ok((SummaryPartition::pattern(u64::from(ordinal)), values)),
+        )?;
         Ok(FinalizedWindows {
-            rows: WindowRows::Merged(aggregate.finalize_top(top)?),
-            unkeyed,
-            budget,
+            rows: WindowRows::Merged {
+                ordered: Box::new(ordered),
+                names,
+            },
+            unkeyed: partial.unkeyed,
+            budget: self.budget,
         })
     }
 
@@ -709,7 +772,10 @@ enum WindowRows {
         groups: Vec<FinalizedGroup>,
         ordered: Sorted<ORDER_WORDS>,
     },
-    Merged(FinalizedSummary),
+    Merged {
+        ordered: Box<SortedDrain<SummaryOrder<Vec<String>>>>,
+        names: BTreeMap<u64, Vec<CompactString>>,
+    },
 }
 
 pub struct FinalizedWindows {
@@ -736,7 +802,49 @@ impl SummaryRows for FinalizedWindows {
         mut visitor: impl FnMut(SummaryRow) -> Result<(), E>,
     ) -> Result<u64, VisitError<E>> {
         let (groups, ordered) = match &mut self.rows {
-            WindowRows::Merged(summary) => return summary.visit(top, visitor),
+            WindowRows::Merged { ordered, names } => {
+                let mut previous = None;
+                let mut rank = 0;
+                let mut emitted = 0;
+                while let Some((entry, _)) = ordered.next_entry()? {
+                    let ordinal = entry.partition.pattern_ordinal;
+                    if previous != Some(ordinal) {
+                        previous = Some(ordinal);
+                        rank = 0;
+                    }
+                    rank += 1;
+                    if top.is_some_and(|limit| rank > limit) {
+                        continue;
+                    }
+                    let schema = names
+                        .get(&ordinal)
+                        .ok_or_else(|| io::Error::other("unknown window pattern"))?;
+                    if schema.len() != entry.group.len() {
+                        return Err(io::Error::other("window key width mismatch").into());
+                    }
+                    let fields = schema
+                        .iter()
+                        .cloned()
+                        .zip(entry.group)
+                        .map(|(name, value)| ProjectedKeyField { name, value })
+                        .collect();
+
+                    #[cfg(feature = "bench-instrumentation")]
+                    lingrep_core::pipeline_work::add(
+                        lingrep_core::pipeline_work::Counter::WindowRowsMaterialized,
+                        1,
+                    );
+                    visitor(SummaryRow {
+                        partition: entry.partition,
+                        rank,
+                        group: AggregationGroup::Key(fields),
+                        count: entry.count as u64,
+                    })
+                    .map_err(VisitError::Visitor)?;
+                    emitted += 1;
+                }
+                return Ok(emitted);
+            }
             WindowRows::Local { groups, ordered } => (groups, ordered),
         };
         let mut current: Option<(usize, usize)> = None;
@@ -774,6 +882,12 @@ impl SummaryRows for FinalizedWindows {
                     });
                 }
             }
+
+            #[cfg(feature = "bench-instrumentation")]
+            lingrep_core::pipeline_work::add(
+                lingrep_core::pipeline_work::Counter::WindowRowsMaterialized,
+                1,
+            );
             visitor(SummaryRow {
                 partition: SummaryPartition::pattern(u64::from(pattern.ordinal)),
                 rank,
@@ -876,6 +990,157 @@ mod tests {
     }
 
     #[test]
+    fn long_bigrams_spill_before_the_partial_key_limit() {
+        use lingrep_core::fsm::WindowKeyField;
+        use lingrep_core::token_match::{
+            AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
+        };
+        let key = AttributeKey::new("text").unwrap();
+        let schema =
+            TokenSchema::new([SchemaAttribute::new("text", AttributeKind::Scalar).unwrap()])
+                .unwrap();
+        let projection = schema.bind_projection([key.clone()]).unwrap();
+        let windows = [TokenWindow {
+            name: "pair".into(),
+            width: 2,
+            key: (0..2)
+                .map(|position| WindowKeyField {
+                    name: format!("w{position}").into(),
+                    position,
+                    attribute: key.clone(),
+                })
+                .collect(),
+        }];
+        let plan =
+            WindowPlan::new(&windows, &BTreeMap::from([("pair".into(), 0)]), &projection).unwrap();
+        let local_bytes = (SYMBOL_LIMIT * MAX_WIDTH * size_of::<u32>()) as u64;
+        let mut tally = plan.tally(Arc::new(TempBudget::new(local_bytes)), 4);
+        // Eight symbols start rollover, but the seven pairs fit by count alone.
+        let input = BoundTokenSentence::from_projected_values(
+            &projection,
+            SYMBOL_LIMIT,
+            (0..SYMBOL_LIMIT)
+                .map(|i| Some(format!("{i}{}", "x".repeat(1 << 20)).into()))
+                .collect(),
+        )
+        .unwrap();
+        let error = tally.push(&pool(), &input).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(tally.partial.is_some());
+    }
+
+    #[test]
+    fn repeated_window_rollovers_preserve_order_fields_and_unkeyed_counts() {
+        use lingrep_core::fsm::WindowKeyField;
+        use lingrep_core::token_match::{
+            AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
+        };
+        let keys = ["text", "upos"].map(|s| AttributeKey::new(s).unwrap());
+        let schema = TokenSchema::new(
+            ["text", "upos"].map(|name| SchemaAttribute::new(name, AttributeKind::Scalar).unwrap()),
+        )
+        .unwrap();
+        let projection = schema.bind_projection(keys.clone()).unwrap();
+        let windows = [1, 2].map(|width| TokenWindow {
+            name: format!("w{width}").into(),
+            width,
+            key: (0..width)
+                .flat_map(|position| {
+                    keys.iter().map(move |key| WindowKeyField {
+                        name: format!("{}-{position}", key.as_str()).into(),
+                        position,
+                        attribute: key.clone(),
+                    })
+                })
+                .collect(),
+        });
+        let pool = pool();
+        for top in [None, Some(1), Some(3), Some(100)] {
+            let plan = WindowPlan::new(
+                &windows,
+                &BTreeMap::from([("w1".into(), 1), ("w2".into(), 0)]),
+                &projection,
+            )
+            .unwrap();
+            let mut tally = plan.tally(Arc::new(TempBudget::new(u64::MAX)), 4);
+            let mut expected = BTreeMap::new();
+            let mut missing = 0;
+            for round in 0..6 {
+                let mut sentence = vec![
+                    String::new(),
+                    "猫".to_owned(),
+                    "a".to_owned(),
+                    "a\0b".to_owned(),
+                    "猫".to_owned(),
+                ];
+                sentence.extend((0..9).map(|n| format!("{round}-{n}")));
+                let fields = sentence
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| [Some(s.clone()), (i != 6).then(|| "NOUN".to_owned())])
+                    .collect::<Vec<_>>();
+                for (ordinal, width) in [(1u64, 1), (0, 2)] {
+                    for tokens in fields.windows(width) {
+                        if let Some(values) =
+                            tokens.iter().flatten().cloned().collect::<Option<Vec<_>>>()
+                        {
+                            *expected.entry((ordinal, values)).or_insert(0u64) += 1;
+                        } else {
+                            missing += 1;
+                        }
+                    }
+                }
+                let input = BoundTokenSentence::from_projected_values(
+                    &projection,
+                    fields.len(),
+                    fields
+                        .into_iter()
+                        .flatten()
+                        .map(|v| v.map(Into::into))
+                        .collect(),
+                )
+                .unwrap();
+                tally.push(&pool, &input).unwrap();
+            }
+            let mut ordered = expected
+                .into_iter()
+                .map(|((part, values), count)| (part, Reverse(count), values))
+                .collect::<Vec<_>>();
+            ordered.sort();
+            let mut ranks = [0u64; 2];
+            let expected = ordered
+                .into_iter()
+                .filter_map(|(part, Reverse(count), values)| {
+                    let rank = &mut ranks[part as usize];
+                    *rank += 1;
+                    if top.is_some_and(|n| *rank > n) {
+                        return None;
+                    }
+                    let fields = windows[1 - part as usize]
+                        .key
+                        .iter()
+                        .zip(values)
+                        .map(|(k, value)| ProjectedKeyField {
+                            name: k.name.clone(),
+                            value,
+                        })
+                        .collect();
+                    Some((part, *rank, count, AggregationGroup::Key(fields)))
+                })
+                .collect::<Vec<_>>();
+            let mut rows = tally.finalize(&pool, top).unwrap();
+            assert_eq!(rows.source().records_unkeyed(), missing);
+            let mut actual = vec![];
+            rows.visit(|r| -> io::Result<()> {
+                actual.push((r.partition.pattern_ordinal, r.rank, r.count, r.group));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn window_vocabulary_rollover_merges_before_top_and_preserves_absences() {
         use lingrep_core::fsm::WindowKeyField;
         use lingrep_core::token_match::{
@@ -914,10 +1179,10 @@ mod tests {
             assert!(tally.groups[0].symbols.is_empty());
         }
         let mut finalized = tally.finalize(&pool, Some(1)).unwrap();
-        assert_eq!(finalized.records_unkeyed(), 32);
+        assert_eq!(finalized.source().records_unkeyed(), 32);
         let mut rows = Vec::new();
         finalized
-            .visit(Some(1), |row| -> io::Result<()> {
+            .visit(|row| -> io::Result<()> {
                 rows.push(row);
                 Ok(())
             })
@@ -1005,10 +1270,10 @@ mod tests {
         let mut tally = plan.tally(Arc::new(TempBudget::new(u64::MAX)), 4);
         assert_eq!(tally.push(&pool, &sentence).unwrap(), 6);
         let mut finalized = tally.finalize(&pool, None).unwrap();
-        assert_eq!(finalized.records_unkeyed(), 1);
+        assert_eq!(finalized.source().records_unkeyed(), 1);
         let mut rows = Vec::new();
         finalized
-            .visit(None, |row| -> Result<(), std::convert::Infallible> {
+            .visit(|row| -> Result<(), std::convert::Infallible> {
                 rows.push((row.partition, row.rank, row.group, row.count));
                 Ok(())
             })

@@ -268,7 +268,7 @@ fn a_policy_free_catalog_hands_its_partition_to_the_inner_sink() {
 }
 
 /// Records the derived fields exposed to an opting-in sink.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq, Eq)]
 struct ReadingRecords {
     /// One entry per record: published name, span, unit, key, tags.
     pushed: Vec<PublishedRecord>,
@@ -336,6 +336,10 @@ impl MatchSink for PartitionReadingRecords {
 
 impl MatchSink for ReadingRecords {
     type Error = ExecutionError;
+
+    fn wants_parallel_records_partition(&self) -> bool {
+        true
+    }
 
     fn push(
         &mut self,
@@ -749,4 +753,216 @@ fn the_sink_refuses_positions_from_a_different_catalog() {
         sink.into_inner().pushed.is_empty(),
         "nothing is published from a sentence the engine declined to judge"
     );
+}
+
+mod routes {
+    use super::*;
+    use lingrep_core::execution::{
+        BlockMatcher, BlockSentenceRecords, PolicySelection, Publication,
+    };
+    use lingrep_core::fsm::{BoundCatalog, BoundExecutionError, MatchResourceError};
+    use lingrep_core::token_match::{BoundTokenSentence, TokenSchema};
+    use proptest::prelude::*;
+
+    fn bound(source: &str) -> BoundCatalog {
+        let schema = TokenSchema::from_keys(["text", "dep.head", "dep.rel"])
+            .expect("valid dependency schema");
+        crate::policy_helpers::matcher_for(source)
+            .bind(&schema)
+            .expect("valid policy catalog")
+    }
+
+    fn sentence(catalog: &BoundCatalog, words: &[&str]) -> BoundTokenSentence {
+        let values = words
+            .iter()
+            .enumerate()
+            .flat_map(|(index, word)| {
+                catalog.projection().keys().iter().map(move |key| {
+                    let value = match (key.as_str(), index) {
+                        ("dep.head", 0) => "0",
+                        ("dep.head", _) => "1",
+                        ("dep.rel", 0) => "root",
+                        ("dep.rel", _) => "obj",
+                        _ => *word,
+                    };
+                    Some(value.into())
+                })
+            })
+            .collect();
+        BoundTokenSentence::from_projected_values(catalog.projection(), words.len(), values)
+            .expect("sentence fits the bound projection")
+    }
+
+    const SOURCE: &str = r#"
+        fragment tail := [text=z].
+        key: [$h.text]
+        linked := h:[text=a] where $h -[obj]-> d:[].
+        lexicon words by [text] := {"a", "ab"}.
+        carrier := [text=c] [text=z].
+        policy
+          admit @carrier terminal: {exact: true, anchor: sentence_end}.
+          detach @carrier with: @tail, relation: at_end, evidence: raw.
+        end
+    "#;
+
+    fn pool() -> rayon::ThreadPool {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("create a two-worker pool")
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        #[test]
+        fn partition_and_block_publication_match_serial_records_and_stats(
+            batch in prop::collection::vec(
+                prop::collection::vec(prop::sample::select(vec!["a", "b", "c", "z", "という"]), 1..8),
+                1..9,
+            ),
+        ) {
+            let pool = pool();
+            for source in [SOURCE, FIXED_WIDTH_ANCHOR, "a := [text=a]."] {
+                let catalog = bound(source);
+                for selection in [PolicySelection::Apply, PolicySelection::Raw] {
+                    compare_routes(&pool, &catalog, &batch, selection);
+                }
+            }
+        }
+    }
+
+    fn compare_routes(
+        pool: &rayon::ThreadPool,
+        catalog: &BoundCatalog,
+        batch: &[Vec<&str>],
+        selection: PolicySelection,
+    ) {
+        let sentences: Vec<_> = batch.iter().map(|words| sentence(catalog, words)).collect();
+        let locations: Vec<_> = (0..sentences.len() as u64).map(located).collect();
+        let found: Vec<_> = sentences
+            .iter()
+            .map(|s| {
+                catalog
+                    .find_matches(s)
+                    .expect("match each generated sentence")
+            })
+            .collect();
+        let sink = || {
+            PolicySink::with_selection(
+                ReadingRecords::default(),
+                catalog.catalog_policy().clone(),
+                catalog.anchor_evaluator(),
+                selection,
+            )
+        };
+        let mut serial = sink().with_trace(2);
+        let mut expected = Vec::new();
+        for ((location, sentence), matches) in locations.iter().zip(&sentences).zip(&found) {
+            expected.push(
+                serial
+                    .push(location, sentence, matches)
+                    .expect("serial publication"),
+            );
+        }
+
+        let cancel = CancellationFlag::new();
+        let mut parallel = sink();
+        let (controls, cancelled) = parallel
+            .push_partition(pool, &locations, &sentences, &found, &cancel)
+            .expect("partition publication");
+        assert!(!cancelled);
+        assert_eq!(&controls, &expected);
+        assert_eq!(parallel.inner(), serial.inner());
+        assert_eq!(parallel.stats(), serial.stats());
+        assert_eq!(parallel.program_stats(), serial.program_stats());
+
+        let cancelled = CancellationFlag::new();
+        cancelled.cancel();
+        let skipped = parallel
+            .push_partition(pool, &locations, &sentences, &found, &cancelled)
+            .expect("cancelled partition");
+        assert_eq!(skipped, (Vec::new(), true));
+        assert_eq!(parallel.inner(), serial.inner());
+        assert_eq!(parallel.stats(), serial.stats());
+        assert_eq!(parallel.program_stats(), serial.program_stats());
+
+        let block =
+            BlockMatcher::new(catalog, selection.into(), &cancel).expect("block-eligible catalog");
+        let mut received = ReadingRecords::default();
+        let mut controls = Vec::new();
+        let summary = block
+            .evaluate_block(
+                &sentences,
+                &block.new_batch_budget(),
+                |index, sentence, records| {
+                    controls.push(match records {
+                        BlockSentenceRecords::Raw(matches) => {
+                            received.push(&locations[index], sentence, &matches)?
+                        }
+                        BlockSentenceRecords::Published(records) => {
+                            received.push_records(&locations[index], sentence, records)?
+                        }
+                    });
+                    Ok::<_, ExecutionError>(())
+                },
+            )
+            .expect("block publication");
+        assert_eq!(controls, expected);
+        assert_eq!(&received, serial.inner());
+        assert_eq!(summary.policy_stats, serial.stats());
+        assert_eq!(&summary.program_stats, serial.program_stats());
+        assert_eq!(
+            summary.matches_found,
+            found.iter().map(Vec::len).sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn partition_anchor_failure_leaves_output_and_statistics_unchanged() {
+        let catalog = bound(FIXED_WIDTH_ANCHOR);
+        let sentences = [sentence(&catalog, &["という", "x", "x"])];
+        let found = [catalog
+            .find_matches(&sentences[0])
+            .expect("match the anchored sentence")];
+        let mut sink = PolicySink::new(
+            ReadingRecords::default(),
+            catalog.catalog_policy().clone(),
+            anchor_free(),
+        );
+        let before = sink.program_stats().clone();
+        let pool = pool();
+        let result = sink.push_partition(
+            &pool,
+            &[location()],
+            &sentences,
+            &found,
+            &CancellationFlag::new(),
+        );
+        assert!(matches!(result, Err(ExecutionError::PolicyAnchor(_))));
+        assert_eq!(sink.stats(), Default::default());
+        assert_eq!(sink.program_stats(), &before);
+        assert_eq!(sink.inner(), &ReadingRecords::default());
+    }
+
+    #[test]
+    fn cancellation_and_policy_diagnostics_preclude_block_publication() {
+        let catalog = bound(SOURCE);
+        let cancel = CancellationFlag::new();
+        let apply = Publication::from(PolicySelection::Apply);
+        assert!(BlockMatcher::new(&catalog, apply.with_trace(1), &cancel).is_none());
+        assert!(BlockMatcher::new(&catalog, apply.with_policy_drops(true), &cancel).is_none());
+        let block = BlockMatcher::new(&catalog, apply, &cancel).expect("block-eligible catalog");
+        cancel.cancel();
+        let result = block.evaluate_block(
+            &[sentence(&catalog, &["a", "b"])],
+            &block.new_batch_budget(),
+            |_, _, _| -> Result<(), ExecutionError> { panic!("published after cancellation") },
+        );
+        assert!(matches!(
+            result,
+            Err(ExecutionError::Matching(BoundExecutionError::Resource(
+                MatchResourceError::Cancelled
+            )))
+        ));
+    }
 }

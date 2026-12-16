@@ -2982,6 +2982,27 @@ impl ProvenanceView {
     pub fn region_spans_in_span_order(
         &self,
     ) -> impl futures::Stream<Item = Result<RegionSpanRow, CorpusError>> + Send + '_ {
+        self.region_span_pages(
+            "SELECT span_id, CASE WHEN length(CAST(label AS BLOB)) <= 65536 THEN label END AS label,
+                    first_sentence, end_sentence
+             FROM region_spans WHERE span_id >= ? ORDER BY span_id LIMIT 256",
+        )
+    }
+
+    pub(crate) fn covered_region_spans(
+        &self,
+    ) -> impl futures::Stream<Item = Result<RegionSpanRow, CorpusError>> + Send + '_ {
+        self.region_span_pages(
+            "SELECT span_id, label, first_sentence, end_sentence
+             FROM region_spans JOIN section_coverage USING (label)
+             WHERE span_id >= ? ORDER BY span_id LIMIT 256",
+        )
+    }
+
+    fn region_span_pages(
+        &self,
+        query: &'static str,
+    ) -> impl futures::Stream<Item = Result<RegionSpanRow, CorpusError>> + Send + '_ {
         let rows = futures::stream::try_unfold(
             (Some(i64::MIN), std::collections::VecDeque::new()),
             move |(mut next, mut buffered): (
@@ -2992,8 +3013,11 @@ impl ProvenanceView {
                     let Some(first) = next else {
                         return Ok(None);
                     };
-                    let page = sqlx::query("SELECT span_id,CASE WHEN length(CAST(label AS BLOB))<=65536 THEN label END AS label,first_sentence,end_sentence FROM region_spans WHERE span_id>=? ORDER BY span_id LIMIT 256")
-                        .bind(first).fetch_all(&self.pool).await.map_err(database)?;
+                    let page = sqlx::query(query)
+                        .bind(first)
+                        .fetch_all(&self.pool)
+                        .await
+                        .map_err(database)?;
                     let Some(last) = page.last() else {
                         return Ok(None);
                     };

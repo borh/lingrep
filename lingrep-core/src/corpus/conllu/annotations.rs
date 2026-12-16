@@ -1,5 +1,6 @@
 use crate::token_match::{AttributeKey, AttributeKind, ProjectedAttributeValue as Cell};
 use compact_str::CompactString;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 const UNIDIC: [&str; 10] = [
@@ -72,59 +73,80 @@ fn misc_suffix(name: &str) -> String {
     hex
 }
 
-fn unique<'a>(entries: &'a [CompactString], name: &str) -> Option<&'a str> {
+fn unique<'a>(entries: &'a [impl AsRef<str>], name: &str) -> Option<&'a str> {
     let mut values = values(entries, name);
     let first = values.next()?;
     values.all(|v| v == first).then_some(first)
 }
 
-fn values<'a, 'b>(
-    entries: &'a [CompactString],
+fn values<'a, 'b, T: AsRef<str>>(
+    entries: &'a [T],
     name: &'b str,
-) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
+) -> impl Iterator<Item = &'a str> + use<'a, 'b, T> {
     entries
         .iter()
-        .filter_map(move |entry| entry.strip_prefix(name)?.strip_prefix('='))
+        .filter_map(move |entry| entry.as_ref().strip_prefix(name)?.strip_prefix('='))
 }
 
-struct UnidicRecord {
-    fields: [CompactString; 10],
-    components: Option<[Vec<CompactString>; 8]>,
+struct UnidicRecord<'a> {
+    fields: [Cow<'a, str>; 10],
+    packed: bool,
 }
 
-fn unidic(entries: &[CompactString]) -> Option<UnidicRecord> {
+impl UnidicRecord<'_> {
+    fn scalar(&self, index: usize) -> Option<CompactString> {
+        if self.packed && index < 8 {
+            return None;
+        }
+        self.fields
+            .get(index)
+            .filter(|v| !v.is_empty())
+            .map(CompactString::new)
+    }
+
+    fn components(&self, index: usize) -> Vec<CompactString> {
+        if !self.packed || index >= 8 {
+            return Vec::new();
+        }
+        self.fields[index]
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(CompactString::new)
+            .collect()
+    }
+}
+
+fn unidic(entries: &[impl AsRef<str>]) -> Option<UnidicRecord<'_>> {
     let mut rest = unique(entries, "UnidicInfo")?;
-    let mut fields = std::array::from_fn(|_| CompactString::default());
+    let mut fields = [const { Cow::Borrowed("") }; 10];
     for (i, field) in fields.iter_mut().enumerate() {
         if i > 0 {
             rest = rest.strip_prefix(',')?;
         }
-        if let Some(mut quoted) = rest.strip_prefix('"') {
-            loop {
-                let (text, after) = quoted.split_once('"')?;
-                field.push_str(text);
-                if let Some(more) = after.strip_prefix('"') {
-                    field.push('"');
-                    quoted = more;
-                } else {
-                    rest = after;
-                    break;
-                }
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let (first, mut after) = quoted.split_once('"')?;
+            *field = Cow::Borrowed(first);
+            while let Some(more) = after.strip_prefix('"') {
+                let (text, tail) = more.split_once('"')?;
+                field.to_mut().push('"');
+                field.to_mut().push_str(text);
+                after = tail;
             }
+            rest = after;
         } else {
             let (value, after) = rest.split_at(rest.find(',').unwrap_or(rest.len()));
             if value.contains('"') {
                 return None;
             }
-            field.push_str(value);
+            *field = Cow::Borrowed(value);
             rest = after;
         }
     }
     if !rest.is_empty() {
         return None;
     }
-    let mut components = None;
-    if fields[0].contains(';') && !fields[..8].iter().any(|f| f.contains("\\;")) {
+    let packed = fields[0].contains(';') && !fields[..8].iter().any(|f| f.contains("\\;"));
+    if packed {
         let size = fields[0].split(';').count();
         if !fields[..8]
             .iter()
@@ -132,21 +154,13 @@ fn unidic(entries: &[CompactString]) -> Option<UnidicRecord> {
         {
             return None;
         }
-        components = Some(std::array::from_fn(|i| {
-            fields[i]
-                .split(';')
-                .filter(|s| !s.is_empty())
-                .map(CompactString::new)
-                .collect()
-        }));
-        fields[..8].fill(CompactString::default());
     } else if fields[..8].iter().any(|f| f.contains(';') && f != ";") {
         return None;
     }
-    Some(UnidicRecord { fields, components })
+    Some(UnidicRecord { fields, packed })
 }
 
-fn morphemes(entries: &[CompactString]) -> Option<(&str, &str)> {
+fn morphemes(entries: &[impl AsRef<str>]) -> Option<(&str, &str)> {
     let segments = unique(entries, "MSeg")?;
     let glosses = unique(entries, "MGloss")?;
     if segments.split(['-', '=']).any(str::is_empty)
@@ -178,9 +192,9 @@ pub fn feature_value_key(feature: &str) -> Option<AttributeKey> {
     AttributeKey::new(key).ok()
 }
 
-pub struct AnnotationRow<'a> {
-    entries: &'a [CompactString],
-    record: std::cell::OnceCell<Option<UnidicRecord>>,
+pub struct AnnotationRow<'a, T = CompactString> {
+    entries: &'a [T],
+    record: std::cell::OnceCell<Option<UnidicRecord<'a>>>,
 }
 
 impl<'a> AnnotationRow<'a> {
@@ -190,7 +204,18 @@ impl<'a> AnnotationRow<'a> {
             record: std::cell::OnceCell::new(),
         }
     }
+}
 
+impl<'a> AnnotationRow<'a, &'a str> {
+    pub fn borrowed(entries: &'a [&'a str]) -> Self {
+        Self {
+            entries,
+            record: std::cell::OnceCell::new(),
+        }
+    }
+}
+
+impl<T: AsRef<str>> AnnotationRow<'_, T> {
     pub fn decode(&self, field: &Annotation) -> Cell {
         field.decode_row(self)
     }
@@ -240,7 +265,7 @@ impl Annotation {
         AnnotationRow::new(entries).decode(self)
     }
 
-    fn decode_row(&self, row: &AnnotationRow<'_>) -> Cell {
+    fn decode_row(&self, row: &AnnotationRow<'_, impl AsRef<str>>) -> Cell {
         let entries = row.entries;
         let record = || row.record.get_or_init(|| unidic(entries)).as_ref();
         match self {
@@ -251,18 +276,10 @@ impl Annotation {
                 Cell::Scalar(unique(entries, name).map(CompactString::new))
             }
             Self::Members(name) => Cell::string_set(values(entries, name)),
-            Self::Components(i) => Cell::StringSet(
-                record()
-                    .and_then(|r| r.components.as_ref()?.get(*i))
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
-            Self::Unidic(i) => Cell::Scalar(
-                record()
-                    .and_then(|r| r.fields.get(*i))
-                    .filter(|v| !v.is_empty())
-                    .cloned(),
-            ),
+            Self::Components(i) => {
+                Cell::StringSet(record().map_or_else(Vec::new, |r| r.components(*i)))
+            }
+            Self::Unidic(i) => Cell::Scalar(record().and_then(|r| r.scalar(*i))),
             Self::Pairs => pairs(morphemes(entries)),
             Self::Segments | Self::Glosses => {
                 Cell::string_set(morphemes(entries).into_iter().flat_map(|(s, g)| {
@@ -333,16 +350,14 @@ pub fn observed(features: &[CompactString], misc: &[CompactString]) -> BTreeMap<
         fields.insert("conllu.misc".into(), Cell::StringSet(raw));
     }
     if let Some(record) = decoded {
-        if let Some(parts) = record.components {
-            for (key, values) in UNIDIC.into_iter().zip(parts) {
+        for (i, key) in UNIDIC.into_iter().enumerate() {
+            if let Some(value) = record.scalar(i) {
+                fields.insert(key.into(), Cell::scalar(value));
+            } else {
+                let values = record.components(i);
                 if !values.is_empty() {
                     fields.insert(key.replacen("unidic.", "suw.", 1), Cell::StringSet(values));
                 }
-            }
-        }
-        for (key, value) in UNIDIC.into_iter().zip(record.fields) {
-            if !value.is_empty() {
-                fields.insert(key.into(), Cell::scalar(value));
             }
         }
     }
@@ -359,6 +374,37 @@ pub fn observed(features: &[CompactString], misc: &[CompactString]) -> BTreeMap<
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    #[test]
+    fn quoted_and_empty_fields_preserve_csv_boundaries() {
+        let entries = [CompactString::new(
+            r#"UnidicInfo="猫,ねこ","a""b",,,;,a,b,c,,猫"#,
+        )];
+        let row = AnnotationRow::new(&entries);
+        for (i, expected) in [(0, "猫,ねこ"), (1, "a\"b"), (4, ";"), (9, "猫")] {
+            assert_eq!(row.decode(&Annotation::Unidic(i)), Cell::scalar(expected));
+        }
+        assert_eq!(row.decode(&Annotation::Unidic(8)), Cell::Scalar(None));
+        for bad in [
+            "a,b,c,d,e,f,g,h,i",
+            "a,b,c,d,e,f,g,h,i,j,",
+            "a,b,c,d,e,f,g,h,i,j\"",
+        ] {
+            let entries = [CompactString::new(format!("UnidicInfo={bad}"))];
+            assert_eq!(Annotation::Unidic(0).decode(&entries), Cell::Scalar(None));
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn ordinary_unidic_fields_roundtrip(fields in prop::array::uniform10("[a-z猫、 ]{0,30}")) {
+            let entries = [CompactString::new(format!("UnidicInfo={}", fields.join(",")))];
+            let row = AnnotationRow::new(&entries);
+            for (i, value) in fields.iter().enumerate() {
+                let expected = (!value.is_empty()).then(|| CompactString::new(value));
+                prop_assert_eq!(row.decode(&Annotation::Unidic(i)), Cell::Scalar(expected));
+            }
+        }
+    }
 
     proptest! {
         #[test]

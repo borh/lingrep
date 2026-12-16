@@ -2060,3 +2060,86 @@ async fn a_journal_mode_that_stays_out_of_delete_is_an_io_error_naming_the_datab
         "journal mode",
     );
 }
+
+#[tokio::test]
+async fn section_membership_orders_spilled_spans_and_unions_repeated_labels() {
+    use lingrep_core::{execution::CancellationFlag, spill::TempBudget};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("section-sweep.sqlite");
+    drop(coverage_view(&path).await);
+    let mut database = connection(&path).await;
+    sqlx::query("INSERT INTO region_spans VALUES (-1,'m',1,3)")
+        .execute(&mut database)
+        .await
+        .unwrap();
+    database.close().await.unwrap();
+    let view = ProvenanceView::open(&path, &analysis_identity())
+        .await
+        .unwrap();
+    let budget = Arc::new(TempBudget::new(u64::MAX));
+    let cancel = CancellationFlag::new();
+    let (labels, mut spans) = crate::SectionSpans::read(&view, 1, Arc::clone(&budget), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(labels, ["m", "b", "n", "a"]);
+    assert!(budget.peak_used_bytes() > 0);
+    for (ordinal, expected) in [(0, [0, 1, 3]), (2, [0, 1, 2])] {
+        let mut slots = spans.active_slots(ordinal).unwrap().to_vec();
+        slots.sort_unstable();
+        assert_eq!(slots, expected);
+    }
+    drop(spans);
+    assert_eq!(budget.used_bytes(), 0);
+    assert!(
+        crate::SectionSpans::read(&view, 1, Arc::new(TempBudget::new(1)), &cancel)
+            .await
+            .is_err()
+    );
+    let (_, mut pending) = crate::SectionSpans::read(&view, 1, Arc::clone(&budget), &cancel)
+        .await
+        .unwrap();
+    cancel.cancel();
+    assert_eq!(
+        pending.active_slots(2).unwrap_err().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    drop(pending);
+    assert!(
+        matches!(crate::SectionSpans::read(&view, 1, Arc::clone(&budget), &cancel).await,
+        Err(CorpusError::Io(error)) if error.kind()==std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(budget.used_bytes(), 0);
+}
+
+#[tokio::test]
+async fn section_membership_accepts_labels_beyond_the_web_stream_limit() {
+    use lingrep_core::{execution::CancellationFlag, spill::TempBudget};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("long-label.sqlite");
+    let label = "本".repeat(22000);
+    let mut writer = ProvenanceWriter::create(&path, &[]).await.unwrap();
+    writer
+        .push_sentence(
+            &location(0, "paper.md", 0, 0),
+            &RichSentenceMetadata {
+                region_labels: vec![label.clone()].into_boxed_slice(),
+                ..rich()
+            },
+        )
+        .await
+        .unwrap();
+    writer.finish(analysis_identity()).await.unwrap();
+    let view = ProvenanceView::open(&path, &analysis_identity())
+        .await
+        .unwrap();
+    let (labels, mut spans) = crate::SectionSpans::read(
+        &view,
+        2,
+        Arc::new(TempBudget::new(0)),
+        &CancellationFlag::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(labels, [label]);
+    assert_eq!(spans.active_slots(0).unwrap(), [0]);
+}

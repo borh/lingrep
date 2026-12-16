@@ -1,6 +1,8 @@
 //! Typed, block-compressed V1 prepared morphology storage.
 
 use crate::sentence_walk::{OrdinalError, OrdinalWalk, Packed, admits, pack, retain_candidates};
+#[cfg(feature = "bench-instrumentation")]
+use lingrep_core::pipeline_work::{self, Counter};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -1913,6 +1915,18 @@ impl PreparedSentenceSource {
             && self.document_links.is_none()
     }
 
+    /// Targets two blocks per worker without splitting a logical batch.
+    #[must_use]
+    pub fn wave_batch_limit(limits: &ExecutionLimits, pool: &rayon::ThreadPool) -> usize {
+        let workers = pool.current_num_threads();
+        let blocks_per_batch = limits.max_stage_sentences / BLOCK_SENTENCE_LIMIT;
+        if workers <= 1 || blocks_per_batch == 0 {
+            1
+        } else {
+            (workers * 2).div_ceil(blocks_per_batch)
+        }
+    }
+
     /// Decodes up to `max_batches` logical batches in one parallel wave on
     /// `pool`, invoking `process_block` on the same worker that decoded each
     /// token block before that block's storage is dropped.
@@ -2648,6 +2662,15 @@ const INLINE_SCALAR_CACHE_ENTRIES: usize = 256;
 
 struct InlineScalarCache([Option<(u32, CompactString)>; INLINE_SCALAR_CACHE_ENTRIES]);
 
+fn materialize_string(value: &str) -> CompactString {
+    #[cfg(feature = "bench-instrumentation")]
+    {
+        pipeline_work::add(Counter::PreparedStringsMaterialized, 1);
+        pipeline_work::add(Counter::PreparedStringBytes, value.len());
+    }
+    CompactString::new(value)
+}
+
 impl InlineScalarCache {
     fn new() -> Self {
         Self([const { None }; INLINE_SCALAR_CACHE_ENTRIES])
@@ -2660,7 +2683,7 @@ impl InlineScalarCache {
         {
             return value.clone();
         }
-        let value = CompactString::new(strings[id as usize - 1]);
+        let value = materialize_string(strings[id as usize - 1]);
         if !value.is_heap_allocated() {
             *entry = Some((id, value.clone()));
         }
@@ -2744,7 +2767,7 @@ impl SharedScalarBuilder {
         }
         let slot = &mut self.remap[raw_id as usize];
         if *slot == 0 {
-            let value = CompactString::new(strings[raw_id as usize - 1]);
+            let value = materialize_string(strings[raw_id as usize - 1]);
             if value.is_heap_allocated() {
                 self.has_heap_strings = true;
             }
@@ -2853,6 +2876,15 @@ fn decode_block_indexed(
             requested[stored] = Some(ordinal);
         }
     }
+    #[cfg(feature = "bench-instrumentation")]
+    pipeline_work::add(
+        Counter::PreparedProjectedColumns,
+        requested
+            .iter()
+            .zip(&derived)
+            .filter(|(key, fields)| key.is_some() || !fields.is_empty())
+            .count(),
+    );
     let mut selected_bytes = 0usize;
     for local in locals {
         selected_bytes = selected_bytes
@@ -3141,6 +3173,7 @@ fn decode_block_indexed(
             )
         });
 
+    let mut set = Vec::new();
     // The owning selected range is found by advancing a cursor rather than by
     // scanning `selected` from the start at every cell. Both orders that make
     // this sound are already established: the sentence table is canonical, so
@@ -3250,8 +3283,7 @@ fn decode_block_indexed(
                                 return Ok((Vec::new(), None));
                             }
                         }
-                        let mut set =
-                            Vec::with_capacity(if selected_cell.is_some() { count } else { 0 });
+                        set.clear();
                         for _ in 0..count {
                             let Some((&word, rest)) = words.split_first() else {
                                 return Err(invalid("truncated cell"));
@@ -3267,14 +3299,16 @@ fn decode_block_indexed(
                                 if max_selected_bytes.is_some_and(|limit| selected_bytes > limit) {
                                     return Ok((Vec::new(), None));
                                 }
-                                set.push(CompactString::new(strings[id - 1]));
+                                set.push(strings[id - 1]);
                             }
                         }
                         if let Some(local_index) = selected_cell {
                             let base = (token - ranges[locals[local_index]].start) * proj_len;
                             let cells = &mut selected[local_index].1;
                             let row =
-                                lingrep_core::corpus::conllu::annotations::AnnotationRow::new(&set);
+                                lingrep_core::corpus::conllu::annotations::AnnotationRow::borrowed(
+                                    &set,
+                                );
                             for &(ordinal, field) in &derived[stored] {
                                 let value = row.decode(field);
                                 let bytes = match &value {
@@ -3300,7 +3334,10 @@ fn decode_block_indexed(
                                 }
                             }
                             if let Some(projected) = requested[stored] {
-                                cells.store_set(base + projected, set)?;
+                                cells.store_set(
+                                    base + projected,
+                                    set.iter().copied().map(materialize_string).collect(),
+                                )?;
                             }
                         }
                     }
@@ -4801,6 +4838,30 @@ mod tests {
             .unwrap();
         let wrong = TokenSchemaIdentity::from_bytes(*scalar_schema.digest().as_bytes());
         assert!(TokenReader::open(&path, &AnalysisIdentity::from_bytes([3; 32]), &wrong).is_err());
+    }
+
+    #[test]
+    fn wave_batch_limit_uses_one_small_stage_or_rounds_up_whole_batches() {
+        for (workers, batch_size, expected) in [
+            (1, BLOCK_SENTENCE_LIMIT, 1),
+            (4, BLOCK_SENTENCE_LIMIT - 1, 1),
+            (4, BLOCK_SENTENCE_LIMIT, 8),
+            (4, 3 * BLOCK_SENTENCE_LIMIT, 3),
+            (4, 12 * BLOCK_SENTENCE_LIMIT, 1),
+        ] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let limits = ExecutionLimits {
+                max_stage_sentences: batch_size,
+                ..ExecutionLimits::default()
+            };
+            assert_eq!(
+                PreparedSentenceSource::wave_batch_limit(&limits, &pool),
+                expected
+            );
+        }
     }
 
     #[test]

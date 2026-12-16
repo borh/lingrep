@@ -1,12 +1,4 @@
-/// One section span, with its label already resolved to a slot index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpanEvent {
-    pub slot: u32,
-    /// First corpus sentence ordinal in the span.
-    pub first: u64,
-    /// One past the last: the interval is half-open, as stored.
-    pub end: u64,
-}
+pub use lingrep_corpus::SectionSpan as SpanEvent;
 
 /// Why a span stream stopped producing usable events.
 #[derive(Debug, Clone, PartialEq, Eq)]

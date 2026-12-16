@@ -176,6 +176,175 @@ fn surfaces(table: &CountTable, rows: &[TopRow]) -> Vec<(String, u64, u64)> {
         .collect()
 }
 
+#[test]
+fn cancelling_metadata_grouping_releases_all_runs() {
+    let budget = Arc::new(TempBudget::new(u64::MAX));
+    let cancel = CancellationFlag::new();
+    let mut index =
+        lingrep_corpus::MetadataIndex::new(spill_policy(2), Arc::clone(&budget), cancel.clone())
+            .expect("index");
+    for id in 0..12 {
+        index
+            .add_document(id, id..id + 1, vec![id.to_string()])
+            .expect("document");
+    }
+    assert!(budget.used_bytes() > 0);
+    cancel.cancel();
+    assert!(
+        matches!(index.into_sentence_tally(2), Err(e) if e.kind()==std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(budget.used_bytes(), 0);
+}
+
+#[hegel::test(test_cases = 64, derandomize = true)]
+fn metadata_sentence_totals_follow_admitted_documents(tc: hegel::TestCase) {
+    let labels = (0..6)
+        .map(|_| {
+            tc.draw(generators::vecs(generators::integers::<u32>().max_value(3)).max_size(4))
+                .into_iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let slots = ValueSlots::number(labels.clone()).unwrap();
+    let selected = tc.draw(generators::integers::<u32>());
+    let limit = tc.draw(generators::integers::<usize>().min_value(1).max_value(16));
+    let mut index = lingrep_corpus::MetadataIndex::new(
+        spill_policy(limit),
+        Arc::new(TempBudget::new(u64::MAX)),
+        CancellationFlag::new(),
+    )
+    .unwrap();
+    for (id, values) in (0u64..).zip(labels) {
+        index.add_document(id, id * 4..id * 4 + 4, values).unwrap();
+    }
+    let mut tally = index.into_sentence_tally(2).unwrap();
+    let mut expected = vec![[0u64; 5]; slots.slot_count()];
+    for (doc, memberships) in slots.documents().iter().enumerate() {
+        let mut first = true;
+        for i in doc * 4..doc * 4 + 4 {
+            if selected & (1 << i) == 0 {
+                continue;
+            }
+            let weight = i % 3;
+            tally
+                .observe_sentence(i as u64, i % 5, [(7, weight), (7, weight)].into_iter())
+                .unwrap();
+            for &slot in memberships {
+                let [documents, sentences, tokens, hits, units] = &mut expected[slot as usize];
+                *documents += u64::from(first);
+                *sentences += 1;
+                *tokens += (i % 5) as u64;
+                *hits += (weight * 2) as u64;
+                *units += u64::from(weight > 0);
+            }
+            first = false;
+        }
+    }
+    let mut rows = tally.finish().unwrap();
+    for (slot, totals) in expected.into_iter().enumerate().filter(|(_, t)| t[0] > 0) {
+        let row = rows.next_record().unwrap().unwrap();
+        assert_eq!(row.value.as_deref(), slots.value(slot));
+        let a = row.admission;
+        let (hits, units) = match row.patterns.as_slice() {
+            [] => (0, 0),
+            [p] if p.ordinal == 7 => (p.matches, p.matching_units),
+            _ => panic!("unexpected pattern"),
+        };
+        assert_eq!(
+            [
+                a.documents_admitted,
+                a.sentences_admitted,
+                a.tokens_admitted,
+                hits,
+                units
+            ],
+            totals
+        );
+    }
+    assert!(rows.next_record().unwrap().is_none());
+}
+
+#[hegel::test(test_cases = 64, derandomize = true)]
+fn streamed_metadata_matches_numbered_slots_under_selection(tc: hegel::TestCase) {
+    let directory = tempfile::tempdir().expect("directory");
+    let documents = (0..5)
+        .map(|i| DocumentTotals {
+            document_id: 10 + 2 * i,
+            sentences: i + 1,
+            tokens: i * 3,
+        })
+        .collect::<Vec<_>>();
+    let postings = vec![(0, 2), (2, 1), (4, 4)];
+    let table = write_table(
+        &directory.path().join("counts"),
+        &documents,
+        &vec![vec![postings.clone()]],
+    );
+    let values = (0..6)
+        .map(|_| {
+            tc.draw(generators::vecs(generators::integers::<u32>().max_value(3)).max_size(5))
+                .into_iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let slots = ValueSlots::number(values.clone()).expect("slots").select([
+        Some(0),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(5),
+    ]);
+    let admitted = tc.draw(generators::integers::<u32>().max_value(31));
+    let admits = |id: u64| admitted & (1 << ((id - 10) / 2)) != 0;
+    let mask = table.mask(admits);
+    let expected = table
+        .value_counts(
+            &slots,
+            &mask,
+            postings.into_iter().map(|(i, n)| (i as usize, n)),
+        )
+        .expect("resident counts");
+    let budget = Arc::new(TempBudget::new(u64::MAX));
+    let cancel = CancellationFlag::new();
+    let limit = tc.draw(generators::integers::<usize>().min_value(2).max_value(16));
+    let mut index = lingrep_corpus::MetadataIndex::new(
+        spill_policy(limit),
+        Arc::clone(&budget),
+        cancel.clone(),
+    )
+    .expect("metadata index");
+    for (id, list) in [10, 11, 12, 14, 16, 18].into_iter().zip(values) {
+        index.add_document(id, id..id + 1, list).expect("document");
+    }
+    let (admission, mut rows) = table
+        .entry_metadata(0, index, admits, &cancel)
+        .expect("streaming count");
+    assert_eq!(
+        admission.documents_admitted,
+        u64::from(admitted.count_ones())
+    );
+    for (slot, total) in expected
+        .iter()
+        .enumerate()
+        .filter(|(_, total)| total.admission.documents_admitted != 0)
+    {
+        let row = rows.next_record().expect("read").expect("value");
+        assert_eq!(row.value.as_deref(), slots.value(slot));
+        assert_eq!(row.admission, total.admission);
+        assert_eq!(
+            row.patterns
+                .first()
+                .map_or((0, 0), |hit| (hit.matches, hit.matching_units)),
+            (total.count, total.works)
+        );
+    }
+    assert!(rows.next_record().expect("end").is_none());
+    drop(rows);
+    assert_eq!(budget.used_bytes(), 0);
+}
+
 #[hegel::test(test_cases = 100, derandomize = true)]
 fn top_and_rows_equal_a_direct_count_under_every_strategy(tc: hegel::TestCase) {
     let document_count = tc.draw(generators::integers::<usize>().min_value(1).max_value(6));
