@@ -25,28 +25,16 @@ const pickers = new WeakMap<HTMLDetailsElement, {
 export function renderPatternPicker(
   picker: HTMLDetailsElement,
   run: RunSnapshot,
-  selection: {pattern?: string; automatic: boolean},
-  options: {preferred: string; locale: Locale; count: (n: number) => string; partialLabel: string; select: (pattern: string) => void},
+  chosen: string,
+  options: {locale: Locale; count: (n: number) => string; partialLabel: string; select: (pattern: string) => void},
 ) {
-  const {preferred, locale, count, partialLabel} = options;
+  const {locale, count, partialLabel} = options;
   const previous = pickers.get(picker);
-  if (previous?.run === run && previous.locale === locale && previous.pattern === selection.pattern) return;
+  if (previous?.run === run && previous.locale === locale && previous.pattern === chosen) return;
 
   const complete = run.phase === 'complete';
   const names = run.definitions.length ? run.definitions : Object.keys(run.counts);
-  let chosen = selection.pattern ?? '';
-  if (!names.includes(chosen)) {
-    if (names.includes(preferred)) chosen = preferred;
-    else {
-      chosen = names[0] ?? '';
-      selection.automatic = true;
-    }
-  }
-  const matched = names.filter(name => run.counts[name] > 0);
-  if (selection.automatic && !matched.includes(chosen) && matched.length) {
-    chosen = matched.reduce((best, name) => run.counts[name] > run.counts[best] ? name : best);
-  }
-  selection.pattern = chosen;
+  const matched = names.reduce((n, name) => n + Number(run.counts[name] > 0), 0);
   const compact = names.length > 1 && names.length <= 4;
   picker.hidden = names.length < 2;
   if (!picker.hidden && !picker.hasAttribute('data-initialized')) {
@@ -61,10 +49,10 @@ export function renderPatternPicker(
   picker.ontoggle = update;
   update();
   const coverage = element('.pattern-reach', picker);
-  const reach = locale === 'ja' ? `${count(names.length)} 定義中 ${count(matched.length)} 定義に用例`
-    : `${count(matched.length)} of ${count(names.length)} definitions have matches`;
+  const reach = locale === 'ja' ? `${count(names.length)} 定義中 ${count(matched)} 定義に用例`
+    : `${count(matched)} of ${count(names.length)} definitions have matches`;
   setConcordanceText(coverage, complete ? reach : '');
-  coverage.hidden = !complete || matched.length === names.length;
+  coverage.hidden = !complete || matched === names.length;
 
   const ordered = complete ? [...names].sort((a,b) => (run.counts[b] ?? 0) - (run.counts[a] ?? 0)) : names;
   const rail = element('.pattern-list', picker);
@@ -95,12 +83,12 @@ export function renderPatternPicker(
   for (const button of rail.querySelectorAll<HTMLButtonElement>('button')) {
     const name = button.dataset.pattern!, value = run.counts[name];
     const text = value == null ? '' : count(value);
-    button.setAttribute('aria-pressed', String(name === chosen));
+    setAttributeIfChanged(button, 'aria-pressed', String(name === chosen));
     setConcordanceText(element('.count', button), value == null ? '–' : text + (complete ? '' : '+'));
     button.classList.toggle('partial', !complete);
     button.classList.toggle('empty', complete && value === 0);
-    button.setAttribute('aria-label', `${name} ${text}${complete ? '' : ' · ' + partialLabel}`);
-    button.title = complete ? '' : partialLabel;
+    setAttributeIfChanged(button, 'aria-label', `${name} ${text}${complete ? '' : ' · ' + partialLabel}`);
+    setAttributeIfChanged(button, 'title', complete ? '' : partialLabel);
   }
   pickers.set(picker, {run, locale, pattern: chosen, ordered});
 }
@@ -124,6 +112,10 @@ export function lineContent(element: HTMLElement) {
     contents.set(element, cells);
   }
   return cells;
+}
+
+export function setAttributeIfChanged(element:Element,name:string,value:string){
+  if(element.getAttribute(name)!==value)element.setAttribute(name,value);
 }
 
 export function setConcordanceText(element: HTMLElement, text: string) {
@@ -213,8 +205,8 @@ function keyboardOrder(list: HTMLElement) {
     const instruction = list.previousElementSibling?.id;
     for (const item of items) {
       const index = item === stop ? '0' : '-1';
-      if (item.getAttribute('tabindex') !== index) item.setAttribute('tabindex', index);
-      if (instruction && item.getAttribute('aria-describedby') !== instruction) item.setAttribute('aria-describedby', instruction);
+      setAttributeIfChanged(item, 'tabindex', index);
+      if (instruction) setAttributeIfChanged(item, 'aria-describedby', instruction);
     }
   };
 }

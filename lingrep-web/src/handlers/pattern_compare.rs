@@ -19,7 +19,7 @@ use lingrep_cli_common::protocol::diff::{
 use lingrep_core::fsm::policy_program::Overlaps;
 use serde::Deserialize;
 
-use super::live_summary::scope_clause;
+use super::scope_clause;
 use crate::ling_invocation::{LingInvocation, LingOutput, LingRunError, program, run_ling};
 use crate::search_scope::SearchScope;
 use crate::state::RequestStore;

@@ -6,10 +6,11 @@ export interface EvidenceWord { readonly index:number; readonly roles:readonly s
 /** A word or a 文節: tokens `first..=last`, attached to unit `head` (null at the root) by `rel`. */
 export interface Unit { readonly first:number; readonly last:number; readonly head:number|null; readonly rel:string; }
 export type FocusItem = {readonly kind:'unit';readonly unit:number} | {readonly kind:'gap';readonly count:number};
+interface Edge { readonly from:number; readonly to:number; readonly rel:string; readonly bound:boolean; }
 /** An arc from the head's item position to the dependent's; `bound` when both ends carry roles. */
-export interface Arc { readonly from:number; readonly to:number; readonly rel:string; readonly level:number; readonly bound:boolean; }
+export interface Arc extends Edge { readonly level:number; }
 /** A whole-sentence arc between token indices, drawn in gutter `column` (1 nearest the words). */
-export interface GutterArc { readonly from:number; readonly to:number; readonly rel:string; readonly column:number; readonly bound:boolean; }
+export interface GutterArc extends Edge { readonly column:number; }
 
 type Row = Pick<MatchRecord,'span'|'captures'|'graph_bindings'>;
 const scalar=(token:Token,key:string)=>{const value=token.attributes[key];return typeof value==='string'?value:undefined;};
@@ -117,42 +118,77 @@ export function annotatedBunsetsu(spans:readonly SentenceSpan[], tokens:readonly
   });
 }
 
-/** Arc levels by nesting: an arc rises one level above the highest arc it encloses. Input arcs must be sorted shortest first. */
-function nest<T extends {from:number;to:number}>(arcs:readonly T[]):(T&{level:number})[] {
-  const placed:(T&{level:number})[]=[];
-  for(const arc of arcs){
-    const lo=Math.min(arc.from,arc.to),hi=Math.max(arc.from,arc.to);
-    placed.push({...arc,level:1+Math.max(0,...placed.filter(inner=>Math.min(inner.from,inner.to)>=lo&&Math.max(inner.from,inner.to)<=hi).map(inner=>inner.level))});
+const left = (arc: Edge) => Math.min(arc.from, arc.to);
+const right = (arc: Edge) => Math.max(arc.from, arc.to);
+const byExtent = (a: Edge, b: Edge) => Math.abs(a.from-a.to) - Math.abs(b.from-b.to) || left(a)-left(b);
+
+function nest(arcs: Edge[]): Arc[] {
+  const placed: Arc[] = [];
+  for (const arc of arcs.sort(byExtent)) {
+    const lo = left(arc), hi = right(arc);
+    let level = 1;
+    for (const inner of placed) {
+      if (left(inner) >= lo && right(inner) <= hi) level = Math.max(level, inner.level + 1);
+    }
+    placed.push({...arc, level});
   }
   return placed;
 }
-const byExtent=(a:{from:number;to:number},b:{from:number;to:number})=>Math.abs(a.from-a.to)-Math.abs(b.from-b.to)||Math.min(a.from,a.to)-Math.min(b.from,b.to);
 
-/** Units holding evidence words, with the units between them folded into gaps, and the arcs among the kept units. */
-export function focusLayout(units:readonly Unit[],words:readonly EvidenceWord[]):{items:FocusItem[];arcs:Arc[]} {
-  const kept=new Set<number>(),bound=new Set<number>();
-  for(const word of words){const unit=units.findIndex(unit=>word.index>=unit.first&&word.index<=unit.last);if(unit<0)continue;kept.add(unit);if(word.roles.length)bound.add(unit);}
-  const items:FocusItem[]=[],position=new Map<number,number>();
-  units.forEach((_,unit)=>{
-    if(kept.has(unit)){position.set(unit,items.length);items.push({kind:'unit',unit});return;}
-    const last=items.at(-1);
-    if(last?.kind==='gap')items[items.length-1]={kind:'gap',count:last.count+1};else items.push({kind:'gap',count:1});
-  });
-  const arcs=[...kept].flatMap(unit=>{const head=units[unit].head;return head!==null&&head!==unit&&kept.has(head)?[{from:position.get(head)!,to:position.get(unit)!,rel:units[unit].rel,bound:bound.has(unit)&&bound.has(head)}]:[];});
-  return {items,arcs:nest(arcs.sort(byExtent)).map(({from,to,rel,level,bound})=>({from,to,rel,level,bound}))};
+/** Units and evidence words are in sentence order. Fold units without evidence into gaps. */
+export function focusLayout(units:readonly Unit[], words:readonly EvidenceWord[]): {items:FocusItem[]; arcs:Arc[]} {
+  const kept = new Map<number,{position:number; bound:boolean}>();
+  const items: FocusItem[] = [];
+  let at = 0, gap = 0;
+  for (let unit = 0; unit < units.length; unit++) {
+    const {first,last} = units[unit];
+    while (at < words.length && words[at].index < first) at++;
+    if (at === words.length) {
+      gap += units.length - unit;
+      break;
+    }
+    if (words[at].index > last) {
+      gap++;
+      continue;
+    }
+    if (gap) items.push({kind:'gap', count:gap});
+    gap = 0;
+    let bound = false;
+    while (at < words.length && words[at].index <= last) {
+      if (words[at].roles.length) bound = true;
+      at++;
+    }
+    kept.set(unit, {position:items.length, bound});
+    items.push({kind:'unit', unit});
+  }
+  if (gap) items.push({kind:'gap', count:gap});
+  const arcs: Edge[] = [];
+  for (const [unit, dependent] of kept) {
+    const {head,rel} = units[unit];
+    if (head === null || head === unit) continue;
+    const parent = kept.get(head);
+    if (parent) arcs.push({from:parent.position, to:dependent.position, rel, bound:parent.bound && dependent.bound});
+  }
+  return {items, arcs:nest(arcs)};
 }
 
-export function verticalArcs(tokens:readonly Token[],words:readonly EvidenceWord[]):GutterArc[] {
-  const roles=new Set(words.filter(word=>word.roles.length).map(word=>word.index));
-  const arcs=tokens.flatMap((token,to)=>{const from=headIndex(token);return from===null?[]:[{from,to,rel:scalar(token,'dep.rel')??'',bound:roles.has(from)&&roles.has(to)}];}).sort(byExtent);
-  const placed:GutterArc[]=[];
-  for(const arc of arcs){
-    const lo=Math.min(arc.from,arc.to),hi=Math.max(arc.from,arc.to);
-    let column=1;
-    while(placed.some(other=>other.column===column&&!(Math.max(other.from,other.to)<lo||hi<Math.min(other.from,other.to))))column++;
-    placed.push({...arc,column});
+export function verticalArcs(tokens:readonly Token[], words:readonly EvidenceWord[]): GutterArc[] {
+  const roles = new Set(words.filter(word => word.roles.length).map(word => word.index));
+  const arcs: (Edge & {column:number})[] = [];
+  for (let to = 0; to < tokens.length; to++) {
+    const token = tokens[to];
+    const from = headIndex(token);
+    if (from !== null) arcs.push({from, to, rel:scalar(token,'dep.rel') ?? '', bound:roles.has(from) && roles.has(to), column:0});
   }
-  return placed;
+  const columns: Edge[][] = [];
+  for (const arc of arcs.sort(byExtent)) {
+    const lo = left(arc), hi = right(arc);
+    let column = 0;
+    while (columns[column]?.some(other => right(other) >= lo && left(other) <= hi)) column++;
+    (columns[column] ??= []).push(arc);
+    arc.column = column + 1;
+  }
+  return arcs;
 }
 
 /** The context words a match binds outside its span, by sentence token index, with their roles. */

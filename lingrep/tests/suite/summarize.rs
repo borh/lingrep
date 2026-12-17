@@ -942,7 +942,7 @@ fn alias_warning_precedes_tsv_rows_and_documents_multiplicity_semantics() {
 #[test]
 fn cancellation_before_finalize_publishes_no_summary_or_complete() {
     let dictionary = MiniDictionary::new();
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
     use std::process::Stdio;
 
     let directory = tempfile::tempdir().unwrap();
@@ -963,8 +963,13 @@ fn cancellation_before_finalize_publishes_no_summary_or_complete() {
     let mut prefix = String::new();
     stdout.read_line(&mut prefix).unwrap();
     stdout.read_line(&mut prefix).unwrap();
-    let _ = crate::support::signal_child(&child, libc::SIGINT);
-    drop(child.stdin.take());
+    crate::support::signal_child(&child, libc::SIGINT).unwrap();
+    // Immediate EOF can let the empty run finish before the signal thread observes SIGINT.
+    let mut input = child.stdin.take().unwrap();
+    if let Err(error) = input.write_all("猫。\n".repeat(100_000).as_bytes()) {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    }
+    drop(input);
     let status = child.wait().unwrap();
     stdout.read_to_string(&mut prefix).unwrap();
 

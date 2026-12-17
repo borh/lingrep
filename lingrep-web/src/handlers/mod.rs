@@ -43,8 +43,32 @@ use crate::coordinator::SnapshotLookupError;
 use crate::corpus_runtime::{CacheReadiness, CorpusRuntime, ReadyCorpus};
 use crate::inspection::{InspectionError, SnapshotInspector};
 use crate::revision::{RevisionId, WorkbenchId};
+use crate::search_scope::SearchScope;
 use crate::snapshot::{CompletedSnapshot, MatchRef};
 use crate::state::RequestStore;
+
+/// The `--where` clause that selects `scope` in `ready`, or `None` for the
+/// whole corpus.
+async fn scope_clause(
+    ready: &ReadyCorpus,
+    scope: &SearchScope,
+) -> Result<Option<String>, (StatusCode, &'static str)> {
+    let unsupported = (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_scope");
+    if scope.selects_every_section() {
+        return scope.where_clause(&[]).map_err(|_| unsupported);
+    }
+    let unavailable = (StatusCode::CONFLICT, "corpus_unavailable");
+    let provenance = ready.provenance().await.map_err(|_| unavailable)?;
+    let labels = provenance
+        .section_coverage(lingrep_corpus::MAX_SECTION_LABELS)
+        .await
+        .map_err(|_| unavailable)?;
+    let all = labels
+        .into_iter()
+        .map(|label| label.label)
+        .collect::<Vec<_>>();
+    scope.where_clause(&all).map_err(|_| unsupported)
+}
 
 pub(crate) struct BoundProvenance {
     artifact: Arc<CorpusArtifact>,

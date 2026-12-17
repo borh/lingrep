@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runningSnapshot } from './model.js';
-import { RunReplay } from './state.mjs';
+import { RunReplay, SearchHistory } from './state.mjs';
 
 const start = runningSnapshot('run', {dataset:'gsd', source:'p := [].', where:''});
 const word = sequence => ({pattern:'p', sequence, surface:'日本'});
@@ -79,4 +79,77 @@ test('restoring a full timeline reads preview rows only when a frame is requeste
   assert.equal(reads,0);
   assert.deepEqual(restored.at(2).rows.p,rows.slice(0,3));
   assert.equal(reads,3);
+});
+
+test('only accepted completions replace the last successful replay', () => {
+  const history = new SearchHistory();
+  const first = history.start('first',start);
+  const completed = {...first,phase:'complete'};
+  assert.ok(history.accept(completed,true));
+  const recorded = history.recorded;
+  const second = history.start('second',start);
+  assert.ok(history.accept({...second,received:2},false));
+  history.cancel('first');
+  assert.equal(history.current.phase,'running');
+  assert.equal(history.accept(completed,true),false);
+  history.cancel('second');
+  assert.equal(history.current.phase,'cancelled');
+  assert.equal(history.current.received,2);
+  assert.equal(history.accept({...second,phase:'complete'},false),false);
+  history.failedRequest(start,'offline');
+  assert.equal(history.current.error,'offline');
+  assert.equal(history.previous,completed);
+  assert.equal(history.completed,completed);
+  assert.equal(history.recorded,recorded);
+  const third = history.start('third',start);
+  assert.ok(history.accept({...third,phase:'complete'},false));
+  assert.equal(history.recorded.length,1);
+  assert.equal(history.recorded.at(0).id,'third');
+});
+
+test('seeking, stopping and starting a search interrupt pending replay frames', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const history = new SearchHistory();
+  const partial = frame(1,1,[word(1)]);
+  const final = {...frame(2,2,[word(1),word(2)]),phase:'complete'};
+  history.start(start.id,start);
+  history.accept(partial,true);
+  history.accept(final,false);
+  const saved = history.snapshot;
+  const recording = history.recorded.serialize();
+  for (const change of ['seek','stop','search']) {
+    history.restore(saved,recording);
+    const rendered = [];
+    const playback = history.play(()=>rendered.push(history.current.phase));
+    assert.equal(history.replaying,true);
+    assert.deepEqual(history.current,partial);
+    if (change==='seek') history.seek(1);
+    if (change==='stop') history.stopReplay();
+    if (change==='search') history.start('replacement',start);
+    const expected = history.current;
+    t.mock.timers.tick(700);
+    await playback;
+    assert.deepEqual(rendered,['running']);
+    assert.equal(history.current,expected);
+    assert.equal(history.replaying,change==='seek');
+    assert.equal(history.completed,final);
+  }
+});
+
+test('playback displays progress and leaves the completed result selected', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const history = new SearchHistory();
+  const first = history.start(start.id,start);
+  history.accept(first,true);
+  const final = {...first,phase:'complete',received:2};
+  history.accept(final,false);
+  const renders = [];
+  const done = history.play(()=>renders.push([history.current.phase,history.replaying]));
+  t.mock.timers.tick(700);
+  await Promise.resolve();
+  t.mock.timers.tick(700);
+  await done;
+  assert.deepEqual(renders,[['running',true],['complete',true],['complete',false]]);
+  assert.deepEqual(history.current,final);
+  assert.equal(history.recorded.length,2);
 });

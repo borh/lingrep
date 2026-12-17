@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     corpus_context::identity_digest,
     permalink::{self, MAX_PATTERN_BYTES, PermalinkError},
+    search_scope::SearchScope,
     state::RequestStore,
 };
 
@@ -17,6 +18,8 @@ use crate::{
 struct PermalinkForm {
     #[serde(default)]
     search_scope: Option<String>,
+    #[serde(default)]
+    for_question: bool,
     pattern: String,
     /// An absent key selects the server's default corpus.
     #[serde(default)]
@@ -58,7 +61,7 @@ async fn create_permalink(
     if form.pattern.len() > MAX_PATTERN_BYTES {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
     }
-    let scope = match crate::search_scope::SearchScope::parse(form.search_scope.as_deref()) {
+    let scope = match SearchScope::parse(form.search_scope.as_deref()) {
         Ok(scope) => scope,
         Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_scope"),
     };
@@ -84,6 +87,17 @@ async fn create_permalink(
     // returns. Triggering a build here would cause link generation to start an
     // unsolicited multi-gigabyte build.
     let ready = slot.runtime.ready().await;
+    let scope = if form.for_question && !scope.selects_every_section() {
+        let Some(ready) = ready.as_ref() else {
+            return error(StatusCode::CONFLICT, "corpus_unavailable");
+        };
+        match super::scope_clause(ready, &scope).await {
+            Ok(clause) => SearchScope::filter(None, true, clause),
+            Err((status, reason)) => return error(status, reason),
+        }
+    } else {
+        scope
+    };
     let digest = ready.as_ref().map(|ready| identity_digest(&ready.identity));
     // A query-only response keeps the browser on the current mount: the codec
     // stays path-agnostic and `encode` returns `/?...` for callers that need a

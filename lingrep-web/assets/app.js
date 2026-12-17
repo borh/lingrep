@@ -223,10 +223,8 @@ if (typeof document !== "undefined") {
         const destination = new URL(question ? "./" : "workbench", location.href);
         const params = new URLSearchParams(request?.body ?? permalinkRequestBody(pattern));
         if (question) {
-            const scope = JSON.parse(params.get("search_scope") || "null");
-            if (scope?.included_sections || scope?.include_unlabelled === false) return;
+            params.set("for_question", "true");
             const view = new URLSearchParams();
-            if (scope?.document != null) view.set("document", scope.document);
             const selected = document.querySelector('.pattern-selector[aria-pressed="true"]');
             if (selected) view.set("focus", selected.textContent);
             if (params.has("overlaps")) view.set("overlaps", params.get("overlaps"));

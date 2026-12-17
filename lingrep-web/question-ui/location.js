@@ -1,4 +1,5 @@
 import { overlapOverride, textOf, validVectorDigest } from './model.js';
+import { addressLimit, questionAnswer } from './query.js';
 import { questionSettings, scopeClause } from './document.js';
 export const defaultView = () => ({ kind: 'concordance', scopeDocument: null, returnAfter: -1, pattern: '', document: null, after: -1, filter: '' });
 const record = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -20,6 +21,38 @@ export function parseView(text) {
     }
     throw new Error('The saved reading location is invalid. Open a new question.');
 }
+export function restoredView(current, evidence, follow, target) {
+    if (follow && current.phase === 'complete' && target.kind === 'concordance') {
+        return { run: current, view: defaultView() };
+    }
+    const run = evidence && evidence.id !== current.id ? evidence : current;
+    return { run, view: target };
+}
+export function resolvePosition(target, preferred, entry = false) {
+    const parent = target.kind === 'concordance' ? target : target.returnTo;
+    const context = parent.kind === 'concordance' ? parent : parent.returnTo;
+    const { after, sort, scopeDocument, document, filter } = context;
+    const initial = target.kind === 'concordance' && after < 0 && document == null && !filter;
+    const layout = scopeDocument != null || sort ? 'kwic' : context.layout ?? (initial ? preferred : 'kwic');
+    let position;
+    if (sort && !entry)
+        position = { kind: 'sorted', order: sort, offset: Math.max(0, after) };
+    else if (layout === 'kwic')
+        position = { kind: 'sequence', after };
+    else if (context.workOverview)
+        position = { kind: 'overview', offset: Math.max(0, after) };
+    else
+        position = { kind: 'works', after };
+    return { context, layout, position };
+}
+export function positionFields(position) {
+    switch (position.kind) {
+        case 'sequence': return { layout: 'kwic', after: position.after };
+        case 'sorted': return { layout: 'kwic', sort: position.order, after: position.offset };
+        case 'works': return { layout: 'works', after: position.after };
+        case 'overview': return { layout: 'works', workOverview: true, after: position.offset };
+    }
+}
 export function viewLinks(params, evidence) {
     const hash = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
     if (evidence)
@@ -35,16 +68,6 @@ export function locationURL(base, params, evidence, view) {
     return url.href;
 }
 const pageEntries = ['question', 'evidence', 'view', 'sections', 'attempt', 'metadata', 'raw', 'context', 'lines'];
-export function questionAnswer({ source, corpus, analysis, where, vectors_blake3, pattern, document, overlaps }) {
-    return {
-        format: 'lingrep.question/v2',
-        catalog: { source, ...(pattern !== undefined ? { pattern } : {}) },
-        ...(corpus ? { corpus: { name: corpus, ...(analysis ? { analysis } : {}), ...(document !== undefined ? { document } : {}) } } : {}),
-        ...(where.trim() ? { where } : {}),
-        ...(overlaps !== undefined ? { overlaps } : {}),
-        ...(vectors_blake3 !== undefined ? { vectors_blake3 } : {}),
-    };
-}
 /** Encodes a v2 question and preserves presentation fields that the page does not read. */
 export function questionFile(doc) {
     const { format: _format, source, corpus, analysis, where, vectors_blake3, pattern, document, overlaps, presentation: kept, ...presentation } = doc;
@@ -100,7 +123,7 @@ export function seedParams(seed, hash) {
     if (seed != null) {
         if (!record(seed))
             throw new Error('The initial question could not be read.');
-        for (const key of ['source', 'corpus', 'analysis', 'vectors_blake3', 'raw', 'run', 'notice', 'lines', 'context', 'pattern', 'overlaps'])
+        for (const key of ['source', 'corpus', 'analysis', 'vectors_blake3', 'raw', 'run', 'notice', 'lines', 'context', 'pattern', 'document', 'overlaps'])
             if (seed[key] != null) {
                 if (typeof seed[key] !== 'string' || key === 'run' && !['0', '1'].includes(seed[key]))
                     throw new Error('The initial question contains invalid settings.');
@@ -108,6 +131,9 @@ export function seedParams(seed, hash) {
             }
     }
     const overrides = new URLSearchParams(hash.replace(/^#/, ''));
+    if (['source', 'catalog', 'evidence', 'attempt', 'metadata', 'raw'].some(key => overrides.has(key)) ||
+        overrides.has('corpus') && overrides.get('corpus') !== params.get('corpus'))
+        params.delete('document');
     if (overrides.has('catalog') || overrides.has('source') && overrides.get('source') !== params.get('source'))
         params.delete('vectors_blake3');
     if (overrides.has('catalog'))
@@ -121,6 +147,8 @@ export function seedParams(seed, hash) {
         params.set(key, value);
     if (params.has('vectors_blake3') && !validVectorDigest(params.get('vectors_blake3')))
         throw new Error('The word-vector digest in this address is invalid.');
+    if (params.has('document') && addressLimit(params).document === undefined)
+        throw new Error('The document in this address is invalid.');
     overlapOverride(params.get('overlaps') ?? undefined);
     return params;
 }
@@ -201,3 +229,46 @@ export function entryContext(tokens, line, context) {
 }
 /** The frequency view address to return to, or null unless `value` is a relative `frequencies` address. */
 export const frequencyReturn = (value) => value !== null && /^frequencies(#|$)/.test(value) ? value : null;
+export class ResultNavigation {
+    #controller = new AbortController();
+    #pending;
+    #view = defaultView();
+    #evidence = null;
+    get signal() { return this.#controller.signal; }
+    get view() { return this.#view; }
+    get evidence() { return this.#evidence; }
+    begin() {
+        this.#controller.abort();
+        this.#controller = new AbortController();
+        this.#pending = undefined;
+        return this.signal;
+    }
+    defer(signal, runId, target) {
+        if (signal === this.signal)
+            this.#pending = { runId, target };
+    }
+    receive(run) {
+        if (this.#evidence?.id === run.id)
+            this.#evidence = run;
+        if (run.phase === 'running' || this.#pending?.runId !== run.id)
+            return;
+        const { target } = this.#pending;
+        this.#pending = undefined;
+        if (run.phase === 'complete')
+            return target;
+    }
+    follow() { this.#evidence = null; }
+    show(view, evidence = this.#evidence) {
+        this.#view = view;
+        this.#evidence = evidence;
+    }
+    resolveHit(target, sequence, originSequence) {
+        if (target.kind === 'reader' && target.returnTo.kind === 'example'
+            && target.returnTo.sequence == null && originSequence != null) {
+            this.show({ ...target, sequence, returnTo: { ...target.returnTo, sequence: originSequence } });
+        }
+        else {
+            this.show({ ...target, sequence });
+        }
+    }
+}

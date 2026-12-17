@@ -1,15 +1,66 @@
-import type { Behavior, CompletedSnapshot, RunSnapshot, RunningSnapshot, SearchState } from './model.js';
+import { runningSnapshot, type Question } from './model.js';
+import type { Behavior, CompletedSnapshot, RunSnapshot, SearchState } from './model.js';
 export function receive(state: SearchState, snapshot: RunSnapshot): SearchState {
-  if (snapshot.id !== state.current?.id) return state;
-  if (state.current.phase !== 'running' && snapshot.phase === 'running') return state;
+  if (state.current?.phase !== 'running' || snapshot.id !== state.current.id) return state;
   return { ...state, current: snapshot, completed: snapshot.phase === 'complete' ? snapshot : state.completed };
 }
-export function begin(state: SearchState, snapshot: RunningSnapshot): SearchState {
-  return { ...state, previous: state.completed, current: snapshot };
+
+export function begin(state: SearchState, current: RunSnapshot): SearchState {
+  return {current, previous: state.completed, completed: current.phase === 'complete' ? current : state.completed};
 }
-export function visible(state: SearchState, behavior: Behavior): RunSnapshot | null {
-  if (behavior === 'keep' && state.current?.phase !== 'complete' && state.previous) return state.previous;
-  return state.current;
+
+export function restoreSearch(
+  loaded: ReadonlyMap<string, RunSnapshot>,
+  {explicit, attemptId, completedId}: {explicit: string | null; attemptId: string | null; completedId: string | null},
+) {
+  const previous = completedId ? loaded.get(completedId) ?? null : null;
+  const evidence = explicit ? loaded.get(explicit) ?? null : previous;
+  const current = (attemptId && loaded.get(attemptId)) || evidence;
+  const completed = previous?.phase === 'complete' ? previous : evidence?.phase === 'complete' ? evidence : null;
+  const state = {current:null, previous:null, completed};
+  return {evidence, state: current ? begin(state, current) : state};
+}
+
+export function resultSelection(
+  {current, previous}: SearchState, behavior: Behavior,
+  linked: RunSnapshot | null = null, inspected: RunSnapshot | null = null,
+) {
+  const automatic = behavior === 'keep' && current?.phase !== 'complete' && previous ? previous : current;
+  const selected = linked ?? inspected;
+  return {current, previous, behavior, linked, inspected, automatic, target:selected ?? automatic, follow:!selected};
+}
+
+interface PanelContext {
+  replay: boolean;
+  sections: ReadonlyMap<string, RunSnapshot>;
+  pagePending: boolean;
+  inspectionAttached: boolean;
+}
+
+export function resultPanels(selection: ReturnType<typeof resultSelection>, context: PanelContext) {
+  const {current, previous, behavior, linked, automatic} = selection;
+  const {replay, sections, pagePending, inspectionAttached} = context;
+  const inspected = inspectionAttached ? selection.inspected : null;
+  const earlier = replay ? previous : linked ?? previous;
+  const compared = !sections.size && behavior === 'compare' && !!earlier && earlier.id !== current?.id;
+  const pinned = !sections.size && current?.phase === 'complete' && (
+    (linked && linked.id !== current.id) ||
+    (behavior === 'keep' && inspected && inspected.id !== current.id)
+  ) ? linked ?? inspected : null;
+  const preparing = pagePending && !replay && behavior === 'keep' && !linked &&
+    current?.phase === 'complete' && !!previous && previous.id !== current.id;
+
+  const displayed = new Map(sections);
+  function show(run: RunSnapshot | null) {
+    if (run && (run.phase !== 'failed' || Object.keys(run.counts).length)) displayed.set(run.id, run);
+  }
+  if (replay) show(current);
+  else if (compared) {
+    show(earlier);
+    show(current);
+  } else if (preparing) show(previous);
+  else show(linked ?? pinned ?? automatic);
+  return {displayed, compared, pinned, preparing};
 }
 
 export function applyUpdate(current: RunSnapshot, update: import('./model.js').SearchUpdate): RunSnapshot {
@@ -75,5 +126,87 @@ export class RunReplay {
       }
       return replay;
     } catch { return new RunReplay(); }
+  }
+}
+
+export class SearchHistory implements SearchState {
+  #state: SearchState = {current:null, previous:null, completed:null};
+  #recording: RunReplay | null = null;
+  #recorded = new RunReplay();
+  #playback: symbol | null = null;
+  #failedRequests = 0;
+
+  get snapshot() { return this.#state; }
+  get current() { return this.#state.current; }
+  get previous() { return this.#state.previous; }
+  get completed() { return this.#state.completed; }
+  get recorded(): Pick<RunReplay, 'length' | 'at' | 'serialize'> { return this.#recorded; }
+  get replaying() { return this.#playback !== null; }
+
+  restore(state: SearchState, replay: string | null) {
+    this.#playback = null;
+    this.#state = state;
+    this.#recording = null;
+    this.#recorded = state.completed ? RunReplay.restore(state.completed,replay) : new RunReplay();
+  }
+
+  start(id: string, question: Question) {
+    this.#playback = null;
+    this.#recording = null;
+    const initial = runningSnapshot(id,question);
+    this.#state = begin(this.#state,initial);
+    return initial;
+  }
+
+  failedRequest(question: Question, error: string) {
+    const initial = this.start(`request-${++this.#failedRequests}`,question);
+    this.accept({...initial,phase:'failed',error},false);
+  }
+
+  accept(snapshot: RunSnapshot, reset: boolean) {
+    if (this.replaying) return false;
+    const next = receive(this.#state,snapshot);
+    if (next === this.#state) return false;
+    this.#state = next;
+    if (snapshot.phase === 'failed' || snapshot.phase === 'cancelled') {
+      this.#recording = null;
+    } else {
+      const frames = this.#recording ?? new RunReplay();
+      frames.record(snapshot,reset);
+      if (snapshot.phase === 'complete') this.#recorded = frames;
+      this.#recording = snapshot.phase === 'running' ? frames : null;
+    }
+    return true;
+  }
+
+  cancel(id: string) {
+    if (this.current?.id === id) this.accept({...this.current,phase:'cancelled'},false);
+  }
+
+  stopReplay() {
+    if (!this.replaying) return;
+    this.#playback = null;
+    this.#state = {...this.#state,current:this.completed};
+  }
+
+  seek(index: number) {
+    this.#playback = Symbol();
+    this.#state = {...this.#state,previous:this.completed,current:this.recorded.at(index)};
+  }
+
+  async play(render: () => void) {
+    const frames = this.recorded;
+    if (!frames.length) return;
+    const playback = this.#playback = Symbol();
+    const delay = Math.max(100,Math.min(700,9000/frames.length));
+    for (let index=0; index<frames.length; index++) {
+      const frame = frames.at(index);
+      this.#state = index === 0 ? begin(this.#state,frame) : receive(this.#state,frame);
+      render();
+      await new Promise(resolve => setTimeout(resolve,delay));
+      if (playback !== this.#playback) return;
+    }
+    this.#playback = null;
+    render();
   }
 }

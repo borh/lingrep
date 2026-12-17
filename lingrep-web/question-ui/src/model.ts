@@ -139,6 +139,8 @@ export interface SavedQuestion { format: 'lingrep.question/v1' | 'lingrep.questi
 /** A run's failure text, translated when the server reports a known failure code. */
 export const runError = (run: Pick<RunSnapshot,'error'|'error_code'>, t: (key: string) => string): string | null => run.error_code === 'analysis_changed' ? t('analysisChanged') : run.error_code === 'result_limit' ? t('resultLimit') : run.error;
 export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
+export const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]??c));
+
 export function element<T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document): T {
   const node = root.querySelector<T>(selector);
   if (!node) throw new Error(`Missing interface element: ${selector}`);

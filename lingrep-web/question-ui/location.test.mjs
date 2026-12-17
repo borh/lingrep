@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { defaultView, viewLinks, locationURL, parseView, questionFile, savedQuestion } from './location.js';
+import { ResultNavigation, resolvePosition, restoredView, positionFields, defaultView, viewLinks, locationURL, parseView, questionFile, savedQuestion } from './location.js';
 import { questionSettings, scopeClause, metadataValueLabel } from './document.js';
 
 test('reader locations preserve their document, occurrence and return page through a URL',()=>{
@@ -14,6 +14,34 @@ test('reader locations preserve their document, occurrence and return page throu
   assert.equal(params.get('question'),'どの作品で使うか');
   assert.equal(params.has('source'),false);
   assert.throws(()=>parseView(JSON.stringify({...reader,sequence:-3})),/invalid/);
+});
+
+test('result links retain the unit of each position through the reader and example', () => {
+  for (const value of [0, 1, 5, 79, Number.MAX_SAFE_INTEGER]) {
+    for (const position of [
+      {kind:'sequence', after:value}, {kind:'works', after:value},
+      {kind:'sorted', order:'right', offset:value}, {kind:'overview', offset:value},
+    ]) {
+      const page = {...defaultView(), ...positionFields(position)};
+      const match = {pattern:'p', document:1, sequence:11};
+      const example = {...match, kind:'example', returnTo:page};
+      const reader = {...match, kind:'reader', returnTo:example};
+      for (const view of [page, example, reader]) {
+        const saved = parseView(JSON.stringify(view));
+        assert.deepEqual(resolvePosition(saved, 'works').position, position);
+      }
+    }
+  }
+});
+
+test('existing links resolve scope and sort before layout and use the preferred layout only at the start', () => {
+  const page = defaultView();
+  const resolve = fields => resolvePosition({...page, ...fields}, 'works').position;
+  assert.deepEqual(resolve({}), {kind:'works', after:-1});
+  assert.deepEqual(resolve({after:5}), {kind:'sequence', after:5});
+  assert.deepEqual(resolve({layout:'works', workOverview:true}), {kind:'overview', offset:0});
+  assert.deepEqual(resolve({layout:'works', scopeDocument:0}), {kind:'sequence', after:-1});
+  assert.deepEqual(resolve({layout:'works', sort:'left', workOverview:true}), {kind:'sorted', order:'left', offset:0});
 });
 
 test('question conditions retain raw codes and numeric bounds and reject invalid imported ranges',()=>{
@@ -272,7 +300,8 @@ test('presentation entries the page does not read are saved back unchanged',()=>
 
 test('saved overlap overrides survive file, address and linked-run restoration',async()=>{
   const {seedParams}=await import('./location.js');
-  const {searchRequest,parseSections}=await import('./sections.js');
+  const {parseSections}=await import('./sections.js');
+  const {searchRequest}=await import('./query.js');
   const v2=fixture('./question-v2.json');
   for(const overlaps of ['keep','longest']){
     const file={...v2,overlaps};
@@ -300,4 +329,60 @@ test('entry roles are restricted to visible context even when a role crosses the
   assert.deepEqual([...entryContext(tokens,line,1).bound],[[1,['whole','left']],[5,['whole','right']]]);
   assert.deepEqual([...entryContext(tokens,line,0).bound],[]);
   assert.deepEqual([...entryContext(tokens,line,24).bound.keys()],[0,1,5,6]);
+});
+
+test('restoring a saved position uses the latest snapshot only for the addressed run', () => {
+  const old = {id:'a',phase:'running'};
+  const current = {...old,phase:'complete'};
+  const pinned = {id:'b',phase:'complete'};
+  const page = {...defaultView(),pattern:'p',after:37};
+  const example = {kind:'example',pattern:'p',document:4,sequence:38,returnTo:page};
+  const reader = {...example,kind:'reader',returnTo:example};
+  for (const view of [page,example,reader]) {
+    assert.deepEqual(restoredView(current,old,false,view),{run:current,view});
+    assert.deepEqual(restoredView(current,pinned,false,view),{run:pinned,view});
+    assert.deepEqual(restoredView(old,pinned,true,view),{run:pinned,view});
+    assert.deepEqual(restoredView(current,pinned,true,view),
+      view===page ? {run:current,view:defaultView()} : {run:pinned,view});
+  }
+});
+
+test('only the current navigation can resume a destination when its run completes',()=>{
+  const routes=new ResultNavigation();
+  const target={...defaultView(),pattern:'noun'};
+  const first=routes.begin();
+  routes.defer(first,'run',target);
+  const second=routes.begin();
+  assert.ok(first.aborted);
+  routes.defer(first,'run',target);
+  assert.equal(routes.receive({id:'run',phase:'complete'}),undefined);
+  const occurrence={pattern:'verb',sentence:1,document:0,roles:[],analysis:'a',fingerprint:'f'};
+  routes.defer(second,'next',occurrence);
+  assert.equal(routes.receive({id:'run',phase:'complete'}),undefined);
+  assert.equal(routes.receive({id:'next',phase:'running'}),undefined);
+  assert.equal(routes.receive({id:'next',phase:'complete'}),occurrence);
+  assert.equal(routes.receive({id:'next',phase:'complete'}),undefined);
+});
+
+test('reader navigation resolves the return example independently of the displayed hit',()=>{
+  const routes=new ResultNavigation();
+  const page={...defaultView(),pattern:'noun',after:100,sort:'match'};
+  const example={kind:'example',pattern:'noun',document:7,sequence:null,returnTo:page};
+  const reader={kind:'reader',pattern:'noun',document:9,sequence:null,returnTo:example};
+  const pinned={id:'first',phase:'running'};
+  routes.show(reader,pinned);
+  routes.resolveHit(reader,205,108);
+  assert.deepEqual(routes.view,{...reader,sequence:205,returnTo:{...example,sequence:108}});
+  routes.resolveHit(routes.view,206,109);
+  assert.equal(routes.view.returnTo.sequence,108);
+  routes.receive({id:'second',phase:'complete'});
+  assert.equal(routes.evidence,pinned);
+  const done={...pinned,phase:'complete'};
+  routes.receive(done);
+  assert.equal(routes.evidence,done);
+  routes.show(routes.view.returnTo);
+  assert.equal(routes.view.returnTo,page);
+  routes.follow();
+  routes.receive(done);
+  assert.equal(routes.evidence,null);
 });

@@ -1,5 +1,6 @@
 import { overlapOverride, textOf, validVectorDigest } from './model.js';
-import type { SavedQuestion, Token } from './model.js';
+import { addressLimit, questionAnswer } from './query.js';
+import type { RunSnapshot, SavedQuestion, Token } from './model.js';
 import { questionSettings, scopeClause } from './document.js';
 export type ResultLayout = 'works' | 'kwic';
 export type ConcordanceOrder = 'left' | 'match' | 'right';
@@ -25,6 +26,46 @@ export function parseView(text: string | null): ViewLocation {
   }
   throw new Error('The saved reading location is invalid. Open a new question.');
 }
+
+export function restoredView(current: RunSnapshot, evidence: RunSnapshot | null, follow: boolean, target: ViewLocation) {
+  if (follow && current.phase === 'complete' && target.kind === 'concordance') {
+    return {run: current, view: defaultView()};
+  }
+  const run = evidence && evidence.id !== current.id ? evidence : current;
+  return {run, view: target};
+}
+
+export type WorkPosition =
+  | {readonly kind: 'works'; readonly after: number}
+  | {readonly kind: 'overview'; readonly offset: number};
+
+export type ResultPosition = WorkPosition
+  | {readonly kind: 'sequence'; readonly after: number}
+  | {readonly kind: 'sorted'; readonly order: ConcordanceOrder; readonly offset: number};
+
+export function resolvePosition(target: ViewLocation, preferred: ResultLayout, entry = false) {
+  const parent = target.kind === 'concordance' ? target : target.returnTo;
+  const context = parent.kind === 'concordance' ? parent : parent.returnTo;
+  const {after, sort, scopeDocument, document, filter} = context;
+  const initial = target.kind === 'concordance' && after < 0 && document == null && !filter;
+  const layout = scopeDocument != null || sort ? 'kwic' : context.layout ?? (initial ? preferred : 'kwic');
+  let position: ResultPosition;
+  if (sort && !entry) position = {kind:'sorted', order:sort, offset:Math.max(0, after)};
+  else if (layout === 'kwic') position = {kind:'sequence', after};
+  else if (context.workOverview) position = {kind:'overview', offset:Math.max(0, after)};
+  else position = {kind:'works', after};
+  return {context, layout, position};
+}
+
+export function positionFields(position: ResultPosition): Pick<ConcordanceLocation, 'layout'|'after'|'sort'|'workOverview'> {
+  switch (position.kind) {
+    case 'sequence': return {layout:'kwic', after:position.after};
+    case 'sorted': return {layout:'kwic', sort:position.order, after:position.offset};
+    case 'works': return {layout:'works', after:position.after};
+    case 'overview': return {layout:'works', workOverview:true, after:position.offset};
+  }
+}
+
 export function viewLinks(params: Record<string,string|number>, evidence: string | null) {
   const hash=new URLSearchParams(Object.entries(params).map(([key,value])=>[key,String(value)]));
   if(evidence)hash.set('evidence',evidence);
@@ -40,20 +81,6 @@ export function locationURL(base: string, params: Record<string,string|number>, 
 }
 
 const pageEntries=['question','evidence','view','sections','attempt','metadata','raw','context','lines'];
-type AnswerFields = Pick<SavedQuestion, 'source' | 'corpus' | 'analysis' | 'where'>
-  & Partial<Pick<SavedQuestion, 'vectors_blake3' | 'pattern' | 'document' | 'overlaps'>>;
-
-export function questionAnswer({source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps}: AnswerFields) {
-  return {
-    format: 'lingrep.question/v2',
-    catalog: {source, ...(pattern !== undefined ? {pattern} : {})},
-    ...(corpus ? {corpus: {name: corpus, ...(analysis ? {analysis} : {}), ...(document !== undefined ? {document} : {})}} : {}),
-    ...(where.trim() ? {where} : {}),
-    ...(overlaps !== undefined ? {overlaps} : {}),
-    ...(vectors_blake3 !== undefined ? {vectors_blake3} : {}),
-  };
-}
-
 /** Encodes a v2 question and preserves presentation fields that the page does not read. */
 export function questionFile(doc: SavedQuestion): Record<string,unknown> {
   const {format:_format,source,corpus,analysis,where,vectors_blake3,pattern,document,overlaps,presentation:kept,...presentation}=doc;
@@ -100,18 +127,21 @@ export function seedParams(seed:unknown,hash:string):URLSearchParams {
   const params=new URLSearchParams();
   if(seed!=null){
     if(!record(seed))throw new Error('The initial question could not be read.');
-    for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','notice','lines','context','pattern','overlaps'])if(seed[key]!=null){
+    for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','notice','lines','context','pattern','document','overlaps'])if(seed[key]!=null){
       if(typeof seed[key]!=='string'||key==='run'&&!['0','1'].includes(seed[key] as string))throw new Error('The initial question contains invalid settings.');
       params.set(key,seed[key] as string);
     }
   }
   const overrides=new URLSearchParams(hash.replace(/^#/,''));
+  if (['source','catalog','evidence','attempt','metadata','raw'].some(key => overrides.has(key)) ||
+      overrides.has('corpus') && overrides.get('corpus') !== params.get('corpus')) params.delete('document');
   if(overrides.has('catalog')||overrides.has('source')&&overrides.get('source')!==params.get('source'))params.delete('vectors_blake3');
   if(overrides.has('catalog'))params.delete('source');
   if(overrides.has('evidence')||overrides.has('attempt'))for(const key of ['source','corpus','analysis','vectors_blake3','raw','run','pattern','overlaps'])params.delete(key);
   if(overrides.has('corpus')&&!overrides.has('analysis')&&overrides.get('corpus')!==params.get('corpus'))params.delete('analysis');
   for(const [key,value] of overrides)params.set(key,value);
   if(params.has('vectors_blake3')&&!validVectorDigest(params.get('vectors_blake3')))throw new Error('The word-vector digest in this address is invalid.');
+  if (params.has('document') && addressLimit(params).document === undefined) throw new Error('The document in this address is invalid.');
   overlapOverride(params.get('overlaps')??undefined);
   return params;
 }
@@ -183,3 +213,51 @@ export function entryContext(tokens:readonly Token[],line:EntryLine,context:numb
 }
 /** The frequency view address to return to, or null unless `value` is a relative `frequencies` address. */
 export const frequencyReturn=(value:string|null):string|null=>value!==null&&/^frequencies(#|$)/.test(value)?value:null;
+
+export type Destination = ViewLocation | OccurrenceTarget;
+
+export class ResultNavigation {
+  #controller = new AbortController();
+  #pending?: {runId: string; target: Destination};
+  #view: ViewLocation = defaultView();
+  #evidence: RunSnapshot | null = null;
+
+  get signal() { return this.#controller.signal; }
+  get view(): ViewLocation { return this.#view; }
+  get evidence() { return this.#evidence; }
+
+  begin() {
+    this.#controller.abort();
+    this.#controller = new AbortController();
+    this.#pending = undefined;
+    return this.signal;
+  }
+
+  defer(signal: AbortSignal, runId: string, target: Destination) {
+    if (signal === this.signal) this.#pending = {runId, target};
+  }
+
+  receive(run: RunSnapshot): Destination | undefined {
+    if (this.#evidence?.id === run.id) this.#evidence = run;
+    if (run.phase === 'running' || this.#pending?.runId !== run.id) return;
+    const {target} = this.#pending;
+    this.#pending = undefined;
+    if (run.phase === 'complete') return target;
+  }
+
+  follow() { this.#evidence = null; }
+
+  show(view: ViewLocation, evidence = this.#evidence) {
+    this.#view = view;
+    this.#evidence = evidence;
+  }
+
+  resolveHit(target: HitLocation, sequence: number, originSequence?: number) {
+    if (target.kind === 'reader' && target.returnTo.kind === 'example'
+        && target.returnTo.sequence == null && originSequence != null) {
+      this.show({...target, sequence, returnTo:{...target.returnTo, sequence:originSequence}});
+    } else {
+      this.show({...target, sequence});
+    }
+  }
+}

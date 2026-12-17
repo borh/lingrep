@@ -1,46 +1,21 @@
 import {overlapOverride,validVectorDigest} from './model.js';
-import type {OverlapOverride,Question,RunSnapshot} from './model.js';
-import {parseView,questionAnswer} from './location.js';
+import type {RunSnapshot} from './model.js';
+import type {QueryRecipe} from './query.js';
+import {parseView} from './location.js';
 import type {ViewLocation} from './location.js';
 export interface SectionOrigin { readonly parent:string; readonly view:ViewLocation; readonly label:string; }
-export interface QueryRecipe extends Question {
-  readonly analysis: string | null;
-  readonly vectors_blake3?: string;
-  readonly overlaps?: OverlapOverride;
-  readonly pattern?: string;
-  readonly document?: number;
-}
-
-export function searchRequest({analysis, vectors_blake3, ...query}: QueryRecipe) {
-  return {
-    ...query,
-    ...(analysis ? {expected_analysis_identity: analysis} : {}),
-    ...(vectors_blake3 ? {expected_vectors_blake3: vectors_blake3} : {}),
-  };
-}
-
-export function recipeFromRun(run: RunSnapshot, saved?: QueryRecipe, defaultAnalysis?: string): QueryRecipe {
-  const recorded = run.contract_run;
-  const selection = recorded?.selection ?? saved;
-  const overlaps = recorded?.selection !== undefined ? recorded.overlaps : recorded?.overlaps ?? saved?.overlaps;
-  const complete = run.phase === 'complete';
-  const analysis = complete ? recorded?.analysis_identity ?? saved?.analysis : saved?.analysis ?? recorded?.analysis_identity;
-  const vectors = complete ? recorded?.vectors_blake3 : saved?.vectors_blake3;
-  return {
-    source: run.source, dataset: run.dataset, where: run.where,
-    analysis: analysis ?? defaultAnalysis ?? null,
-    ...(vectors ? {vectors_blake3: vectors} : {}),
-    ...(overlaps ? {overlaps} : {}),
-    ...(selection?.pattern ? {pattern: selection.pattern} : {}),
-    ...(selection?.document !== undefined ? {document: selection.document} : {}),
-  };
-}
-
-export function replayQuestion({analysis, dataset, ...answer}: QueryRecipe) {
-  return analysis ? questionAnswer({...answer, analysis, corpus: dataset}) : null;
-}
-
 export interface SectionLink { readonly id:string; readonly origin:SectionOrigin|null; readonly recipe?:QueryRecipe; }
+
+export function orderSections(links: Iterable<SectionLink>, loaded: ReadonlyMap<string,RunSnapshot>) {
+  const ordered = new Map<string,RunSnapshot>();
+  for (const {id} of links) {
+    const run = loaded.get(id);
+    if (run) ordered.set(id,run);
+  }
+  for (const [id,run] of loaded) if (!ordered.has(id)) ordered.set(id,run);
+  return ordered;
+}
+
 export function parseSections(text:string|null):readonly SectionLink[]{
   if(!text)return [];
   let values:unknown;
@@ -78,6 +53,26 @@ export function parseSections(text:string|null):readonly SectionLink[]{
     ids.add(value.id);return {id:value.id,origin,...(recipe?{recipe}:{})};
   });
 }
+
+export function sectionRecovery(
+  links: Iterable<SectionLink>,
+  lookup: (id: string) => RunSnapshot | undefined,
+  failures: ReadonlyMap<string, {expired: boolean}>,
+) {
+  const missing: SectionLink[] = [];
+  const load: SectionLink[] = [];
+  const available = new Set<string>();
+  for (const link of links) {
+    if (lookup(link.id)) available.add(link.id);
+    else {
+      missing.push(link);
+      if (!failures.get(link.id)?.expired) load.push(link);
+    }
+  }
+  const action = load.length ? 'load' : missing.some(link => link.recipe) ? 'run' : 'none';
+  return {missing, load, available, action};
+}
+
 export async function restoreSections(links:readonly SectionLink[],available:ReadonlySet<string>,execute:(link:SectionLink&{recipe:QueryRecipe})=>Promise<string>,progress:(links:readonly SectionLink[])=>void):Promise<readonly SectionLink[]>{
   let manifest=links;
   for(let index=0;index<manifest.length;index++){

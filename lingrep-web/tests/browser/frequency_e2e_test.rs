@@ -3317,6 +3317,50 @@ async fn select_question_kwic(driver: &WebDriver) -> WebDriverResult<()> {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn repeat_search_loads_only_the_pattern_shown_in_the_count_and_picker() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        let source = format!("pattern absent := [text=missing].\n{ENTRY_CATALOG}");
+        let root = served.base.trim_end_matches("frequencies");
+        let query = serde_urlencoded::to_string([("fresh", "1"), ("run", "1"), ("source", source.as_str())]).unwrap();
+        driver.goto(format!("{root}#{query}")).await?;
+        wait_for(&driver, "return !!document.querySelector('.kwic-list[aria-busy=false] .kwic-row')", "the first matches").await?;
+        driver.execute(
+            r#"window.first = __probe.state.current.id;
+               window.pages = [];
+               const original = window.fetch;
+               window.fetch = (url, options) => {
+                 const u = new URL(url, document.baseURI);
+                 if (u.pathname.endsWith('/documents') || u.pathname.endsWith('/work-results')) {
+                   pages.push(u.searchParams.get('pattern'));
+                 }
+                 return original(url, options);
+               };
+               document.querySelector('#query-form').requestSubmit();"#,
+            Vec::new(),
+        ).await?;
+        wait_for(&driver, r#"const run = __probe.state.current;
+            return run.id !== first && run.phase === 'complete' &&
+                document.querySelector('.result-panel').dataset.run === run.id &&
+                !!document.querySelector('.kwic-list[aria-busy=false] .kwic-row')"#, "the new matches").await?;
+        observed(&driver, r#"return [pages, document.querySelector('[data-pattern][aria-pressed=true]').dataset.pattern,
+            document.querySelector('#live-counts').textContent.trim().startsWith('noun ')]"#,
+            json!([["noun"], "noun", true]), "the selected pattern throughout the new results").await?;
+        driver.find(By::Css("button[data-pattern=absent]")).await?.click().await?;
+        wait_for(&driver, "return document.querySelector('button[data-pattern=absent]').getAttribute('aria-pressed') === 'true' && !!document.querySelector('.kwic-list[aria-busy=false]')", "the explicitly selected empty pattern").await?;
+        observed(&driver, "return [pages, document.querySelector('#live-counts').textContent.trim(), document.querySelectorAll('.kwic-row').length]",
+            json!([["noun", "absent"], "absent 0", 0]), "the explicitly selected empty result").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn result_scope_stays_with_the_count_when_excluding_a_value() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
@@ -3490,6 +3534,63 @@ async fn stepping_across_a_page_uses_one_request_in_either_order() -> WebDriverR
         }
         assert_eq!(requests, vec![json!(1), json!(2), json!(1), json!(2)]);
         Ok(())
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn changing_the_line_limit_during_a_request_loads_only_the_final_size() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        select_question_kwic(&driver).await?;
+        wait_for(
+            &driver,
+            "return document.querySelectorAll('.kwic-list[aria-busy=false] .kwic-row').length === 20",
+            "the initial page",
+        ).await?;
+        observed(
+            &driver,
+            r#"const original = window.fetch;
+               window.sizes = [];
+               window.fetch = (url, options) => {
+                 const page = new URL(url, document.baseURI);
+                 if (!page.pathname.endsWith('/documents')) return original(url, options);
+                 sizes.push(page.searchParams.get('limit'));
+                 if (sizes.length > 1) return original(url, options);
+                 return new Promise(resolve => window.resumePage = () => resolve(original(url, options)));
+               };
+               const edit = (id, value) => {
+                 const input = document.getElementById(id);
+                 input.value = value;
+                 input.dispatchEvent(new Event('input', {bubbles:true}));
+               };
+               edit('line-limit', 12);
+               edit('line-limit', 9);
+               edit('line-limit', 7);
+               edit('context-size', 4);
+               return sizes;"#,
+            json!(["12"]),
+            "one in-flight request during edits",
+        ).await?;
+        driver.execute("resumePage()", Vec::new()).await?;
+        wait_for(
+            &driver,
+            "return document.querySelectorAll('.kwic-list[aria-busy=false] .kwic-row').length === 7",
+            "the final seven-line page",
+        ).await?;
+        observed(
+            &driver,
+            "return sizes",
+            json!(["12", "7"]),
+            "only the latest limit after the pending page",
+        ).await?;
+        assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;
     served.server.abort();
@@ -4152,6 +4253,60 @@ async fn serve_linked_works() -> Served {
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn token_conditions_survive_reopening_the_same_sentence_only() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
+        let open = |word: &str| format!(
+            "[...document.querySelectorAll('.kwic-row')].find(row => row.textContent.includes('{word}')).click()"
+        );
+        let first = "return !document.querySelector('#token-lab').hidden && document.querySelector('#token-ribbon').textContent === '猫が鳴く'";
+        driver.execute(open("鳴く"), Vec::new()).await?;
+        wait_for(&driver, first, "the first sentence").await?;
+        observed(
+            &driver,
+            r#"const add = document.querySelector('#attribute-remix');
+               const preview = document.querySelector('#pattern-preview');
+               const ribbon = document.querySelector('#token-ribbon');
+               const observer = new MutationObserver(() => {});
+               observer.observe(ribbon.children[1], {attributes:true});
+               document.querySelector('[data-token="0"]').click();
+               document.querySelector('[data-attribute="text"]').click();
+               add.click();
+               document.querySelector('[data-token="2"]').click();
+               const selected = document.querySelector('#token-attributes [aria-pressed="true"]');
+               selected.focus();
+               add.click();
+               const both = preview.textContent;
+               document.querySelector('[data-remove-condition]').click();
+               const changes = observer.takeRecords().length;
+               observer.disconnect();
+               return [both, preview.textContent, add.disabled, document.activeElement === selected,
+                       [...ribbon.children].map(b => b.getAttribute('aria-pressed')),
+                       getComputedStyle(ribbon.children[2]).outlineStyle, changes]"#,
+            json!(["probe := [text=猫] []{1} [text=鳴く].", "probe := [text=鳴く].", true, true,
+                   ["false","false","true"], "solid", 0]),
+            "adding and removing conditions preserves the focused attribute",
+        ).await?;
+        driver.find(By::Id("close-token")).await?.click().await?;
+        wait_for(&driver, "return document.querySelector('#token-lab').hidden", "the closed inspector").await?;
+        driver.execute(open("鳴く"), Vec::new()).await?;
+        wait_for(&driver, first, "the reopened sentence").await?;
+        observed(&driver, "return [document.querySelector('.test-builder').hidden,document.querySelector('#pattern-preview').textContent]", json!([false,"probe := [text=鳴く]."]), "the retained draft").await?;
+        driver.execute(open("犬"), Vec::new()).await?;
+        wait_for(&driver, "return document.querySelector('#token-ribbon').textContent === '犬と猫'", "the other sentence").await?;
+        observed(&driver, "return [document.querySelector('.test-builder').hidden,document.querySelector('#token-ribbon [aria-pressed=true]').dataset.token]", json!([true,"2"]), "a fresh selection with no previous conditions").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn the_inspector_shows_an_opened_matchs_source_links_in_the_page_language()
 -> WebDriverResult<()> {
     let driver = driver().await?;
@@ -4273,7 +4428,19 @@ async fn the_document_reader_links_a_works_files_and_drops_the_match_fragment_af
             "the match card collapsed to its header, the release hash under Identifiers, and the sentence number as the debug link",
         )
         .await?;
+        driver.execute(
+            r#"const original = window.fetch;
+               window.fetch = (url, options) => {
+                   if (!String(url).includes('/api/read/')) return original(url, options);
+                   window.fetch = original;
+                   return Promise.resolve(new Response('', {status:503}));
+               };"#,
+            Vec::new(),
+        ).await?;
         driver.find(By::Css("[data-reader-document='1'][href]")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('[data-read-retry]')", "the failed document request").await?;
+        observed(&driver, &reader("十本の針"), soranoha(fragment), "the visible text retains its own source and files").await?;
+        driver.find(By::Css("[data-read-retry]")).await?.click().await?;
         assert_eq!(
             wait_for(&driver, &reader("Web work"), "the next document").await?,
             json!({
@@ -4290,6 +4457,76 @@ async fn the_document_reader_links_a_works_files_and_drops_the_match_fragment_af
             json!(["1", "0"]),
             "the reader reuses the concordance neighbors and fetches each destination once",
         ).await?;
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn the_reader_uses_one_match_lookup_per_step_from_grouped_results() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        driver
+            .goto(limited_question(&served.base, ENTRY_CATALOG, true))
+            .await?;
+        open_by_work(&driver).await?;
+        wait_for(
+            &driver,
+            "return document.querySelectorAll('.work-excerpts .kwic-row').length === 2",
+            "both grouped matches",
+        )
+        .await?;
+        driver
+            .find(By::Css(".work-excerpts .kwic-row"))
+            .await?
+            .click()
+            .await?;
+        wait_for(
+            &driver,
+            "return !document.querySelector('#token-lab').hidden",
+            "the opened match",
+        )
+        .await?;
+        driver.find(By::Id("document")).await?.click().await?;
+        wait_for(
+            &driver,
+            r#"return !!document.querySelector('[data-reader-document="1"][href]')"#,
+            "the next document link",
+        )
+        .await?;
+        driver
+            .execute(
+                r#"const original = window.fetch;
+               window.lookups = [];
+               window.fetch = (url, options) => {
+                 const u = new URL(url, document.baseURI);
+                 if (u.pathname.endsWith('/work-results') || u.pathname.endsWith('/documents'))
+                   lookups.push(u.searchParams.get('reader') ?? u.pathname);
+                 return original(url, options);
+               };
+               document.querySelector('[data-reader-document="1"]').click();"#,
+                Vec::new(),
+            )
+            .await?;
+        wait_for(
+            &driver,
+            r#"return document.querySelector('#inspect-title').textContent === 'Web work' &&
+            !!document.querySelector('[data-reader-document="-1"][href]')"#,
+            "the next document and return link",
+        )
+        .await?;
+        observed(
+            &driver,
+            "return lookups",
+            json!(["match"]),
+            "one match response with both neighbors",
+        )
+        .await?;
         assert_no_page_errors(&driver).await
     }
     .await;
@@ -4498,6 +4735,81 @@ async fn a_question_link_runs_its_question_and_a_truncated_link_leaves_search_en
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn a_saved_match_in_the_wrong_document_leaves_search_available() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete' && document.querySelector('.kwic-row[href]') !== null", "a completed concordance").await?;
+        let address = driver.execute(
+            r#"const url = new URL(document.querySelector('.kwic-row[href]').href);
+               const params = new URLSearchParams(url.hash.slice(1));
+               const view = JSON.parse(params.get('view'));
+               view.document += 1;
+               params.set('view', JSON.stringify(view));
+               url.hash = params.toString();
+               url.searchParams.set('restore-test', '1');
+               return url.href;"#, Vec::new(),
+        ).await?.json().as_str().unwrap().to_owned();
+        driver.goto(address).await?;
+        wait_for(&driver, "return !document.querySelector('#error').hidden || !document.querySelector('#token-lab').hidden || document.querySelector('#run').disabled", "restoring a mismatched match").await?;
+        observed(
+            &driver,
+            "return [document.querySelector('#token-lab').hidden, document.querySelector('#run').disabled, !document.querySelector('#error').hidden]",
+            json!([true, false, true]),
+            "a missing match notice without inspecting another document",
+        ).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn a_saved_example_opens_when_the_run_finishes_during_section_restore() -> WebDriverResult<()>
+{
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete' && document.querySelector('.kwic-row[href]')", "a completed concordance").await?;
+        let address = driver.execute(
+            r#"const url = new URL(document.querySelector('.kwic-row[href]').href);
+               const params = new URLSearchParams(url.hash.slice(1));
+               params.set('sections', JSON.stringify([{id:params.get('evidence'),origin:null},{id:'missing',origin:null}]));
+               url.hash = params.toString();
+               url.searchParams.set('restore-test', '1');
+               return url.href;"#, Vec::new(),
+        ).await?.json().as_str().unwrap().to_owned();
+        driver.cdp().send_raw("Page.addScriptToEvaluateOnNewDocument", json!({"source": r#"
+            const fetchRun = window.fetch;
+            let release;
+            const completed = new Promise(resolve => release = resolve);
+            window.EventSource = class extends EventSource {
+                close() { super.close(); release(); }
+            };
+            window.fetch = async (input, init) => {
+                const path = new URL(input, location.href).pathname;
+                if (path.endsWith('/runs/missing')) await completed;
+                const response = await fetchRun(input, init);
+                if (!response.ok || !/[/]runs[/][^/]+$/.test(path)) return response;
+                const run = await response.json();
+                return Response.json({...run, phase:'running', version:0, rows:{}, counts:{}, received:0});
+            };
+        "#})).await?;
+        driver.goto(address).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete'", "the completed run after section loading").await?;
+        wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "the saved example").await?;
+        Ok(())
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn match_values_and_grouping_key_in_both_languages() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
@@ -4567,6 +4879,44 @@ async fn escape_closes_the_example_when_a_token_click_leaves_focus_on_the_result
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn a_run_link_reuses_only_the_matching_document_and_overlap_policy() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        let first = limited_question(&served.base, ENTRY_CATALOG, true);
+        let complete = "return window.__probe?.state.current?.phase === 'complete'";
+        open(&driver, &format!("{first}&document=0"), complete).await?;
+        let run_id = "return window.__probe.state.current.id";
+        let mut id = wait_for(&driver, run_id, "the first search").await?;
+        let next = first.replace("fresh=1&", "");
+        for scope in ["document=1", "document=1&overlaps=longest"] {
+            let target = format!("{next}&{scope}&evidence={}", id.as_str().unwrap());
+            let changed = format!(
+                "const run = window.__probe?.state.current; return run?.phase === 'complete' && run.id !== {id}"
+            );
+            open(&driver, &target, &changed).await?;
+            id = wait_for(&driver, run_id, "the replacement search").await?;
+        }
+        let target = format!("{next}&document=1&overlaps=longest&evidence={}", id.as_str().unwrap());
+        open(&driver, &target, complete).await?;
+        two_frames(&driver).await?;
+        observed(
+            &driver,
+            "const run = window.__probe.state.current;
+             return [run.id, run.contract_run.selection.document, run.contract_run.overlaps]",
+            json!([id, 1, "longest"]),
+            "reuse of the identical search",
+        ).await?;
+        assert_no_page_errors(&driver).await
+    }
+    .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn an_expired_question_search_retains_its_pattern_and_document() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
@@ -4598,14 +4948,147 @@ async fn an_expired_question_search_retains_its_pattern_and_document() -> WebDri
             "return window.__probe && !document.querySelector('#saved-searches').hidden && !document.querySelector('#restore-searches').disabled",
             "the expired search's restore control",
         ).await?;
+        driver.execute(
+            r#"const Native = window.EventSource;
+               window.EventSource = class extends EventTarget {
+                 constructor() {
+                   super();
+                   window.EventSource = Native;
+                   queueMicrotask(() => this.dispatchEvent(new MessageEvent('update', {data:'bad json'})));
+                 }
+                 close() {}
+               };"#,
+            Vec::new(),
+        ).await?;
+        driver.find(By::Css("#restore-searches")).await?.click().await?;
+        wait_for(&driver, "return !document.querySelector('#restore-searches').disabled", "the retry after stream failure").await?;
+        observed(
+            &driver,
+            "return [window.__probe.state.current.phase, document.querySelector('#run').hasAttribute('data-running')]",
+            json!(["failed", false]),
+            "the interrupted restore stopped before retry",
+        ).await?;
         driver.find(By::Css("#restore-searches")).await?.click().await?;
         wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete'", "the restored limited search").await?;
+        observed(
+            &driver,
+            r#"const id = __probe.state.completed.id;
+               const stored = JSON.parse(sessionStorage.getItem('ling-questions-replay'));
+               return [__probe.recorded.at(-1)?.id === id, stored?.final.id === id];"#,
+            json!([true, true]),
+            "the restored run in memory and session replay",
+        ).await?;
         observed(
             &driver,
             "const run = window.__probe.state.current; return [run.counts, Object.values(run.rows).flat().map(row => row.document_ordinal)];",
             original,
             "the same definition and corpus document",
         ).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn restoring_a_missing_search_skips_a_loaded_failure() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, "noun := [.", true)).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'failed'", "a failed search").await?;
+        let address = driver.execute(
+            r#"const [failed] = JSON.parse(__probe.questionDocument().sections);
+               const expired = {id:'1'.repeat(32), origin:null, recipe:{...failed.recipe,source:arguments[0]}};
+               const url = new URL(location.href);
+               url.searchParams.set('restore-test','1');
+               url.hash = new URLSearchParams({fresh:'1', evidence:expired.id, sections:JSON.stringify([failed,expired])});
+               return url.href;"#, vec![json!(ENTRY_CATALOG)],
+        ).await?.json().as_str().unwrap().to_owned();
+        driver.goto(address).await?;
+        wait_for(&driver, "return window.__probe && document.querySelectorAll('#saved-searches-list li').length === 1 && !document.querySelector('#restore-searches').disabled", "one missing search").await?;
+        driver.find(By::Css("#restore-searches")).await?.click().await?;
+        wait_for(&driver, "return __probe.state.current && __probe.state.current.phase !== 'running' && !document.querySelector('#run').hasAttribute('data-running')", "the restore outcome").await?;
+        observed(&driver, r#"const reads = performance.getEntriesByType('resource').filter(entry=>entry.name.endsWith('/runs/'+'1'.repeat(32)));
+            return [__probe.state.current.phase, __probe.state.current.source, reads.length, document.querySelector('#saved-searches').hidden];"#,
+            json!(["complete", ENTRY_CATALOG, 1, true]), "one lookup and only the listed search restored").await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn restoring_an_expired_parent_keeps_it_before_its_available_child() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete' && document.querySelector('.kwic-row[href]')", "a completed search").await?;
+        let address = driver.execute(
+            r#"const url = new URL(document.querySelector('.kwic-row[href]').href);
+               const params = new URLSearchParams(url.hash.slice(1));
+               const parent = '1'.repeat(32);
+               const [child] = JSON.parse(__probe.questionDocument().sections);
+               const view = JSON.parse(params.get('view')).returnTo;
+               params.set('view', JSON.stringify(view));
+               params.set('sections', JSON.stringify([
+                 {...child,id:parent},
+                 {...child,origin:{parent,view,label:'original search'}}
+               ]));
+               url.hash = params.toString();
+               url.searchParams.set('restore-test', '1');
+               return url.href;"#, Vec::new(),
+        ).await?.json().as_str().unwrap().to_owned();
+        driver.goto(address).await?;
+        wait_for(&driver, "return window.__probe && !document.querySelector('#saved-searches').hidden && !document.querySelector('#restore-searches').disabled", "the missing parent").await?;
+        driver.find(By::Css("#restore-searches")).await?.click().await?;
+        wait_for(&driver, "return document.querySelector('[data-section-origin]')", "the restored parent link").await?;
+        observed(&driver, r#"const panels = [...document.querySelectorAll('#result-panels .result-panel')];
+              const [parent,child] = JSON.parse(__probe.questionDocument().sections);
+              const origin = new URL(document.querySelector('[data-section-origin]').href);
+              return [panels.length, panels[0].dataset.run === parent.id, panels[1].dataset.run === child.id,
+                child.origin.parent === parent.id, new URLSearchParams(origin.hash.slice(1)).get('evidence') === parent.id];"#,
+            json!([2,true,true,true,true]), "saved order and the replacement parent identity").await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn linked_searches_persist_the_vector_digest_from_the_final_update() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete'", "the parent search").await?;
+        driver.execute(r#"
+            window.parentRun = __probe.state.current.id;
+            window.EventSource = class extends EventSource {
+                addEventListener(type, listener, options) {
+                    super.addEventListener(type, event => {
+                        const update = JSON.parse(event.data);
+                        if (update.patch.phase === 'complete') {
+                            update.patch.contract_run = {...__probe.state.current.contract_run,
+                                ...update.patch.contract_run, vectors_blake3:'b'.repeat(64)};
+                        }
+                        listener.call(this, new MessageEvent(type, {data:JSON.stringify(update)}));
+                    }, options);
+                }
+            };
+            return __probe.search(undefined, {parent:parentRun, view:__probe.view, label:'original'});
+        "#, Vec::new()).await?;
+        wait_for(&driver, "return __probe.state.current.id !== parentRun && __probe.state.current.phase === 'complete'", "the linked search").await?;
+        observed(&driver, r#"
+            const saved = JSON.parse(sessionStorage.getItem('ling-questions-sections'));
+            const exported = JSON.parse(__probe.questionDocument().sections);
+            return [saved.length, saved[1].origin.parent === parentRun, saved[1].recipe.vectors_blake3,
+                saved[1].recipe.vectors_blake3 === exported[1].recipe.vectors_blake3];
+        "#, json!([2,true,"b".repeat(64),true]), "the same final vector digest in the session and exported question").await
     }.await;
     driver.quit().await?;
     served.server.abort();
@@ -4721,6 +5204,7 @@ async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverRe
                 window.EventSource = class extends Native { addEventListener(type, listener, options) { \
                   if (type !== 'update') return super.addEventListener(type, listener, options); \
                   const deliver = (update) => listener.call(this, new MessageEvent('update', {data: JSON.stringify(update)})); \
+                  window.__progress = patch => deliver({id: __probe.state.current.id, reset:false, patch, append:{}}); \
                   return super.addEventListener(type, (event) => { \
                     const update = JSON.parse(event.data), phase = update.patch.phase; \
                     if (!__hold || !__held.length && (phase === undefined || phase === 'running')) return listener.call(this, event); \
@@ -4735,6 +5219,27 @@ async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverRe
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
         wait_for(&driver, "return __held.length > 0 && document.querySelectorAll('.kwic-row').length > 0", "the running search's lines").await?;
         observed(&driver, "return window.__probe.state.current.phase", json!("running"), "the held search").await?;
+        observed(
+            &driver,
+            r#"const original = history.replaceState, run = __probe.state.current;
+               let writes = 0;
+               history.replaceState = function(...args) { writes++; return original.apply(this,args); };
+               const changes = new MutationObserver(() => {});
+               const picker = document.querySelector('.result-panel .pattern-list');
+               changes.observe(picker, {attributes:true, childList:true, subtree:true});
+               try {
+                 for (let i=1; i<=10; i++) __progress({received:run.received+i});
+                 const stable = changes.takeRecords().length;
+                 const button = picker.querySelector('button'), name = button.dataset.pattern;
+                 const next = (run.counts[name] ?? 0) + 1;
+                 __progress({counts:{[name]:next}});
+                 return [__probe.state.current.received-run.received, writes, stable,
+                         button.querySelector('.count').textContent === next+'+',
+                         button.getAttribute('aria-label').includes(name+' '+next)];
+               } finally { changes.disconnect(); history.replaceState = original; }"#,
+            json!([10, 0, 0, true, true]),
+            "progress alone leaves the address and pattern buttons intact",
+        ).await?;
         driver.execute("document.querySelector('.kwic-row').click()", Vec::new()).await?;
         wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "the open example").await?;
         driver.execute("__release()", Vec::new()).await?;

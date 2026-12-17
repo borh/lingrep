@@ -1,20 +1,19 @@
-import { clearSortedView, documentView, prunePages, loadSortedPage, type DocumentTarget, type DocumentView, type WorkView, resultView } from './pages.js';
-import { renderPatternPicker, lineContent, writeLine, setConcordanceText, lineText, resultList, selectLines } from './results.js';
-import {AnalysisChanged,SentenceStore,SearchSession,request,serviceURL,ServiceError,expiredSearch,workbenchLinkRequest,workbenchHref} from './service.js';
-import {parseSections,restoreSections,recipeFromRun,replayQuestion} from './sections.js';
-import type {SectionOrigin,SectionLink,QueryRecipe} from './sections.js';
+import { matchesHit, firstPagePending, selectPattern, clearSortedView, documentView, prunePages, type DocumentTarget, type DocumentView, type WorkView, resultView } from './pages.js';
+import { renderPatternPicker, lineContent, writeLine, setAttributeIfChanged, setConcordanceText, lineText, resultList, selectLines } from './results.js';
+import {AnalysisChanged,SentenceStore,SearchSession,request,readerLabels,serviceURL,ServiceError,expiredSearch,workbenchHref} from './service.js';
+import {parseSections,restoreSections,orderSections,sectionRecovery,type SectionOrigin,type SectionLink} from './sections.js';
+import {addressLimit,fillQuestion,recipeFromAddress,recipeFromRun,replayQuestion,sameQueryInputs,workbenchLinkRequest,type QueryRecipe} from './query.js';
 import {addCondition,patternSource} from './composer.js';
 import type {TokenCondition} from './composer.js';
-import {expectedAnalysis,defaultView,parseView,viewLinks,locationURL,questionFile,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
-import type {ViewLocation, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
-import { begin, receive, RunReplay, visible } from './state.mjs';
+import {ResultNavigation,type Destination,expectedAnalysis,defaultView,restoredView,resolvePosition,positionFields,parseView,viewLinks,locationURL,questionFile,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
+import type {ViewLocation, ResultPosition, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
+import { restoreSearch, resultPanels, SearchHistory, resultSelection } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
-import {boundOutside,dependencyView,evidenceWords,matchValues,hasDependencies,annotatedBunsetsu,bunsetsuStarts,dependencyUnits,focusLayout,verticalArcs,headLabel,valueName,tokenDetails as detailsOf} from './dependency.js';
-import type {Arc,DependencyView,EvidenceWord,DetailRow} from './dependency.js';
+import {boundOutside,evidenceWords,matchValues,tokenDetails as detailsOf,type EvidenceWord,type DetailRow} from './dependency.js';
+import {mountDependencyPanel} from './dependency-panel.js';
 
-import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseSnapshot, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, diagnosticText } from './model.js';
-import type { SourceLink, WorkFile, OverlapOverride, SearchLimit, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunningSnapshot, RunSnapshot, SearchState, StoredSentence, MatchRecord, DocumentPage, WorkResultsPage, SavedQuestion, Question } from './model.js';
-const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]??c));
+import { overlapOverride, element as $, escapeHtml as escape, definitionOffset, errorMessage, runError, parseSnapshot, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, diagnosticText } from './model.js';
+import type { SourceLink, WorkFile, OverlapOverride, SearchLimit, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunningSnapshot, RunSnapshot, StoredSentence, MatchRecord, DocumentPage, SavedQuestion, Question } from './model.js';
 const count = (value: number | undefined) => Number(value ?? 0).toLocaleString(locale === 'ja' ? 'ja-JP' : 'en-US');
 function readSession(key: string): string | null {
   try { return sessionStorage.getItem(key); } catch { return null; }
@@ -39,8 +38,8 @@ Object.assign(ja,{closeConditions:'閉じる',metadataSummary:'条件を変更�
 Object.assign(extra,{root:'heads the sentence',noMatches:'This pattern has no matches.',partialCount:'Count so far',chooseDefinition:'Choose one definition to search.',occurrenceNotFound:'This run has no match in that sentence with the same words in the same roles.',occurrenceChanged:'The corpus or pattern differs from the one the frequency table counted, so the match cannot be located.'});extra.current='Results';extra.resultLimit='Too many results to retain. Narrow the pattern or document conditions and search again.';extra.analysisChanged='The corpus has changed since this question was saved. You can search the current corpus instead.';extra.searchCurrentCorpus='Search the current corpus';extra.previous='Previous results';
 let config: Configuration;
 const corpusLang=(dataset:string)=>config?.datasets[dataset]?.language??'und';
-const named=(attribute:string,value:string)=>valueName(config?.value_names,attribute,value,locale);
 let controls: QuestionControls;
+const tokenRibbon=$('#token-ribbon');
 const tokenLab=$('#token-lab');
 const focusedSentence=document.createElement('p');focusedSentence.id='focused-sentence';focusedSentence.tabIndex=-1;
 const exampleSteps=document.createElement('nav');exampleSteps.className='example-steps';
@@ -72,7 +71,7 @@ function fillSourceRow(container:HTMLElement,label:string,links:readonly string[
   container.hidden=!links.length;
   container.innerHTML=`<span class="source-links-label" id="${container.id}-label">${escape(label)}</span>${links.join('')}`;
 }
-function inspectedSourceLinks(row:MatchRecord){return sourceLinks(row,tokenData&&inspecting?.row===row?textAround(tokenData.tokens,row.span.start,row.span.end):undefined);}
+function inspectedSourceLinks(row:MatchRecord){return sourceLinks(row,inspecting?.row===row?textAround(inspecting.data.tokens,row.span.start,row.span.end):undefined);}
 function renderSourceLinks(container:HTMLElement,row:MatchRecord){fillSourceRow(container,locale==='ja'?'出典':'Source',inspectedSourceLinks(row).source.map(sourceLinkHTML));}
 const IDENTIFIER=/^(?:[a-z0-9]+:)?[0-9a-f]{32,}$/i;
 function renderReaderMetadata(row:MatchRecord){
@@ -95,15 +94,20 @@ function renderReaderMetadata(row:MatchRecord){
   if(!group){group=sourceRow('inspector-source-files');panel.querySelector(':scope>summary')?.after(group)??panel.prepend(group);}
   fillSourceRow(group,filesPinned?(locale==='ja'?'この公開版のファイル':'Files in this release'):(locale==='ja'?'ファイル':'Files'),files.map(workFileHTML));
 }
-function localizeExample(){exampleSteps.setAttribute('aria-label',locale==='ja'?'用例':'Matches');tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';$('[data-example-step="-1"]',exampleSteps).textContent=locale==='ja'?'前の用例':'Previous match';$('[data-example-step="1"]',exampleSteps).textContent=locale==='ja'?'次の用例':'Next match';if(inspecting)renderSourceLinks(tokenSourceLinks,inspecting.row);const activeReader=readerTarget;if(activeReader){renderSourceLinks(readerSourceLinks,activeReader.row);if(readerContentKey===`${activeReader.run.id}:${activeReader.row.corpus_sentence_ordinal}`)renderReaderMetadata(activeReader.row);}}
+function localizeExample(){
+  exampleSteps.setAttribute('aria-label',locale==='ja'?'用例':'Matches');
+  tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';
+  $('[data-example-step="-1"]',exampleSteps).textContent=locale==='ja'?'前の用例':'Previous match';
+  $('[data-example-step="1"]',exampleSteps).textContent=locale==='ja'?'次の用例':'Next match';
+  if(inspecting)renderSourceLinks(tokenSourceLinks,inspecting.row);
+  const row=readerContent?.row??readerTarget?.row;
+  if(row)renderSourceLinks(readerSourceLinks,row);
+  if(readerContent)renderReaderMetadata(readerContent.row);
+}
 const readerStatus=document.createElement('p');readerStatus.className='reader-status';readerStatus.setAttribute('role','status');$('#document-body').before(readerStatus);
-let readerContentKey:string|null=null;
+let readerContent:{key:string;row:MatchRecord}|null=null;
 const readerDisabled=new WeakMap<HTMLButtonElement,boolean>();
-let readerTarget:{run:RunSnapshot;row:MatchRecord;navigation:AbortController;body?:AbortController}|null=null;
-let tokenData: StoredSentence | null=null;
-let tokenIndex=0;
-let attributeKey='lemma';
-let attributeMember:string|undefined;
+let readerTarget:{key:string;run:RunSnapshot;row:MatchRecord;navigation:AbortController;body?:AbortController}|null=null;
 let analysisExpectation:string|null=null;
 /** The JSON text of the `presentation` entries of an opened v2 question that the page does not read, saved back with the question. */
 let keptPresentation:string|null=null;
@@ -111,19 +115,25 @@ let vectorsExpectation:string|undefined;
 let draftOverlaps:OverlapOverride|undefined;
 let configRefresh:ReturnType<typeof setTimeout>|undefined;
 const sentences = new SentenceStore();
-let state: SearchState = { current:null, completed:null, previous:null };
+const state = new SearchHistory();
 const session = new SearchSession(() => {
   $('#status').textContent=locale==='ja'?'接続を再開しています。結果はそのまま保持します。':'Reconnecting. Displayed results are retained.';
-});
-let failedRequests = 0;
-let replayEpoch = 0;
-let recorded = new RunReplay();
+}, () => locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Run updates could not be read. Run the question again.');
 let inspectionFailure:{runId:string;sequence:number;message:string}|null=null;
 let conditions:readonly TokenCondition[]=[];
 let conditionSentence='';
-let inspecting: { run: RunSnapshot; row: MatchRecord } | null | undefined;
+interface Inspection {
+  readonly run: RunSnapshot;
+  readonly row: MatchRecord;
+  readonly data: StoredSentence;
+  readonly words: readonly EvidenceWord[];
+  tokenIndex: number;
+  attributeKey: string;
+  attributeMember?: string;
+}
+let inspecting: Inspection | null = null;
 const panels = new Map<string,HTMLElement>();
-const documentSections=new Map<string,{run:RunSnapshot;origin:SectionOrigin|null}>();
+let documentSections=new Map<string,RunSnapshot>();
 let savedManifest=new Map<string,SectionLink>();
 let restoreController:AbortController|null=null;
 const unavailableSearches=new Map<string,{expired:boolean;message:string}>();
@@ -131,17 +141,13 @@ let loadingSaved=false;
 function scopeLabels(where:string){
   return where?{where,labels:{en:controls.scopeSummary('en'),ja:controls.scopeSummary('ja')}}:undefined;
 }
-function restoreControls(run:RunSnapshot,params:URLSearchParams){
-  controls.restore(params);
-  if(controls.where()===run.where)resultView(run.id).scope??=scopeLabels(run.where);
-}
 function savedRecipe(id: string): QueryRecipe | undefined {
   return resultView(id).recipe ?? savedManifest.get(id)?.recipe;
 }
 function draftVectors(source:string):string|undefined{
   const completed=state.current?.source===source&&state.current.phase==='complete'?state.current:null;
   if(completed&&!completed.contract_run?.vectors_blake3)return undefined;
-  return vectorsExpectation??completed?.contract_run?.vectors_blake3??config.vectors_blake3;
+  return vectorsExpectation??completed?.contract_run?.vectors_blake3??config?.vectors_blake3;
 }
 function recipeFor(run: RunSnapshot): QueryRecipe {
   return recipeFromRun(run, savedRecipe(run.id), config.datasets[run.dataset]?.analysis_identity ?? undefined);
@@ -151,7 +157,7 @@ function indexSections(links:readonly SectionLink[]){
 }
 function sectionLinks(){
   const links=new Map(savedManifest);
-  for(const [id,{run,origin}] of documentSections)links.set(id,{id,origin,recipe:recipeFor(run)});
+  for(const [id,run] of documentSections)links.set(id,{id,origin:savedManifest.get(id)?.origin??null,recipe:recipeFor(run)});
   if(!links.size&&state.current){
     const run=state.current;
     links.set(run.id,{id:run.id,origin:null,recipe:recipeFor(run)});
@@ -162,38 +168,35 @@ function storeSections(links:Map<string,SectionLink>){
   savedManifest=links;
   saveSession('ling-questions-sections',JSON.stringify([...links.values()]));
 }
-function availableRun(id:string):RunSnapshot|undefined{return documentSections.get(id)?.run??[state.current,state.completed,state.previous].find(run=>run?.id===id)??undefined;}
-function missingSections(){
-  return [...savedManifest.values()].filter(link=>!availableRun(link.id));
+function availableRun(id:string):RunSnapshot|undefined{return documentSections.get(id)??[state.current,state.completed,state.previous].find(run=>run?.id===id)??undefined;}
+function recovery(){
+  return sectionRecovery(savedManifest.values(),availableRun,unavailableSearches);
 }
 function saveSections(){
   if(restoreController)return;
-  if(!documentSections.size&&state.current&&!missingSections().length){
+  if(!documentSections.size&&state.current&&!recovery().missing.length){
     const run=state.current;
     storeSections(new Map([[run.id,{id:run.id,origin:null,recipe:recipeFor(run)}]]));
   }else storeSections(sectionLinks());
   renderSavedSearches();
 }
 function renderSavedSearches(){
-  const missing=missingSections();
+  const {missing,action}=recovery();
   $('#saved-searches').hidden=!missing.length&&!restoreController;
   const notice=$('#saved-searches-note');
   notice.textContent=restoreError??(restoreController?(locale==='ja'?'保存した検索を順番に実行しています。表示中の用例はそのまま残ります。':'Running saved questions in order. Completed results remain visible.'):(locale==='ja'?'検索結果の保存期間が終了しました。保存した検索条件と、検索どうしのつながりは残っています。':'Results expire with the server session. Saved questions and their relationships are retained.'));
   $('#saved-searches-list').replaceChildren(...missing.map(link=>{const item=document.createElement('li');const recipe=link.recipe;item.textContent=(recipe?`${config.datasets[recipe.dataset]?.label??recipe.dataset} · ${recipe.source}${recipe.where?' · '+recipe.where:''}`:link.id)+' · '+(!recipe?(locale==='ja'?'古い保存形式には検索のソースが含まれていません。':'This older saved question does not include its catalog source.'):(unavailableSearches.get(link.id)?.message??(locale==='ja'?'保存した検索':'Saved question')));return item;}));
-  const button=$<HTMLButtonElement>('#restore-searches');button.disabled=!!restoreController||loadingSaved||!missing.some(link=>link.recipe)&&![...unavailableSearches.values()].some(value=>!value.expired);
-  button.textContent=[...unavailableSearches.values()].some(value=>!value.expired)?(locale==='ja'?'保存した検索を再読み込み':'Retry loading saved questions'):(locale==='ja'?'保存した検索を実行':'Run saved questions');
+  const button=$<HTMLButtonElement>('#restore-searches');button.disabled=!!restoreController||loadingSaved||action==='none';
+  button.textContent=action==='load'?(locale==='ja'?'保存した検索を再読み込み':'Retry loading saved questions'):(locale==='ja'?'保存した検索を実行':'Run saved questions');
 }
 let restoreError:string|null=null;
-async function loadSavedSections(){
+async function loadSavedSections(links: readonly SectionLink[]){
   loadingSaved=true;renderSavedSearches();
-  try{for(const link of savedManifest.values()){
-    if(availableRun(link.id))continue;
-    try{const run=await readRun(link.id);documentSections.set(link.id,{run,origin:link.origin});unavailableSearches.delete(link.id);}
+  try{for(const link of links){
+    try{const run=await readRun(link.id);documentSections.set(link.id,run);unavailableSearches.delete(link.id);}
     catch(error){unavailableSearches.set(link.id,{expired:expiredSearch(error),message:errorMessage(error)});}
   }
-  const loaded=new Map(documentSections);documentSections.clear();
-  for(const link of savedManifest.values()){const section=loaded.get(link.id);if(section){documentSections.set(link.id,section);loaded.delete(link.id);}}
-  for(const [id,section] of loaded)documentSections.set(id,section);
+  documentSections=orderSections(savedManifest.values(),documentSections);
   }finally{loadingSaved=false;renderSavedSearches();}
 }
 async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:AbortSignal):Promise<string>{
@@ -206,69 +209,57 @@ async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:
   const id = await session.submit(recipe,signal);
   if (!id) throw signal.reason;
   resultView(id).recipe=recipe;
-  const initial = runningSnapshot(id,recipe);
-  state = begin(state,initial);
-  viewEvidence = null;
-  const completion = session.follow(initial, snapshot => {
-    state = receive(state,snapshot);
-    render();
-  },signal);
-  render();
+  const initial = state.start(id,recipe);
+  routes.follow();
+  const completion = followRun(initial,updateResults,signal);
+  updateResults();
   const run = await completion;
   if (!run) {
-    state = receive(state,{...state.current!,phase:'cancelled'});
+    state.cancel(id);
     throw signal.reason;
   }
   if (run.phase !== 'complete') throw new Error(runError(run,t)??'Saved question did not complete. Run saved questions to retry.');
-  documentSections.set(id,{run,origin:link.origin});
+  documentSections.set(id,run);
+  unavailableSearches.delete(link.id);
   saveSession('ling-questions-completed',id);
   saveSession('ling-questions-run',id);
   return id;
 }
 $('#restore-searches').addEventListener('click',async()=>{
   if(restoreController)return;
-  if([...unavailableSearches.values()].some(value=>!value.expired)){await loadSavedSections();render();return;}
+  const {action,load,available}=recovery();
+  if(action==='none')return;
+  if(action==='load'){await loadSavedSections(load);updateResults();return;}
   if(session.activeId || session.submitting){$('#saved-searches-note').textContent=locale==='ja'?'実行中の検索を停止してから再試行してください。':'Stop the current run before restoring saved questions.';return;}
-  restoreError=null;restoreController=new AbortController();beginNavigation();viewLocation=defaultView();render();renderSavedSearches();
+  restoreError=null;restoreController=new AbortController();routes.begin();routes.show(defaultView());updateResults();renderSavedSearches();
   try{
     const links=[...savedManifest.values()];
-    await restoreSections(links,new Set(links.filter(link=>availableRun(link.id)?.phase==='complete').map(link=>link.id)),link=>executeSavedSection(link,restoreController!.signal),manifest=>{
-      unavailableSearches.clear();
-      for(const link of manifest){const section=documentSections.get(link.id);if(section)section.origin=link.origin;}
+    const {signal}=restoreController;
+    await restoreSections(links,available,link=>executeSavedSection(link,signal),manifest=>{
+      documentSections=orderSections(manifest,documentSections);
       storeSections(indexSections(manifest));
       renderSavedSearches();
     });
   }catch(error){restoreError=restoreController?.signal.aborted?(locale==='ja'?'保存した検索の実行を停止しました。再実行すると続きから再開します。':'Saved-question restore stopped. Run saved questions to continue.'):errorMessage(error);}
-  finally{restoreController=null;render();renderSavedSearches();updateDraft();}
+  finally{restoreController=null;updateResults();renderSavedSearches();updateAddress();}
 });
 
 const DEFAULT_WORK_CONTEXT=4;
 let preferredLayout:ResultLayout='kwic',preferredWorkContext=DEFAULT_WORK_CONTEXT;
 const resultLayout=(run:RunSnapshot):ResultLayout=>resultView(run.id).layout??preferredLayout;
 const workRows=new WeakMap<HTMLElement,MatchRecord[]>();
-const byWork=(run:RunSnapshot)=>!isReplay&&run.phase==='complete'&&resultLayout(run)==='works';
+const byWork=(run:RunSnapshot)=>!state.replaying&&run.phase==='complete'&&resultLayout(run)==='works';
 
-let isReplay = false;
-let viewLocation: ViewLocation=defaultView();
-let viewEvidence: RunSnapshot | null=null;
-type Destination = ViewLocation | OccurrenceTarget;
-class Navigation extends AbortController { pending?: { runId: string; target: Destination } }
-let activeNavigation = new Navigation();
-function beginNavigation(): Navigation {
-  activeNavigation.abort();
-  activeNavigation = new Navigation();
-  return activeNavigation;
-}
+const routes = new ResultNavigation();
 let entryLines:(EntryLines&Pick<OccurrenceTarget,'pattern'|'analysis'|'fingerprint'>)|null=null;
 const entryLine=(at:number):OccurrenceTarget=>({...entryLines!.lines[at],pattern:entryLines!.pattern,analysis:entryLines!.analysis,fingerprint:entryLines!.fingerprint});
-function entryActive():boolean{return !!entryLines&&!!inspecting&&!tokenLab.hidden&&inspecting.row.pattern===entryLines.pattern&&inspecting.row.corpus_sentence_ordinal===entryLines.lines[entryLines.at].sentence;}
+function entryActive():boolean{return !!entryLines&&!!inspecting&&inspecting.row.pattern===entryLines.pattern&&inspecting.row.corpus_sentence_ordinal===entryLines.lines[entryLines.at].sentence;}
 const entryRuns=new Set<string>();
 const entryShown=(run:RunSnapshot|null|undefined)=>!!entryLines&&!!run&&entryRuns.has(run.id);
 let searchLimit:(SearchLimit&{readonly source:string})|null=null;
 const documentTitles=new Map<string,string>();
 let preferredPattern='';
-// Runs whose shown definition the page chose, so it may move to one that has matches.
-function activeLimit():SearchLimit|null{const source=$<HTMLTextAreaElement>('#source').value;return searchLimit&&(searchLimit.source===source||!!searchLimit.pattern&&definitionOffset(source,searchLimit.pattern)>=0)&&(searchLimit.pattern||searchLimit.document!=null)?searchLimit:null;}
+function activeLimit(source=$<HTMLTextAreaElement>('#source').value):SearchLimit|null{return searchLimit&&(searchLimit.source===source||!!searchLimit.pattern&&definitionOffset(source,searchLimit.pattern)>=0)&&(searchLimit.pattern||searchLimit.document!=null)?searchLimit:null;}
 const documentName=(dataset:string,document:number)=>documentTitles.get(`${dataset}:${document}`)??(locale==='ja'?`文書${document}`:`document ${document}`);
 let revealedFailure:string|null=null;
 const editError=document.createElement('button');editError.type='button';editError.id='edit-pattern-error';editError.hidden=true;$('#error').after(editError);
@@ -340,6 +331,7 @@ function overflowText(run:RunSnapshot):string|null{
 
 
 const compactLayout=matchMedia('(max-width:480px)');
+const dependencies=mountDependencyPanel(dependencyPanel,compactLayout);
 const questionActions=$<HTMLDetailsElement>('#question-actions'),actionsSummary=$('summary',questionActions);
 let actionsInline:boolean|undefined;
 function adaptQuestionActions(){
@@ -357,8 +349,8 @@ new ResizeObserver(adaptQuestionActions).observe($('.site'));
 
 function translate() {
   document.documentElement.lang = locale;document.title=locale==='ja'?'問い · lingrep':'Question · lingrep';void editorLocale?.(locale);
-  localizeExample();renderMatchValues();renderDependencies();if(tokenData&&inspecting)selectToken(tokenIndex);
-  if(readerContentKey)void localizeReader($('#document-body')).catch(()=>{});
+  localizeExample();renderEvidence();if(inspecting){localizeRibbon();renderTokenDetails();}
+  if(readerContent)void localizeReader($('#document-body')).catch(()=>{});
   for (const element of document.querySelectorAll<HTMLElement>('[data-t]')) element.textContent = t(element.dataset.t??'');
   showSourceEditor(!$('#source-editor').hidden);
   $('#language').textContent = locale === 'en' ? '日本語' : 'English';
@@ -385,7 +377,7 @@ function translate() {
   $('.reader-document-nav').setAttribute('aria-label',locale==='ja'?'文書の移動':'Document navigation');
   updateCorpus();
   updateDraft();
-  render();
+  updateResults();
 }
 
 function updateCorpus() {
@@ -400,48 +392,66 @@ function updateCorpus() {
   clearTimeout(configRefresh);
   if(dataset.readiness!=='ready')configRefresh=setTimeout(()=>void refreshConfiguration(),1500);
 }
-let workbenchMinted:{body:string;href:Promise<string|null>}|null=null,workbenchShown='',workbenchTimer:ReturnType<typeof setTimeout>|undefined;
-const analysisLink=$<HTMLAnchorElement>('nav.routes [data-t="incumbentNav"]');
-const workbenchBody=()=>{
-  const params=new URLSearchParams(workbenchLinkRequest($<HTMLTextAreaElement>('#source').value,$<HTMLSelectElement>('#corpus').value,draftOverlaps));
-  const clause=controls?.where()||'',document=activeLimit()?.document;
-  if(clause||document!=null)params.set('search_scope',JSON.stringify(document!=null?{document}:{clause}));
-  return params.toString();
-};
-function selectedLink(href:string){
-  const run=state.current;
-  const pattern=activeLimit()?.pattern??(run?.source===$<HTMLTextAreaElement>('#source').value?resultView(run.id).pattern:null);
-  return pattern?href.split('#')[0]+'#'+new URLSearchParams({pattern}):href;
+const analysisLinks=document.querySelectorAll<HTMLAnchorElement>('a[data-t=incumbentNav]');
+type WorkbenchLink={draft:QueryRecipe; base?:string; pending?:Promise<void>};
+let workbench:WorkbenchLink|undefined, workbenchTimer:ReturnType<typeof setTimeout>|undefined;
+
+function publishWorkbenchLink(){
+  const run=state.current, draft=workbench?.draft;
+  const pattern=draft?.pattern??(run&&draft&&run.source===draft.source&&run.dataset===draft.dataset?resultView(run.id).pattern:null);
+  const href=workbench?.base;
+  for(const link of analysisLinks){
+    if(href){
+      setAttributeIfChanged(link,'href',pattern?href+'#'+new URLSearchParams({pattern}):href);
+      link.removeAttribute('role');
+      link.removeAttribute('tabindex');
+    }else{
+      setAttributeIfChanged(link,'tabindex','0');
+      setAttributeIfChanged(link,'role','link');
+      link.removeAttribute('href');
+    }
+  }
 }
-function mintWorkbenchLink():Promise<string|null>{
+function mintWorkbenchLink(target:WorkbenchLink){
   clearTimeout(workbenchTimer);
-  const body=workbenchBody();
-  if(workbenchMinted?.body===body)return workbenchMinted.href;
-  const href=fetch(serviceURL('api/permalink'),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body}).then(response=>response.json()).then(payload=>workbenchHref(payload)).catch(()=>null);
-  const minted=workbenchMinted={body,href};
-  void href.then(value=>{if(workbenchMinted===minted){
-    if(!value){workbenchMinted=null;return;}
-    analysisLink.href=$<HTMLAnchorElement>('#incumbent').href=selectedLink(value);
-    workbenchShown=body;
-  }});
-  return href;
+  return target.pending??=request('api/permalink',{
+    method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:workbenchLinkRequest(target.draft),
+  }).then(payload=>{
+    if(target!==workbench)return;
+    target.base=workbenchHref(payload)??undefined;
+    if(target.base)publishWorkbenchLink();
+  }).catch(()=>{}).finally(()=>{target.pending=undefined;});
 }
-function scheduleWorkbenchLink(){clearTimeout(workbenchTimer);workbenchTimer=setTimeout(()=>void mintWorkbenchLink(),250);}
+function scheduleWorkbenchLink(draft=draftRecipe()){
+  if(workbench&&sameQueryInputs(workbench.draft,draft))return;
+  clearTimeout(workbenchTimer);
+  const target={draft};
+  workbench=target;
+  publishWorkbenchLink();
+  workbenchTimer=setTimeout(()=>void mintWorkbenchLink(target),250);
+}
 function showLinkError(){
   $('#error').hidden=false;
   $('#error').textContent=locale==='ja'?'検索を引き継げませんでした。もう一度お試しください。':'Could not open this search in Analysis tools. Try again.';
 }
-analysisLink.addEventListener('click',event=>{
-  if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||workbenchShown===workbenchBody())return;
-  event.preventDefault();
-  void mintWorkbenchLink().then(href=>href?location.assign(selectedLink(href)):showLinkError());
-});
-$<HTMLAnchorElement>('#incumbent').addEventListener('click',event=>{
-  if(workbenchShown===workbenchBody()||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
-  event.preventDefault();
-  const tab=window.open('about:blank','_blank');if(tab)tab.opener=null;
-  void mintWorkbenchLink().then(href=>{if(!href){tab?.close();showLinkError();}else if(tab)tab.location.href=selectedLink(href);});
-});
+for(const link of analysisLinks){
+  function follow(event:MouseEvent|KeyboardEvent){
+    if(!workbench||workbench.base)return;
+    event.preventDefault();
+    const target=workbench;
+    const newTab=link.target==='_blank'||event.ctrlKey||event.metaKey||event.shiftKey||('button' in event&&event.button===1);
+    const tab=newTab?window.open('about:blank','_blank'):null;
+    if(tab)tab.opener=null;
+    void mintWorkbenchLink(target).then(()=>{
+      if(target!==workbench){tab?.close();return;}
+      if(!target.base||newTab&&!tab){tab?.close();showLinkError();return;}
+      (tab??window).location.assign(link.href);
+    });
+  }
+  link.addEventListener('click',follow);
+  link.addEventListener('auxclick',event=>{if(event.button===1)follow(event);});
+  link.addEventListener('keydown',event=>{if(event.key==='Enter')follow(event);});
+}
 const servedCatalog=()=>({source:config.source,fingerprint:config.catalog_fingerprint});
 let changedCatalog:string|null=null;
 function settleCatalog(){changedCatalog=null;$('#catalog-notice').hidden=true;}
@@ -473,60 +483,69 @@ function draftFeedback(){
   $('#status').textContent=invalid?(locale==='ja'?'パターンを修正してから検索してください。':'Fix the pattern error before searching.'):t('ready');
 }
 
-function updateDraft(commit: boolean | Event=true) {
+function draftRecipe(): QueryRecipe {
   const source = $<HTMLTextAreaElement>('#source').value;
-  scheduleWorkbenchLink();
-  const names=state.current?.source===source?state.current.definitions:[];
-  if(searchLimit?.document!=null&&(controls?.where()??$<HTMLInputElement>('#where').value))searchLimit={...searchLimit,document:null};
-  const limit=activeLimit(),ranRecipe=state.current?recipeFor(state.current):undefined;
-  $('#source-label').textContent=limit?.pattern??(names?.length===1?names[0]:menuDefinitions().length?(locale==='ja'?'すべての定義':'every definition'):(locale==='ja'?'パターンのソース':'pattern source'));
+  const where = controls?.where() ?? $<HTMLInputElement>('#where').value;
+  const limit = activeLimit(source);
+  const digest = draftVectors(source);
+  return {
+    source, dataset: $<HTMLSelectElement>('#corpus').value, where, analysis: analysisExpectation,
+    ...(draftOverlaps ? {overlaps: draftOverlaps} : {}),
+    ...(digest ? {vectors_blake3: digest} : {}),
+    ...(limit?.pattern ? {pattern: limit.pattern} : {}),
+    ...(!where && limit?.document != null ? {document: limit.document} : {}),
+  };
+}
+
+function reconcileDraft(): QueryRecipe {
+  const draft = draftRecipe();
+  if (draft.where && searchLimit?.document != null) searchLimit = {...searchLimit, document:null};
+  return draft;
+}
+
+function updateDraft(commit: boolean | Event=true) {
+  const draft = reconcileDraft();
+  scheduleWorkbenchLink(draft);
+  const names=state.current?.source===draft.source?state.current.definitions:[];
+  $('#source-label').textContent=draft.pattern??(names?.length===1?names[0]:menuDefinitions().length?(locale==='ja'?'すべての定義':'every definition'):(locale==='ja'?'パターンのソース':'pattern source'));
   if(!definitionMenu.hidden)renderDefinitionMenu();
-  renderLimits(limit);
+  renderLimits(draft);
   const previewNames=menuDefinitions().filter(d=>!d.count_only).map(d=>d.name);
   const preview=$('#definition-preview');
-  preview.hidden=!!state.current||!!limit?.pattern||!previewNames.length;
+  preview.hidden=!!state.current||!!draft.pattern||!previewNames.length;
   preview.textContent=previewNames.slice(0,4).join(' · ')+(previewNames.length>4?` +${previewNames.length-4}`:'');
-  const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || draftOverlaps!==ranRecipe?.overlaps || (limit?.pattern??null)!==(ranRecipe?.pattern??null) || (limit?.document??null)!==(ranRecipe?.document??null));
-  $('#draft-badge').hidden = !dirty;
+  $('#draft-badge').hidden = !state.current || sameQueryInputs(draft, recipeFor(state.current));
   $('#draft-badge').textContent=state.completed?t('edited'):(locale==='ja'?'変更あり・未検索':'Edited · not searched yet');
   if(commit){
     draftFeedback();
-    updateAddress();
+    updateAddress(draft);
   }
 }
 
-function updateAddress(){
+function updateAddress(draft?: QueryRecipe){
   if(!config||!controls)return;
-  const evidence=displayedEvidence();
-  const params: Record<string,string|number>={...questionFields(),behavior:$<HTMLSelectElement>('#behavior').value};
+  const {target:evidence,follow,behavior}=selection();
+  const params: Record<string,string|number>={...questionFields(draft ?? draftRecipe()),behavior};
   if(evidence&&params.source===evidence.source)delete params.source;
   if(evidence&&params.corpus===evidence.dataset){delete params.corpus;delete params.analysis;}
-  params.follow=!viewEvidence&&!inspecting?'1':'0';
+  params.follow=follow?'1':'0';
   if(session.activeId){params.attempt=session.activeId;if(state.completed)params.completed=state.completed.id;}
   const linked=catalogParams(params,servedCatalog());
   if(changedCatalog!==null&&'catalog' in linked)linked.catalog=changedCatalog;
-  const url=locationURL(location.href,linked,evidence?.id??null,viewLocation);
-  window.history.replaceState(null,'',url);
+  const url=locationURL(location.href,linked,evidence?.id??null,routes.view);
+  if (url !== location.href) window.history.replaceState(null,'',url);
 }
 
 const limitChips=document.createElement('div');limitChips.className='scope-chips limit-chips';$('#scope-chips').after(limitChips);
-function renderLimits(limit:SearchLimit|null){
-  const label=$('#scope-label'),dataset=$<HTMLSelectElement>('#corpus').value;
-  if(limit?.document!=null){label.textContent=documentName(dataset,limit.document);label.dataset.limited='';}
+function renderLimits(limit:QueryRecipe){
+  const label=$('#scope-label'),dataset=limit.dataset;
+  if(limit.document!=null){label.textContent=documentName(dataset,limit.document);label.dataset.limited='';}
   else if(label.dataset.limited!==undefined){delete label.dataset.limited;label.textContent=locale==='ja'?'すべての文書':'all documents';}
-  const chips=[...(limit?.pattern?[['pattern',locale==='ja'?`定義: ${limit.pattern}`:`Definition: ${limit.pattern}`]]:[]),...(limit?.document!=null?[['document',locale==='ja'?`文書: ${documentName(dataset,limit.document)}`:`Document: ${documentName(dataset,limit.document)}`]]:[]),...(entryShown(displayedEvidence())?[['entry',locale==='ja'?`用例: ${entryLines!.words.join(' ')}`:`Matches: ${entryLines!.words.join(' ')}`]]:[])];
+  const chips=[...(limit.pattern?[['pattern',locale==='ja'?`定義: ${limit.pattern}`:`Definition: ${limit.pattern}`]]:[]),...(limit.document!=null?[['document',locale==='ja'?`文書: ${documentName(dataset,limit.document)}`:`Document: ${documentName(dataset,limit.document)}`]]:[]),...(entryShown(selection().target)?[['entry',locale==='ja'?`用例: ${entryLines!.words.join(' ')}`:`Matches: ${entryLines!.words.join(' ')}`]]:[])];
   const signature=JSON.stringify(chips);if(renderSignatures.get(limitChips)===signature)return;renderSignatures.set(limitChips,signature);
   limitChips.replaceChildren(...chips.map(([kind,text])=>{const button=document.createElement('button');button.type='button';button.className='scope-chip';button.dataset.clearLimit=kind;button.setAttribute('aria-label',kind==='pattern'&&menuDefinitions().some(definition=>definition.count_only)?(locale==='ja'?`${text} を別の定義に変える`:`Choose another definition than ${text}`):locale==='ja'?`${text} の限定を外す`:`Remove the limit ${text}`);button.innerHTML=`${escape(text)}<span aria-hidden="true"> ×</span>`;return button;}));
 }
 limitChips.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-clear-limit]');if(button?.dataset.clearLimit==='entry'){leaveEntry();return;}if(!button||!searchLimit)return;if(button.dataset.clearLimit==='pattern'&&menuDefinitions().some(definition=>definition.count_only)){openDefinitionMenu();return;}searchLimit=button.dataset.clearLimit==='pattern'?{...searchLimit,pattern:null}:{...searchLimit,document:null};updateDraft();});
-function addressLimit(params: URLSearchParams): Pick<QueryRecipe, 'pattern' | 'document'> {
-  const pattern = params.get('pattern'), ordinal = params.get('document');
-  const document = ordinal && /^\d+$/.test(ordinal) ? Number(ordinal) : undefined;
-  return {
-    ...(pattern ? {pattern} : {}),
-    ...(document !== undefined && Number.isSafeInteger(document) ? {document} : {}),
-  };
-}
 function restoreLimit(params: URLSearchParams) {
   const {pattern, document} = addressLimit(params);
   searchLimit = pattern || document != null
@@ -539,29 +558,17 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,destination?:Dest
   if(restoreController)return;
   controls?.cancelPendingSearch();
   if(changedCatalog!==null)settleCatalog();
-  const parent=displayedEvidence();
-  const origin=derivedFrom??(documentSections.size&&parent?{parent:parent.id,view:viewLocation,label:locale==='ja'?'前の検索':'previous run'}:undefined);
-  if(origin&&parent&&!documentSections.has(parent.id)){documentSections.set(parent.id,{run:parent,origin:null});saveSections();}
-  viewEvidence=null;
-  const navigation = beginNavigation();
+  const parent=selection().target;
+  const origin=derivedFrom??(documentSections.size&&parent?{parent:parent.id,view:routes.view,label:locale==='ja'?'前の検索':'previous run'}:undefined);
+  if(origin&&parent&&!documentSections.has(parent.id)){documentSections.set(parent.id,parent);saveSections();}
+  routes.follow();
+  const navigation = routes.begin();
   const occurrence = destination && !('kind' in destination) ? destination : null;
-  const source=$<HTMLTextAreaElement>('#source').value;
-  if(occurrence)searchLimit={source,pattern:occurrence.pattern,document:occurrence.document};
-  const where=controls?.where()??$<HTMLInputElement>('#where').value;
-  const scope=scopeLabels(where);
-  if(where&&searchLimit?.document!=null)searchLimit={...searchLimit,document:null};
-  const limit=activeLimit();
-  const digest=draftVectors(source);
-  const recipe: QueryRecipe = {
-    source, dataset: $<HTMLSelectElement>('#corpus').value, where, analysis: analysisExpectation,
-    ...(draftOverlaps ? {overlaps: draftOverlaps} : {}),
-    ...(digest ? {vectors_blake3: digest} : {}),
-    ...(limit?.pattern ? {pattern: limit.pattern} : {}),
-    ...(limit?.document != null ? {document: limit.document} : {}),
-  };
-  ++replayEpoch;
-  isReplay = false;
-  $('#replay-note').hidden = true;
+  if(occurrence)searchLimit={source:$<HTMLTextAreaElement>('#source').value,pattern:occurrence.pattern,document:occurrence.document};
+  const recipe = reconcileDraft();
+  const scope = scopeLabels(recipe.where);
+  state.stopReplay();
+  $('#replay-note').hidden=true;
   $<HTMLButtonElement>('#run').disabled = true;
   try {
     const id = await session.submit(recipe);
@@ -570,36 +577,39 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,destination?:Dest
     reading.recipe=recipe;
     reading.scope=scope;
     if(occurrence)entryRuns.add(id);
-    if(destination)navigation.pending={runId:id,target:destination};
-    const initial = runningSnapshot(id,recipe);
-    state = begin(state,initial);
-    if(origin&&parent)documentSections.set(id,{run:initial,origin});
+    if(destination)routes.defer(navigation,id,destination);
+    const initial = state.start(id,recipe);
+    if(origin&&parent){
+      savedManifest.set(id,{id,origin,recipe});
+      documentSections.set(id,initial);
+    }
     saveSections();
     saveSession('ling-questions-run',id);
     connect(initial);
-    render();
-    updateDraft();
+    updateResults();
+    updateAddress();
   } catch(error) {
-    const failed = runningSnapshot(`request-${++failedRequests}`,recipe);
-    state=receive(begin(state,failed),{...failed,phase:'failed',error:errorMessage(error)});
-    render();
+    state.failedRequest(recipe,errorMessage(error));
+    updateResults();
   } finally {
     $<HTMLButtonElement>('#run').disabled=session.submitting;
   }
 }
 
+function followRun(initial: RunningSnapshot, publish: (run: RunSnapshot, target?: Destination) => void, signal?: AbortSignal) {
+  return session.follow(initial, (snapshot, reset) => {
+    if(!state.accept(snapshot,reset))return;
+    if(documentSections.has(snapshot.id))documentSections.set(snapshot.id,snapshot);
+    const target = routes.receive(snapshot);
+    if(snapshot.phase==='complete')saveSession('ling-questions-replay',state.recorded.serialize());
+    publish(snapshot,target);
+  },signal);
+}
+
 function connect(initial: RunningSnapshot) {
-  const recording = new RunReplay();
-  void session.follow(initial, (snapshot, reset) => {
-    state = receive(state,snapshot);
-    if(viewEvidence?.id===snapshot.id)viewEvidence=snapshot;
-    recording.record(snapshot,reset);
+  void followRun(initial, (snapshot,target) => {
     if (snapshot.phase==='complete') {
-      recorded=recording;
-      saveSession('ling-questions-replay',recorded.serialize());
-      const pending = activeNavigation.pending;
-      if (pending?.runId === snapshot.id) {
-        const {target} = pending;
+      if (target) {
         if ('kind' in target) void navigateView(hrefFor(snapshot,target),true,'replace');
         else void openOccurrence(snapshot,target);
       }
@@ -610,17 +620,11 @@ function connect(initial: RunningSnapshot) {
       saveSession('ling-questions-completed',snapshot.id);
       saveSections();void refreshConfiguration();
     }
-    render();
-    updateDraft();
+    updateResults();
+    updateAddress();
   }).then(terminal => {
     const section = documentSections.get(initial.id);
-    if (!terminal && section?.run.phase === 'running') section.run = {...section.run, phase:'cancelled'};
-  }).catch(() => {
-    const run = state.current;
-    if (run?.id !== initial.id || run.phase !== 'running') return;
-    const error = locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Run updates could not be read. Run the question again.';
-    state = receive(state,{...run,phase:'failed',error});
-    render();
+    if (!terminal && section?.phase === 'running') documentSections.set(initial.id,{...section, phase:'cancelled'});
   });
 }
 
@@ -637,7 +641,7 @@ function createResultPanel(id:string){
   $<HTMLInputElement>('.line-controls input',panel).addEventListener('input',e=>{
     const run=runFor(id);
     resultView(id).filter=(e.target as HTMLInputElement).value;
-    viewLocation=concordanceFor(run);
+    routes.show(concordanceFor(run));
     renderLines(panel,run);
     updateDraft();
   });
@@ -654,19 +658,40 @@ function createResultPanel(id:string){
   return panel;
 }
 
-function render() {
+function updateResults() {
   if (!config||!controls) return;
-  prunePages(id=>id===viewEvidence?.id||id===inspecting?.run.id||!!availableRun(id));
+  prunePages(id=>id===routes.evidence?.id||id===inspecting?.run.id||!!availableRun(id));
   updateDraft(false);
   const current=state.current;
-  if(current&&documentSections.has(current.id))documentSections.get(current.id)!.run=current;
+  if(current)selectPattern(current,preferredPattern);
+  const grouped=!!current&&byWork(current);
+  const {displayed,compared,pinned,preparing}=resultPanels(selection(),{
+    replay:state.replaying,sections:documentSections,inspectionAttached:tokenLab.isConnected,
+    pagePending:current?.phase==='complete'&&firstPagePending(current.id,grouped),
+  });
+  renderStatus(current,pinned,preparing);
+  if(preparing&&current){
+    const view=documentView(current,resultView(current.id).pattern??'');
+    if(grouped)void view.work.load(updateResults);
+    else void view.ensure(controls.state.lines,updateResults);
+  }
+  for(const id of panels.keys())if(!displayed.has(id))clearSortedView(id);
+  for(const run of displayed.values()){
+    if(run!==current)selectPattern(run,preferredPattern);
+    syncResultPage(run);
+  }
+  renderPanels(displayed,compared);
+}
+
+function renderStatus(current:RunSnapshot|null,pinned:RunSnapshot|null,preparing:boolean){
   $('#run').toggleAttribute('data-running',current?.phase==='running');
-  $<HTMLInputElement>('#timeline').max=String(Math.max(0,recorded.length-1));
-  if(!isReplay)$<HTMLInputElement>('#timeline').value=String(Math.max(0,recorded.length-1));
-  $<HTMLButtonElement>('#cancel').hidden=!session.activeId&&!isReplay&&!restoreController;
-  $<HTMLButtonElement>('#cancel').textContent=restoreController?(locale==='ja'?'保存した検索の実行を停止':'Stop saved questions'):t(isReplay?'stopReplay':'stop');
+  $('#replay-note').hidden=!state.replaying;
+  $<HTMLInputElement>('#timeline').max=String(Math.max(0,state.recorded.length-1));
+  if(!state.replaying)$<HTMLInputElement>('#timeline').value=String(Math.max(0,state.recorded.length-1));
+  $<HTMLButtonElement>('#cancel').hidden=!session.activeId&&!state.replaying&&!restoreController;
+  $<HTMLButtonElement>('#cancel').textContent=restoreController?(locale==='ja'?'保存した検索の実行を停止':'Stop saved questions'):t(state.replaying?'stopReplay':'stop');
   $<HTMLButtonElement>('#retry').hidden=!current || current.phase==='running' || current.phase==='complete' || overflowed(current) || current.error_code==='analysis_changed' || !!patternFailure(current);
-  $<HTMLButtonElement>('#replay').disabled=!recorded.length || !!session.activeId || isReplay;
+  $<HTMLButtonElement>('#replay').disabled=!state.recorded.length || !!session.activeId || state.replaying;
   $('#error').hidden=!current?.error;
   const diagnostic=patternFailure(current),line=diagnostic?.data.location?.line;
   const located=current?.phase==='failed'?(current.diagnostics??[]).filter(d=>d.data.stage==='catalog'&&d.data.severity==='error'):[];
@@ -678,43 +703,27 @@ function render() {
   if(diagnostic&&current&&current.source===$<HTMLTextAreaElement>('#source').value&&revealedFailure!==current.id){revealedFailure=current.id;editFailedPattern();}
   $('#status-dot').className='status-dot '+(current?.phase ?? '');
   if (current) {
-    const prefix=isReplay?t('replayed'):t('real');
-    const keeping=current.phase==='running'&&!isReplay&&$<HTMLSelectElement>('#behavior').value==='keep'&&!!state.completed&&state.completed.id!==current.id;
-    $('#status').textContent = current.phase==='running' ? `${prefix} · ${t('running')} · ${current.definitions.length>1?(locale==='ja'?`${count(current.definitions.length)} 定義の合計 ${count(current.received)} ${t('soFar')}`:`${count(current.received)} ${t('soFar')} across ${count(current.definitions.length)} definitions`):`${count(current.received)} ${t('soFar')}`}${keeping?' · '+t('keeping'):''}` : current.phase==='complete' ? `${isReplay?t('replayed')+' · ':''}${t('completed')}` : current.phase==='cancelled' ? t('stopped') : overflowed(current)&&!limitChoices.hidden?t('chooseDefinition') : state.previous?t('failedKeep'):t('errorRetry');
-    const name=resultView(current.id).pattern??current.definitions[0];
+    const prefix=state.replaying?t('replayed'):t('real');
+    const keeping=current.phase==='running'&&!state.replaying&&$<HTMLSelectElement>('#behavior').value==='keep'&&!!state.completed&&state.completed.id!==current.id;
+    $('#status').textContent = current.phase==='running' ? `${prefix} · ${t('running')} · ${current.definitions.length>1?(locale==='ja'?`${count(current.definitions.length)} 定義の合計 ${count(current.received)} ${t('soFar')}`:`${count(current.received)} ${t('soFar')} across ${count(current.definitions.length)} definitions`):`${count(current.received)} ${t('soFar')}`}${keeping?' · '+t('keeping'):''}` : current.phase==='complete' ? `${state.replaying?t('replayed')+' · ':''}${t('completed')}` : current.phase==='cancelled' ? t('stopped') : overflowed(current)&&!limitChoices.hidden?t('chooseDefinition') : state.previous?t('failedKeep'):t('errorRetry');
+    const name=resultView(current.id).pattern;
     const suffix=current.phase==='running'?` <span>${locale==='ja'?'件（途中）':'so far'}</span>`:locale==='ja'?' 件':'';
     $('#live-counts').innerHTML=name!==undefined&&Object.hasOwn(current.counts,name)
       ?`<span>${escape(name)} <strong>${count(current.counts[name])}</strong>${suffix}</span>`:'';
   } else $('#status').textContent=t('ready');
   draftFeedback();
-  const behavior=$<HTMLSelectElement>('#behavior').value as Behavior;
-  const pinned=!documentSections.size&&(!!viewEvidence&&current?.phase==='complete'&&viewEvidence.id!==current.id||behavior==='keep'&&inspecting&&tokenLab.isConnected&&!tokenLab.hidden&&state.current?.phase==='complete'&&inspecting.run.id!==state.current.id);
   $('#show-latest').hidden=!pinned;
-  const earlier=isReplay?state.previous:viewEvidence??state.previous;
-  const compared=!documentSections.size&&behavior==='compare' && !!earlier && earlier.id!==current?.id;
-  let visibleRuns=isReplay?[current]:compared?[earlier,current]:[viewEvidence??(pinned&&inspecting?inspecting.run:visible(state,behavior))];
-  if(!isReplay&&behavior==='keep'&&!viewEvidence&&current?.phase==='complete'&&state.previous&&state.previous.id!==current.id){
-    const pattern=resultView(current.id).pattern??current.definitions[0]??'',documents=documentView(current,pattern);
-    const grouped=byWork(current),work=documents.work;
-    const preparing=grouped?!!pattern&&!work.page&&!work.error:documents.page===null&&!documents.error;
-    if(preparing){
-      visibleRuns=[state.previous];
-      $('#status').textContent=locale==='ja'?'検索完了 · 新しい用例を準備しています…':'Run complete · preparing the new matches…';
-      if(grouped){if(!work.loading)void work.load(render);}
-      else if(!documents.loading)void loadDocumentPage(null,documents);
-    }
-  }
+  if(preparing)$('#status').textContent=locale==='ja'?'検索完了 · 新しい用例を準備しています…':'Run complete · preparing the new matches…';
   updateLatestLink();
   $('.search-status').classList.toggle('has-update',!!pinned);
   if(pinned&&current){
-    const shownRun=viewEvidence??inspecting?.run,label=config.datasets[current.dataset]?.label??current.dataset,other=shownRun&&shownRun.dataset!==current.dataset?config.datasets[shownRun.dataset]?.label??shownRun.dataset:null;
+    const label=config.datasets[current.dataset]?.label??current.dataset,other=pinned.dataset!==current.dataset?config.datasets[pinned.dataset]?.label??pinned.dataset:null;
     $('#status').textContent=locale==='ja'?`${other?`${label} の`:'新しい'}検索が完了しました。開いている用例は${other?` ${other} の`:''}前回の検索結果です。`:`The ${other?`run of ${label}`:'new run'} is complete. The open match is from the previous run${other?` of ${other}`:''}.`;
   }
-  const displayed=new Map<string,RunSnapshot>();
-  for(const {run} of documentSections.values())displayed.set(run.id,run);
-  for(const run of visibleRuns){
-    if(run && (run.phase!=='failed'||Object.keys(run.counts).length))displayed.set(run.id,run);
-  }
+}
+
+function renderPanels(displayed:ReadonlyMap<string,RunSnapshot>,compared:boolean){
+  const current=state.current;
   const shown=[...displayed.values()];
   const lineRuns=shown.filter(run=>!byWork(run)&&!entryShown(run));
   const readingByWork=shown.some(run=>byWork(run)&&!entryShown(run))&&!lineRuns.length;
@@ -724,7 +733,7 @@ function render() {
   const root=$('#result-panels');
   root.classList.toggle('comparing',compared);
   for (const [id,panel] of panels) {
-    if (!displayed.has(id)) {clearSortedView(id);if(panel.contains(readerPanel))document.body.append(readerPanel);if(panel.contains(tokenLab))document.body.append(tokenLab);panel.remove();panels.delete(id);}
+    if (!displayed.has(id)) {if(panel.contains(readerPanel))document.body.append(readerPanel);if(panel.contains(tokenLab))document.body.append(tokenLab);panel.remove();panels.delete(id);}
   }
   for (const [index,run] of shown.entries()) {
     const recipe=recipeFor(run),limited=recipe.document;
@@ -755,15 +764,14 @@ function render() {
       notices.replaceChildren(...(run.notices??[]).map(text=>{const item=document.createElement('li');item.textContent=text;return item;}));
       renderSignatures.set(notices,noticeSignature);
     }
-    renderPatternPicker($<HTMLDetailsElement>('.pattern-picker',panel),run,reading,{
-      preferred:preferredPattern,locale,count,partialLabel:t('partialCount'),
+    renderPatternPicker($<HTMLDetailsElement>('.pattern-picker',panel),run,reading.pattern??'',{
+      locale,count,partialLabel:t('partialCount'),
       select(pattern){
-        reading.automatic=false;
         preferredPattern=pattern;
         void navigateView(hrefFor(run,{...defaultView(),layout:resultLayout(run),pattern}),true);
       },
     });
-    if(run===state.current&&workbenchShown)analysisLink.href=$<HTMLAnchorElement>('#incumbent').href=selectedLink(analysisLink.href);
+    if(run===state.current&&workbench?.base)publishWorkbenchLink();
     setConcordanceText($('.query-tools-detail summary',panel),t('source'));
     setConcordanceText($('.query-tools-detail pre',panel),run.source);
     const saved = savedRecipe(run.id);
@@ -785,26 +793,30 @@ function updateLatestLink(){
   if(current?.phase==='complete')$<HTMLAnchorElement>('#show-latest').setAttribute('href',hrefFor(current,defaultView()));
 }
 
-function readingChanged(){
+function readingChanged(field: 'context' | 'lines'){
   updateLatestLink();
-  for(const [id,panel] of panels)renderReading(panel,runFor(id));
-  if(inspecting&&!tokenLab.hidden)updateInspectionLinks(inspecting.run,inspecting.row);
+  for(const [id,panel] of panels){
+    const run=runFor(id);
+    if(field==='lines')syncResultPage(run);
+    renderReading(panel,run);
+  }
+  if(inspecting)updateInspectionLinks(inspecting.run,inspecting.row);
   updateAddress();
 }
 
 function renderReading(panel:HTMLElement,run:RunSnapshot){
-  const section=documentSections.get(run.id);
-  if(section?.origin){
+  const origin=savedManifest.get(run.id)?.origin;
+  if(origin){
     let landmark=panel.querySelector<HTMLElement>('.section-origin');
     if(!landmark){landmark=document.createElement('p');landmark.className='section-origin';panel.prepend(landmark);}
-    const parent=documentSections.get(section.origin.parent)?.run;
-    const label=`${locale==='ja'?'派生元':'From'} ${escape(section.origin.label)}`;
-    const markup=`${parent?`<a data-view data-section-origin href="${escape(hrefFor(parent,section.origin.view))}">${label}</a>`:`<span>${label} · ${locale==='ja'?'結果は未読込':'results unavailable'}</span>`} · <code>${escape(run.source)}</code>${parent&&parent.where!==run.where?` · ${escape(run.where||t('all'))}`:''}`;if(renderSignatures.get(landmark)!==markup){landmark.innerHTML=markup;renderSignatures.set(landmark,markup);}
+    const parent=documentSections.get(origin.parent);
+    const label=`${locale==='ja'?'派生元':'From'} ${escape(origin.label)}`;
+    const markup=`${parent?`<a data-view data-section-origin href="${escape(hrefFor(parent,origin.view))}">${label}</a>`:`<span>${label} · ${locale==='ja'?'結果は未読込':'results unavailable'}</span>`} · <code>${escape(run.source)}</code>${parent&&parent.where!==run.where?` · ${escape(run.where||t('all'))}`:''}`;if(renderSignatures.get(landmark)!==markup){landmark.innerHTML=markup;renderSignatures.set(landmark,markup);}
   }
   renderLines(panel,run);
 }
 
-const runFor=(id: string): RunSnapshot=>{const run=[state.current,state.previous,state.completed,inspecting?.run,viewEvidence,documentSections.get(id)?.run].find(run=>run?.id===id);if(!run)throw new Error('This run is no longer displayed.');return run;};
+const runFor=(id: string): RunSnapshot=>{const run=[state.current,state.previous,state.completed,inspecting?.run,routes.evidence,documentSections.get(id)].find(run=>run?.id===id);if(!run)throw new Error('This run is no longer displayed.');return run;};
 
 function bindResultModes(panel:HTMLElement,id:string){
   for(const button of panel.querySelectorAll<HTMLButtonElement>('[data-layout]'))button.addEventListener('click',()=>{
@@ -812,14 +824,13 @@ function bindResultModes(panel:HTMLElement,id:string){
     const previous=resultLayout(run);
     if(previous===layout)return;
     resultView(id).layout=previous;preferredLayout=layout;
-    const active=inspecting?.run.id===id&&!tokenLab.hidden?inspecting.row:null;
+    const active=inspecting?.run.id===id?inspecting.row:null;
     const top=active?tokenLab.getBoundingClientRect().top:null;
-    const parent={...concordanceFor(run),layout,sort:undefined,document:null,scopeDocument:null,after:-1,
-      ...(layout==='works'?{workContext:preferredWorkContext}:{}),
-    };
+    const first:ResultPosition=layout==='works'?{kind:'works',after:-1}:{kind:'sequence',after:-1};
+    const parent={...concordanceFor(run,first),scopeDocument:null};
     const location=active?hitLocation(parent,active,'example'):parent;
     void navigateView(hrefFor(run,location),true).then(()=>{
-      if(top!=null&&top>=0&&top<innerHeight&&inspecting?.run.id===id&&!tokenLab.hidden){
+      if(top!=null&&top>=0&&top<innerHeight&&inspecting?.run.id===id){
         window.scrollBy(0,tokenLab.getBoundingClientRect().top-top);
       }
     });
@@ -827,24 +838,26 @@ function bindResultModes(panel:HTMLElement,id:string){
   $<HTMLSelectElement>('.kwic-sort select',panel).addEventListener('change',event=>{
     const run=runFor(id),value=(event.currentTarget as HTMLSelectElement).value;
     const sort=value==='original'?undefined:value as ConcordanceOrder;
-    void navigateView(hrefFor(run,{...concordanceFor(run),sort,after:sort?0:-1}),true);
+    const first:ResultPosition=sort?{kind:'sorted',order:sort,offset:0}:{kind:'sequence',after:-1};
+    void navigateView(hrefFor(run,concordanceFor(run,first)),true);
   });
   $<HTMLInputElement>('[data-work-context]',panel).addEventListener('change',event=>{
     const input=event.currentTarget as HTMLInputElement;
     if(!input.checkValidity()){input.value=String(preferredWorkContext);return;}
     preferredWorkContext=input.valueAsNumber;
     const run=runFor(id);
-    if(displayedEvidence()?.id===id){
-      viewLocation=inspecting?.run.id===id&&!tokenLab.hidden
-        ?hitLocation(concordanceFor(run),inspecting.row,viewLocation.kind==='reader'?'reader':'example')
-        :concordanceFor(run);
+    if(selection().target?.id===id){
+      routes.show(inspecting?.run.id===id
+        ?hitLocation(concordanceFor(run),inspecting.row,routes.view.kind==='reader'?'reader':'example')
+        :concordanceFor(run));
       updateDraft();
     }
-    render();
+    updateResults();
   });
   $<HTMLInputElement>('[data-work-overview]',panel).addEventListener('change',event=>{
     const run=runFor(id),workOverview=(event.currentTarget as HTMLInputElement).checked;
-    void navigateView(hrefFor(run,{...concordanceFor(run),workOverview,after:-1}),true);
+    const first:ResultPosition=workOverview?{kind:'overview',offset:0}:{kind:'works',after:-1};
+    void navigateView(hrefFor(run,concordanceFor(run,first)),true);
   });
   $('[data-work-retry]',panel).addEventListener('click',()=>{
     const run=runFor(id),pattern=resultView(id).pattern??'';
@@ -856,7 +869,7 @@ function bindResultModes(panel:HTMLElement,id:string){
 
 function renderResultModes(panel:HTMLElement,run:RunSnapshot,grouped:boolean){
   const modes=$('.result-modes',panel);
-  modes.hidden=isReplay||run.phase!=='complete'||entryShown(run);
+  modes.hidden=state.replaying||run.phase!=='complete'||entryShown(run);
   setAttributeIfChanged($('.result-layout',modes),'aria-label',locale==='ja'?'結果の表示形式':'Results view');
   for(const button of modes.querySelectorAll<HTMLButtonElement>('[data-layout]')){
     const works=button.dataset.layout==='works';
@@ -882,23 +895,36 @@ function renderResultModes(panel:HTMLElement,run:RunSnapshot,grouped:boolean){
 
 }
 
+function syncResultPage(run:RunSnapshot){
+  if(entryShown(run)){
+    const {analysis,lines}=entryLines!;
+    if(!sentences.entry(run.dataset,analysis)){
+      void sentences.loadEntry(run.dataset,analysis,lines).then(changed=>{if(changed)updateResults();});
+    }
+    return;
+  }
+  if(run.phase!=='complete'||state.replaying)return;
+  const {pattern=''}=resultView(run.id);
+  const view=documentView(run,pattern);
+  if(byWork(run))void view.work.ensure(refreshResultPage);
+  else void view.syncLines(controls.state.lines,refreshResultPage);
+}
+
 function refreshResultPage(id:string){
   const panel=panels.get(id);
-  if(panel?.isConnected)renderLines(panel,runFor(id));
+  if(!panel?.isConnected){updateResults();return;}
+  const run=runFor(id);
+  syncResultPage(run);
+  renderLines(panel,run);
 }
-function loadDocumentPage(panel:HTMLElement|null,view:DocumentView,target?:DocumentTarget){
-  const pending=view.load(controls.state.lines,target);
-  if(panel)renderLines(panel,runFor(view.id));
-  return finishDocumentPage(panel,view,pending);
-}
-async function finishDocumentPage(panel:HTMLElement|null,view:DocumentView,pending:Promise<boolean>){
-  if(!await pending)return false;
-  if(panel?.isConnected)renderLines(panel,runFor(view.id));
-  else render();
-  return true;
+function loadDocumentPage(panel:HTMLElement,view:DocumentView,target:DocumentTarget){
+  const pending=view.load(controls.state.lines,target,refreshResultPage);
+  renderLines(panel,runFor(view.id));
+  return pending;
 }
 function retryDocumentPage(panel:HTMLElement,view:DocumentView){
-  return loadDocumentPage(panel,view,view.request??{document:view.page?.document,after:view.page?.after});
+  void view.syncLines(controls.state.lines,refreshResultPage,true);
+  renderLines(panel,runFor(view.id));
 }
 
 function renderDocumentNavigation(panel: HTMLElement,view: DocumentView, documentHref:(ordinal:number)=>string) {
@@ -983,9 +1009,6 @@ function renderPageNavigation(
   setConcordanceText(button,locale==='ja'?'用例を再読み込み':'Retry loading matches');
   button.onclick=retry;
 }
-function setAttributeIfChanged(element:Element,name:string,value:string){
-  if(element.getAttribute(name)!==value)element.setAttribute(name,value);
-}
 function labelSearch(input:HTMLInputElement,label:string){
   setAttributeIfChanged(input,'placeholder',label);
   setAttributeIfChanged(input,'aria-label',label);
@@ -1011,7 +1034,7 @@ function updateReaderNavigation() {
     for(const link of links){
       const target=Number(link.dataset.readerDocument)<0?page.previous_document:page.next_document;
       link.setAttribute('aria-disabled',String(target==null));
-      if(target!=null)link.setAttribute('href',hrefFor(run,{kind:'reader',pattern:row.pattern,document:target,sequence:null,returnTo:viewLocation.kind==='reader'?viewLocation.returnTo:{kind:'example',pattern:row.pattern,document:row.document_ordinal,sequence:row.sequence,returnTo:concordanceFor(run)}}));
+      if(target!=null)link.setAttribute('href',hrefFor(run,{kind:'reader',pattern:row.pattern,document:target,sequence:null,returnTo:routes.view.kind==='reader'?routes.view.returnTo:{kind:'example',pattern:row.pattern,document:row.document_ordinal,sequence:row.sequence,returnTo:concordanceFor(run)}}));
     }
   }).catch(error=>{
     if(signal.aborted)return;
@@ -1075,9 +1098,10 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
 
   const {node, desired, mount, finish} = resultList(list,tokenLab,readerPanel);
   const visible:MatchRecord[]=[];
-  const groups=[...pageGroups];
-  const active=inspecting?.run.id===run.id&&!tokenLab.hidden?inspecting.row:work.pinned;
-  if(active&&!groups.some(group=>group.rows.some(row=>row.sequence===active.sequence))){
+  let groups=pageGroups;
+  const active=inspecting?.run.id===run.id?inspecting.row:work.pinned;
+  if(active&&!work.find(active.sequence)){
+    groups=[...pageGroups];
     const at=groups.findIndex(group=>group.document.ordinal===active.document_ordinal);
     if(at<0)groups.push({
       document:{ordinal:active.document_ordinal,title:documentTitle(active),author:active.source_metadata?.document?.author??'',matches:null},
@@ -1158,7 +1182,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
           !text&&!omitted?overlap:'',
         ].filter(Boolean).join(', ');
         if(link.getAttribute('aria-label')!==label)link.setAttribute('aria-label',label);
-        const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===sequence&&!tokenLab.hidden);
+        const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===sequence);
         setAttributeIfChanged(link,'aria-expanded',expanded);
         excerpts.push(link);
         visible.push(row);
@@ -1173,7 +1197,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         gap.setAttribute('aria-hidden','true');
         excerpts.push(gap);
       }
-      if(inspecting?.run.id===run.id&&!tokenLab.hidden
+      if(inspecting?.run.id===run.id
         &&hits.some(({row})=>row.sequence===inspecting?.row.sequence)){
         excerpts.push(tokenLab);
         if(readerPanel.open)excerpts.push(readerPanel);
@@ -1196,7 +1220,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
   }
   workRows.set(panel,visible);
   finish();
-  if(inspecting?.run.id===run.id&&!tokenLab.hidden)renderExampleSteps();
+  if(inspecting?.run.id===run.id)renderExampleSteps();
 }
 
 function analysisError(notice:HTMLElement,run:RunSnapshot,row:MatchRecord,link:HTMLElement,message:string){
@@ -1228,34 +1252,19 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined) {
   }
   const reading=resultView(run.id),pattern=reading.pattern??'',view=documentView(run,pattern);
   if(grouped){
-    const work=view.work;
-    if(pattern&&!work.page&&!work.loading&&!work.error)void work.load(refreshResultPage);
-    renderWorkLines(panel,run,list,pattern,work);
+    renderWorkLines(panel,run,list,pattern,view.work);
     return;
   }
-  const paged=run.phase==='complete'&&!isReplay;
-  const order=paged?reading.order:undefined;
-  if(paged&&!order&&!view.loading&&(view.error?view.request?.limit!==controls.state.lines:!view.page||view.limit!==controls.state.lines)){
-    void loadDocumentPage(panel,view,{document:view.page?.document,after:view.page?.after});
-    return;
-  }
-  const sorted=order?loadSortedPage(run.id,pattern,order,view.scopeDocument,controls.state.lines,refreshResultPage):null;
-  const page=sorted?sorted.page:paged?view.page:null;
-  const busy=sorted?sorted.task!==null:view.loading,error=sorted?sorted.error:view.error;
+  const paged=run.phase==='complete'&&!state.replaying;
+  const {order,sorted,page,busy,error,rows:allRows}=view.lines(run,paged);
   const linkTo=linksFor(run),returnTo=concordanceFor(run);
   if(paged&&!sorted){
     renderDocumentNavigation(panel,view,target=>linkTo({...returnTo,scopeDocument:target,document:target,after:-1}));
   }else $('.document-nav',panel).toggleAttribute('hidden',true);
   if(paged){
-    renderPageNavigation(panel,page,busy,error,after=>linkTo({...returnTo,after}),()=>{
-      if(!order)return retryDocumentPage(panel,view);
-      loadSortedPage(run.id,pattern,order,view.scopeDocument,controls.state.lines,refreshResultPage,undefined,true);
-      renderLines(panel,run);
-    });
+    renderPageNavigation(panel,page,busy,error,after=>linkTo({...returnTo,after}),()=>retryDocumentPage(panel,view));
   }else $('.document-pages',panel).toggleAttribute('hidden',true);
   $('.line-controls',panel).hidden=false;
-  const prefixVisible=!sorted&&(!view.request||view.request.after===-1&&view.request.document==null&&view.request.scopeDocument==null);
-  const allRows=page?.rows??(prefixVisible?run.rows[pattern]??[]:[]);
   const filter=reading.filter,limit=controls.state.lines,context=controls.state.context;
   const landmarks=new Map(view.page?.landmarks.map(document=>[document.ordinal,document]));
   const {indices,shownCounts} = selectLines(allRows,filter,limit);
@@ -1272,7 +1281,7 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined) {
     setConcordanceText($('.line-controls span',panel),range);
   }
   const matchingDocuments=page?(view.scopeDocument!=null?(total?1:0):sorted||view.query?null:view.page?.documents_total??null):null;
-  setConcordanceText($('.evidence-sentence',panel),run.phase!=='complete'&&!isReplay?(run.definitions.length>1?(locale==='ja'?`${pattern}：途中までに ${count(total)} 件。`:`${pattern}: ${count(total)} ${total===1?'match':'matches'} so far.`):(locale==='ja'?`途中までに ${count(total)} 件。`:`${count(total)} ${total===1?'match':'matches'} so far.`)):locale==='ja'?`${count(total)} 件${matchingDocuments==null?'':` · ${count(matchingDocuments)} 文書`}。`:`${count(total)} ${total===1?'match':'matches'}${matchingDocuments==null?'':` in ${count(matchingDocuments)} ${matchingDocuments===1?'document':'documents'}`}.`);
+  setConcordanceText($('.evidence-sentence',panel),run.phase!=='complete'&&!state.replaying?(run.definitions.length>1?(locale==='ja'?`${pattern}：途中までに ${count(total)} 件。`:`${pattern}: ${count(total)} ${total===1?'match':'matches'} so far.`):(locale==='ja'?`途中までに ${count(total)} 件。`:`${count(total)} ${total===1?'match':'matches'} so far.`)):locale==='ja'?`${count(total)} 件${matchingDocuments==null?'':` · ${count(matchingDocuments)} 文書`}。`:`${count(total)} ${total===1?'match':'matches'}${matchingDocuments==null?'':` in ${count(matchingDocuments)} ${matchingDocuments===1?'document':'documents'}`}.`);
   const scope=$('.document-scope',panel);
   scope.toggleAttribute('hidden',view.scopeDocument==null);
   if(!scope.hidden){
@@ -1325,7 +1334,7 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined) {
     const matchText=omitted?(locale==='ja'?'用例の全文は JSONL で確認できます':'Full match in JSONL download'):row.surface;
     const ordinal=start+index+1;
     const rowTitle=sorted?documentTitle(row):'';if(link.title!==rowTitle)link.title=rowTitle;
-    const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden);setAttributeIfChanged(link,'aria-expanded',expanded);
+    const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence);setAttributeIfChanged(link,'aria-expanded',expanded);
     const content=lineContent(link);
     const rowChanged=content.row!==row;
     if(rowChanged||content.hrefScope!==hrefScope){
@@ -1347,7 +1356,7 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined) {
     desired.push(link);
     if(inspectionFailure?.runId===run.id&&inspectionFailure.sequence===row.sequence)
       desired.push(analysisError(node(`error:${row.sequence}`,'p','line-note analysis-error'),run,row,link,inspectionFailure.message));
-    if(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden){desired.push(tokenLab);if(readerPanel.open)desired.push(readerPanel);}
+    if(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence){desired.push(tokenLab);if(readerPanel.open)desired.push(readerPanel);}
   }
   if(!indices.length&&(!sorted||!busy&&!error)){const empty=node('empty','p','line-note');if(filter)filterEmpty(empty,run,pattern,filter,shownLines);else{renderSignatures.delete(empty);empty.textContent=t(run.phase==='complete'?'noMatches':'noLines');}desired.push(empty);}
   finish();
@@ -1356,9 +1365,6 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined) {
 function renderEntryList(panel:HTMLElement,run:RunSnapshot){
   const entry=entryLines!,pattern=entry.pattern,context=controls.state.context,list=$('.kwic-list',panel);
   const listed = sentences.entry(run.dataset,entry.analysis);
-  if (!listed) void sentences.loadEntry(run.dataset,entry.analysis,entry.lines).then(changed => {
-    if (changed) render();
-  });
   const works=entry.works??new Set(entry.lines.map(line=>line.document)).size,name=entry.words.join('');
   $('.evidence-sentence',panel).textContent=locale==='ja'?`${name} · ${count(entry.total)} 件 · ${count(works)} 文書。`:`${name} · ${count(entry.total)} ${entry.total===1?'match':'matches'} in ${count(works)} ${works===1?'document':'documents'}.`;
   const note=$('.line-note',panel);
@@ -1409,12 +1415,12 @@ function renderEntryList(panel:HTMLElement,run:RunSnapshot){
   list.setAttribute('aria-busy','false');
 }
 function leaveEntry(){
-  beginNavigation();
+  routes.begin();
   entryLines=null;
   sentences.clearEntry();
   for(const exit of document.querySelectorAll<HTMLElement>('.entry-exit'))exit.remove();
-  renderExampleSteps();updateDraft();render();
-  const open=inspecting;if(!open||tokenLab.hidden){$('#results').focus({preventScroll:true});return;}
+  renderExampleSteps();updateDraft();updateResults();
+  const open=inspecting;if(!open){$('#results').focus({preventScroll:true});return;}
   const panel=panels.get(open.run.id),view=documentView(open.run,open.row.pattern);
   if(panel&&!view.page?.rows.some(row=>row.sequence===open.row.sequence))void loadDocumentPage(panel,view,{document:open.row.document_ordinal,after:open.row.sequence-1});
   $('#token-origin').focus({preventScroll:true});
@@ -1423,7 +1429,7 @@ function leaveEntry(){
 let frequencyPairs:readonly {corpus:string;catalog:string;source:string;patterns:readonly {name:string}[]}[]|null|undefined;
 function loadFrequencyPairs(){frequencyPairs=null;return request<{pairs:typeof frequencyPairs}>('api/frequency/meta').then(meta=>{frequencyPairs=meta.pairs??[];},()=>{frequencyPairs=[];});}
 function filterEmpty(element:HTMLElement,run:RunSnapshot,pattern:string,filter:string,shown:number){
-  if(frequencyPairs===undefined)void loadFrequencyPairs().then(()=>render());
+  if(frequencyPairs===undefined)void loadFrequencyPairs().then(()=>updateResults());
   const pair=frequencyPairs?.find(pair=>pair.corpus===run.dataset&&pair.patterns.some(item=>item.name===pattern));
   const signature=JSON.stringify([locale,run.id,pattern,filter,shown,pair?.catalog??null]);if(renderSignatures.get(element)===signature)return;renderSignatures.set(element,signature);
   element.textContent=locale==='ja'?`表示中の${count(shown)}件に「${filter}」を含む用例はありません。`:`None of the ${count(shown)} lines shown contain “${filter}”.`;
@@ -1439,39 +1445,37 @@ function updateInspectionLinks(run:RunSnapshot,row:MatchRecord){
   const reader=hitLocation(returnTo,row,'reader');
   $<HTMLAnchorElement>('#document').href=linkTo(reader);
   $<HTMLAnchorElement>('#close-token').href=linkTo(returnTo);
-  $<HTMLAnchorElement>('#close-inspector').href=linkTo(viewLocation.kind==='reader'?viewLocation.returnTo:reader.returnTo);
+  $<HTMLAnchorElement>('#close-inspector').href=linkTo(routes.view.kind==='reader'?routes.view.returnTo:reader.returnTo);
 }
 
-async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement,navigation=beginNavigation()) {
+async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement,navigation=routes.begin()) {
   if(row.preview_omitted)return;
   inspectionFailure=null;
   button.setAttribute('aria-busy','true');
   try {
     const analysis = run.contract_run!.analysis_identity;
     const data = await sentences.read(run.dataset,analysis,row.corpus_sentence_ordinal);
-    if(navigation.signal.aborted)return;
+    if(navigation.aborted)return;
     const key = JSON.stringify([run.dataset,analysis,data.sentence]);
     if(conditionSentence!==key){conditions=[];conditionSentence=key;}
     if(!inspecting)tokenDetails.open=!compactLayout.matches;
-    inspecting={run,row};tokenData=data;tokenIndex=row.span.start;
+    const tokenIndex=row.span.start,keys=Object.keys(data.tokens[tokenIndex].attributes);
+    const words=evidenceWords(row,data.tokens.length);
+    inspecting={run,row,data,words,tokenIndex,attributeKey:keys.includes('lemma')?'lemma':keys[0]??'text'};
     const [before,hit,after]=textAround(data.tokens,row.span.start,row.span.end);
-    for(const corpusText of [focusedSentence,$('#token-ribbon'),$('#dependency-diagram'),$('#dependency-evidence')])corpusText.lang=corpusLang(run.dataset);
+    for(const corpusText of [focusedSentence,tokenRibbon])corpusText.lang=corpusLang(run.dataset);
     focusedSentence.innerHTML=escape(before)+'<mark>'+escape(hit)+'</mark>'+escape(after);
     renderSourceLinks(tokenSourceLinks,row);
-    renderMatchValues();
-    const roles=new Map(evidenceWords(row,data.tokens.length).filter(word=>word.roles.length).map(word=>[word.index,word.roles.join(' ')]));
-    $('#token-ribbon').innerHTML=data.tokens.map(token=>{const bound=roles.get(token.index);return `<button type="button" data-token="${token.index}" class="${token.index>=row.span.start&&token.index<row.span.end?'is-hit':''}${bound?' bound':''}"${bound?` data-roles="${escape(bound)}"`:''}>${escape(surfaceOf(token))}</button>`;}).join('');
-    const keys=Object.keys(data.tokens[tokenIndex].attributes);
-    attributeKey=keys.includes('lemma')?'lemma':keys[0]??'text';attributeMember=undefined;
-    for(const token of $('#token-ribbon').querySelectorAll<HTMLButtonElement>('button'))token.addEventListener('click',()=>{selectToken(Number(token.dataset.token));$<HTMLDetailsElement>('#token-attributes>details').open=true;});
-    selectToken(tokenIndex);
+    const roles=new Map(words.filter(word=>word.roles.length).map(word=>[word.index,word.roles.join(' ')]));
+    tokenRibbon.innerHTML=data.tokens.map(token=>{const bound=roles.get(token.index);return `<button type="button" data-token="${token.index}" aria-pressed="${token.index===tokenIndex}" class="${token.index>=row.span.start&&token.index<row.span.end?'is-hit':''}${bound?' bound':''}"${bound?` data-roles="${escape(bound)}"`:''}>${escape(surfaceOf(token))}</button>`;}).join('');
+    localizeRibbon();renderTokenDetails();
     tokenLab.hidden=false;
     if(!byWork(run)||entryShown(run))button.after(tokenLab);
     button.setAttribute('aria-expanded','true');renderExampleSteps();
-    renderDependencies();
+    renderEvidence();
     updateInspectionLinks(run,row);
     const panel=panels.get(run.id);if(panel)renderLines(panel,run);
-  } catch(error){if(!navigation.signal.aborted){inspectionFailure={runId:run.id,sequence:row.sequence,message:errorMessage(error)};const panel=panels.get(run.id);if(panel)renderLines(panel,run);}}
+  } catch(error){if(!navigation.aborted){inspectionFailure={runId:run.id,sequence:row.sequence,message:errorMessage(error)};const panel=panels.get(run.id);if(panel)renderLines(panel,run);}}
   finally{button.removeAttribute('aria-busy');}
 }
 
@@ -1496,7 +1500,7 @@ function renderExampleSteps(){
     $('#token-origin').textContent=[documentTitle(row),workPosition(row).long].filter(Boolean).join(' · ');
     return;
   }
-  const page=resultView(run.id).sorted?.page??documentView(run,row.pattern).page;
+  const page=documentView(run,row.pattern).examplePage;
   const rows=page?.rows??[],position=rows.findIndex(value=>value.sequence===row.sequence);
   previous.disabled=!adjacentExample(rows,row.sequence,-1)&&page?.previous==null;
   next.disabled=!adjacentExample(rows,row.sequence,1)&&page?.next==null;
@@ -1513,18 +1517,16 @@ for(const control of exampleSteps.querySelectorAll<HTMLButtonElement>('button'))
   if(entryActive()){control.disabled=true;try{await openEntryLine(origin.run,entryLines!.at+Number(control.dataset.exampleStep));}finally{if(inspecting===origin)renderExampleSteps();}return;}
   const {run,row}=origin,step=Number(control.dataset.exampleStep),view=documentView(run,row.pattern);
   const panel=panels.get(run.id),samples=panel&&byWork(run)?workRows.get(panel):undefined;
-  const top=tokenLab.getBoundingClientRect().top,{signal}=activeNavigation,hadFocus=document.activeElement===control;let successor:number|null=null;control.disabled=true;
+  const top=tokenLab.getBoundingClientRect().top,{signal}=routes,hadFocus=document.activeElement===control;let successor:number|null=null;control.disabled=true;
   try{
     const current=()=>!signal.aborted&&inspecting===origin;
-    const reading=resultView(run.id);
-    const rows=samples??reading.sorted?.page?.rows??view.page?.rows??[];
+    const rows=samples??view.examplePage?.rows??[];
     let next=adjacentExample(rows,row.sequence,step);
     const crossing=!next&&!samples;
     if(crossing)next=await view.stepAcrossPage(step,current);
     if(!next||!current())return;
     const parent=concordanceFor(run);
-    const sorted=reading.sorted?.page;
-    const returnTo=crossing?{...parent,document:sorted?sorted.document:view.page?.document??null}:parent;
+    const returnTo=crossing?{...parent,document:view.examplePage?.document??null}:parent;
     successor=next.sequence;
     await navigateView(hrefFor(run,hitLocation(returnTo,next,'example')),true);
     if(inspecting?.run.id===run.id&&inspecting.row.sequence===next.sequence)window.scrollBy(0,tokenLab.getBoundingClientRect().top-top);
@@ -1534,14 +1536,9 @@ for(const control of exampleSteps.querySelectorAll<HTMLButtonElement>('button'))
     if(hadFocus&&document.activeElement===document.body&&(inspecting===origin||inspecting?.run.id===run.id&&inspecting.row.sequence===successor)){const target=control.disabled?exampleSteps.querySelector<HTMLButtonElement>('button:not(:disabled)'):control;(target??focusedSentence).focus({preventScroll:true});}
   }
 });
-function selectToken(index: number) {
-  if(!tokenData)return;tokenIndex=index;
-  const token=tokenData.tokens[index],field=attributeKey,members=attributeMembers(token.attributes[field]);
-  attributeMember=attributeMember!==undefined&&members.includes(attributeMember)?attributeMember:members[0];
-  for(const button of $('#token-ribbon').querySelectorAll<HTMLButtonElement>('button')){
-    const token=tokenData.tokens[Number(button.dataset.token)],surface=surfaceOf(token);
-    button.classList.toggle('selected',token.index===index);
-    button.setAttribute('aria-pressed',String(token.index===index));
+function localizeRibbon(){
+  for(const button of tokenRibbon.querySelectorAll<HTMLButtonElement>('button')){
+    const surface=button.textContent??'';
     if(!surface.trim()){
       const name=surface===''?(locale==='ja'?'空のトークン':'Empty token')
         :/^\u3000+$/.test(surface)?(locale==='ja'?'全角空白':'Ideographic space')
@@ -1550,7 +1547,14 @@ function selectToken(index: number) {
       button.setAttribute('aria-label',name);
     }
   }
-  const details=detailsOf(tokenData.tokens,index,inspecting?.row??{span:{start:0,end:0}},config?.value_names,locale,t('root'));
+}
+function renderTokenDetails(){
+  if(!inspecting)return;
+  const {data:tokenData,tokenIndex:index,attributeKey:field,attributeMember:previous}=inspecting;
+  const members=attributeMembers(tokenData.tokens[index].attributes[field]);
+  const attributeMember=previous!==undefined&&members.includes(previous)?previous:members[0];
+  inspecting.attributeMember=attributeMember;
+  const details=detailsOf(tokenData.tokens,index,inspecting.row,config?.value_names,locale,t('root'));
   const row=({key,name,values}:DetailRow)=>{
     const label=name?`${escape(name)} <code>${escape(key)}</code>`:escape(key);
     if (!values.length) return `<div class="attribute-row"><span>${label}</span><span>${locale==='ja'?'値なし':'No values'}</span></div>`;
@@ -1566,98 +1570,33 @@ function selectToken(index: number) {
   const annotations=(tokenData.spans??[]).flatMap((span,id)=>{
     if(index<span.start||index>=span.end)return [];
     const end=Math.min(span.end,span.start+12);
-    const unit=textOf(tokenData!.tokens.slice(span.start,end))+(end<span.end?'…':'');
-    return [`<li><strong>${escape(span.kind)} #${id}</strong> ${escape(unit)}${span.label?` (${escape(span.label)})`:''}${span.head!=null?` · ${locale==='ja'?'主辞':'head'} ${escape(surfaceOf(tokenData!.tokens[span.head]))}`:''}${span.governor!=null?` → #${span.governor}`:''}</li>`];
+    const unit=textOf(tokenData.tokens.slice(span.start,end))+(end<span.end?'…':'');
+    return [`<li><strong>${escape(span.kind)} #${id}</strong> ${escape(unit)}${span.label?` (${escape(span.label)})`:''}${span.head!=null?` · ${locale==='ja'?'主辞':'head'} ${escape(surfaceOf(tokenData.tokens[span.head]))}`:''}${span.governor!=null?` → #${span.governor}`:''}</li>`];
   }).join('');
   attributes.innerHTML=`<details><summary>${locale==='ja'?'詳しく':'Details'}</summary><p class="attribute-span">${escape(place)}</p>${annotations?`<ul>${annotations}</ul>`: ''}<div class="attribute-basics">${details.basics.map(row).join('')}</div>${details.all?`<details class="attribute-more"><summary>${locale==='ja'?'全属性':'All attributes'} (${details.all.length})</summary><div class="attribute-all">${details.all.map(row).join('')}</div></details>`:''}</details>`;
   attributes.querySelector<HTMLDetailsElement>(':scope>details')!.open=more;const all=attributes.querySelector<HTMLDetailsElement>('.attribute-more');if(all)all.open=expanded;
-  $<HTMLButtonElement>('#attribute-remix').disabled=attributeMember===undefined||conditions.some(condition=>condition.tokenIndex===tokenIndex&&condition.key===field&&condition.value===attributeMember);
   renderComposer();
 }
 
-let dependencyChoice:DependencyView|null=null;
-const ARC_STEP=26,ARC_LABEL=18,TREE_ROW=26,TREE_COLUMN=9;
-const arcLayouts=new WeakMap<HTMLElement,readonly Arc[]>();
-const svgNode=(name:string,attributes:Record<string,string|number>)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [key,value] of Object.entries(attributes))node.setAttribute(key,String(value));return node;};
-function drawArcs(chips:HTMLElement){
-  const arcs=arcLayouts.get(chips);if(!arcs)return;
-  chips.querySelector(':scope>svg')?.remove();
-  const items=[...chips.querySelectorAll<HTMLElement>(':scope>[data-item]')],top=parseFloat(chips.style.paddingTop);
-  const x=(position:number)=>items[position].offsetLeft+items[position].offsetWidth/2;
-  const svg=svgNode('svg',{width:chips.scrollWidth,height:top,'aria-hidden':'true'});
-  for(const arc of [...arcs].sort((a,b)=>Number(a.bound)-Number(b.bound))){
-    const x1=x(arc.from),x2=x(arc.to),offset=x1<x2?4:-4,y=top-1,h=arc.level*ARC_STEP,kind=arc.bound?'dependency-arc bound':'dependency-arc';
-    svg.append(svgNode('path',{class:kind,d:`M${x1+offset},${y} C${x1+offset},${y-h} ${x2-offset},${y-h} ${x2-offset},${y} M${x2-offset-4},${y-7} L${x2-offset},${y} L${x2-offset+4},${y-7}`}));
-    const label=svgNode('text',{class:kind,x:(x1+x2)/2,y:y-h*0.75-4,'text-anchor':'middle'});label.textContent=arc.rel;
-    const gloss=named('dep.rel',arc.rel);if(gloss){const title=svgNode('title',{});title.textContent=gloss;label.append(title);}
-    svg.append(label);
-  }
-  chips.prepend(svg);
-}
-const arcObserver=new ResizeObserver(entries=>{for(const entry of entries)drawArcs(entry.target as HTMLElement);});
-addEventListener('beforeprint',()=>{for(const chips of document.querySelectorAll<HTMLElement>('.dependency-chips'))drawArcs(chips);});
-function relationCell(rel:string){const gloss=named('dep.rel',rel);return gloss?`${escape(gloss)} <code>${escape(rel)}</code>`:escape(rel);}
-function relationGloss(rel:string){const gloss=named('dep.rel',rel);return gloss?` <span class="dependency-gloss">${escape(gloss)}</span>`:'';}
-function roleTags(roles:readonly string[]){return roles.map(role=>`<span class="dependency-role">${escape(role)}</span>`).join('');}
-function renderMatchValues(){
+function renderEvidence(){
   const values=inspecting?matchValues(inspecting.row,locale):[];
   valueList.hidden=!values.length;
   valueList.innerHTML=values.map(({label,value})=>`<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('');
+  if(inspecting)dependencies.show(inspecting.data,inspecting.words,corpusLang(inspecting.run.dataset),locale,config.value_names,t('root'));
 }
-function renderDependencies(){
-  const tokens=tokenData?.tokens,row=inspecting?.row;
-  const storedChunks=annotatedBunsetsu(tokenData?.spans??[],tokens??[]);
-  const wordEdges=!!tokens && hasDependencies(tokens);
-  dependencyPanel.hidden=!tokens||!row||(!wordEdges&&!storedChunks.length);
-  if(!tokens||!row||dependencyPanel.hidden)return;
-  const words=evidenceWords(row,tokens.length),byIndex=new Map(words.map(word=>[word.index,word])),starts=storedChunks.length?null:bunsetsuStarts(tokens);
-  const view=wordEdges?dependencyView(dependencyChoice,!!storedChunks.length||!!starts,compactLayout.matches):'bunsetsu';
-  for(const button of dependencyPanel.querySelectorAll<HTMLButtonElement>('[data-dependency-view]')){button.hidden=button.dataset.dependencyView==='bunsetsu'? !starts&&!storedChunks.length : !wordEdges;button.setAttribute('aria-pressed',String(button.dataset.dependencyView===view));}
-  const diagram=$('#dependency-diagram'),value=(index:number,key:string)=>{const value=tokens[index].attributes[key];return typeof value==='string'?value:'';};
-  arcObserver.disconnect();
-  if(view==='vertical'){
-    const arcs=verticalArcs(tokens,words),gutter=Math.max(0,...arcs.map(arc=>arc.column))*TREE_COLUMN+14;
-    const svg=svgNode('svg',{width:gutter,height:tokens.length*TREE_ROW,'aria-hidden':'true'});
-    for(const arc of [...arcs].sort((a,b)=>Number(a.bound)-Number(b.bound))){
-      const y1=(arc.from+.5)*TREE_ROW,y2=(arc.to+.5)*TREE_ROW,x=gutter-6-arc.column*TREE_COLUMN;
-      svg.append(svgNode('path',{class:arc.bound?'dependency-arc bound':'dependency-arc',d:`M${gutter},${y1} H${x} V${y2} H${gutter-3} M${gutter-8},${y2-4} L${gutter-3},${y2} L${gutter-8},${y2+4}`}));
-    }
-    diagram.innerHTML=`<div class="dependency-tree" style="--tree-row:${TREE_ROW}px;--tree-gutter:${gutter}px">${tokens.map((token,index)=>{const word=byIndex.get(index);return `<span class="dependency-word${word?.inSpan?' in-span':''}${word?.roles.length?' bound':''}">${roleTags(word?.roles??[])}${escape(surfaceOf(token))}</span><span class="dependency-meta" title="${escape(named('dep.rel',value(index,'dep.rel'))??'')}">${index+1}${value(index,'dep.head')==='0'?'':'→'+escape(value(index,'dep.head'))}${relationGloss(value(index,'dep.rel'))} ${escape(value(index,'upos'))} ${escape(value(index,'dep.rel'))}</span>`;}).join('')}</div>`;
-    diagram.firstElementChild!.prepend(svg);
-  }else{
-    const units=view==='bunsetsu'&&storedChunks.length?storedChunks:dependencyUnits(tokens,view==='bunsetsu'?starts:null),{items,arcs}=focusLayout(units,words);
-    const gap=(count:number)=>locale==='ja'?`… ${count}${view==='bunsetsu'?'文節':'語'} …`:`… ${count} ${view==='bunsetsu'?'bunsetsu':count===1?'word':'words'} …`;
-    const chips=document.createElement('div');chips.className='dependency-chips';chips.style.paddingTop=`${Math.max(0,...arcs.map(arc=>arc.level))*ARC_STEP+ARC_LABEL}px`;
-    chips.innerHTML=items.map((item,position)=>{
-      if(item.kind==='gap')return `<span class="dependency-gap" data-item="${position}">${escape(gap(item.count))}</span>`;
-      const unit=units[item.unit],held:EvidenceWord[]=[];let text='';
-      for(let index=unit.first;index<=unit.last;index++){text+=(index>unit.first&&tokens[index].space_before?' ':'')+surfaceOf(tokens[index]);const word=byIndex.get(index);if(word)held.push(word);}
-      const roles=held.flatMap(word=>word.roles);
-      return `<span class="dependency-chip${held.some(word=>word.inSpan)?' in-span':''}${roles.length?' bound':''}" data-item="${position}"><span>${roleTags(roles)}${escape(text)}</span><small>${escape([...new Set(held.map(word=>value(word.index,'upos')))].join(' '))}</small></span>`;
-    }).join('');
-    diagram.replaceChildren(chips);arcLayouts.set(chips,arcs);arcObserver.observe(chips);
-  }
-  $('#dependency-evidence').innerHTML=words.map(word=>`<tr${word.inSpan?' class="in-span"':''}><td>${word.index+1}</td><td>${escape(named('upos',value(word.index,'upos'))??value(word.index,'upos'))}${word.roles.length?` <small class="role-names">${escape(word.roles.join(', '))}</small>`:''}</td><td>${escape(surfaceOf(tokens[word.index]))}</td>${['lemma','upos'].map(key=>`<td>${escape(value(word.index,key))}</td>`).join('')}<td>${escape(value(word.index,'dep.head')==='0'?t('root'):headLabel(tokens,word.index)??'—')}</td><td>${relationCell(value(word.index,'dep.rel'))}</td></tr>`).join('');
-  scrollCue();
-}
-compactLayout.addEventListener('change',()=>{if(!dependencyChoice)renderDependencies();});
-const evidenceScroll=$('.dependency-evidence-scroll');
-function scrollCue(){const {scrollLeft,scrollWidth,clientWidth}=evidenceScroll,left=scrollLeft>1,right=scrollLeft+clientWidth<scrollWidth-1;evidenceScroll.dataset.more=left&&right?'both':left?'left':right?'right':'';}
-evidenceScroll.addEventListener('scroll',scrollCue,{passive:true});new ResizeObserver(scrollCue).observe(evidenceScroll);
-dependencyPanel.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-dependency-view]');if(!button)return;dependencyChoice=button.dataset.dependencyView as DependencyView;renderDependencies();});
 
 async function openOccurrence(run:RunSnapshot,target:OccurrenceTarget,at?:number):Promise<void>{
-  const navigation=beginNavigation();
+  const navigation=routes.begin();
   try{
     const query=new URLSearchParams({pattern:target.pattern,sentence:String(target.sentence),roles:JSON.stringify(target.roles),analysis:target.analysis,fingerprint:target.fingerprint});
-    const found=await request<{document:number;sequence:number}>(`api/questions/runs/${run.id}/occurrence?${query}`, {signal: navigation.signal});
-    if(navigation.signal.aborted)return;
+    const found=await request<{document:number;sequence:number}>(`api/questions/runs/${run.id}/occurrence?${query}`, {signal: navigation});
+    if(navigation.aborted)return;
     if(at!=null&&entryLines)entryLines={...entryLines,at};
     await navigateView(hrefFor(run,{kind:'example',pattern:target.pattern,document:found.document,sequence:found.sequence,returnTo:{...defaultView(),pattern:target.pattern}}),true,'replace',navigation);
-    if(navigation.signal.aborted)return;
-    if(!tokenLab.hidden&&!tokenLab.contains(document.activeElement)){const heading=$('#token-origin');heading.tabIndex=-1;heading.focus({preventScroll:true});tokenLab.scrollIntoView({block:'nearest'});}
+    if(navigation.aborted)return;
+    if(inspecting&&!tokenLab.contains(document.activeElement)){const heading=$('#token-origin');heading.tabIndex=-1;heading.focus({preventScroll:true});tokenLab.scrollIntoView({block:'nearest'});}
   }catch(error){
-    if(navigation.signal.aborted)return;
+    if(navigation.aborted)return;
     const detail=error instanceof ServiceError&&error.status===404?t('occurrenceNotFound'):error instanceof ServiceError&&error.status===409&&/frequency table/.test(error.message)?t('occurrenceChanged'):errorMessage(error);
     $('#error').hidden=false;$('#error').textContent=`${t('occurrenceMissing')} ${detail}`;
   }
@@ -1669,7 +1608,7 @@ function stopReading(){
 }
 function openReader(run:RunSnapshot,row:MatchRecord){
   stopReading();
-  readerTarget={run,row,navigation:new AbortController()};
+  readerTarget={key:`${run.id}:${row.corpus_sentence_ordinal}`,run,row,navigation:new AbortController()};
   if(!readerPanel.open){
     tokenLab.after(readerPanel);
     readerPanel.show();
@@ -1684,25 +1623,28 @@ readerPanel.addEventListener('close',()=>{
   if(readerPanel.open)return;
   stopReading();
   tokenLab.classList.remove('reading');
-  readerContentKey=null;
+  readerContent=null;
   readerStatus.replaceChildren();
   const body=$('#document-body');
   body.replaceChildren();
   body.removeAttribute('aria-busy');
-  if(viewLocation.kind==='reader'&&inspecting)void navigateView(hrefFor(inspecting.run,viewLocation.returnTo),true,'replace');
+  if(routes.view.kind==='reader'&&inspecting)void navigateView(hrefFor(inspecting.run,routes.view.returnTo),true,'replace');
   if(document.activeElement===document.body)$('#results').focus({preventScroll:true});
 });
+function renderReaderHeading(row:MatchRecord,title:string){
+  $('#inspect-title').textContent=title;
+  $('#inspect-origin').textContent=row.pattern;
+  renderSourceLinks(readerSourceLinks,row);
+}
 async function readDocument(path:string|null=null) {
   if(!readerTarget)return;
   readerTarget.body?.abort();
   readerTarget.body=new AbortController();
-  const {run,row,body:{signal}}=readerTarget;
-  renderSourceLinks(readerSourceLinks,row);
+  const {key,run,row,body:{signal}}=readerTarget;
   const target=$('#document-body'),title=documentTitle(row);
   readerStatus.classList.remove('error');readerStatus.textContent=locale==='ja'?`${title}を読み込んでいます…`:`Loading ${title}…`;target.setAttribute('aria-busy','true');
-  const targetKey=`${run.id}:${row.corpus_sentence_ordinal}`;
-  for(const button of target.querySelectorAll<HTMLButtonElement>('button')){if(!readerDisabled.has(button))readerDisabled.set(button,button.disabled);button.disabled=readerContentKey!==targetKey||readerDisabled.get(button)!;}
-  if(!readerContentKey){$('#inspect-title').textContent=title;$('#inspect-origin').textContent=row.pattern;target.textContent=t('loadingRead');}
+  for(const button of target.querySelectorAll<HTMLButtonElement>('button')){if(!readerDisabled.has(button))readerDisabled.set(button,button.disabled);button.disabled=readerContent?.key!==key||readerDisabled.get(button)!;}
+  if(!readerContent){renderReaderHeading(row,title);target.textContent=t('loadingRead');}
   try {
     const url=path??`api/read/${run.dataset}/${row.corpus_sentence_ordinal}/${row.span.start}/${row.span.end}/document`;
     const response=await fetch(serviceURL(url),{signal});
@@ -1716,17 +1658,19 @@ async function readDocument(path:string|null=null) {
     const header=parsed.body.querySelector('header');header?.querySelector('h1,h2,h3')?.remove();
     header?.querySelector('.reading-source')?.remove();
     target.replaceChildren(...parsed.body.childNodes);
+    if(readerContent&&readerContent.row!==row)renderReaderHeading(row,title);
+    readerContent={key,row};
     renderReaderMetadata(row);
-    readerContentKey=`${run.id}:${row.corpus_sentence_ordinal}`;$('#inspect-title').textContent=title;$('#inspect-origin').textContent=row.pattern;readerStatus.replaceChildren();
+    readerStatus.replaceChildren();
     for (const button of target.querySelectorAll<HTMLElement>('[hx-get]')) {
       const href=button.getAttribute('hx-get')!;
       button.removeAttribute('hx-get');
-      button.addEventListener('click',event=>{const owner=readerTarget;if(!owner||`${owner.run.id}:${owner.row.corpus_sentence_ordinal}`!==targetKey){event.preventDefault();return;}void readDocument(href);});
+      button.addEventListener('click',event=>{if(readerTarget?.key!==key){event.preventDefault();return;}void readDocument(href);});
     }
   } catch(error) {
     if(signal.aborted)return;
-    readerStatus.classList.add('error');readerStatus.textContent=(locale==='ja'?`${title}を読み込めませんでした。`:`Could not load ${title}. `)+errorMessage(error)+(readerContentKey?(locale==='ja'?' 前の原文を表示しています。':' Previous text remains visible. '):' ');
-    if(!readerContentKey)target.replaceChildren();
+    readerStatus.classList.add('error');readerStatus.textContent=(locale==='ja'?`${title}を読み込めませんでした。`:`Could not load ${title}. `)+errorMessage(error)+(readerContent?(locale==='ja'?' 前の原文を表示しています。':' Previous text remains visible. '):' ');
+    if(!readerContent)target.replaceChildren();
     const retry=document.createElement('button');retry.type='button';retry.dataset.readRetry='';retry.textContent=locale==='ja'?'原文を再読み込み':'Retry reading';retry.addEventListener('click',()=>readDocument(path));readerStatus.append(retry);
   }finally{if(!signal.aborted)target.setAttribute('aria-busy','false');}
 }
@@ -1750,8 +1694,7 @@ async function localizeReader(root: HTMLElement) {
   let dict: Record<string,string>,requested: Locale;
   do {
     requested=locale;
-    const response=await fetch(serviceURL(`assets/i18n/${requested}.json`));
-    dict=await response.json() as Record<string,string>;
+    dict=await readerLabels(requested);
   } while(requested!==locale);
   const text=(node:HTMLElement,key:string|undefined)=>{
     const template=dict[key??''];
@@ -1772,43 +1715,22 @@ function downloadQuestion(question: Record<string,unknown>, filename: string) {
   const url=URL.createObjectURL(new Blob([JSON.stringify(question,null,2)],{type:'application/json'}));
   const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-async function replay() {
-  if (!recorded.length || session.activeId) return;
-  const epoch=++replayEpoch;
-  isReplay=true;$('#replay-note').hidden=false;
-  const frames=recorded;
-  const final=frames.at(frames.length-1);
-  state=begin(state,runningSnapshot(final.id,final));
-  for (let index=0;index<frames.length;index++) {
-    if (epoch!==replayEpoch) return;
-    state=receive(state,frames.at(index));render();
-    await new Promise(resolve=>setTimeout(resolve,Math.max(100,Math.min(700,9000/frames.length))));
-  }
-  isReplay=false;render();
-}
-
-function questionFields(){
-  const source=$<HTMLTextAreaElement>('#source').value;
-  const corpus=$<HTMLSelectElement>('#corpus').value;
-  const digest=draftVectors(source);
+function questionFields({dataset, analysis, where: _where, ...query}: QueryRecipe){
   return {
-    ...(draftOverlaps?{overlaps:draftOverlaps}:{}),
-    ...(digest?{vectors_blake3:digest}:{}),
+    ...query, corpus:dataset, analysis:analysis??config.datasets[dataset].analysis_identity??'',
     ...(documentSections.size&&state.current?{attempt:state.current.id}:{}),
-    source,...limitFields(),corpus,
-    analysis:analysisExpectation??config.datasets[corpus].analysis_identity??'',
     ...controls.entries(),
     ...(keptPresentation!==null?{presentation:keptPresentation}:{}),
   };
 }
 function questionDocument(): SavedQuestion {
+  const draft = draftRecipe();
   return {
-    format:'lingrep.question/v1',question:'',...questionFields(),
-    evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),
-    sections:JSON.stringify([...sectionLinks().values()]),where:controls.where(),
+    format:'lingrep.question/v1',question:'',...questionFields(draft),
+    evidence:selection().target?.id??'',view:JSON.stringify(routes.view),
+    sections:JSON.stringify([...sectionLinks().values()]),where:draft.where,
   };
 }
-function limitFields():{pattern?:string;document?:number}{const limit=activeLimit();return {...(limit?.pattern?{pattern:limit.pattern}:{}),...(limit?.document!=null?{document:limit.document}:{})};}
 function questionOpenParams(doc: SavedQuestion):URLSearchParams {
   questionSettings(new URLSearchParams(Object.entries(doc).map(([key,value])=>[key,String(value)])));
   const links=parseSections(typeof doc.sections==='string'?doc.sections:null);
@@ -1827,30 +1749,47 @@ const testBuilder=document.createElement('section');testBuilder.className='test-
 testBuilder.innerHTML='<ol></ol><p><code id="pattern-preview"></code></p><div class="test-builder-actions"><button type="button" id="use-pattern"></button><button type="button" id="clear-pattern"></button></div>';
 $('.attribute-actions').after(testBuilder);
 function renderComposer(){
+  if(!inspecting)return;
+  const {data:tokenData,tokenIndex,attributeKey,attributeMember}=inspecting;
+  $<HTMLButtonElement>('#attribute-remix').disabled=attributeMember===undefined||conditions.some(
+    condition=>condition.tokenIndex===tokenIndex&&condition.key===attributeKey&&condition.value===attributeMember,
+  );
   testBuilder.hidden=!conditions.length;if(!conditions.length)return;
-  $('ol',testBuilder).innerHTML=conditions.map((condition,index)=>`<li><span>${escape(tokenData?.tokens[condition.tokenIndex]?surfaceOf(tokenData.tokens[condition.tokenIndex]):'')} · <code>${escape(condition.key)}=${escape(condition.value)}</code></span> <button type="button" data-remove-condition="${index}" aria-label="${escape((locale==='ja'?'条件を削除: ':'Remove condition: ')+condition.key+'='+condition.value)}">${locale==='ja'?'削除':'Remove'}</button></li>`).join('');
-  for(const button of testBuilder.querySelectorAll<HTMLButtonElement>('[data-remove-condition]'))button.addEventListener('click',()=>{conditions=conditions.filter((_,index)=>index!==Number(button.dataset.removeCondition));selectToken(tokenIndex);});
+  $('ol',testBuilder).innerHTML=conditions.map((condition,index)=>`<li><span>${escape(tokenData.tokens[condition.tokenIndex]?surfaceOf(tokenData.tokens[condition.tokenIndex]):'')} · <code>${escape(condition.key)}=${escape(condition.value)}</code></span> <button type="button" data-remove-condition="${index}" aria-label="${escape((locale==='ja'?'条件を削除: ':'Remove condition: ')+condition.key+'='+condition.value)}">${locale==='ja'?'削除':'Remove'}</button></li>`).join('');
   $('#pattern-preview').textContent=patternSource(conditions);
   $('#use-pattern').textContent=locale==='ja'?'このパターンで検索':'Search this pattern';
   $('#clear-pattern').textContent=locale==='ja'?'条件を消去':'Clear conditions';
 }
 $<HTMLButtonElement>('#attribute-remix').addEventListener('click',()=>{
-  if(!inspecting||!tokenData)return;
-  const key=attributeKey,value=attributeMember;if(value===undefined)return;
-  conditions=addCondition(conditions,{tokenIndex,key,value});selectToken(tokenIndex);
+  if(!inspecting)return;
+  const {tokenIndex,attributeKey:key,attributeMember:value}=inspecting;if(value===undefined)return;
+  conditions=addCondition(conditions,{tokenIndex,key,value});
+  renderComposer();
 });
-$('#clear-pattern').addEventListener('click',()=>{conditions=[];selectToken(tokenIndex);});
+testBuilder.addEventListener('click',event=>{
+  const button=(event.target as Element).closest<HTMLButtonElement>('[data-remove-condition]');
+  if(!button)return;
+  const removed=Number(button.dataset.removeCondition);
+  conditions=conditions.filter((_,index)=>index!==removed);
+  renderComposer();
+});
+$('#clear-pattern').addEventListener('click',()=>{conditions=[];renderComposer();});
 $('#use-pattern').addEventListener('click',()=>{
   if(!inspecting||!conditions.length)return;
   const run=inspecting.run, recipe=recipeFor(run);draftOverlaps=recipe.overlaps;vectorsExpectation=recipe.vectors_blake3;analysisExpectation=run.contract_run?.analysis_identity??null;
   const origin:SectionOrigin={parent:run.id,view:hitLocation(concordanceFor(run),inspecting.row,'example'),label:`${documentTitle(inspecting.row)} · ${inspecting.row.surface}`};
   setSource(patternSource(conditions));$<HTMLSelectElement>('#corpus').value=run.dataset;
   controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:run.where}));updateCorpus();updateDraft();
-  const pending=search(undefined,origin),navigation=activeNavigation;
-  void pending.then(()=>{const current=state.current;if(!navigation.signal.aborted&&current&&documentSections.get(current.id)?.origin===origin){viewEvidence=current;viewLocation=defaultView();window.history.pushState(null,'',hrefFor(current,viewLocation));updateDraft();const panel=panels.get(current.id);panel?.scrollIntoView({block:'start'});panel?.querySelector<HTMLAnchorElement>('.section-origin a')?.focus({preventScroll:true});}});
+  const pending=search(undefined,origin),navigation=routes.signal;
+  void pending.then(()=>{const current=state.current;if(!navigation.aborted&&current&&savedManifest.get(current.id)?.origin===origin){routes.show(defaultView(),current);window.history.pushState(null,'',hrefFor(current,routes.view));updateDraft();const panel=panels.get(current.id);panel?.scrollIntoView({block:'start'});panel?.querySelector<HTMLAnchorElement>('.section-origin a')?.focus({preventScroll:true});}});
 });
 
-$<HTMLInputElement>('#timeline').addEventListener('input',()=>{if(session.activeId||!recorded.length)return;++replayEpoch;isReplay=true;state={...state,previous:state.completed,current:recorded.at(Number($<HTMLInputElement>('#timeline').value))};$('#replay-note').hidden=false;render();});
+$<HTMLInputElement>('#timeline').addEventListener('input',event=>{
+  if(session.activeId || !state.recorded.length)return;
+  const index = (event.currentTarget as HTMLInputElement).valueAsNumber;
+  state.seek(index);
+  updateResults();
+});
 
 const readingOptions=$<HTMLDetailsElement>('#reading-options');
 function fitReadingOptions(){readingOptions.open=!compactLayout.matches;}
@@ -1868,10 +1807,10 @@ $('#source').addEventListener('pattern:valid',draftFeedback);
 
 $<HTMLSelectElement>('#corpus').addEventListener('change',()=>{analysisExpectation=null;updateCorpus();updateDraft();void patternEditor?.then(editor=>editor?.recheck($<HTMLTextAreaElement>('#source')));});
 $('#format-source').addEventListener('click',()=>{void patternEditor?.then(editor=>editor?.formatCurrent($<HTMLTextAreaElement>('#source')));});
-$<HTMLSelectElement>('#behavior').addEventListener('change',()=>{updateDraft();render();});
+$<HTMLSelectElement>('#behavior').addEventListener('change',()=>{updateDraft();updateResults();});
 $<HTMLButtonElement>('#cancel').addEventListener('click',async()=>{
   if(restoreController){restoreController.abort();return;}
-  if(isReplay){++replayEpoch;isReplay=false;state={...state,current:state.completed};$('#replay-note').hidden=true;render();return;}
+  if(state.replaying){state.stopReplay();updateResults();return;}
   if (session.activeId) {
     $<HTMLButtonElement>('#cancel').disabled=true;
     try {await session.cancel();}catch(error){$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
@@ -1951,28 +1890,42 @@ definitionMenu.addEventListener('click',event=>{
   searchLimit={source,pattern,document:activeLimit()?.document??null};if(pattern)preferredPattern=pattern;
   closeDefinitionMenu();updateDraft();void search();
 });
-$('#token-attributes').addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-attribute]');if(!button)return;attributeKey=button.dataset.attribute!;attributeMember=button.dataset.member;const all=!!button.closest('.attribute-all');selectToken(tokenIndex);[...$('#token-attributes').querySelectorAll<HTMLButtonElement>(all?'.attribute-all [data-attribute]':'.attribute-basics [data-attribute]')].find(item=>item.dataset.attribute===attributeKey&&item.dataset.member===attributeMember)?.focus({preventScroll:true});});
-$<HTMLButtonElement>('#replay').addEventListener('click',replay);
+tokenRibbon.addEventListener('click',event=>{
+  const button=(event.target as Element).closest<HTMLButtonElement>('[data-token]');
+  if(!button||!inspecting)return;
+  const index=Number(button.dataset.token);
+  if(index!==inspecting.tokenIndex){
+    tokenRibbon.children[inspecting.tokenIndex].setAttribute('aria-pressed','false');
+    button.setAttribute('aria-pressed','true');
+    inspecting.tokenIndex=index;
+    renderTokenDetails();
+  }
+  $<HTMLDetailsElement>('#token-attributes>details').open=true;
+});
+$('#token-attributes').addEventListener('click',event=>{
+  const button=(event.target as Element).closest<HTMLButtonElement>('[data-attribute]');
+  if(!button||!inspecting)return;
+  inspecting.attributeKey=button.dataset.attribute!;
+  inspecting.attributeMember=button.dataset.member;
+  const group=button.closest('.attribute-all')?'.attribute-all':'.attribute-basics';
+  renderTokenDetails();
+  $('#token-attributes').querySelector<HTMLElement>(`${group} [aria-pressed="true"]`)?.focus({preventScroll:true});
+});
+$<HTMLButtonElement>('#replay').addEventListener('click',()=>{if(!session.activeId)void state.play(updateResults);});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&readerPanel.open){readerPanel.close();event.preventDefault();}
-  else if(event.key==='Escape'&&!event.defaultPrevented&&!tokenLab.hidden&&(tokenLab.contains(document.activeElement)||!document.activeElement?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),dialog'))){event.preventDefault();const close=$<HTMLAnchorElement>('#close-token');close.focus({preventScroll:true});close.click();}if(!event.isComposing&&(event.ctrlKey||event.metaKey||event.altKey)&&event.key==='Enter'){event.preventDefault();search();}});
+  else if(event.key==='Escape'&&!event.defaultPrevented&&inspecting&&(tokenLab.contains(document.activeElement)||!document.activeElement?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),dialog'))){event.preventDefault();const close=$<HTMLAnchorElement>('#close-token');close.focus({preventScroll:true});close.click();}if(!event.isComposing&&(event.ctrlKey||event.metaKey||event.altKey)&&event.key==='Enter'){event.preventDefault();search();}});
 
-function displayedEvidence(): RunSnapshot | null {
-  if(viewEvidence)return viewEvidence;
-  if(inspecting&&!tokenLab.hidden)return inspecting.run;
-  return visible(state,$<HTMLSelectElement>('#behavior').value as Behavior);
+function selection() {
+  const behavior = $<HTMLSelectElement>('#behavior').value as Behavior;
+  return resultSelection(state,behavior,routes.evidence,inspecting?.run ?? null);
 }
-function concordanceFor(run:RunSnapshot):ConcordanceLocation {
+function concordanceFor(run:RunSnapshot, position?:ResultPosition):ConcordanceLocation {
   const reading=resultView(run.id),pattern=reading.pattern??run.definitions[0]??'',documents=documentView(run,pattern);
-  const layout=resultLayout(run),sort=layout==='kwic'?reading.order:undefined;
-  const sorted=reading.sorted;
-  const work=documents.work;
+  const fields=positionFields(position??documents.position(resultLayout(run)));
   return {
-    kind:'concordance',layout,pattern,scopeDocument:layout==='works'?null:documents.scopeDocument,
-    returnAfter:documents.returnAfter,document:null,after:layout==='works'?work.after:sort?(sorted?.page?.start??sorted?.start??0):documents.page?.after??-1,
-    ...(sort?{sort}:{}),
-    filter:reading.filter,
-    ...(layout==='works'&&work.overview?{workOverview:true}:{}),
-    ...(layout==='works'&&preferredWorkContext!==DEFAULT_WORK_CONTEXT?{workContext:preferredWorkContext}:{}),
+    kind:'concordance',...fields,pattern,scopeDocument:fields.layout==='works'?null:documents.scopeDocument,
+    returnAfter:documents.returnAfter,document:null,filter:reading.filter,
+    ...(fields.layout==='works'&&preferredWorkContext!==DEFAULT_WORK_CONTEXT?{workContext:preferredWorkContext}:{}),
   };
 }
 function hitLocation(returnTo:ConcordanceLocation,row:MatchRecord,kind:'example'|'reader'):HitLocation {
@@ -1996,30 +1949,27 @@ async function readRun(identifier:string, signal?:AbortSignal):Promise<RunSnapsh
   if(!Object.hasOwn(config.datasets,run.dataset)||run.contract_run&&config.datasets[run.dataset].analysis_identity!=null&&config.datasets[run.dataset].analysis_identity!==run.contract_run.analysis_identity)throw new Error('The corpus for this saved question is unavailable.');
   return run;
 }
-function questionParams(url:URL,run:RunSnapshot):URLSearchParams {
-  const params=new URLSearchParams(url.hash.slice(1));
-  resolveCatalog(params,servedCatalog());
-  const overlaps=recipeFor(run).overlaps;
-  if(overlaps&&!params.has('overlaps'))params.set('overlaps',overlaps);
-  if(!params.has('source'))params.set('source',run.source);
-  if(!params.has('corpus'))params.set('corpus',run.dataset);
-  if(!Object.hasOwn(config.datasets,params.get('corpus')!))throw new Error('The corpus for this question is not registered.');
-  if(!params.has('metadata')&&!params.has('raw')){params.set('metadata','{}');params.set('raw',run.where);}
-  return params;
+function restoreDraft(run:RunSnapshot,params:URLSearchParams){
+  fillQuestion(params,run);
+  const corpus=params.get('corpus')!;
+  if(!Object.hasOwn(config.datasets,corpus))throw new Error('The corpus for this question is not registered.');
+  const recipe=recipeFor(run);
+  analysisExpectation=expectedAnalysis(params,run);
+  vectorsExpectation=params.get('vectors_blake3')??recipe.vectors_blake3;
+  draftOverlaps=overlapOverride(params.get('overlaps')??undefined)??recipe.overlaps;
+  $<HTMLSelectElement>('#corpus').value=corpus;
+  setSource(params.get('source')!);
+  controls.restore(params);
+  if(controls.where()===run.where)resultView(run.id).scope??=scopeLabels(run.where);
 }
-async function readLocatedMatch(run:RunSnapshot,pattern:string,target:HitLocation,signal:AbortSignal):Promise<MatchRecord|undefined>{
-  const params=new URLSearchParams({pattern,document:String(target.document),after:String(target.sequence==null?-1:target.sequence-1),limit:'1'});
-  const row=byWork(run)&&!entryShown(run)
-    ?(await request<WorkResultsPage>(`api/questions/runs/${run.id}/work-results?${params}`, {signal})).groups[0]?.rows[0]
-    :(await documentView(run,pattern).readerPage(target.document,target.sequence,signal)).rows[0];
-  return target.sequence===null||row?.sequence===target.sequence?row:undefined;
+function inspectedHit(run: RunSnapshot, target: HitLocation) {
+  return inspecting?.run.id===run.id && matchesHit(inspecting.row,target) ? inspecting.row : undefined;
 }
-async function applyView(run:RunSnapshot,target:ViewLocation,pin:boolean,navigation:Navigation):Promise<void> {
+
+async function applyView(run:RunSnapshot,target:ViewLocation,pin:boolean,navigation:AbortSignal):Promise<void> {
   if(run.phase==='complete'&&target.pattern&&!run.definitions.includes(target.pattern)&&!Object.hasOwn(run.counts,target.pattern))throw new Error('This pattern is not part of the saved question.');
-  viewEvidence=pin?run:null;viewLocation=target;
-  const parent=target.kind==='concordance'?target:target.returnTo;
-  const context=parent.kind==='concordance'?parent:parent.returnTo;
-  const layout=context.scopeDocument!=null||context.sort?'kwic':context.layout??(target.kind!=='concordance'||context.after>=0||context.document!=null||context.filter?'kwic':resultLayout(run));
+  routes.show(target,pin?run:null);
+  const {context,layout,position}=resolvePosition(target,resultLayout(run),entryShown(run));
   const changedLayout=layout!==resultLayout(run);
   const reading=resultView(run.id);
   reading.layout=layout;
@@ -2027,100 +1977,80 @@ async function applyView(run:RunSnapshot,target:ViewLocation,pin:boolean,navigat
   if(target.kind!=='reader'&&readerPanel.open)readerPanel.close();
   if(target.kind==='reader'&&target.returnTo.kind==='example'){
     const origin=target.returnTo;
-    if(!inspecting||inspecting.run.id!==run.id||inspecting.row.sequence!==origin.sequence){
-      await applyView(run,origin,pin,navigation);if(navigation.signal.aborted)return;viewLocation=target;
+    if(!inspectedHit(run,origin)){
+      await applyView(run,origin,pin,navigation);if(navigation.aborted)return;routes.show(target);
     }
-    const row=inspecting?.run.id===run.id&&inspecting.row.sequence===target.sequence
-      ?inspecting.row:await readLocatedMatch(run,target.pattern,target,navigation.signal);
-    if(navigation.signal.aborted)return;
+    const row=inspectedHit(run,target)??await documentView(run,target.pattern).lookup(target,'reader',navigation);
+    if(navigation.aborted)return;
     if(!row)throw new Error('This saved location has no match. Choose another document.');
-    viewLocation={...target,sequence:row.sequence,returnTo:origin.sequence==null&&inspecting?{...origin,sequence:inspecting.row.sequence}:origin};
+    routes.resolveHit(target,row.sequence,inspecting?.row.sequence);
     await openReader(run,row);updateDraft();return;
   }
 
-  if(!changedLayout&&target.kind!=='concordance'&&inspecting?.run.id===run.id&&target.sequence===inspecting.row.sequence&&!tokenLab.hidden){
+  const open=target.kind==='concordance'?undefined:inspectedHit(run,target);
+  if(!changedLayout&&target.kind!=='concordance'&&open){
     $<HTMLAnchorElement>('#close-inspector').setAttribute('href',hrefFor(run,target.kind==='reader'?target.returnTo:target));
-    if(target.kind==='reader') await openReader(run,inspecting.row);
+    if(target.kind==='reader') await openReader(run,open);
     updateDraft();return;
   }
   const returnFocus=target.kind==='concordance'&&inspecting?.run.id===run.id&&tokenLab.contains(document.activeElement)?inspecting.row.sequence:null;
   inspectionFailure=null;
-  if(target.kind==='concordance'||inspecting?.run.id!==run.id){tokenLab.hidden=true;inspecting=null;}
-  const pattern=target.pattern||run.definitions[0]||'';
-  if(reading.pattern && reading.pattern!==pattern){
-    const previous=reading.patterns.get(reading.pattern);
-    previous?.cancel();
-    previous?.work.cancel();
-  }
-  reading.pattern=pattern;reading.filter=context.filter;
+  if(target.kind==='concordance'||inspecting?.run.id!==run.id){tokenLab.hidden=true;inspecting=null;dependencies.clear();}
+  const pattern=selectPattern(run,preferredPattern,target.pattern);
   const documents=documentView(run,pattern),scope=context.scopeDocument??null;
-  const work=documents.work,grouped=byWork(run)&&!entryShown(run);
-  if(!grouped)work.cancel();
-  if(grouped&&pattern&&(work.after!==context.after||work.overview!==!!context.workOverview)){
-    void work.load(render,context.after,!!context.workOverview);
-  }
-  if(grouped&&target.kind==='concordance'&&returnFocus===null)work.pinned=null;
-  if(documents.loading)documents.cancel();
-  const order=layout==='kwic'&&!entryShown(run)&&run.phase==='complete'?context.sort:undefined;
-  const needsPage=!order&&!byWork(run)&&run.phase==='complete'&&(documents.page===null||documents.scopeDocument!==scope||documents.page.after!==context.after||context.document!=null&&context.document!==documents.page.document);
-  reading.order=order;
-  if(order){
-    documents.setScope(scope);
-  }else{
-    clearSortedView(run.id);
-  }
-  const ordered=order?loadSortedPage(run.id,pattern,order,scope,controls.state.lines,refreshResultPage,Math.max(0,context.after)):null;
-  const pending=needsPage?documents.load(controls.state.lines,{
-    document:context.document,after:context.after,scopeDocument:scope,
-  }):null;
-  documents.returnAfter=context.returnAfter??-1;
-  render();
+  const paged=run.phase==='complete'&&!(entryShown(run)&&layout==='works');
+  const pending=documents.restorePosition(paged?position:null,context,controls.state.lines,refreshResultPage);
+  const work=paged&&layout==='works'?documents.work:null;
+  if(work&&target.kind==='concordance'&&returnFocus===null)work.pinned=null;
+  updateResults();
   const panel=panels.get(run.id);if(!panel)return;
-  if(ordered?.task)await ordered.task;
-  else if(pending){if(!await finishDocumentPage(panel,documents,pending))return;}
-  else if(grouped&&work.loading)await work.loading;
-  if(navigation.signal.aborted)return;
+  if(pending && !await pending)return;
+  if(navigation.aborted)return;
   if(returnFocus!=null&&document.activeElement===document.body)(panel.querySelector<HTMLElement>(`[data-sequence="${returnFocus}"]`)??$('#results')).focus({preventScroll:true});
   if(target.kind!=='concordance') {
-    const matchesTarget=(row:MatchRecord)=>target.sequence!=null&&row.sequence===target.sequence;
-    let row=grouped?work.page?.groups.flatMap(group=>group.rows).find(matchesTarget)
-      :(ordered?.page?.rows??documents.page?.rows??[]).find(matchesTarget)??run.rows[pattern]?.find(matchesTarget);
-    if(!row&&inspecting?.run.id===run.id&&matchesTarget(inspecting.row)&&(!grouped||inspecting.row.work_location))row=inspecting.row;
-    if(!row&&run.phase!=='complete'){navigation.pending={runId:run.id,target};return;}
-    if(!row)row=await readLocatedMatch(run,pattern,target,navigation.signal);
-    if(navigation.signal.aborted)return;
+    const projection=work?'work':'reader';
+    const inspected=inspectedHit(run,target);
+    let row=documents.cachedHit(run,target,projection,inspected);
+    if(!row&&run.phase!=='complete'){routes.defer(navigation,run.id,target);return;}
+    row??=await documents.lookup(target,projection,navigation);
+    if(navigation.aborted)return;
     if(!row)throw new Error('This saved location has no match. Choose another document.');
     const entryRow=entryShown(run)&&entryLines!.lines[entryLines!.at].sentence===row.corpus_sentence_ordinal?panel.querySelector<HTMLElement>(`[data-entry-line="${entryLines!.at}"]`):null;
     let link=entryRow??panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
-    if(!link&&grouped){
+    if(!link&&work){
       work.pinned=row;renderLines(panel,run);
       link=panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
     }else if(!link){
       reading.filter='';
-      if(ordered)renderLines(panel,run);
+      if(paged&&position.kind==='sorted')renderLines(panel,run);
       else await loadDocumentPage(panel,documents,{document:scope==null?null:row.document_ordinal,after:row.sequence-1,scopeDocument:scope});
       link=panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
     }
-    if(navigation.signal.aborted||!link)return;
-    viewLocation=target.kind==='reader'&&target.returnTo.kind==='example'&&target.returnTo.sequence==null?{...target,sequence:row.sequence,returnTo:{...target.returnTo,sequence:row.sequence}}:{...target,sequence:row.sequence};
+    if(navigation.aborted||!link)return;
+    routes.resolveHit(target,row.sequence);
     await inspect(run,row,link,navigation);
-    if(navigation.signal.aborted)return;
+    if(navigation.aborted)return;
     if(target.kind==='reader') await openReader(run,row);
   }
   updateDraft();
 }
-async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'replace'|'none'='push',navigation=beginNavigation()):Promise<void> {
-  if(isReplay){++replayEpoch;isReplay=false;state={...state,current:state.completed};$('#replay-note').hidden=true;}
+async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'replace'|'none'='push',navigation=routes.begin()):Promise<void> {
+  state.stopReplay();
   try {
     const url=new URL(href,location.href),params=new URLSearchParams(url.hash.slice(1)),identifier=params.get('evidence');
     if(!identifier)throw new Error('This link has no saved question.');
     const target=parseView(params.get('view'));
-    const run=[viewEvidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)?.run].find(run=>run?.id===identifier)??await readRun(identifier,navigation.signal);
-    if(navigation.signal.aborted)return;
-    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??recipeFor(run).vectors_blake3;draftOverlaps=overlapOverride(question.get('overlaps')??undefined);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);restoreControls(run,question);updateCorpus();}
+    const run=[routes.evidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)].find(run=>run?.id===identifier)??await readRun(identifier,navigation);
+    if(navigation.aborted)return;
+    if(!preserveDraft){
+      resolveCatalog(params,servedCatalog());
+      restoreDraft(run,params);
+      restoreLimit(params);
+      updateCorpus();
+    }
     if(historyMode!=='none')window.history[historyMode==='push'?'pushState':'replaceState'](null,'',url.href);
     await applyView(run,target,true,navigation);
-  }catch(error){if(navigation.signal.aborted)return;$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
+  }catch(error){if(navigation.aborted)return;$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
 }
 document.addEventListener('click',event=>{
   if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
@@ -2129,9 +2059,9 @@ document.addEventListener('click',event=>{
   if(!link?.hasAttribute('href'))return;
   const url=new URL(link.href);
   if(url.origin!==location.origin||url.pathname!==location.pathname)return;
-  event.preventDefault();const pending=navigateView(link.href,true),navigation=activeNavigation;void pending.then(()=>{
-    if(!navigation.signal.aborted&&link.hasAttribute('data-section-origin')&&inspecting){const panel=panels.get(inspecting.run.id);const row=panel?.querySelector<HTMLElement>(`[data-sequence="${inspecting.row.sequence}"]`);row?.scrollIntoView({block:'center'});row?.focus({preventScroll:true});}
-    if(!navigation.signal.aborted&&link.hasAttribute('data-work-page')){
+  event.preventDefault();const pending=navigateView(link.href,true),navigation=routes.signal;void pending.then(()=>{
+    if(!navigation.aborted&&link.hasAttribute('data-section-origin')&&inspecting){const panel=panels.get(inspecting.run.id);const row=panel?.querySelector<HTMLElement>(`[data-sequence="${inspecting.row.sequence}"]`);row?.scrollIntoView({block:'center'});row?.focus({preventScroll:true});}
+    if(!navigation.aborted&&link.hasAttribute('data-work-page')){
       const panel=link.closest('.result-panel'),first=panel?.querySelector<HTMLElement>('.work-excerpts a[href]');
       panel?.querySelector('.result-modes')?.scrollIntoView({block:'start'});
       first?.focus({preventScroll:true});
@@ -2171,7 +2101,7 @@ async function init() {
   const initialView=preferredPattern&&!params.has('view')
     ? {...defaultView(),pattern:preferredPattern}
     : parseView(params.get('view'));
-  viewLocation=initialView;
+  routes.show(initialView);
   const seededQuestion=!!seed&&!params.has('evidence')&&!params.has('attempt')&&!params.has('sections');
   if(params.get('fresh')==='1')for(const name of ['run','completed','replay','sections'])saveSession(`ling-questions-${name}`, null);
   $('#corpus').innerHTML=Object.entries(config.datasets).map(([key,dataset])=>`<option value="${escape(key)}">${escape(dataset.label)}</option>`).join('');
@@ -2180,30 +2110,15 @@ async function init() {
   const recipe=savedManifest.get(params.get('evidence')??'')?.recipe;
   const addressed = params.get('attempt') ?? params.get('evidence');
   const link = savedManifest.get(addressed??'');
-  const addressedSource = params.get('source');
-  if (addressedSource !== null && link && !link.recipe) {
-    savedManifest.set(link.id,{
-      ...link,
-      recipe: {
-        source: addressedSource,
-        dataset: params.get('corpus') ?? Object.keys(config.datasets)[0],
-        where: params.get('where') ?? params.get('raw') ?? '',
-        analysis: params.get('analysis') || null,
-        ...(params.get('vectors_blake3') ? {vectors_blake3: params.get('vectors_blake3')!} : {}),
-        ...(params.has('overlaps') ? {overlaps: overlapOverride(params.get('overlaps')!)} : {}),
-        ...addressLimit(params),
-      },
-    });
+  if (link && !link.recipe) {
+    const recovered = recipeFromAddress(params, Object.keys(config.datasets)[0], link.id);
+    if (recovered) savedManifest.set(link.id, {...link, recipe:recovered});
   }
   if (recipe) {
-    const settings = {
-      source: recipe.source, corpus: recipe.dataset, raw: recipe.where, analysis: recipe.analysis ?? '',
-      ...(recipe.vectors_blake3 ? {vectors_blake3: recipe.vectors_blake3} : {}),
-      ...(recipe.overlaps ? {overlaps: recipe.overlaps} : {}),
-    };
-    for (const [key, value] of Object.entries(settings)) {
-      if (!params.has(key) && (key !== 'raw' || !params.has('metadata'))) params.set(key, value);
-    }
+    fillQuestion(params,recipe);
+    if(!params.has('analysis')&&params.get('corpus')===recipe.dataset)params.set('analysis',recipe.analysis??'');
+    if(recipe.vectors_blake3&&!params.has('vectors_blake3'))params.set('vectors_blake3',recipe.vectors_blake3);
+    if(recipe.overlaps&&!params.has('overlaps'))params.set('overlaps',recipe.overlaps);
   }
   const corpus=params.get('corpus')??Object.keys(config.datasets)[0];
   if(!corpus||!Object.hasOwn(config.datasets,corpus))throw new Error('The corpus for this question is not registered.');
@@ -2219,38 +2134,30 @@ async function init() {
   for(const id of ids){try{loaded.set(id,await readRun(id));}catch(error){
     const expiry=expiredSearch(error);expired ||= expiry;unavailableSearches.set(id,{expired:expiry,message:errorMessage(error)});
     if (!savedManifest.has(id)) {
-      const source = params.get('source');
-      const where = controls.where();
-      savedManifest.set(id, {id, origin:null, ...(source !== null ? {recipe: {
-        source, dataset: corpus, where, analysis: analysisExpectation,
-        ...(vectorsExpectation ? {vectors_blake3: vectorsExpectation} : {}),
-        ...(draftOverlaps ? {overlaps: draftOverlaps} : {}),
-        ...(id === (attemptId ?? explicit) ? addressLimit(params) : {}),
-      }} : {})});
+      const recovered = recipeFromAddress(params, corpus, id, {where:controls.where(), attempt:attemptId});
+      savedManifest.set(id, {id, origin:null, recipe:recovered});
     }
   }}
-  let evidence=explicit?loaded.get(explicit)??null:null;
-  const previous=completedId?loaded.get(completedId)??null:null;
-  if(!evidence&&!explicit)evidence=previous;
-  const attempt=attemptId?loaded.get(attemptId)??null:null,current=attempt??evidence;
-  if(current){
+  const restored=restoreSearch(loaded,{explicit,attemptId,completedId});
+  const {evidence}=restored;
+  const initial=restored.state.current;
+  if(initial){
     const limit = addressLimit(params);
-    if (!savedRecipe(current.id) && (limit.pattern || limit.document != null)
-      && (addressed === current.id || params.get('source') === current.source)) {
-      resultView(current.id).recipe={...recipeFor(current), ...limit};
+    if (!savedRecipe(initial.id) && (limit.pattern || limit.document != null)
+      && (addressed === initial.id || params.get('source') === initial.source)) {
+      resultView(initial.id).recipe={...recipeFor(initial), ...limit};
     }
-    for(const [key,value] of new URLSearchParams({source:current.source,corpus:current.dataset,raw:current.where}))if(!params.has(key)&&(key!=='raw'||!params.has('metadata')))params.set(key,value);
-    analysisExpectation=expectedAnalysis(params,current);
-    vectorsExpectation=params.get('vectors_blake3')??recipeFor(current).vectors_blake3;
-    draftOverlaps=overlapOverride(params.get('overlaps')??undefined)??recipeFor(current).overlaps;
-    $<HTMLSelectElement>('#corpus').value=params.get('corpus')!;setSource(params.get('source')!);restoreControls(current,params);
+    restoreDraft(initial,params);
   }
-  state={current:null,previous:null,completed:previous?.phase==='complete'?previous:evidence?.phase==='complete'?evidence:null};
-  if(current){if(savedManifest.size>1)documentSections.set(current.id,{run:current,origin:savedManifest.get(current.id)?.origin??null});state=receive(begin(state,runningSnapshot(current.id,current)),current);if(current.phase==='running'){connect(current);}}
-  if(state.completed)recorded=RunReplay.restore(state.completed,readSession('ling-questions-replay'));
-  const follow=params.get('follow')==='1'||!explicit;viewEvidence=follow?null:evidence;
-  for(const link of savedManifest.values()){const run=loaded.get(link.id);if(run&&savedManifest.size>1)documentSections.set(link.id,{run,origin:link.origin});}
-  await loadSavedSections();
+  state.restore(restored.state,readSession('ling-questions-replay'));
+  if(initial){
+    if(savedManifest.size>1)documentSections.set(initial.id,initial);
+    if(initial.phase==='running')connect(initial);
+  }
+  const follow=params.get('follow')==='1'||!explicit;routes.show(routes.view,follow?null:evidence);
+  for(const link of savedManifest.values()){const run=loaded.get(link.id);if(run&&savedManifest.size>1)documentSections.set(link.id,run);}
+  const navigation=routes.begin();
+  await loadSavedSections(recovery().load);
   storeSections(sectionLinks());
   restoreLimit(params);
   translate();renderSavedSearches();
@@ -2258,18 +2165,22 @@ async function init() {
   const returnHref=frequencyReturn(params.get('return'));if(returnHref){$<HTMLAnchorElement>('#frequency-return').href=returnHref;$('#frequency-return').hidden=false;}
   const occurrence=parseOccurrence(params.get('occurrence')),entry=parseEntryLines(params.get('entry'));
   if(occurrence&&entry)entryLines={...entry,pattern:occurrence.pattern,analysis:occurrence.analysis,fingerprint:occurrence.fingerprint};
-  (window as Window & {__probe?:object}).__probe={get state(){return state;},get recorded(){return Array.from({length:recorded.length},(_,i)=>recorded.at(i));},get controls(){return controls;},get view(){return viewLocation;},search,questionDocument};
+  (window as Window & {__probe?:object}).__probe={get state(){return state.snapshot;},get recorded(){return Array.from({length:state.recorded.length},(_,i)=>state.recorded.at(i));},get controls(){return controls;},get view(){return routes.view;},search,questionDocument};
+  if(navigation.aborted)return;
+  const current=state.current;
   if(current){
-    const navigation=beginNavigation();
-    const latest=follow&&current.phase==='complete'&&initialView.kind==='concordance';
+    const {run,view}=restoredView(current,evidence,follow,initialView);
     try {
-      await applyView(latest?current:evidence??current,latest?defaultView():initialView,!follow,navigation);
+      await applyView(run,view,!follow,navigation);
     } catch(error) {
-      if(!navigation.signal.aborted)throw error;
+      if(navigation.aborted)return;
+      $('#error').hidden=false;
+      $('#error').textContent=errorMessage(error);
+      return;
     }
-    if(navigation.signal.aborted)return;
+    if(navigation.aborted)return;
   }
-  if(changedCatalog===null&&!expired&&!missingSections().length&&params.get('run')==='1'&&(!current||current.source!==$<HTMLTextAreaElement>('#source').value||current.dataset!==$<HTMLSelectElement>('#corpus').value||current.where!==controls.where())){
+  if(changedCatalog===null&&!expired&&!recovery().missing.length&&params.get('run')==='1'&&(!current||!sameQueryInputs(draftRecipe(),recipeFor(current)))){
     await search(undefined,undefined,occurrence??(current?defaultView():initialView));
   }
   else if(occurrence&&current?.phase==='complete')await openOccurrence(current,occurrence);

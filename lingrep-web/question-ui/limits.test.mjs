@@ -1,12 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {overflowingDefinitions,diagnosticText} from './model.js';
-import {recipeFromRun,replayQuestion} from './sections.js';
+import {recipeFromRun,recipeFromAddress,replayQuestion,sameQueryInputs,searchRequest,workbenchLinkRequest} from './query.js';
 
 test('overflow recovery selects definitions with counts at least half the maximum',()=>{
   assert.deepEqual(overflowingDefinitions({nouns:20228,npv:7257,npv_adjacent:4882,pos:85187,tags:85187}),['pos','tags']);
   assert.deepEqual(overflowingDefinitions({}),[]);
   assert.deepEqual(overflowingDefinitions({a:0,b:0}),[]);
+});
+
+test('the edited badge compares query choices independently of resolved resource identities', async () => {
+  const draft = {source:'noun := [].', dataset:'works', where:'', analysis:null};
+  const run = {...draft, analysis:'a'.repeat(64), vectors_blake3:'b'.repeat(64)};
+  assert.equal(sameQueryInputs(draft, run), true);
+  for (const change of [{source:'noun := 本.'}, {dataset:'news'}, {where:'@document.year = 1912'},
+                        {pattern:'noun'}, {document:0}, {overlaps:'longest'}]) {
+    assert.equal(sameQueryInputs({...draft, ...change}, run), false);
+    assert.equal(sameQueryInputs({...draft, ...change}, {...run, ...change}), true);
+  }
 });
 
 test('CLI replay keeps the submitted catalog, corpus analysis and selection',()=>{
@@ -87,4 +98,31 @@ test('token details list the dependency right after the portable keys and leave 
   const token={text:'滑か',lemma:'滑らか',upos:'ADJ',xpos:'形状詞','conllu.misc':['BunsetuBILabel=B','SpaceAfter=No'],'conllu.feats':'_','dep.head':'3','dep.rel':'acl'};
   assert.deepEqual(basicAttributeKeys(token),['text','lemma','upos','xpos','dep.head','dep.rel']);
   assert.equal(basicAttributeKeys(Object.fromEntries(Array.from({length:30},(_,i)=>[`k${i}`,'v']))).length,18);
+});
+
+test('search, saved files, CLI replay and Analysis tools agree on the query across scopes', async () => {
+  const {savedQuestion, questionFile} = await import('./location.js');
+  const source = 'noun := [upos=NOUN].', dataset = '本', analysis = 'a'.repeat(64);
+  const vectors_blake3 = 'b'.repeat(64);
+  for (const overlaps of ['keep', 'longest']) {
+    for (const scope of [{where:''}, {where:'', document:0}, {where:'@document.year = 1912'}]) {
+      const inputs = {source, dataset, pattern:'noun', overlaps, ...scope};
+      const recipe = {...inputs, analysis, vectors_blake3};
+      const file = replayQuestion(recipe);
+      const opened = savedQuestion({...file, presentation:{lines:40}});
+      assert.deepEqual(questionFile(opened), {...file, presentation:{question:'', lines:40}});
+      const address = new URLSearchParams({...opened, evidence:'run'});
+      const recovered = recipeFromAddress(address, 'other', 'run');
+      assert.deepEqual(recovered, recipe);
+      assert.deepEqual(searchRequest(recovered), {
+        ...inputs, expected_analysis_identity:analysis, expected_vectors_blake3:vectors_blake3,
+      });
+      const tools = new URLSearchParams(workbenchLinkRequest(recovered));
+      assert.equal(tools.get('pattern'), source);
+      assert.equal(tools.get('corpus'), dataset);
+      assert.equal(tools.get('overlaps'), overlaps);
+      assert.deepEqual(JSON.parse(tools.get('search_scope')), scope.where ? {clause:scope.where}
+        : scope.document == null ? null : {document:scope.document});
+    }
+  }
 });

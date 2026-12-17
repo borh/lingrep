@@ -400,7 +400,7 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
             if (state[field] === value)
                 return;
             state[field] = value;
-            viewChanged();
+            viewChanged(field);
         }, validateReadingNumbers);
     }
     renderChips();

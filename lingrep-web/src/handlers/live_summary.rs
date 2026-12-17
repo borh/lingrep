@@ -15,6 +15,7 @@ use lingrep_cli_common::protocol::query::{
 use lingrep_core::fsm::policy_program::Overlaps;
 use serde::Deserialize;
 
+use super::scope_clause;
 use crate::ling_invocation::{LingInvocation, LingOutput, LingRunError, program, run_ling};
 use crate::search_scope::SearchScope;
 use crate::state::RequestStore;
@@ -145,29 +146,6 @@ async fn summarize_admitted(
         &fingerprint,
     )
     .await
-}
-
-/// The `--where` clause that selects `scope` in `ready`, or `None` for the
-/// whole corpus.
-pub(super) async fn scope_clause(
-    ready: &crate::corpus_runtime::ReadyCorpus,
-    scope: &SearchScope,
-) -> Result<Option<String>, (StatusCode, &'static str)> {
-    let unsupported = (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_scope");
-    if scope.selects_every_section() {
-        return scope.where_clause(&[]).map_err(|_| unsupported);
-    }
-    let unavailable = (StatusCode::CONFLICT, "corpus_unavailable");
-    let provenance = ready.provenance().await.map_err(|_| unavailable)?;
-    let labels = provenance
-        .section_coverage(lingrep_corpus::MAX_SECTION_LABELS)
-        .await
-        .map_err(|_| unavailable)?;
-    let all = labels
-        .into_iter()
-        .map(|label| label.label)
-        .collect::<Vec<_>>();
-    scope.where_clause(&all).map_err(|_| unsupported)
 }
 
 async fn run(

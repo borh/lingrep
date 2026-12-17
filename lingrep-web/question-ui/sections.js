@@ -1,30 +1,16 @@
 import { overlapOverride, validVectorDigest } from './model.js';
-import { parseView, questionAnswer } from './location.js';
-export function searchRequest({ analysis, vectors_blake3, ...query }) {
-    return {
-        ...query,
-        ...(analysis ? { expected_analysis_identity: analysis } : {}),
-        ...(vectors_blake3 ? { expected_vectors_blake3: vectors_blake3 } : {}),
-    };
-}
-export function recipeFromRun(run, saved, defaultAnalysis) {
-    const recorded = run.contract_run;
-    const selection = recorded?.selection ?? saved;
-    const overlaps = recorded?.selection !== undefined ? recorded.overlaps : recorded?.overlaps ?? saved?.overlaps;
-    const complete = run.phase === 'complete';
-    const analysis = complete ? recorded?.analysis_identity ?? saved?.analysis : saved?.analysis ?? recorded?.analysis_identity;
-    const vectors = complete ? recorded?.vectors_blake3 : saved?.vectors_blake3;
-    return {
-        source: run.source, dataset: run.dataset, where: run.where,
-        analysis: analysis ?? defaultAnalysis ?? null,
-        ...(vectors ? { vectors_blake3: vectors } : {}),
-        ...(overlaps ? { overlaps } : {}),
-        ...(selection?.pattern ? { pattern: selection.pattern } : {}),
-        ...(selection?.document !== undefined ? { document: selection.document } : {}),
-    };
-}
-export function replayQuestion({ analysis, dataset, ...answer }) {
-    return analysis ? questionAnswer({ ...answer, analysis, corpus: dataset }) : null;
+import { parseView } from './location.js';
+export function orderSections(links, loaded) {
+    const ordered = new Map();
+    for (const { id } of links) {
+        const run = loaded.get(id);
+        if (run)
+            ordered.set(id, run);
+    }
+    for (const [id, run] of loaded)
+        if (!ordered.has(id))
+            ordered.set(id, run);
+    return ordered;
 }
 export function parseSections(text) {
     if (!text)
@@ -74,6 +60,22 @@ export function parseSections(text) {
         ids.add(value.id);
         return { id: value.id, origin, ...(recipe ? { recipe } : {}) };
     });
+}
+export function sectionRecovery(links, lookup, failures) {
+    const missing = [];
+    const load = [];
+    const available = new Set();
+    for (const link of links) {
+        if (lookup(link.id))
+            available.add(link.id);
+        else {
+            missing.push(link);
+            if (!failures.get(link.id)?.expired)
+                load.push(link);
+        }
+    }
+    const action = load.length ? 'load' : missing.some(link => link.recipe) ? 'run' : 'none';
+    return { missing, load, available, action };
 }
 export async function restoreSections(links, available, execute, progress) {
     let manifest = links;

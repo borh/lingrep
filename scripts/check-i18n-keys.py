@@ -17,6 +17,7 @@ WEB = pathlib.Path(__file__).resolve().parent.parent / "lingrep-web"
 TEMPLATES = (WEB / "templates").rglob("*.html")
 JS = [
     WEB / "assets" / "results-explorer.js",
+    WEB / "assets" / "reader.js",
     WEB / "assets" / "dependency-explorer.js",
     WEB / "assets" / "app.js",
     WEB / "assets" / "i18n.js",
@@ -76,7 +77,7 @@ def template_keys():
         source = path.read_text().replace('\\"', '"')
         keys.update(KEY_ATTR.findall(source))
         keys.update(
-            key for key in NAMESPACED.findall(source) if not key.endswith((".html", ".jsonl"))
+            key for key in NAMESPACED.findall(source) if not key.endswith((".html", ".js", ".jsonl"))
         )
     return keys
 

@@ -373,6 +373,23 @@ async fn a_default_corpus_target_round_trips_through_the_parser() {
     assert_eq!(params.corpus_key, "default");
 }
 
+#[tokio::test]
+async fn a_question_section_transfer_requires_a_ready_corpus_but_sharing_does_not() {
+    let (store, _directory) = not_ready_store();
+    let mut fields = vec![
+        ("pattern", SEEDED),
+        ("search_scope", r#"{"included_sections":["abstract"]}"#),
+    ];
+    let (status, link) = post_permalink_fields(&store, &fields).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(link["path"].as_str().unwrap().contains("&s="));
+    fields.push(("for_question", "true"));
+    let (status, failure) = post_permalink_fields(&store, &fields).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(failure["error"], "corpus_unavailable");
+    assert!(failure.get("path").is_none());
+}
+
 const SEEDED: &str = "shared_permalink_probe := [upos=VERB].";
 
 #[tokio::test]

@@ -17,7 +17,7 @@ use thirtyfour::prelude::*;
 use tokio::net::TcpListener;
 
 use crate::frequency_e2e_test::{
-    assert_no_page_errors, driver, record_errors, table_key, two_frames, wait_for,
+    assert_no_page_errors, driver, observed, record_errors, table_key, two_frames, wait_for,
 };
 
 #[allow(dead_code, clippy::duplicate_mod)]
@@ -628,6 +628,43 @@ async fn a_line_opens_its_document_and_returning_restores_the_lines() -> WebDriv
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn going_back_to_a_draft_for_another_corpus_keeps_its_analysis() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let markdown = support::markdown_fixture(&[("a.md", "# 猫\n\n猫が鳴く。\n")]).await;
+    let plain = plain_fixture().await;
+    let served = serve(&markdown, &plain, false).await;
+    let result: WebDriverResult<()> = async {
+        let root = served.base.trim_end_matches("frequencies");
+        let hash = serde_urlencoded::to_string([
+            ("fresh", "1"), ("run", "1"), ("corpus", "default"), ("source", CATALOG),
+        ]).unwrap();
+        driver.goto(format!("{root}#{hash}")).await?;
+        let ready = "return window.__probe?.state.current?.phase === 'complete' && !!document.querySelector('.kwic-list[aria-busy=false] .kwic-row')";
+        wait_for(&driver, ready, "the original results").await?;
+        let identity = "const doc = window.__probe.questionDocument(); return [doc.corpus, doc.analysis]";
+        let run = wait_for(&driver, "return window.__probe.state.current.id", "the run id").await?;
+        driver.goto("about:blank").await?;
+        driver.goto(format!("{root}#fresh=1&run=0&corpus=plain&evidence={}", run.as_str().unwrap())).await?;
+        wait_for(&driver, ready, "the draft beside the original results").await?;
+        let draft = driver.execute(identity, Vec::new()).await?.json().clone();
+        assert_eq!(draft[0], "plain");
+        driver.find(By::Css(".kwic-row")).await?.click().await?;
+        wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "the original match").await?;
+        driver.back().await?;
+        wait_for(&driver, "return document.querySelector('#token-lab').hidden", "the draft").await?;
+        observed(&driver, identity, draft.clone(), "the draft after Back").await?;
+        driver.refresh().await?;
+        wait_for(&driver, ready, "the reloaded results").await?;
+        observed(&driver, identity, draft, "the draft after reload").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
 const WORKBENCH: &str = "const p = document.querySelector('#corpus-pattern'), k = document.querySelector('[data-corpus-search] input[name=corpus]'), \
     d = document.querySelector('[data-corpus-search] input[name=derive_compounds]'); \
     return p && k && d && document.readyState === 'complete' && {pattern: p.value, corpus: k.value, compounds: d.checked}";
@@ -713,6 +750,31 @@ async fn analysis_tools_open_the_workbench_on_the_pattern_being_read() -> WebDri
         assert_eq!(
             follow_analysis_tools(&driver).await?,
             json!({"pattern": edited, "corpus": "plain", "compounds": false})
+        );
+
+        driver.execute(r#"
+            const original = window.fetch;
+            window.fetch = (url, options) => {
+                if (!String(url).endsWith('/api/permalink')) return original(url, options);
+                window.fetch = original;
+                window.failedLink = true;
+                return Promise.resolve(Response.json({path:'?wrong'}, {status:503}));
+            };
+            const source = document.querySelector('#source');
+            source.value = 'bird := [text=鳥].';
+            source.dispatchEvent(new Event('input', {bubbles:true}));
+            window.links = [...document.querySelectorAll('a[data-t=incumbentNav]')];
+            window.pendingLinks = links.map(a => a.getAttribute('href'));
+        "#, Vec::new()).await?;
+        let hrefs = wait_for(
+            &driver,
+            "return window.failedLink && [pendingLinks, links.map(a => a.getAttribute('href'))]",
+            "the failed replacement permalink",
+        ).await?;
+        assert_eq!(hrefs, json!([[null,null],[null,null]]));
+        assert_eq!(
+            follow_analysis_tools(&driver).await?,
+            json!({"pattern": "bird := [text=鳥].", "corpus": "plain", "compounds": false})
         );
 
         driver

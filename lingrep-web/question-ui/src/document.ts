@@ -93,7 +93,7 @@ export function questionSettings(params: URLSearchParams): QuestionSettings {
   return {metadata,raw:params.get('raw')??(params.has('metadata')?'':params.get('where')??''),context:number('context',12,0,24),lines:number('lines',20,1,Number.MAX_SAFE_INTEGER)};
 }
 
-export function initQuestion(config: Configuration, {changed,viewChanged,search,getLocale}: {changed(commit?: boolean | Event): void;viewChanged(): void;search(): void;getLocale(): Locale}, initialParams=new URLSearchParams(location.hash.slice(1))): QuestionControls {
+export function initQuestion(config: Configuration, {changed,viewChanged,search,getLocale}: {changed(commit?: boolean | Event): void;viewChanged(field: 'context' | 'lines'): void;search(): void;getLocale(): Locale}, initialParams=new URLSearchParams(location.hash.slice(1))): QuestionControls {
   const params=initialParams;
   const state=questionSettings(params);
   $<HTMLInputElement>('#where').value=state.raw;
@@ -268,7 +268,7 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
       const value=Number(input.value);
       if(state[field]===value)return;
       state[field]=value;
-      viewChanged();
+      viewChanged(field);
     },validateReadingNumbers);
   }
   renderChips();void checkFields();

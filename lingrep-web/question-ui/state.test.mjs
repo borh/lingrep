@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { begin, receive, applyUpdate, visible } from './state.mjs';
+import { begin, receive, restoreSearch, applyUpdate, resultPanels, resultSelection } from './state.mjs';
 import { runningSnapshot, parseUpdate } from './model.js';
 const attempt = id => runningSnapshot(id,{source:'pattern',dataset:'author',where:''});
 const fields = id => { const { rows: _, ...patch } = attempt(id); return patch; };
@@ -11,29 +11,96 @@ const initial = { current:completed, completed, previous:null };
 test('late results from a superseded search leave the current and displayed searches unchanged', () => {
   const current = begin(initial,attempt('second'));
   assert.equal(receive(current,{id:'first',phase:'complete',received:99}),current);
-  assert.equal(visible(current,'keep'),completed);
+  assert.equal(resultSelection(current,'keep').target,completed);
 });
 
 test('failed and stopped replacements preserve the last completed result and its download identity', () => {
   for (const phase of ['failed','cancelled']) {
     const failed=receive(begin(initial,attempt('second')),{id:'second',phase,received:8});
     assert.equal(failed.completed,completed);
-    assert.equal(visible(failed,'keep').id,'first');
+    assert.equal(resultSelection(failed,'keep').target.id,'first');
     assert.equal(begin(failed,attempt('third')).previous,completed);
   }
 });
 
 test('only completion replaces the result shown under the keep-completed behavior', () => {
   const running=receive(begin(initial,attempt('second')),{id:'second',phase:'running',received:8});
-  assert.equal(visible(running,'keep'),completed);
-  assert.equal(visible(running,'live'),running.current);
+  assert.equal(resultSelection(running,'keep').target,completed);
+  assert.equal(resultSelection(running,'live').target,running.current);
   const final={id:'second',phase:'complete',received:13};
   const state=receive(running,final);
-  assert.equal(visible(state,'keep'),final);
+  assert.equal(resultSelection(state,'keep').target,final);
   assert.equal(state.completed,final);
   assert.equal(receive(state,{id:'second',phase:'running',received:8}),state);
 });
 
+
+test('keeping results bridges the first page load and preserves an open match until dismissal', () => {
+  const running = begin(initial, attempt('second'));
+  const current = {...running.current, phase:'complete'};
+  const finished = receive(running, current);
+  const context = {replay:false, sections:new Map(), inspectionAttached:true, pagePending:true};
+  const panels = (state, {inspected, ...changes} = {}) => {
+    const selection = resultSelection(state,'keep',null,inspected);
+    const {displayed, pinned, preparing} = resultPanels(selection, {...context, ...changes});
+    return [[...displayed.keys()], pinned?.id, preparing];
+  };
+  assert.deepEqual(panels(running), [['first'], undefined, false]);
+  assert.deepEqual(panels(finished), [['first'], undefined, true]);
+  assert.deepEqual(panels(finished, {inspected:completed}), [['first'], 'first', true]);
+  assert.deepEqual(panels(finished, {inspected:completed, pagePending:false}), [['first'], 'first', false]);
+  assert.deepEqual(panels(finished, {pagePending:false}), [['second'], undefined, false]);
+});
+
+test('a following link advances on completion while the old panel bridges the first page', () => {
+  const context = {replay:false, sections:new Map(), inspectionAttached:true, pagePending:true};
+  let state = initial;
+  const check = (panel, target) => {
+    const selection = resultSelection(state,'keep');
+    assert.deepEqual([...resultPanels(selection,context).displayed.keys()], [panel]);
+    assert.equal(selection.target.id,target);
+    assert.equal(selection.follow,true);
+  };
+  for (const phase of ['cancelled','failed','complete']) {
+    const run = attempt(phase);
+    state = begin(state,run);
+    check('first','first');
+    state = receive(state,{...run,phase});
+    check('first',phase==='complete' ? phase : 'first');
+  }
+  context.pagePending = false;
+  check('complete','complete');
+});
+
+test('an inspection pins the link until dismissed but only keeps a panel while attached', () => {
+  const state = receive(begin(initial,attempt('second')), {...attempt('second'),phase:'complete'});
+  const context = {replay:false, sections:new Map(), pagePending:false, inspectionAttached:false};
+  const inspection = resultSelection(state,'keep',null,completed);
+  assert.equal(inspection.target,completed);
+  assert.equal(inspection.follow,false);
+  assert.deepEqual([...resultPanels(inspection,context).displayed.keys()], ['second']);
+  const linked = resultSelection(state,'keep',state.current,completed);
+  assert.equal(linked.target,state.current);
+  assert.equal(linked.follow,false);
+  assert.equal(resultSelection(state,'keep').follow,true);
+});
+
+test('comparison orders saved evidence before live results and preserves section order', () => {
+  const state = begin(initial, attempt('second'));
+  const evidence = {...completed, id:'saved'};
+  const context = {replay:false, sections:new Map(), inspectionAttached:false, pagePending:false};
+  const panels = (changes, search = state) => {
+    const {displayed, compared} = resultPanels(resultSelection(search,'compare',evidence), {...context, ...changes});
+    return [[...displayed.keys()], compared];
+  };
+  assert.deepEqual(panels({}), [['saved','second'], true]);
+  assert.deepEqual(panels({replay:true}), [['second'], true]);
+  const sections = new Map([['first',completed], ['saved',evidence]]);
+  assert.deepEqual(panels({sections}), [['first','saved'], false]);
+  const failed = counts => receive(state, {...state.current, phase:'failed', counts});
+  assert.deepEqual(panels({}, failed({})), [['saved'], true]);
+  assert.deepEqual(panels({}, failed({p:1})), [['saved','second'], true]);
+});
 
 test('incremental updates preserve omitted counts and share unchanged example records',()=>{
   const row={sequence:1,pattern:'p',span:{start:0,end:1},corpus_sentence_ordinal:3,document_ordinal:2,source_name:'work',surface:'か',tokens:[{index:0,attributes:{text:'か'}}]};
@@ -71,7 +138,7 @@ test('search notices survive progress patches and remain attached to retained ev
   const first=applyUpdate(current,parseUpdate(JSON.stringify({id:'warned',reset:true,patch:{version:1,notices:['Attribute dep.rel is unavailable.','2 oversized sentences were omitted.']},append:{}})));
   const completed=applyUpdate(first,{id:'warned',reset:false,patch:{version:2,phase:'complete'},append:{}});
   const replacement=begin(receive(begin(initial,current),completed),attempt('replacement'));
-  assert.deepEqual(visible(replacement,'keep').notices,['Attribute dep.rel is unavailable.','2 oversized sentences were omitted.']);
+  assert.deepEqual(resultSelection(replacement,'keep').target.notices,['Attribute dep.rel is unavailable.','2 oversized sentences were omitted.']);
   for(const notices of ['warning',[7],[null],{}])assert.throws(()=>parseUpdate(JSON.stringify({id:'warned',reset:false,patch:{notices},append:{}})),/notices/);
 });
 
@@ -86,4 +153,23 @@ test('changed-analysis and result-limit failures are shown in the page language 
   assert.equal(runError(runningSnapshot('r',{source:'',dataset:'d',where:''}),t),null);
   assert.equal(parseUpdate(JSON.stringify({id:'r',reset:false,patch:{phase:'failed',error:'x',error_code:'analysis_changed',version:1},append:{}})).patch.error_code,'analysis_changed');
   assert.throws(()=>parseUpdate(JSON.stringify({id:'r',reset:false,patch:{error_code:7,version:1},append:{}})),/error_code/);
+});
+
+test('restoring an attempt keeps the last completed run distinct from pinned evidence', () => {
+  const pinned = {...completed, id:'pinned'};
+  const ids = {explicit:pinned.id, completedId:completed.id, attemptId:'new'};
+  const loaded = new Map([[completed.id, completed], [pinned.id, pinned]]);
+  for (const phase of ['running','failed','cancelled','complete']) {
+    const current = {...attempt('new'), phase};
+    loaded.set(current.id,current);
+    const restored = restoreSearch(loaded,ids);
+    assert.equal(restored.evidence,pinned);
+    assert.deepEqual(restored.state,{current, previous:completed, completed:phase==='complete'?current:completed});
+    assert.deepEqual(restored.state,receive(begin(initial,attempt('new')),current));
+  }
+  loaded.delete('new');
+  assert.equal(restoreSearch(loaded,ids).state.current,pinned);
+  loaded.delete(pinned.id);
+  assert.equal(restoreSearch(loaded,ids).state.current,null);
+  assert.equal(restoreSearch(loaded,{...ids,explicit:null}).state.current,completed);
 });

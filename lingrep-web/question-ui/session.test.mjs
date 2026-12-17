@@ -8,6 +8,7 @@ function fixture() {
   const submissions = [], cancellations = [], streams = [], reconnects = [], snapshots = [];
   const session = new SearchSession(
     () => reconnects.push(session.activeId),
+    () => 'Stream failure',
     path => {
       if (path.endsWith('/cancel')) {
         cancellations.push(path.split('/').at(-2));
@@ -82,10 +83,17 @@ test('aborting a restore cancels the run even if its identifier arrives late', a
 });
 
 test('bad updates close and cancel only the affected run', async () => {
-  const {session,follow,cancellations,streams} = fixture();
+  const {session,follow,cancellations,streams,snapshots} = fixture();
   const done = follow('broken');
+  const patch = {phase:'running',version:2,counts:{noun:3},received:3};
+  streams[0].dispatchEvent(new MessageEvent('update',{
+    data:JSON.stringify({id:'broken',reset:false,patch,append:{}}),
+  }));
   streams[0].dispatchEvent(new MessageEvent('update',{data:'bad json'}));
-  await assert.rejects(done);
+  const result = await done;
+  assert.deepEqual(result, {...runningSnapshot('broken',recipe), ...patch, phase:'failed', error:'Stream failure'});
+  streams[0].update('broken','complete',3);
+  assert.deepEqual(snapshots,[['broken','running','broken'],['broken','failed',null]]);
   assert.equal(streams[0].closed,true);
   assert.equal(session.activeId,null);
   assert.deepEqual(cancellations,['broken']);
@@ -117,4 +125,19 @@ test('manual stop retains the stream until its terminal update', async () => {
   streams[0].update('active','cancelled');
   assert.equal((await done).phase,'cancelled');
   assert.deepEqual(snapshots,[['active','cancelled',null]]);
+});
+
+test('failure to open the stream publishes the same terminal result as a malformed update', async () => {
+  const cancelled = [];
+  const session = new SearchSession(
+    () => assert.fail('no stream to reconnect'), () => 'Stream failure',
+    async path => cancelled.push(path), () => {throw new Error('cannot open');},
+  );
+  const initial = runningSnapshot('unopened',recipe);
+  const snapshots = [];
+  const result = await session.follow(initial, snapshot => snapshots.push(snapshot));
+  assert.deepEqual(result,{...initial,phase:'failed',error:'Stream failure'});
+  assert.deepEqual(snapshots,[result]);
+  assert.equal(session.activeId,null);
+  assert.deepEqual(cancelled,['api/questions/runs/unopened/cancel']);
 });

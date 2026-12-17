@@ -151,6 +151,10 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
             "text/javascript; charset=utf-8",
             include_str!("../question-ui/composer.js"),
         ),
+        "dependency-panel.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../question-ui/dependency-panel.js"),
+        ),
         "dependency.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../question-ui/dependency.js"),
@@ -170,6 +174,10 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
         "pages.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../question-ui/pages.js"),
+        ),
+        "query.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../question-ui/query.js"),
         ),
         "results.js" => (
             "text/javascript; charset=utf-8",
@@ -258,8 +266,10 @@ mod tests {
             "/research/tools/assets/questions/app.js",
             "/research/tools/assets/questions/service.js",
             "/research/tools/assets/questions/pages.js",
+            "/research/tools/assets/questions/query.js",
             "/research/tools/assets/questions/results.js",
             "/research/tools/assets/questions/dependency.js",
+            "/research/tools/assets/questions/dependency-panel.js",
             "/research/tools/assets/questions/state.mjs",
         ] {
             let response = app

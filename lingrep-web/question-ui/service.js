@@ -1,6 +1,6 @@
 import { parseStoredSentence, parseUpdate } from './model.js';
 import { applyUpdate } from './state.mjs';
-import { searchRequest } from './sections.js';
+import { searchRequest } from './query.js';
 export const serviceURL = (path, base = document.baseURI) => new URL(path.replace(/^\/+/, ''), base).href;
 export class ServiceError extends Error {
     status;
@@ -10,7 +10,6 @@ export class ServiceError extends Error {
     }
 }
 export const expiredSearch = (error) => error instanceof ServiceError && (error.status === 404 || error.status === 410);
-export const workbenchLinkRequest = (source, corpus, overlaps) => new URLSearchParams({ pattern: source, corpus, derive_compounds: 'false', ...(overlaps ? { overlaps } : {}) }).toString();
 /** Returns null unless `payload.path` starts with `?`. */
 export const workbenchHref = (payload, base = document.baseURI) => {
     const path = payload?.path;
@@ -23,16 +22,25 @@ export async function request(path, options) {
         throw new ServiceError(response.status, result.error ?? `HTTP ${response.status}`);
     return result;
 }
+const translations = {};
+export function readerLabels(locale) {
+    return translations[locale] ??= request(`assets/i18n/${locale}.json`).catch(error => {
+        delete translations[locale];
+        throw error;
+    });
+}
 const post = (path, body = {}) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const runs = 'api/questions/runs';
 export class SearchSession {
     reconnecting;
+    streamError;
     send;
     open;
     #pending = null;
     #active = null;
-    constructor(reconnecting, send = post, open = (path) => new EventSource(serviceURL(path))) {
+    constructor(reconnecting, streamError, send = post, open = (path) => new EventSource(serviceURL(path))) {
         this.reconnecting = reconnecting;
+        this.streamError = streamError;
         this.send = send;
         this.open = open;
     }
@@ -87,20 +95,25 @@ export class SearchSession {
     follow(initial, publish, signal) {
         const { id } = initial;
         let current = initial;
-        return new Promise((resolve, reject) => {
+        return new Promise(resolve => {
             const cancel = () => void this.send(`${runs}/${id}/cancel`).catch(() => { });
             if (signal?.aborted) {
                 cancel();
                 resolve(null);
                 return;
             }
+            const fail = () => {
+                cancel();
+                const failed = { ...current, phase: 'failed', error: this.streamError() };
+                resolve(failed);
+                publish(failed, false);
+            };
             let events;
             try {
                 events = this.open(`${runs}/${id}/events`);
             }
-            catch (error) {
-                cancel();
-                reject(error);
+            catch {
+                fail();
                 return;
             }
             const close = () => {
@@ -124,10 +137,9 @@ export class SearchSession {
                     reset = update.reset;
                     next = applyUpdate(current, update);
                 }
-                catch (error) {
+                catch {
                     close();
-                    cancel();
-                    reject(error);
+                    fail();
                     return;
                 }
                 if (next === current)

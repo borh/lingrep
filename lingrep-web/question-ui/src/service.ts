@@ -1,13 +1,11 @@
-import { parseStoredSentence, type StoredSentence, parseUpdate, type RunningSnapshot, type RunSnapshot } from './model.js';
+import { parseStoredSentence, type Locale, type StoredSentence, parseUpdate, type RunningSnapshot, type RunSnapshot } from './model.js';
 import { applyUpdate } from './state.mjs';
-import { searchRequest, type QueryRecipe } from './sections.js';
-import type {OverlapOverride} from './model.js';
+import { searchRequest, type QueryRecipe } from './query.js';
 export const serviceURL = (path:string,base:string=document.baseURI):string => new URL(path.replace(/^\/+/,''),base).href;
 export class ServiceError extends Error {
   constructor(readonly status:number,message:string){super(message);}
 }
 export const expiredSearch = (error:unknown):boolean => error instanceof ServiceError && (error.status===404||error.status===410);
-export const workbenchLinkRequest = (source:string,corpus:string,overlaps?:OverlapOverride):string => new URLSearchParams({pattern:source,corpus,derive_compounds:'false',...(overlaps?{overlaps}:{})}).toString();
 /** Returns null unless `payload.path` starts with `?`. */
 export const workbenchHref = (payload:unknown,base:string=document.baseURI):string|null => {
   const path=(payload as {path?:unknown}|null)?.path;
@@ -20,6 +18,17 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   if (!response.ok) throw new ServiceError(response.status,result.error ?? `HTTP ${response.status}`);
   return result as T;
 }
+
+type Labels = Readonly<Record<string, string>>;
+const translations: Partial<Record<Locale, Promise<Labels>>> = {};
+
+export function readerLabels(locale: Locale): Promise<Labels> {
+  return translations[locale] ??= request<Labels>(`assets/i18n/${locale}.json`).catch(error => {
+    delete translations[locale];
+    throw error;
+  });
+}
+
 const post = (path:string,body:object={}) => request<{id:string}>(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 
 const runs = 'api/questions/runs';
@@ -30,6 +39,7 @@ export class SearchSession {
 
   constructor(
     private readonly reconnecting: () => void,
+    private readonly streamError: () => string,
     private readonly send = post,
     private readonly open = (path:string) => new EventSource(serviceURL(path)),
   ) {}
@@ -77,12 +87,18 @@ export class SearchSession {
   follow(initial: RunningSnapshot, publish: (snapshot:RunSnapshot, reset:boolean)=>void, signal?: AbortSignal) {
     const {id} = initial;
     let current = initial;
-    return new Promise<RunSnapshot | null>((resolve,reject) => {
+    return new Promise<RunSnapshot | null>(resolve => {
       const cancel = () => void this.send(`${runs}/${id}/cancel`).catch(()=>{});
       if (signal?.aborted) { cancel(); resolve(null); return; }
+      const fail = () => {
+        cancel();
+        const failed: RunSnapshot = {...current, phase:'failed', error:this.streamError()};
+        resolve(failed);
+        publish(failed,false);
+      };
       let events: EventSource;
       try { events = this.open(`${runs}/${id}/events`); }
-      catch (error) { cancel(); reject(error); return; }
+      catch { fail(); return; }
       const close = () => {
         events.close();
         signal?.removeEventListener('abort',abort);
@@ -102,7 +118,7 @@ export class SearchSession {
           reset = update.reset;
           next = applyUpdate(current,update);
         }
-        catch (error) { close(); cancel(); reject(error); return; }
+        catch { close(); fail(); return; }
         if (next === current) return;
         if (next.phase === 'running') current = next;
         else { close(); resolve(next); }

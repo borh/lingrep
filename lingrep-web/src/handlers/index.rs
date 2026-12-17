@@ -402,6 +402,13 @@ async fn question_page(
         "raw":landing.search_scope.as_ref().and_then(|scope|scope.clause()).unwrap_or(""),
         "run":if landing.auto_run||landing.run_when_ready{"1"}else{"0"},
     });
+    if let Some(document) = landing
+        .search_scope
+        .as_ref()
+        .and_then(crate::search_scope::SearchScope::document)
+    {
+        seed["document"] = document.to_string().into();
+    }
     if let Target::Link(params) = &target
         && let Some(pin) = params.vectors
     {

@@ -51,11 +51,14 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
         vec![("fixture.md", 0, false, sentences)],
         vec![vec!["abstract".into()], vec!["introduction".into()], vec![]],
     );
-    let runtime = std::sync::Arc::new(lingrep_web::corpus_runtime::CorpusRuntime::from_ready(
-        lingrep_web::corpus_runtime::CorpusIdentity::new("scope-browser"),
-        reading_support::open_artifact(&artifact),
-        std::sync::Arc::new(lingrep_web::server_context::ServerContext::new("/tmp/dict").unwrap()),
-    ));
+    let runtime = std::sync::Arc::new(
+        lingrep_web::corpus_runtime::CorpusRuntime::open(
+            &artifact.path,
+            RequestStore::default().context.clone(),
+        )
+        .await
+        .unwrap(),
+    );
     let store = RequestStore::with_runtime(
         Config {
             dict_path: None,
@@ -569,6 +572,52 @@ return rect.left>=0&&rect.right<=innerWidth&&rect.height>0&&[rect.top+4,(rect.to
                 .is_selected()
                 .await?
         );
+        if selected == "abstract" {
+            driver
+                .find(By::Css("nav.routes [data-t=questionNav]"))
+                .await?
+                .click()
+                .await?;
+            wait_for_selector(&driver, "#result-panels .kwic-row").await?;
+            assert_eq!(
+                driver
+                    .find(By::Id("where"))
+                    .await?
+                    .prop("value")
+                    .await?
+                    .as_deref(),
+                Some(r#"@section in {"abstract"}"#)
+            );
+            assert_eq!(
+                driver
+                    .find_all(By::Css("#result-panels .kwic-row"))
+                    .await?
+                    .len(),
+                1
+            );
+            let link = "nav.routes [data-t=incumbentNav][href*='workbench?']";
+            wait_for_selector(&driver, link).await?;
+            driver
+                .goto(
+                    driver
+                        .find(By::Css(link))
+                        .await?
+                        .prop("href")
+                        .await?
+                        .unwrap(),
+                )
+                .await?;
+            wait_for_selector(&driver, "[data-exact-total='1']").await?;
+            assert_eq!(
+                driver
+                    .find(By::Css("[data-scope-clause]"))
+                    .await?
+                    .prop("value")
+                    .await?
+                    .as_deref(),
+                Some(r#"@section in {"abstract"}"#)
+            );
+        }
     }
     let (progress_max, stop_disabled): (u64, bool) = driver
         .execute_async(
@@ -725,10 +774,7 @@ async fn reader_fixture() -> (reading_support::ArtifactFixture, FixtureServer) {
     (artifact, fixture)
 }
 
-#[tokio::test]
-#[ignore = "requires a browser and WebDriver"]
-async fn exploration_preserves_the_original_search_and_applies_one_editor_change()
--> WebDriverResult<()> {
+async fn dependency_server() -> (reading_support::ArtifactFixture, FixtureServer) {
     use lingrep_web::state::{Config, DetailLimits, RequestStore};
     let (artifact, _) = reading_support::dependency_fixture(
         "1\tWe\twe\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
@@ -767,6 +813,48 @@ async fn exploration_preserves_the_original_search_and_applies_one_editor_change
                 .unwrap();
         }),
     };
+    (artifact, fixture)
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn switching_dependency_views_keeps_the_evidence_table_and_the_active_diagram()
+-> WebDriverResult<()> {
+    use crate::frequency_e2e_test::{assert_no_page_errors, driver, observed, wait_for};
+    let (_artifact, fixture) = dependency_server().await;
+    let driver = driver().await?;
+    let result: WebDriverResult<()> = async {
+        let hash = serde_urlencoded::to_string([
+            ("fresh", "1"), ("run", "1"), ("source", "see := s:[upos=VERB] where $s -[obj]-> h:[]."),
+        ]).unwrap();
+        driver.goto(format!("{}/#{hash}", fixture.address)).await?;
+        wait_for(&driver, "return window.__probe?.state.current?.phase === 'complete' && !!document.querySelector('.kwic-list[aria-busy=false] .kwic-row')", "a match").await?;
+        driver.find(By::Css(".kwic-row")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('.dependency-chips svg path')", "the object arc").await?;
+        observed(&driver, r#"
+            const table = document.querySelector('#dependency-evidence');
+            const rows = [...table.rows];
+            const choose = name => document.querySelector('[data-dependency-view=' + name + ']').click();
+            choose('vertical');
+            const tree = document.querySelector('.dependency-tree');
+            const count = tree.querySelectorAll('path').length;
+            choose('vertical');
+            const retained = tree.isConnected;
+            choose('words');
+            return [count, retained, rows.map(r => r.cells[2].textContent),
+                    rows.every((row,i) => table.rows[i] === row), !!document.querySelector('.dependency-chips')];
+        "#, json!([4,true,["see","dogs"],true,true]), "the same evidence in both layouts").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn exploration_preserves_the_original_search_and_applies_one_editor_change()
+-> WebDriverResult<()> {
+    let (_artifact, fixture) = dependency_server().await;
     let mut capabilities = DesiredCapabilities::chrome();
     capabilities.add_arg("--headless")?;
     capabilities.add_arg("--no-sandbox")?;
@@ -908,14 +996,14 @@ async fn exploration_preserves_the_original_search_and_applies_one_editor_change
         .click()
         .await?;
     wait_for_selector(&driver, "[data-editor-collapsed=false] .cm-content").await?;
-    let scope: String = driver
+    let applied_scope: String = driver
         .find(By::Css("[data-search-scope-value]"))
         .await?
         .prop("value")
         .await?
         .unwrap();
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&scope).unwrap()["document"],
+        serde_json::from_str::<serde_json::Value>(&applied_scope).unwrap()["document"],
         0
     );
     driver
@@ -934,6 +1022,12 @@ async fn exploration_preserves_the_original_search_and_applies_one_editor_change
             .trim(),
         source
     );
+    driver.find(By::Css("[data-clear-limit=document]")).await?;
+    driver
+        .goto(format!("{}/{query}&{scope}", fixture.address))
+        .await?;
+    wait_for_selector(&driver, "#result-panels .kwic-row").await?;
+    driver.find(By::Css("[data-clear-limit=document]")).await?;
     driver.quit().await
 }
 

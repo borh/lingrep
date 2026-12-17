@@ -250,3 +250,30 @@ test('visible context and individual token roles agree with the full evidence fo
     }
   }
 });
+
+test('dependency arcs take the first free column and rise one level above enclosed arcs', () => {
+  const extent = ({from,to}) => Math.abs(from-to);
+  const left = ({from,to}) => Math.min(from,to);
+  const right = ({from,to}) => Math.max(from,to);
+  for (let n=1; n<=5; n++) {
+    // Enumerate every head assignment, including cycles, multiple roots and nonprojective arcs.
+    for (let code=0; code<n**n; code++) {
+      const heads = Array.from({length:n}, (_,i) => Math.floor(code/n**i)%n);
+      const tokens = unlabelled(heads.map((head,i) => [String(i),'NOUN',head===i?0:head+1,'rel'+i]));
+      const words = heads.map((_,index) => ({index,inSpan:true,roles:index%2 ? [] : ['x']}));
+      const arcs = heads.flatMap((from,to) => from===to ? [] : [{from,to,rel:'rel'+to,bound:!(from%2||to%2)}])
+        .sort((a,b) => extent(a)-extent(b) || left(a)-left(b));
+      const vertical = [], focused = [];
+      for (const arc of arcs) {
+        const overlaps = vertical.filter(a => left(a)<=right(arc) && left(arc)<=right(a));
+        let column = 1;
+        while (overlaps.some(a => a.column===column)) column++;
+        vertical.push({...arc,column});
+        const inside = focused.filter(a => left(a)>=left(arc) && right(a)<=right(arc));
+        focused.push({...arc,level:1+Math.max(0,...inside.map(a => a.level))});
+      }
+      assert.deepEqual(verticalArcs(tokens,words),vertical,JSON.stringify(heads));
+      assert.deepEqual(focusLayout(dependencyUnits(tokens,null),words).arcs,focused,JSON.stringify(heads));
+    }
+  }
+});
