@@ -5,7 +5,7 @@ use lingrep_web::{
 };
 
 #[test]
-fn large_concordance_renders_every_row_with_lazy_inspection() {
+fn large_concordance_renders_only_the_first_page_with_lazy_inspection() {
     let context = "長い科学文の文脈".repeat(40);
     let hits = (0..1_000)
         .map(|reference_ordinal| RetainedHitText {
@@ -41,9 +41,11 @@ fn large_concordance_renders_every_row_with_lazy_inspection() {
     }
     .render()
     .unwrap();
-    assert_eq!(html.matches("class=\"kwic-row\"").count(), 1_000);
-    assert_eq!(html.matches("class=\"kwic-sentence\"").count(), 1_000);
-    assert_eq!(html.matches("hx-trigger=\"hit-select\"").count(), 1_000);
+    assert_eq!(html.matches("class=\"kwic-row\"").count(), 100);
+    assert_eq!(html.matches("class=\"kwic-sentence\"").count(), 100);
+    assert_eq!(html.matches("hx-trigger=\"hit-select\"").count(), 100);
+    assert_eq!(html.matches("data-ranked-entry=\"surface\"").count(), 19);
+    assert!(html.contains("表層0999"));
     assert!(!html.contains("kwic-scroll"));
     assert!(!html.contains("hit-detail-scroll"));
 }

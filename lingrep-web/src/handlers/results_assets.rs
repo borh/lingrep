@@ -86,6 +86,11 @@ const ASSETS: &[AssetEntry] = &[
         "text/javascript; charset=utf-8",
     ),
     (
+        "/reader.js",
+        include_bytes!("../../assets/reader.js"),
+        "text/javascript; charset=utf-8",
+    ),
+    (
         "/results-explorer.js",
         RESULTS_EXPLORER_JS,
         "text/javascript; charset=utf-8",

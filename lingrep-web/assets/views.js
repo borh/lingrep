@@ -200,3 +200,29 @@ export function showCorpus(root, meta, key) {
   line.hidden = !name;
   root.querySelector("[data-overlaps-note]").hidden = !name;
 }
+
+export function validConditions(value) {
+  const record = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  const bound = (x) => x == null || (typeof x === "number" && Number.isFinite(x));
+  return record(value) && Object.values(value).every((condition) =>
+    record(condition) && ["in", "out", "range"].includes(condition.m)
+    && (!Object.hasOwn(condition, "v") || (Array.isArray(condition.v) && condition.v.every((x) => typeof x === "string")))
+    && bound(condition.lo) && bound(condition.hi));
+}
+
+export const hashHolds = (hash, entries) => {
+  const sorted = (p) => JSON.stringify([...p].sort());
+  return sorted(new URLSearchParams(hash.replace(/^#/, ""))) === sorted(new URLSearchParams(entries));
+};
+
+export function shortForms(name, siblings = []) {
+  const units = name.match(/[^_ ・、]+[_ ・、]*/g) ?? [name];
+  const forms = [];
+  for (let keep = units.length - 1; keep >= 1; keep--) {
+    const head = units.slice(0, keep).join("").replace(/[_ ・、]+$/, "");
+    const tail = units.slice(units.length - keep).join("");
+    if (!siblings.some((other) => other !== name && other.startsWith(head))) forms.push(`${head}…`);
+    if (!siblings.some((other) => other !== name && other.endsWith(tail))) forms.push(`…${tail}`);
+  }
+  return forms;
+}

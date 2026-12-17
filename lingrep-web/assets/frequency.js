@@ -1,7 +1,8 @@
+import { clearReading, loadReading, readerHistory, readingScope, readingTarget } from "./reader.js";
 import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places } from "./numbers.js";
-import { api, copyCommand, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
+import { api, copyCommand, conditionText, countTablePair, esc, fieldName, fullStop, hashHolds, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, shortForms, showCorpus, validConditions } from "./views.js";
 
 const PAGE = 100;
 const LINES = 50;
@@ -17,15 +18,6 @@ const HEADS = ["views.head_rank", "views.head_entry", "views.head_occurrences", 
 const HEAD_CLASS = { "views.head_entry": "", "frequency.head_share": "spread" };
 const TABLE_HEADS = ["frequency.head_value", "views.head_occurrences", "views.head_documents"];
 
-
-export function validConditions(value) {
-  const record = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
-  const bound = (x) => x == null || (typeof x === "number" && Number.isFinite(x));
-  return record(value) && Object.values(value).every((condition) =>
-    record(condition) && ["in", "out", "range"].includes(condition.m)
-    && (!Object.hasOwn(condition, "v") || (Array.isArray(condition.v) && condition.v.every((x) => typeof x === "string")))
-    && bound(condition.lo) && bound(condition.hi));
-}
 
 export function readState(hash) {
   const h = new URLSearchParams(hash.replace(/^#/, ""));
@@ -115,23 +107,6 @@ export function inspectHref(s, line, { source, analysis, fingerprint }, back, en
   const names = entry && Object.fromEntries(entry.lines.filter((l) => !generic(l)).map((l) => [l.document, named(l)]));
   const lines = entry && { words: entry.words, total: entry.total, ...(entry.works != null ? { works: entry.works } : {}), at: entry.at, ...(Object.keys(names).length ? { names } : {}), lines: entry.lines.map(({ sentence, document, start, end, roles }) => ({ sentence, document, start, end, roles })) };
   return `./#${new URLSearchParams({ fresh: "1", run: "1", corpus: s.corpus, analysis, source, occurrence: JSON.stringify(occurrence), ...(lines ? { entry: JSON.stringify(lines) } : {}), return: back })}`;
-}
-
-export const hashHolds = (hash, entries) => {
-  const sorted = (p) => JSON.stringify([...p].sort());
-  return sorted(new URLSearchParams(hash.replace(/^#/, ""))) === sorted(new URLSearchParams(entries));
-};
-
-export function shortForms(name, siblings = []) {
-  const units = name.match(/[^_ ・、]+[_ ・、]*/g) ?? [name];
-  const forms = [];
-  for (let keep = units.length - 1; keep >= 1; keep--) {
-    const head = units.slice(0, keep).join("").replace(/[_ ・、]+$/, "");
-    const tail = units.slice(units.length - keep).join("");
-    if (!siblings.some((other) => other !== name && other.startsWith(head))) forms.push(`${head}…`);
-    if (!siblings.some((other) => other !== name && other.endsWith(tail))) forms.push(`…${tail}`);
-  }
-  return forms;
 }
 
 const OPEN = "（([［「", CLOSE = "）)]］」";
@@ -806,38 +781,25 @@ export function mountFrequency(root) {
   // keeps their scroll and pages; closing it focuses the line it was opened
   // from.
   const readerEl = root.querySelector("[data-fq-reader]"), readerBody = readerEl.querySelector(".reading-body");
-  // `readerEntry` is "pushed" while the current history entry is the one
-  // opening the reader added, and "popping" from a close until the Back that
-  // removes that entry is traversed; a line opened meanwhile waits in `queued`.
-  let readerEntry = null, queued = null, shownLine = null;
+  let shownLine = null;
   function showReader() {
-    const found = /^(\d+)\.(\d+)\.(\d+)$/.exec(s.read ?? "");
-    if (!found || !s.corpus) return;
-    shownLine = found;
+    const target = readingTarget(s.read, s.scope);
+    if (!target || !s.corpus) return;
+    shownLine = target;
     readerEl.querySelector("[data-fq-reader-title]").textContent = t("frequency.reader_title");
     readerEl.querySelector("[data-fq-return]").textContent = `← ${t("frequency.reader_return")}`;
     readerBody.innerHTML = `<p>${esc(t("frequency.reader_loading"))}</p>`;
     if (!readerEl.open) readerEl.showModal();
-    const [, sentence, start, end] = found, scope = s.scope === "paragraph" ? "paragraph" : "document";
-    htmx.trigger(readerBody, "htmx:abort");
-    htmx.ajax("GET", `api/read/${encodeURIComponent(s.corpus)}/${sentence}/${start}/${end}/${scope}`, { source: readerBody, target: readerBody, swap: "innerHTML" });
+    loadReading(readerBody, s.corpus, target);
   }
-  function openReader(line) {
-    if (readerEntry === "popping") {
-      queued = line;
-      return;
-    }
+  const reader = readerHistory(history, line => {
     const { sentence, start, end } = line.dataset;
     s.read = `${sentence}.${start}.${end}`;
     s.scope = null;
-    const address = `#${new URLSearchParams(stateEntries(s))}`;
-    if (readerEntry === "pushed") history.replaceState(null, "", address);
-    else history.pushState(null, "", address);
-    readerEntry = "pushed";
-    showReader();
-  }
+    return `#${new URLSearchParams(stateEntries(s))}`;
+  }, showReader);
   readerBody.addEventListener("htmx:beforeRequest", (e) => {
-    const scope = /\/(paragraph|document)(?:\?|$)/.exec(e.detail.pathInfo?.requestPath ?? "")?.[1];
+    const scope = readingScope(e);
     if (!scope || !s.read) return;
     s.scope = scope === "paragraph" ? scope : null;
     history.replaceState(history.state, "", `#${new URLSearchParams(stateEntries(s))}`);
@@ -845,18 +807,14 @@ export function mountFrequency(root) {
   readerEl.querySelector("[data-fq-return]").addEventListener("click", () => readerEl.close());
   readerEl.addEventListener("close", () => {
     if (readerEl.open) return;
-    htmx.trigger(readerBody, "htmx:abort");
-    readerBody.replaceChildren();
+    clearReading(readerBody);
     if (s.read != null) {
       s.read = null;
       s.scope = null;
-      if (readerEntry === "pushed") {
-        readerEntry = "popping";
-        history.back();
-      } else history.replaceState(history.state, "", `#${new URLSearchParams(stateEntries(s))}`);
+      reader.close(`#${new URLSearchParams(stateEntries(s))}`);
     }
     if (!shownLine) return;
-    const [, sentence, start, end] = shownLine;
+    const { sentence, start, end } = shownLine;
     shownLine = null;
     entryEl.querySelector(`.fq-kwic li[data-sentence="${sentence}"][data-start="${start}"][data-end="${end}"] .kn`)?.focus({ preventScroll: true });
   });
@@ -897,7 +855,7 @@ export function mountFrequency(root) {
     if (e.target.closest(".fq-inspect")) return;
     const line = e.target.closest(".fq-kwic li[data-sentence]");
     if (line && !entryEl.classList.contains("previewing") && getSelection().isCollapsed) {
-      openReader(line);
+      reader.open(line, null);
       return;
     }
     const b = pointed(e) ?? e.target.closest?.("[data-table-col]");
@@ -988,14 +946,7 @@ export function mountFrequency(root) {
   }
 
   addEventListener("popstate", async () => {
-    if (readerEntry === "popping") {
-      readerEntry = null;
-      const line = queued;
-      queued = null;
-      if (line) openReader(line);
-      return;
-    }
-    readerEntry = null;
+    if (reader.pop()) return;
     const next = readState(location.hash);
     const view = (state) => JSON.stringify(stateEntries({ ...state, read: null, scope: null }));
     const reread = view(next) === view(s);

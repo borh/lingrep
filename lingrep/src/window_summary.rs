@@ -936,6 +936,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn open_run_files_stay_within_fan_in_as_runs_grow() {
+        // /proc/self/fd also sees spills from concurrent tests in this process.
+        crate::run_isolated_test(module_path!(), "measure_open_run_files");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a private file descriptor table"]
+    fn measure_open_run_files() {
         let pool = pool();
         for runs in [3, 17, 70] {
             let mut spill = Runs::<2>::new(&Arc::new(TempBudget::new(u64::MAX)), FAN_IN);
@@ -953,8 +961,9 @@ mod tests {
                 reading > 0,
                 "the final merge of {runs} runs reads no run file"
             );
+            let peak = peak.max(reading);
             assert!(
-                peak.max(reading) <= FAN_IN + 1,
+                peak <= FAN_IN + 1,
                 "{runs} runs held {peak} files open at once, more than fan-in {FAN_IN} plus one"
             );
         }

@@ -4,6 +4,7 @@ use crate::section_tally::surface::{SurfaceRefusal, SurfaceSections};
 use crate::section_tally::{SectionAvailability, SectionRefusal, SectionSlot};
 use crate::snapshot::PatternKey;
 
+pub(crate) const FIRST_PAGE: usize = 100;
 pub const SURFACE_OVERVIEW_LIMIT: usize = 19;
 
 /// Above this many section rows the list offers a search box and an order
@@ -27,7 +28,7 @@ pub struct RetainedHitText {
     pub in_chain: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SurfaceVariation {
     pub index: usize,
     pub form: String,
@@ -290,44 +291,52 @@ impl PatternDetailProjection {
         // the cross-tabulation can still reach the tally it came from.
         let availability = sections;
 
-        let mut sampled = HashMap::<String, usize>::new();
-        for hit in &hits {
-            *sampled.entry(hit.key.clone()).or_default() += 1;
-        }
-        // Corpus-exact when the scan cross-tabulated this pattern. Ranking the
-        // menu on a sample while the section rows beside it are exact would,
-        // under a low retention cap, make the two halves of one panel describe
-        // different populations.
-        let counted = match availability {
+        let (surface_rows, surface_sections_refused) = match availability {
+            SectionAvailability::VocabularyTooLarge(_) => (None, None),
             SectionAvailability::Available(tally) => match tally.surfaces(pattern) {
-                counted @ SurfaceSections::Counted { .. } => {
-                    let list = counted
-                        .variations()
-                        .map(|(form, total)| (form.to_string(), saturate(total)))
-                        .collect::<Vec<_>>();
-                    // Every retained hit must have a row to filter by, so a
-                    // surface the cross-tabulation does not hold falsifies the
-                    // whole list rather than one entry: the two are fed from
-                    // one sink, and a disagreement means the exact figures are
-                    // about something else.
-                    sampled
-                        .keys()
-                        .all(|form| list.iter().any(|(held, _)| held == form))
-                        .then_some(list)
+                SurfaceSections::Refused(reason) => (None, Some(reason.clone())),
+                SurfaceSections::Counted {
+                    surfaces,
+                    counts,
+                    totals,
+                    slots,
+                } => {
+                    let rows = surfaces
+                        .iter()
+                        .zip(totals)
+                        .enumerate()
+                        .map(|(i, (form, &total))| {
+                            (
+                                form.as_ref(),
+                                (saturate(total), &counts[i * slots..(i + 1) * slots]),
+                            )
+                        })
+                        .collect::<HashMap<_, _>>();
+                    (Some(rows), None)
                 }
-                SurfaceSections::Refused(_) => None,
             },
-            SectionAvailability::VocabularyTooLarge(_) => None,
         };
-        let variations_are_exact = counted.is_some();
-        let mut variations =
-            counted.unwrap_or_else(|| sampled.iter().map(|(f, c)| (f.clone(), *c)).collect());
+        // Every retained form needs a filter. A missing one invalidates the
+        // corpus ranking, so fall back to the whole sample in that case.
+        let exact = surface_rows
+            .as_ref()
+            .filter(|rows| hits.iter().all(|hit| rows.contains_key(hit.key.as_str())));
+        let variations_are_exact = exact.is_some();
+        let mut variations = if let Some(rows) = exact {
+            rows.iter()
+                .map(|(&form, &(count, _))| (form.to_owned(), count))
+                .collect::<Vec<_>>()
+        } else {
+            let mut sampled = HashMap::<&str, usize>::new();
+            for hit in &hits {
+                *sampled.entry(&hit.key).or_default() += 1;
+            }
+            sampled
+                .into_iter()
+                .map(|(form, count)| (form.to_owned(), count))
+                .collect()
+        };
         variations.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
-        let variation_ids = variations
-            .iter()
-            .enumerate()
-            .map(|(index, (form, _))| (form.clone(), index))
-            .collect::<HashMap<_, _>>();
         let variations = variations
             .into_iter()
             .enumerate()
@@ -475,28 +484,29 @@ impl PatternDetailProjection {
                 .position(|descriptor| matches!(descriptor, SectionSlot::None)),
             SectionAvailability::VocabularyTooLarge(_) => None,
         };
-        let (surface_sections, surface_sections_refused) = match availability {
-            SectionAvailability::VocabularyTooLarge(_) => (None, None),
-            SectionAvailability::Available(tally) => match tally.surfaces(pattern) {
-                SurfaceSections::Refused(refusal) => (None, Some(refusal.clone())),
-                counted @ SurfaceSections::Counted { .. } => {
-                    let width = section_slots.len() + usize::from(none_slot.is_some());
-                    let rows = variations
+        let surface_sections = surface_rows.map(|by_form| {
+            let width = section_slots.len() + usize::from(none_slot.is_some());
+            let rows = variations
+                .iter()
+                .map(|variation| {
+                    let counts = by_form
+                        .get(variation.form.as_str())
+                        .map_or(&[][..], |(_, row)| *row);
+                    section_slots
                         .iter()
-                        .map(|variation| {
-                            section_slots
-                                .iter()
-                                .copied()
-                                .chain(none_slot)
-                                .map(|slot| counted.count(&variation.form, slot).unwrap_or(0))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect::<Vec<_>>();
-                    (Some(SurfaceSectionMatrix { rows, width }), None)
-                }
-            },
-        };
+                        .copied()
+                        .chain(none_slot)
+                        .map(|slot| counts.get(slot).copied().unwrap_or(0))
+                        .collect()
+                })
+                .collect();
+            SurfaceSectionMatrix { rows, width }
+        });
 
+        let variation_ids = variations
+            .iter()
+            .map(|v| (v.form.as_str(), v.index))
+            .collect::<HashMap<_, _>>();
         let hits = hits
             .into_iter()
             .map(|hit| {
@@ -508,7 +518,7 @@ impl PatternDetailProjection {
                 ProjectedHit {
                     has_overlaps: false,
                     reference_ordinal: hit.reference_ordinal,
-                    variation_index: variation_ids[&hit.key],
+                    variation_index: variation_ids[hit.key.as_str()],
                     left: hit.left,
                     key: hit.key,
                     right: hit.right,

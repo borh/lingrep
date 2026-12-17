@@ -19,7 +19,7 @@ use crate::corpus_runtime::ReadyCorpus;
 use crate::graph_binding_view::GraphBindingView;
 use crate::question_corpus::{TokenRow, token_rows_for_keys};
 use crate::result_index::ResultOccurrence;
-use crate::snapshot::CaptureDescriptor;
+use crate::snapshot::{CaptureDescriptor, CompletedSnapshot};
 
 pub(super) async fn provenance(
     ready: &ReadyCorpus,
@@ -208,11 +208,18 @@ fn omitted_preview(mut address: Value) -> Value {
     address
 }
 
+pub(super) enum ProjectionCatalog<'a> {
+    Completed(&'a CompletedSnapshot),
+    Live {
+        patterns: &'a [String],
+        captures: &'a [CaptureDescriptor],
+    },
+}
+
 pub(super) async fn project_occurrences(
     ready: &ReadyCorpus,
     occurrences: &[ResultOccurrence],
-    captures: &[CaptureDescriptor],
-    patterns: &[String],
+    catalog: ProjectionCatalog<'_>,
     publication_attributes: &[lingrep_core::token_match::AttributeKey],
     max_sentence_bytes: usize,
     projection: OccurrenceOutput,
@@ -220,8 +227,7 @@ pub(super) async fn project_occurrences(
     let (rows, _) = project_occurrences_with_provenance(
         ready,
         occurrences,
-        captures,
-        patterns,
+        catalog,
         publication_attributes,
         max_sentence_bytes,
         projection,
@@ -233,8 +239,7 @@ pub(super) async fn project_occurrences(
 pub(super) async fn project_occurrences_with_provenance(
     ready: &ReadyCorpus,
     occurrences: &[ResultOccurrence],
-    captures: &[CaptureDescriptor],
-    patterns: &[String],
+    catalog: ProjectionCatalog<'_>,
     publication_attributes: &[lingrep_core::token_match::AttributeKey],
     max_sentence_bytes: usize,
     projection: OccurrenceOutput,
@@ -315,9 +320,15 @@ pub(super) async fn project_occurrences_with_provenance(
         let sentence = occurrence.reference.sentence_index;
         let origin = origins_by_sentence.get(&sentence).and_then(Option::as_ref);
         let range = occurrence.reference.span.clone();
-        let pattern = patterns
-            .get(occurrence.reference.pattern_key.index())
-            .ok_or_else(|| invalid("This pattern is not part of this run."))?;
+        let key = occurrence.reference.pattern_key.index();
+        let (pattern, captures) = match &catalog {
+            ProjectionCatalog::Completed(snapshot) => (
+                snapshot.patterns.get(key).map(|pattern| &pattern.name),
+                snapshot.capture_catalog.as_ref(),
+            ),
+            ProjectionCatalog::Live { patterns, captures } => (patterns.get(key), *captures),
+        };
+        let pattern = pattern.ok_or_else(|| invalid("This pattern is not part of this run."))?;
         let source_name = if occurrence.source_name.is_empty() {
             origin.map_or("", |origin| &*origin.location.source_name)
         } else {

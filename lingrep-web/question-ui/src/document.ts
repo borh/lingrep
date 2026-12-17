@@ -260,8 +260,17 @@ export function initQuestion(config: Configuration, {changed,viewChanged,search,
     for(const input of inputs)input.setAttribute('aria-invalid',String(!input.checkValidity()));
     $('#reading-validation').hidden=valid;localizeNumberErrors();
   }
-  scrubNumber($<HTMLInputElement>('#context-size'),()=>{if(!$<HTMLInputElement>('#context-size').checkValidity()||$<HTMLInputElement>('#context-size').value==='')return;state.context=Number($<HTMLInputElement>('#context-size').value);validateReadingNumbers();viewChanged();changed();},validateReadingNumbers);
-  scrubNumber($<HTMLInputElement>('#line-limit'),()=>{if(!$<HTMLInputElement>('#line-limit').checkValidity()||$<HTMLInputElement>('#line-limit').value==='')return;state.lines=Number($<HTMLInputElement>('#line-limit').value);validateReadingNumbers();viewChanged();changed();},validateReadingNumbers);
+  for(const [field,selector] of [['context','#context-size'],['lines','#line-limit']] as const){
+    const input=$<HTMLInputElement>(selector);
+    scrubNumber(input,()=>{
+      if(!input.checkValidity()||input.value==='')return;
+      validateReadingNumbers();
+      const value=Number(input.value);
+      if(state[field]===value)return;
+      state[field]=value;
+      viewChanged();
+    },validateReadingNumbers);
+  }
   renderChips();void checkFields();
   return {state,cancelPendingSearch(){clearTimeout(searchTimer);},setLineLimit(visible:boolean,hasLines:boolean){
     const label=$('#kwic-line-limit'),input=$<HTMLInputElement>('#line-limit');

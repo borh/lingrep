@@ -471,7 +471,7 @@ async fn frequency_view_round_trips_its_address_and_keeps_labels_distinct() -> W
     let shared = driver
         .execute_async(
             "const done = arguments[arguments.length - 1];\
-             import(new URL('assets/frequency.js', location.href)).then(({ shortForms }) => {\
+             import(new URL('assets/views.js', location.href)).then(({ shortForms }) => {\
                const sets = [['author birth place city', 'author birth place prefecture', 'genre'],\
                              ['source edition year', 'source edition title', 'year'], ['a_b_c', 'a_b_d', 'x_b_c']];\
                done(sets.flatMap((names) => names.flatMap((name, i) => names.slice(i + 1).flatMap((other) =>\
@@ -2908,6 +2908,18 @@ async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<(
             "the entry's lines as the result",
         )
         .await?;
+        observed(
+            &driver,
+            r#"const marks = [...document.querySelectorAll('.entry-row > mark')];
+               const input = document.querySelector('#context-size');
+               input.value = '1';
+               input.dispatchEvent(new Event('input'));
+               return [marks.filter(mark => mark.isConnected).length,
+                       document.querySelector('.entry-row .context-right').textContent]"#,
+            json!([LINES, "が"]),
+            "editing the context preserves hit nodes and updates the visible words",
+        )
+        .await?;
         let chip = "return document.querySelector('[data-clear-limit=entry]')?.textContent ?? null";
         observed(&driver, chip, json!("Matches: 猫 ×"), "the entry chip").await?;
         let step = |direction: &'static str| {
@@ -2917,6 +2929,17 @@ async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<(
             driver.execute(&step(direction), Vec::new()).await?;
             wait_for(&driver, &at(n), &format!("line {n}")).await?;
         }
+        let reads = driver
+            .execute(
+                "const urls = performance.getEntriesByType('resource').map(r => r.name)\
+                 .filter(url => url.includes('/tokens?sentence='));\
+                 return [urls.length, new Set(urls).size]",
+                Vec::new(),
+            )
+            .await?;
+        let reads = reads.json();
+        assert_ne!(reads[1], json!(0));
+        assert_eq!(reads[0], reads[1], "each listed sentence should load once: {reads}");
         observed(
             &driver,
             "return document.querySelector('[data-example-step=\"-1\"]').disabled",
@@ -2925,9 +2948,35 @@ async fn an_inspected_line_steps_through_its_entrys_lines() -> WebDriverResult<(
         )
         .await?;
         driver
+            .execute(
+                r#"const fetchLine = window.fetch;
+                   window.fetch = async (url, options) => {
+                     if (!String(url).includes('/occurrence?')) return fetchLine(url, options);
+                     window.fetch = fetchLine;
+                     const response = await fetchLine(url, options);
+                     const result = await response.json();
+                     return {ok: true, json: () => new Promise(resolve => {
+                       window.releaseLine = () => resolve(result);
+                     })};
+                   };
+                   document.querySelector('.entry-row[data-entry-line="2"]').click();"#,
+                Vec::new(),
+            )
+            .await?;
+        wait_for(&driver, "return !!window.releaseLine", "the delayed third line").await?;
+        driver
             .execute("document.querySelector('.entry-row[data-entry-line=\"4\"]').click()", Vec::new())
             .await?;
         wait_for(&driver, &at(5), "the fifth listed line").await?;
+        driver.execute("window.releaseLine()", Vec::new()).await?;
+        two_frames(&driver).await?;
+        observed(
+            &driver,
+            "return document.querySelector('.entry-row[aria-expanded=true]')?.dataset.entryLine",
+            json!("4"),
+            "the latest line after a late occurrence reply",
+        )
+        .await?;
         driver
             .execute("document.querySelector('[data-clear-limit=entry]').click()", Vec::new())
             .await?;
@@ -3299,6 +3348,14 @@ async fn result_scope_stays_with_the_count_when_excluding_a_value() -> WebDriver
             json!([true, true]), "the pending exclusion and the previous result retain their own scopes").await?;
         driver.execute("window.releaseScopeSearch()", Vec::new()).await?;
         wait_for(&driver, &format!("return /exclude.*novel/i.test((() => {{ {scope} }})())"), "the result scope excludes novels").await?;
+        driver.refresh().await?;
+        wait_for(&driver, "return !!document.querySelector('.result-scope')?.textContent", "the restored result scope").await?;
+        observed(
+            &driver,
+            &format!("return /exclude.*novel/i.test((() => {{ {scope} }})())"),
+            json!(true),
+            "restoring the search preserves the exclusion label",
+        ).await?;
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;
@@ -3388,6 +3445,59 @@ async fn question_actions_fit_and_keep_save_available_at_narrow_widths() -> WebD
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
+async fn stepping_across_a_page_uses_one_request_in_either_order() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        let mut requests = Vec::new();
+        for sorted in [false, true] {
+            driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+            select_question_kwic(&driver).await?;
+            let ready = "return document.querySelectorAll('.kwic-list[aria-busy=false] .kwic-row').length === 20";
+            wait_for(&driver, ready, "first page").await?;
+            if sorted {
+                driver.execute(
+                    "const sort = document.querySelector('.kwic-sort select');
+                     sort.value = 'match'; sort.dispatchEvent(new Event('change'));",
+                    Vec::new(),
+                ).await?;
+                wait_for(&driver, ready, "first sorted page").await?;
+            }
+            driver.execute("document.querySelectorAll('.kwic-row')[19].click()", Vec::new()).await?;
+            wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "inspecting line 20").await?;
+            driver.execute(
+                r#"const fetchPage = window.fetch;
+                   window.pageRequests = 0;
+                   window.fetch = (url, options) => {
+                     if (String(url).includes('documents?')) window.pageRequests++;
+                     return fetchPage(url, options);
+                   };"#,
+                Vec::new(),
+            ).await?;
+            for (step, number) in [(1, 21), (-1, 20)] {
+                driver.execute(
+                    format!(r#"document.querySelector('[data-example-step="{step}"]').click()"#),
+                    Vec::new(),
+                ).await?;
+                wait_for(
+                    &driver,
+                    &format!(r#"return document.querySelector('.kwic-row[aria-expanded=true] .line-number')?.textContent === '{number}'"#),
+                    "the adjacent match on the other page",
+                ).await?;
+                requests.push(driver.execute("return window.pageRequests", Vec::new()).await?.json().clone());
+            }
+            assert_no_page_errors(&driver).await?;
+        }
+        assert_eq!(requests, vec![json!(1), json!(2), json!(1), json!(2)]);
+        Ok(())
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
 async fn sorted_question_pages_retry_and_keep_the_sort_when_inspecting() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
@@ -3431,6 +3541,27 @@ async fn sorted_question_pages_retry_and_keep_the_sort_when_inspecting() -> WebD
             "return document.querySelector('.kwic-list[aria-busy=false] .kwic-row .line-number')?.textContent === '21'",
             "the second sorted page",
         ).await?;
+        observed(
+            &driver,
+            r#"const list = document.querySelector('.kwic-list');
+               const rows = [...list.querySelectorAll('.kwic-row')];
+               rows[0].focus();
+               let scans = 0;
+               const query = list.querySelectorAll;
+               list.querySelectorAll = function(selector) {
+                 scans++;
+                 return query.call(this, selector);
+               };
+               const moves = ['End', 'ArrowUp', 'Home', 'ArrowDown'].map(key => {
+                 document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true}));
+                 return rows.indexOf(document.activeElement);
+               });
+               delete list.querySelectorAll;
+               return [moves, rows.filter(row => row.tabIndex === 0).map(row => rows.indexOf(row)), scans]"#,
+            json!([[19, 18, 0, 1], [1], 0]),
+            "keyboard navigation uses the current page order without rescanning the list",
+        )
+        .await?;
         driver.find(By::Css(".kwic-list .kwic-row")).await?.click().await?;
         wait_for(
             &driver,
@@ -3443,6 +3574,20 @@ async fn sorted_question_pages_retry_and_keep_the_sort_when_inspecting() -> WebD
              return [view.returnTo.sort, view.returnTo.after, document.querySelector('.kwic-sort select').value]",
             json!(["match", 20, "match"]),
             "the sorted position in the inspection URL",
+        ).await?;
+        observed(
+            &driver,
+            r#"const input = document.querySelector('#context-size');
+               input.value = '5';
+               input.dispatchEvent(new Event('input'));
+               return ['#close-token', '#document', '#close-inspector'].map(selector => {
+                 const params = new URLSearchParams(document.querySelector(selector).hash.slice(1));
+                 let view = JSON.parse(params.get('view'));
+                 while (view.returnTo) view = view.returnTo;
+                 return [params.get('context'), view.sort, view.after];
+               })"#,
+            json!([["5", "match", 20], ["5", "match", 20], ["5", "match", 20]]),
+            "inspection links retain the current context and sorted page",
         ).await?;
         assert_no_page_errors(&driver).await
     }
@@ -3581,6 +3726,23 @@ async fn by_work_pages_matching_examples_and_offers_one_per_work() -> WebDriverR
         ).await?;
         driver.find(By::Css("[data-work-overview]")).await?.click().await?;
         wait_for(&driver, first_page, "the dense page after closing the overview").await?;
+        observed(
+            &driver,
+            r#"const original = window.fetch;
+               let request;
+               window.fetch = (url, options) => {
+                   if (String(url).includes('/work-samples?')) {
+                       request = {limit:new URL(url).searchParams.get('per_work'), signal:options?.signal};
+                   }
+                   return original(url, options);
+               };
+               document.querySelector('[data-work-overview]').click();
+               document.querySelector('[data-layout=kwic]').click();
+               window.fetch = original;
+               return [request.limit, request.signal?.aborted]"#,
+            json!(["1", true]),
+            "leaving the overview cancels its one-per-document request",
+        ).await?;
         assert_no_page_errors(&driver).await
     }.await;
     driver.quit().await?;
@@ -4072,6 +4234,16 @@ async fn the_document_reader_links_a_works_files_and_drops_the_match_fragment_af
             )
             .await?;
         wait_for(&driver, "return !document.querySelector('#token-source-links').hidden", "the opened match's links").await?;
+        driver.execute(
+            r#"const fetchPage = window.fetch;
+               window.readerPages = [];
+               window.fetch = (url, options) => {
+                   const page = new URL(url, document.baseURI);
+                   if (page.pathname.endsWith('/documents')) window.readerPages.push(page.searchParams.get('document'));
+                   return fetchPage(url, options);
+               };"#,
+            Vec::new(),
+        ).await?;
         driver.find(By::Id("document")).await?.click().await?;
         let reader = |title: &str| {
             format!(
@@ -4112,6 +4284,12 @@ async fn the_document_reader_links_a_works_files_and_drops_the_match_fragment_af
         );
         driver.find(By::Css("[data-reader-document='-1'][href]")).await?.click().await?;
         assert_eq!(wait_for(&driver, &reader("十本の針"), "the previous document").await?, soranoha(""));
+        observed(
+            &driver,
+            "return window.readerPages",
+            json!(["1", "0"]),
+            "the reader reuses the concordance neighbors and fetches each destination once",
+        ).await?;
         assert_no_page_errors(&driver).await
     }
     .await;
@@ -4122,7 +4300,40 @@ async fn the_document_reader_links_a_works_files_and_drops_the_match_fragment_af
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn the_document_reader_follows_a_language_switch_after_loading() -> WebDriverResult<()> {
+async fn closing_the_reader_aborts_a_pending_match_lookup() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_linked_works().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
+        driver.find_all(By::Css(".kwic-row")).await?[0].click().await?;
+        wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "the opened match").await?;
+        driver.find(By::Id("document")).await?.click().await?;
+        wait_for(&driver, "return !!document.querySelector('[data-reader-document][href]')", "an adjacent document").await?;
+        driver.execute(
+            r#"const fetchPage = window.fetch;
+               window.fetch = (url, options) => {
+                   if (new URL(url, document.baseURI).searchParams.get('reader') !== 'match') return fetchPage(url, options);
+                   window.pendingMatch = options ?? {};
+                   return new Promise((_, reject) => options?.signal?.addEventListener('abort', () => reject(options.signal.reason)));
+               };
+               document.querySelector('[data-reader-document][href]').click();"#,
+            Vec::new(),
+        ).await?;
+        wait_for(&driver, "return !!window.pendingMatch", "the destination match request").await?;
+        driver.action_chain().send_keys(Key::Escape).perform().await?;
+        wait_for(&driver, "return !document.querySelector('#token-lab').classList.contains('reading')", "the closed reader").await?;
+        observed(&driver, "return !!window.pendingMatch.signal?.aborted", json!(true), "the browser aborted the abandoned match lookup").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn the_document_reader_relabels_and_handles_a_rapid_reopen() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_linked_works().await;
     let result: WebDriverResult<()> = async {
@@ -4160,6 +4371,34 @@ async fn the_document_reader_follows_a_language_switch_after_loading() -> WebDri
         .await?;
         driver.find(By::Id("language")).await?.click().await?;
         wait_for(&driver, &translated(["Document metadata", "Paragraph", "Document"]), "the reader in English after switching back").await?;
+        driver.execute(
+            r#"const dialog = document.querySelector('#inspector');
+               const fetchPage = window.fetch;
+               window.fetch = (url, options) => {
+                   if (!String(url).includes('/api/read/')) return fetchPage(url, options);
+                   window.readerSignal = options?.signal;
+                   return new Promise((_, reject) => {
+                       options?.signal?.addEventListener('abort', () => reject(options.signal.reason));
+                   });
+               };
+               dialog.addEventListener('close', () => {window.firstClose = true}, {once:true});
+               dialog.close();
+               document.querySelector('#document').click();"#,
+            Vec::new(),
+        ).await?;
+        wait_for(&driver, "return window.firstClose === true", "the delayed close event").await?;
+        observed(
+            &driver,
+            "return [document.querySelector('#inspector').open, window.readerSignal?.aborted]",
+            json!([true, false]),
+            "an earlier close leaves the reopened reader loading",
+        ).await?;
+        driver.find(By::Id("close-inspector")).await?.click().await?;
+        wait_for(
+            &driver,
+            "return window.readerSignal.aborted && !document.querySelector('#document-body').hasChildNodes()",
+            "returning to the results cancels the read and releases the previous text",
+        ).await?;
         assert_no_page_errors(&driver).await
     }
     .await;
@@ -4177,8 +4416,12 @@ async fn the_skip_links_move_focus_and_a_pasted_question_link_runs_without_an_er
     let result: WebDriverResult<()> = async {
         let question = limited_question(&served.base, ENTRY_CATALOG, true);
         driver.goto(&question).await?;
-        wait_for(&driver, "return document.querySelectorAll('.kwic-row').length === 2", "both matches").await?;
-        let address: String = driver.execute("return location.href", Vec::new()).await?.convert()?;
+        let address = wait_for(
+            &driver,
+            "return document.querySelector('#status').textContent === 'Complete' && \
+             document.querySelectorAll('.kwic-row').length === 2 && location.href",
+            "the completed question address with both matches",
+        ).await?;
         for (index, target) in [(0, "question-sentence"), (1, "results")] {
             driver
                 .execute(&format!("document.querySelectorAll('a.skip')[{index}].focus()"), Vec::new())
@@ -4187,7 +4430,7 @@ async fn the_skip_links_move_focus_and_a_pasted_question_link_runs_without_an_er
             observed(
                 &driver,
                 &format!(
-                    "return [document.activeElement.id, location.href === {address:?}, document.querySelector('#error').hidden]"
+                    "return [document.activeElement.id, location.href === {address}, document.querySelector('#error').hidden]"
                 ),
                 json!([target, true, true]),
                 "focus on the skip target with the question address kept and no error",
@@ -4631,14 +4874,22 @@ async fn a_clamped_reading_option_is_announced() -> WebDriverResult<()> {
             "the clamped context",
         )
         .await?;
-        driver
-            .execute(
-                "const input = document.querySelector('#context-size'); input.value = '8'; \
-                 input.dispatchEvent(new Event('input')); input.dispatchEvent(new Event('change'));",
-                Vec::new(),
-            )
-            .await?;
-        observed(&driver, "return document.querySelector('#reading-clamp').textContent", json!(""), "an in-range context").await?;
+        observed(
+            &driver,
+            r#"const input = document.querySelector('#context-size');
+               const status = document.querySelector('#status').firstChild;
+               const query = document.querySelector('.query-tools-detail pre').firstChild;
+               input.value = '8';
+               input.dispatchEvent(new Event('input'));
+               input.dispatchEvent(new Event('change'));
+               const context = url => new URLSearchParams(url.hash.slice(1)).get('context');
+               return [document.querySelector('#reading-clamp').textContent,
+                       context(location), context(document.querySelector('.kwic-row[href]')),
+                       status.isConnected, query.isConnected]"#,
+            json!(["", "8", "8", true, true]),
+            "context updates the address and match links without replacing the status or query",
+        )
+        .await?;
         assert_no_page_errors(&driver).await
     }
     .await;
@@ -4745,19 +4996,19 @@ async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebD
     let driver = driver().await?;
     let text = "猫".repeat(14 * 1024);
     let artifact = support::build_artifact_with_metadata(
-        (0..30)
+        (0..101)
             .map(|document| {
                 let sentence = vec![TokenInfo::default().with_orth(&text).with_lemma("cat")];
                 ("doc.md", document, false, vec![sentence])
             })
             .collect(),
         Vec::new(),
-        (0..30).map(|_| Box::default()).collect(),
+        (0..101).map(|_| Box::default()).collect(),
     );
     let served = serve_artifact(
         artifact,
         CATALOG,
-        |artifact, table| write_table(artifact, table, 30),
+        |artifact, table| write_table(artifact, table, 101),
         &[],
     )
     .await;
@@ -4778,12 +5029,59 @@ async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebD
         )
         .await?;
         assert!(driver.find(By::Css(".pattern-picker [data-pattern='second']")).await?.is_displayed().await?);
+        driver.execute(
+            r#"const fetchPage = window.fetch;
+               window.pageRequests = [];
+               window.fetch = (url, options) => {
+                   const page = new URL(url, document.baseURI);
+                   if (page.pathname.endsWith('/documents')) window.pageRequests.push(page.searchParams.get('pattern'));
+                   return fetchPage(url, options);
+               };"#,
+            Vec::new(),
+        ).await?;
         driver.find(By::Css(".pattern-picker [data-pattern='second']")).await?.click().await?;
         let second_page = "return document.querySelector('#status').textContent === 'Complete' && \
              document.querySelector('[data-pattern=second]')?.getAttribute('aria-pressed') === 'true' && \
              document.querySelector('.kwic-list')?.getAttribute('aria-busy') === 'false' && \
              document.querySelectorAll('.kwic-row').length > 0";
         wait_for(&driver, second_page, "the second pattern's concordance").await?;
+        observed(
+            &driver,
+            "return window.pageRequests",
+            json!(["second"]),
+            "selecting another pattern fetches its concordance once",
+        ).await?;
+        observed(
+            &driver,
+            r#"const picker = document.querySelector('.pattern-picker');
+               const source = document.querySelector('.query-tools-detail pre').firstChild;
+               const button = picker.querySelector('[aria-pressed=true]');
+               button.focus();
+               const observer = new MutationObserver(() => {});
+               const observe = {subtree:true, childList:true, attributes:true, characterData:true};
+               observer.observe(picker, observe);
+               const navigation = new MutationObserver(() => {});
+               for (const el of document.querySelectorAll('.document-nav, .document-pages')) {
+                   navigation.observe(el, observe);
+               }
+               const next = document.querySelector('[data-page-step="1"]');
+               const behavior = document.querySelector('#behavior');
+               behavior.value = 'compare';
+               behavior.dispatchEvent(new Event('change'));
+               return [observer.takeRecords().length, picker.querySelector('[aria-pressed=true]').dataset.pattern,
+                       document.activeElement === button, source.isConnected,
+                       navigation.takeRecords().filter(change => change.attributeName !== 'href').length,
+                       new URLSearchParams(next.hash.slice(1)).get('behavior')]"#,
+            json!([0, "second", true, true, 0, "compare"]),
+            "comparison updates navigation targets while preserving controls, focus and query text",
+        ).await?;
+        driver.find(By::Css(".document-jump")).await?.click().await?;
+        driver.find(By::Css("[data-titles='1']")).await?.click().await?;
+        wait_for(
+            &driver,
+            "return document.querySelector('.document-finder span').textContent === '101–101 / 101'",
+            "the second pattern's last title",
+        ).await?;
         driver.refresh().await?;
         wait_for(&driver, second_page, "the same concordance after reload").await?;
         driver.goto(format!("{root}#{query}&focus=second")).await?;
@@ -4799,6 +5097,28 @@ async fn a_completed_search_over_the_preview_budget_pages_each_pattern() -> WebD
         assert_no_page_errors(&driver).await
     }
     .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn question_search_survives_full_session_storage() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
+        wait_for(&driver, "return !!document.querySelector('.result-panel .kwic-row') && document.querySelector('#status-dot').classList.contains('complete')", "the first search").await?;
+        driver.execute(r#"
+          window.firstRun = document.querySelector('.result-panel').dataset.run;
+          Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+          document.querySelector('#query-form').requestSubmit();
+        "#, vec![]).await?;
+        wait_for(&driver, "return !document.querySelector('#error').hidden || (document.querySelector('.result-panel')?.dataset.run !== firstRun && document.querySelector('#status-dot').classList.contains('complete') && !!document.querySelector('.result-panel .kwic-row'))", "a new result despite the full quota").await?;
+        observed(&driver, "return document.querySelector('#error').hidden", json!(true), "storage failure does not fail the search").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
     driver.quit().await?;
     served.server.abort();
     result
@@ -5220,6 +5540,69 @@ async fn a_folded_key_lists_and_reads_each_exact_surface() -> WebDriverResult<()
         observed(&driver, PAGE_ERRORS, json!([]), "page errors").await
     }
     .await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn workbench_pages_keep_only_visible_rows_and_inspect_original_ordinals()
+-> WebDriverResult<()> {
+    let driver = driver().await?;
+    let artifact = support::build_artifact(
+        (0..205)
+            .map(|i| {
+                let word = if i % 2 == 0 {
+                    format!("猫{i:03}<&>")
+                } else {
+                    "犬".to_owned()
+                };
+                (
+                    "doc.md",
+                    i,
+                    false,
+                    vec![vec![TokenInfo::default().with_orth(&word).with_pos("NOUN")]],
+                )
+            })
+            .collect(),
+    );
+    let served = serve_artifact(artifact, CATALOG, |a, t| write_table(a, t, 205), &[]).await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(format!("{}workbench", served.base.trim_end_matches("frequencies"))).await?;
+        wait_for(&driver, "return !!document.querySelector('#corpus-editor .cm-content')", "the editor").await?;
+        driver.execute(r#"
+          const source = document.querySelector('#corpus-pattern');
+          source.value = 'n := [upos=NOUN].';
+          source.dispatchEvent(new Event('input', {bubbles:true}));
+        "#, vec![]).await?;
+        wait_for(&driver,"return document.querySelectorAll('.kwic-row').length === 100", "bounded first page").await?;
+        observed(&driver, r#"
+          const list = document.querySelector('[data-ranked-list="surface"]');
+          const initial = list.querySelectorAll('.surface-filter').length;
+          const search = list.querySelector('[data-ranked-search]');
+          search.value = '猫204';
+          search.dispatchEvent(new Event('input', {bubbles:true}));
+          const tail = list.querySelector('[data-ranked-entry]:not([hidden]) .surface-filter');
+          return [initial, tail.querySelector('[lang]').textContent, tail.dataset.variation];
+        "#, json!([19,"猫204<&>","103"]), "the full surface vocabulary is searchable with stable identifiers").await?;
+        driver.execute("document.querySelector('[data-page-next]').click()", vec![]).await?;
+        wait_for(&driver,"return document.activeElement.dataset.hitOrdinal === '100'", "focus on the next page").await?;
+        driver.execute("document.activeElement.click()", vec![]).await?;
+        wait_for(&driver, "return !!document.querySelector('[data-reference-ordinal=\"100\"]')","inspection on page two").await?;
+        driver.execute(r#"
+          const order = document.querySelector('[data-kwic-sort-direction]');
+          order.value = "descending";
+          order.dispatchEvent(new Event("change", {bubbles:true}));
+          const search = document.querySelector('[data-kwic-search]');
+          search.value = '犬';
+          search.dispatchEvent(new Event('input', {bubbles:true}));
+        "#, vec![]).await?;
+        wait_for(&driver,"return document.querySelector('.kwic-row')?.dataset.hitOrdinal === '203' && !document.querySelector('.kwic-row[aria-selected=true]')", "last filter wins").await?;
+        driver.execute("document.querySelector('[data-page-next]').click()", vec![]).await?;
+        wait_for(&driver,"return document.querySelectorAll('.kwic-row').length === 2 && document.activeElement.dataset.hitOrdinal === '3'", "the filtered last page").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
     driver.quit().await?;
     served.server.abort();
     result

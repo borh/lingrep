@@ -20,16 +20,18 @@ export function parseView(text) {
     }
     throw new Error('The saved reading location is invalid. Open a new question.');
 }
-export function locationHash(params, evidence, view) {
+export function viewLinks(params, evidence) {
     const hash = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
     if (evidence)
         hash.set('evidence', evidence);
-    hash.set('view', JSON.stringify(view));
-    return '#' + hash.toString();
+    return (view) => {
+        hash.set('view', JSON.stringify(view));
+        return '#' + hash.toString();
+    };
 }
 export function locationURL(base, params, evidence, view) {
     const url = new URL(base);
-    url.hash = locationHash(params, evidence, view);
+    url.hash = viewLinks(params, evidence)(view);
     return url.href;
 }
 const pageEntries = ['question', 'evidence', 'view', 'sections', 'attempt', 'metadata', 'raw', 'context', 'lines'];
@@ -180,12 +182,21 @@ export function parseEntryLines(text) {
 /** A listed line read as a concordance line from its sentence's `tokens`: up to `context` tokens on each side of its span, the span's text, the whole line's text, and the role words outside the span by token index. A line without a span spans its role words. */
 export function entryContext(tokens, line, context) {
     const start = line.start ?? Math.min(...line.roles.map(role => role.start)), end = line.end ?? Math.max(...line.roles.map(role => role.end));
+    const from = Math.max(0, start - context), to = Math.min(tokens.length, end + context);
     const bound = new Map();
-    for (const role of line.roles)
-        for (let index = role.start; index < role.end; index++)
-            if (index < start || index >= end)
-                bound.set(index, [...(bound.get(index) ?? []), role.name]);
-    const from = context ? Math.max(0, start - context) : start;
+    const mark = (first, last, name) => {
+        for (let index = first; index < last; index++) {
+            const names = bound.get(index);
+            if (names)
+                names.push(name);
+            else
+                bound.set(index, [name]);
+        }
+    };
+    for (const role of line.roles) {
+        mark(Math.max(from, role.start), Math.min(start, to, role.end), role.name);
+        mark(Math.max(end, role.start), Math.min(to, role.end), role.name);
+    }
     return { left: tokens.slice(from, start), hit: textOf(tokens.slice(start, end)), right: tokens.slice(end, end + context), text: textOf(tokens.slice(from, end + context)), bound };
 }
 /** The frequency view address to return to, or null unless `value` is a relative `frequencies` address. */

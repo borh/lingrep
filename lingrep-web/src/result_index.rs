@@ -8,7 +8,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Connection, QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 use tempfile::TempDir;
 
-use crate::snapshot::{MatchRef, PatternKey};
+use crate::snapshot::{MatchRef, PatternDescriptor, PatternKey};
 #[cfg(test)]
 use lingrep_core::spill::TempBudget;
 use lingrep_core::spill::TempReservation;
@@ -19,7 +19,7 @@ pub(crate) const SERVER_DISK_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
 const RECORD_BYTES: usize = 1024 * 1024;
 const BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const BUFFER_ROWS: usize = 256;
-const SORT_BATCH_ROWS: i64 = 64;
+const SORT_BATCH_ROWS: usize = 64;
 const PAGE_BYTES: u64 = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -308,13 +308,24 @@ impl ResultIndex {
         document: Option<u64>,
         after: i64,
     ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
+        self.scan_after(pattern, document, after, SORT_BATCH_ROWS)
+            .await
+    }
+
+    pub(crate) async fn scan_after(
+        &self,
+        pattern: PatternKey,
+        document: Option<u64>,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<ResultOccurrence>, ResultIndexError> {
         let mut query = QueryBuilder::new("SELECT sequence, document, payload FROM matches WHERE ");
         self::scope(&mut query, pattern, document)?;
         query
             .push(" AND sequence > ")
             .push_bind(after)
             .push(" ORDER BY sequence LIMIT ")
-            .push_bind(SORT_BATCH_ROWS);
+            .push_bind(integer(limit as u64)?);
         query
             .build()
             .fetch_all(&self.pool)
@@ -333,43 +344,71 @@ impl ResultIndex {
         after: i64,
         limit: usize,
     ) -> Result<ResultPage, ResultIndexError> {
+        self.page_with_pattern_total(pattern, document, after, limit, None)
+            .await
+    }
+
+    pub(crate) async fn completed_page(
+        &self,
+        pattern: &PatternDescriptor,
+        document: Option<u64>,
+        after: i64,
+        limit: usize,
+    ) -> Result<ResultPage, ResultIndexError> {
+        self.page_with_pattern_total(
+            pattern.key,
+            document,
+            after,
+            limit,
+            Some(pattern.exact_total),
+        )
+        .await
+    }
+
+    async fn page_with_pattern_total(
+        &self,
+        pattern: PatternKey,
+        document: Option<u64>,
+        after: i64,
+        limit: usize,
+        pattern_total: Option<u64>,
+    ) -> Result<ResultPage, ResultIndexError> {
         if after < -1 {
             return Err(ResultIndexError::InvalidPosition);
         }
-        let limit = limit.max(1);
-        let matches_total = self.count(pattern, document).await?;
-        let limit = limit.min(usize::try_from(matches_total).unwrap_or(usize::MAX).max(1));
-        let mut query = QueryBuilder::new("SELECT COUNT(*) FROM matches WHERE ");
-        scope(&mut query, pattern, document)?;
-        query.push(" AND sequence <= ").push_bind(after);
-        let start: i64 = query
-            .build_query_scalar()
-            .fetch_one(&self.pool)
-            .await
-            .map_err(database)?;
-        let mut query = QueryBuilder::new("SELECT sequence, document, payload FROM matches WHERE ");
-        scope(&mut query, pattern, document)?;
-        query
-            .push(" AND sequence > ")
-            .push_bind(after)
-            .push(" ORDER BY sequence LIMIT ")
-            .push_bind((limit + 1) as i64);
-        let mut rows = query
-            .build()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(database)?
-            .into_iter()
-            .map(occurrence)
-            .collect::<Result<Vec<_>, _>>()?;
-        let next = if rows.len() > limit {
-            rows.truncate(limit);
+        let matches_total = match (document, pattern_total) {
+            (None, Some(total)) => total,
+            _ => self.count(pattern, document).await?,
+        };
+        let limit = limit
+            .max(1)
+            .min(usize::try_from(matches_total).unwrap_or(usize::MAX));
+        let start = if after == -1 || matches_total == 0 {
+            0
+        } else {
+            let mut query = QueryBuilder::new("SELECT COUNT(*) FROM matches WHERE ");
+            scope(&mut query, pattern, document)?;
+            query.push(" AND sequence <= ").push_bind(after);
+            query
+                .build_query_scalar::<i64>()
+                .fetch_one(&self.pool)
+                .await
+                .map_err(database)? as u64
+        };
+        let rows = if start == matches_total {
+            Vec::new()
+        } else {
+            self.scan_after(pattern, document, after, limit).await?
+        };
+        let next = if start + (rows.len() as u64) < matches_total {
             rows.last().map(|row| row.sequence)
         } else {
             None
         };
         let previous = if start == 0 {
             None
+        } else if start <= limit as u64 {
+            Some(-1)
         } else {
             let mut query = QueryBuilder::new("SELECT sequence FROM matches WHERE ");
             scope(&mut query, pattern, document)?;
@@ -390,7 +429,7 @@ impl ResultIndex {
         Ok(ResultPage {
             rows,
             matches_total,
-            start: start as u64,
+            start,
             previous,
             next,
         })
@@ -423,10 +462,14 @@ impl ResultIndex {
         pattern: PatternKey,
         document: Option<u64>,
     ) -> Result<u64, ResultIndexError> {
-        let mut query = QueryBuilder::new("SELECT COUNT(*) FROM matches WHERE ");
-        scope(&mut query, pattern, document)?;
-        let count: i64 = query
-            .build_query_scalar()
+        if let Some(document) = document {
+            return Ok(self
+                .document_entry(pattern, document)
+                .await?
+                .map_or(0, |row| row.matches));
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM matches WHERE pattern = ?")
+            .bind(pattern.index() as i64)
             .fetch_one(&self.pool)
             .await
             .map_err(database)?;
@@ -453,17 +496,20 @@ impl ResultIndex {
         offset: u64,
         limit: usize,
     ) -> Result<DocumentPage, ResultIndexError> {
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM documents WHERE pattern = ?")
-            .bind(pattern.index() as i64)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(database)?;
-        let rows = sqlx::query("SELECT document, first_sequence, first_sentence, matches FROM documents WHERE pattern = ? ORDER BY first_sequence LIMIT ? OFFSET ?").bind(pattern.index() as i64).bind(limit.clamp(1, 100) as i64).bind(integer(offset)?).fetch_all(&self.pool).await.map_err(database)?;
-        let documents = rows.into_iter().map(result_document).collect();
         Ok(DocumentPage {
-            documents,
-            total: total as u64,
+            total: self.document_count(pattern).await?,
+            documents: self.documents_at(pattern, offset, limit).await?,
         })
+    }
+
+    pub(crate) async fn documents_at(
+        &self,
+        pattern: PatternKey,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Vec<ResultDocument>, ResultIndexError> {
+        let rows = sqlx::query("SELECT document, first_sequence, first_sentence, matches FROM documents WHERE pattern = ? ORDER BY first_sequence LIMIT ? OFFSET ?").bind(pattern.index() as i64).bind(limit.clamp(1, 100) as i64).bind(integer(offset)?).fetch_all(&self.pool).await.map_err(database)?;
+        Ok(rows.into_iter().map(result_document).collect())
     }
 
     /// Returns up to 100 documents after the exclusive first-occurrence sequence.
@@ -507,6 +553,26 @@ impl ResultIndex {
         .await
         .map_err(database)?;
         Ok(row.map(result_document))
+    }
+
+    pub(crate) async fn adjacent_documents(
+        &self,
+        pattern: PatternKey,
+        document: u64,
+    ) -> Result<(Option<u64>, Option<u64>), ResultIndexError> {
+        let (previous, next) = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+            "SELECT \
+                (SELECT document FROM documents WHERE pattern = ?1 AND first_sequence < d.first_sequence ORDER BY first_sequence DESC LIMIT 1), \
+                (SELECT document FROM documents WHERE pattern = ?1 AND first_sequence > d.first_sequence ORDER BY first_sequence ASC LIMIT 1) \
+             FROM documents AS d WHERE d.pattern = ?1 AND d.document = ?2",
+        )
+        .bind(pattern.index() as i64)
+        .bind(integer(document)?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database)?
+        .unwrap_or_default();
+        Ok((previous.map(|v| v as u64), next.map(|v| v as u64)))
     }
 
     /// Returns `(position, previous_document, next_document)` in `first_sequence` order
@@ -1282,6 +1348,35 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
+        for document in [None, Some(0), Some(1), Some(3)] {
+            let expected: Vec<_> = all
+                .iter()
+                .filter(|r| r.sequence % 2 == 0 && document.is_none_or(|d| r.document_ordinal == d))
+                .cloned()
+                .collect();
+            for after in -1..=8 {
+                for limit in [0_usize, 1, 2, usize::MAX] {
+                    let page = index.page(p, document, after, limit).await.unwrap();
+                    let start = expected.partition_point(|r| r.sequence as i64 <= after);
+                    let end = start.saturating_add(limit.max(1)).min(expected.len());
+                    assert_eq!(page.rows, expected[start..end]);
+                    assert_eq!(page.matches_total, expected.len() as u64);
+                    assert_eq!(page.start, start as u64);
+                    let previous = (start > 0).then(|| {
+                        expected[..start]
+                            .iter()
+                            .rev()
+                            .nth(limit.max(1))
+                            .map_or(-1, |r| r.sequence as i64)
+                    });
+                    assert_eq!(page.previous, previous);
+                    assert_eq!(
+                        page.next,
+                        (end < expected.len()).then(|| expected[end - 1].sequence)
+                    );
+                }
+            }
+        }
         let path = index.directory.path().to_owned();
         assert!(path.exists());
         drop(index);
@@ -1380,6 +1475,15 @@ mod tests {
             index.document_neighbors(p, 3).await.unwrap(),
             (2, Some(20), None)
         );
+
+        for (document, first_sequence) in [(10, 0), (20, 2), (30, 3)] {
+            let (_, previous, next) = index.document_neighbors(p, first_sequence).await.unwrap();
+            assert_eq!(
+                index.adjacent_documents(p, document).await.unwrap(),
+                (previous, next)
+            );
+        }
+        assert_eq!(index.adjacent_documents(p, 99).await.unwrap(), (None, None));
 
         let counts = index.document_matches(p, &[30, 10, 99]).await.unwrap();
         assert_eq!(counts.get(&10), Some(&2));

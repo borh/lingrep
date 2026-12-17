@@ -1,5 +1,5 @@
 import {attributeMembers,basicAttributeKeys,surfaceOf} from './model.js';
-import type {Token,MatchRecord,Locale,SentenceSpan} from './model.js';
+import type {Token,MatchRecord,Locale,SentenceSpan,GraphNode} from './model.js';
 
 /** A word the match binds: the span, every capture, and every word a `where` clause binds, as `ling matches --evidence` lists them. */
 export interface EvidenceWord { readonly index:number; readonly roles:readonly string[]; readonly inSpan:boolean; }
@@ -49,11 +49,30 @@ export function matchValues(row:Pick<MatchRecord,'graph_bindings'|'key'|'capture
 }
 
 export function evidenceWords(row:Row,length:number):EvidenceWord[] {
-  const roles=new Map<number,Set<string>>();
-  const add=(index:number,role?:string)=>{if(!Number.isSafeInteger(index)||index<0||index>=length)return;const set=roles.get(index)??new Set();if(role)set.add(role);roles.set(index,set);};
-  for(let index=row.span.start;index<row.span.end;index++)add(index);
-  for(const capture of row.captures??[])for(let index=capture.span.start;index<capture.span.end;index++)add(index,capture.name);
-  const bind=(node:{node_kind:string;token_index?:number},role:string)=>{if(node.node_kind==='word'&&node.token_index!==undefined)add(node.token_index,role);};
+  return evidenceIn(row,0,length);
+}
+
+function evidenceIn(row:Row,from:number,to:number):EvidenceWord[] {
+  if (from >= to) return [];
+  const roles = new Map<number,Set<string>>();
+  const add = (index:number,role?:string) => {
+    if (!Number.isSafeInteger(index) || index < from || index >= to) return;
+    let names = roles.get(index);
+    if (!names) {
+      names = new Set();
+      roles.set(index,names);
+    }
+    if (role) names.add(role);
+  };
+  const span = ({start,end}:Row['span'],role?:string) => {
+    const stop = Math.min(end,to);
+    for (let index=Math.max(start,from); index<stop; index++) add(index,role);
+  };
+  span(row.span);
+  for (const capture of row.captures??[]) span(capture.span,capture.name);
+  const bind = (node:GraphNode,role:string) => {
+    if (node.node_kind==='word' && node.token_index!==undefined) add(node.token_index,role);
+  };
   for(const binding of row.graph_bindings??[]){
     if(binding.binding_kind==='node')bind(binding.node,binding.name);
     else if(binding.binding_kind==='edge'){bind(binding.head,`${binding.name}.head`);bind(binding.dependent,`${binding.name}.dependent`);}
@@ -137,8 +156,12 @@ export function verticalArcs(tokens:readonly Token[],words:readonly EvidenceWord
 }
 
 /** The context words a match binds outside its span, by sentence token index, with their roles. */
-export function boundOutside(row:Row,length:number):ReadonlyMap<number,readonly string[]> {
-  return new Map(evidenceWords(row,length).filter(word=>!word.inSpan&&word.roles.length).map(word=>[word.index,word.roles]));
+export function boundOutside(row:Row,from:number,to:number):ReadonlyMap<number,readonly string[]> {
+  const bound = new Map<number,readonly string[]>();
+  if (!row.captures?.length && !row.graph_bindings?.length) return bound;
+  for (const word of evidenceIn(row,from,row.span.start)) if (word.roles.length) bound.set(word.index,word.roles);
+  for (const word of evidenceIn(row,row.span.end,to)) if (word.roles.length) bound.set(word.index,word.roles);
+  return bound;
 }
 
 export type DependencyView='bunsetsu'|'words'|'vertical';
@@ -211,7 +234,7 @@ const KEY_NAMES:Readonly<Record<string,Readonly<Record<Locale,string>>>>={
 };
 /** Token `index`'s details as the evidence table words them: `dep.head` as the head's word and number (`root` at the root) and other values by their names in `names`. */
 export function tokenDetails(tokens:readonly Token[],index:number,row:Row,names:ValueNames|undefined,locale:Locale,root:string):TokenDetails {
-  const attributes=tokens[index].attributes,word=evidenceWords(row,tokens.length).find(word=>word.index===index);
+  const attributes=tokens[index].attributes,word=evidenceIn(row,index,index+1)[0];
   const detail=(key:string):DetailRow=>({key,name:KEY_NAMES[key]?.[locale]??null,values:attributeMembers(attributes[key]).map(value=>({value,gloss:key==='dep.head'?(value==='0'?root:headLabel(tokens,index)):valueName(names,key,value,locale)}))});
   const basics=basicAttributeKeys(attributes).map(detail),keys=Object.keys(attributes);
   return {place:word?.inSpan?'span':word?.roles.length?'bound':'outside',roles:word?.roles??[],basics,all:keys.length>basics.length?keys.map(detail):null};

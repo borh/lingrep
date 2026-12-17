@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { begin, receive, receiveUpdate, visible } from './state.mjs';
+import { begin, receive, applyUpdate, visible } from './state.mjs';
 import { runningSnapshot, parseUpdate } from './model.js';
 const attempt = id => runningSnapshot(id,{source:'pattern',dataset:'author',where:''});
 const fields = id => { const { rows: _, ...patch } = attempt(id); return patch; };
@@ -37,39 +37,40 @@ test('only completion replaces the result shown under the keep-completed behavio
 
 test('incremental updates preserve omitted counts and share unchanged example records',()=>{
   const row={sequence:1,pattern:'p',span:{start:0,end:1},corpus_sentence_ordinal:3,document_ordinal:2,source_name:'work',surface:'か',tokens:[{index:0,attributes:{text:'か'}}]};
-  const current=begin({current:null,previous:null,completed:null},attempt('stream'));
-  const first=receiveUpdate(current,parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{...fields('stream'),version:1,counts:{p:1,q:0}},append:{p:[row]}})));
-  const second=receiveUpdate(first,{id:'stream',reset:false,patch:{version:2,counts:{p:2},received:2},append:{p:[{...row,sequence:2}]}});
-  assert.deepEqual(second.current.counts,{p:2,q:0});
-  assert.equal(second.current.rows.p[0],first.current.rows.p[0]);
-  const progress=receiveUpdate(second,{id:'stream',reset:false,patch:{notices:['n']},append:{}});
-  assert.equal(progress.current.rows,second.current.rows);
-  const final=receiveUpdate(progress,{id:'stream',reset:false,patch:{phase:'complete',version:3},append:{}});
-  assert.equal(final.completed,final.current);
-  assert.equal(receiveUpdate(final,{id:'stream',reset:false,patch:{phase:'failed',version:4},append:{}}),final);
-  assert.equal(receiveUpdate(second,{id:'stream',reset:false,patch:{version:2},append:{p:[row]}}),second);
-  assert.equal(receiveUpdate(second,{id:'older',reset:true,patch:{version:99},append:{}}),second);
+  const current=attempt('stream');
+  const first=applyUpdate(current,parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{...fields('stream'),version:1,counts:{p:1,q:0}},append:{p:[row]}})));
+  const second=applyUpdate(first,{id:'stream',reset:false,patch:{version:2,counts:{p:2},received:2},append:{p:[{...row,sequence:2}]}});
+  assert.deepEqual(second.counts,{p:2,q:0});
+  assert.equal(second.rows.p[0],first.rows.p[0]);
+  const progress=applyUpdate(second,{id:'stream',reset:false,patch:{notices:['n']},append:{}});
+  assert.equal(progress.rows,second.rows);
+  const final=applyUpdate(progress,{id:'stream',reset:false,patch:{phase:'complete',version:3},append:{}});
+  assert.equal(final.phase,'complete');
+  assert.equal(applyUpdate(final,{id:'stream',reset:false,patch:{phase:'failed',version:4},append:{}}),final);
+  assert.equal(applyUpdate(second,{id:'stream',reset:false,patch:{version:2},append:{p:[row]}}),second);
+  assert.equal(applyUpdate(second,{id:'older',reset:true,patch:{version:99},append:{}}),second);
 });
 
 test('stream updates reject changed query identity and invalid example records',()=>{
-  const current=begin(initial,attempt('stream'));
-  assert.throws(()=>receiveUpdate(current,{id:'stream',reset:false,patch:{source:'another query'},append:{}}),/identity/);
+  const current=attempt('stream');
+  assert.throws(()=>applyUpdate(current,{id:'stream',reset:false,patch:{source:'another query'},append:{}}),/identity/);
   assert.throws(()=>parseUpdate(JSON.stringify({id:'stream',reset:true,patch:{version:1},append:{p:[{sequence:1}]}})),/match records/);
 });
 
 test('pattern names that match object properties retain their example records',()=>{
   const row={sequence:1,pattern:'constructor',span:{start:0,end:1},corpus_sentence_ordinal:3,document_ordinal:2,source_name:'work',surface:'か',tokens:[{index:0,attributes:{text:'か'}}]};
-  const current=begin({current:null,previous:null,completed:null},attempt('stream'));
-  const initial=receiveUpdate(current,{id:'stream',reset:true,patch:{version:1},append:{}});
-  const state=receiveUpdate(initial,{id:'stream',reset:false,patch:{version:2,definitions:['constructor'],counts:{constructor:1}},append:{constructor:[row]}});
-  assert.deepEqual(state.current.rows.constructor,[row]);
+  const current=attempt('stream');
+  const initial=applyUpdate(current,{id:'stream',reset:true,patch:{version:1},append:{}});
+  const state=applyUpdate(initial,{id:'stream',reset:false,patch:{version:2,definitions:['constructor'],counts:{constructor:1}},append:{constructor:[row]}});
+  assert.deepEqual(state.rows.constructor,[row]);
 });
 
 
 test('search notices survive progress patches and remain attached to retained evidence',()=>{
-  const first=receiveUpdate(begin({current:null,previous:null,completed:null},attempt('warned')),parseUpdate(JSON.stringify({id:'warned',reset:true,patch:{version:1,notices:['Attribute dep.rel is unavailable.','2 oversized sentences were omitted.']},append:{}})));
-  const completed=receiveUpdate(first,{id:'warned',reset:false,patch:{version:2,phase:'complete'},append:{}});
-  const replacement=begin(completed,attempt('replacement'));
+  const current=attempt('warned');
+  const first=applyUpdate(current,parseUpdate(JSON.stringify({id:'warned',reset:true,patch:{version:1,notices:['Attribute dep.rel is unavailable.','2 oversized sentences were omitted.']},append:{}})));
+  const completed=applyUpdate(first,{id:'warned',reset:false,patch:{version:2,phase:'complete'},append:{}});
+  const replacement=begin(receive(begin(initial,current),completed),attempt('replacement'));
   assert.deepEqual(visible(replacement,'keep').notices,['Attribute dep.rel is unavailable.','2 oversized sentences were omitted.']);
   for(const notices of ['warning',[7],[null],{}])assert.throws(()=>parseUpdate(JSON.stringify({id:'warned',reset:false,patch:{notices},append:{}})),/notices/);
 });

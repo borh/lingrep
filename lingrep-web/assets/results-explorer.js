@@ -1,4 +1,5 @@
-import { t, onLocaleChange } from "./i18n.js";
+import { clearReading, loadReading, readerHistory, readingScope, readingTarget } from "./reader.js";
+import { t, localize, onLocaleChange } from "./i18n.js";
 import { count, count as formatCount } from "./numbers.js";
 export const KWIC_PAGE_SIZES = Object.freeze([50, 100, 250, 500, 1000]);
 export const DEFAULT_KWIC_PAGE_SIZE = 100;
@@ -842,7 +843,14 @@ class KwicProjection {
   #filters;
   #pageIndex = 0;
   #pageSize;
-  #filteredRows = [];
+  #total = 0;
+  #loaded = "page=0&size=100";
+  #pending;
+
+  cancel() {
+    this.#pending?.abort();
+    this.#pending = undefined;
+  }
 
   constructor(grid) {
     this.#grid = grid;
@@ -873,7 +881,7 @@ class KwicProjection {
   }
 
   changePage(action) {
-    const pageCount = Math.max(1, Math.ceil(this.#filteredRows.length / this.#pageSize));
+    const pageCount = Math.max(1, Math.ceil(this.#total / this.#pageSize));
     const next = transitionPageState(
       { pageIndex: this.#pageIndex, pageSize: this.#pageSize },
       { pageCount, ...action },
@@ -882,7 +890,63 @@ class KwicProjection {
     this.#pageSize = next.pageSize;
   }
 
-  firstRow() { return this.#filteredRows[this.#pageIndex * this.#pageSize]; }
+  loadPage(detail, controller) {
+    const grid = this.#grid;
+    if (!grid.dataset.pageUrl) return;
+    const { surface, section, occurrence } = this.#filters;
+    const body = new URLSearchParams({ page: this.#pageIndex, size: this.#pageSize });
+    const query = detail.querySelector("[data-kwic-search]").value.trim();
+    const sort = detail.querySelector("[data-kwic-sort]").value;
+    if (query) body.set("q", query);
+    if (sort !== "original") body.set("sort", sort);
+    if (detail.querySelector("[data-kwic-sort-direction]").value === "descending") body.set("descending", "true");
+    if (surface !== "all") body.set("surface", surface);
+    if (section !== "all") body.set("section", section);
+    if (occurrence !== "all") body.set("chained", occurrence === "chained");
+    const key = body.toString();
+    if (this.#pending?.key === key) return this.#pending.promise;
+    this.cancel();
+    grid.removeAttribute("aria-busy");
+    grid.hidden = false;
+    detail.querySelector("[data-page-retry]")?.remove();
+    if (key === this.#loaded) return;
+    const request = new AbortController();
+    grid.setAttribute("aria-busy", "true");
+    request.key = key;
+    this.#pending = request;
+    request.promise = fetch(grid.dataset.pageUrl, { method: "POST", body, signal: request.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error(response.status);
+        const html = await response.text();
+        if (request.signal.aborted || !grid.isConnected) return false;
+        const table = document.createElement("table");
+        table.innerHTML = html;
+        const next = table.tBodies[0];
+        if (!next?.hasAttribute("data-total")) throw new Error("Missing concordance");
+        replacePage(controller, next);
+        this.#pageIndex = Number(next.dataset.page);
+        this.#loaded = key;
+        return true;
+      }).catch(() => {
+        if (request.signal.aborted || !grid.isConnected) return false;
+        clearHitSelection(detail);
+        grid.hidden = true;
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.dataset.pageRetry = "";
+        retry.dataset.i18n = "detail.retry_page";
+        retry.textContent = t("detail.retry_page");
+        retry.onclick = () => applyRowFilters(detail);
+        grid.before(retry);
+        return false;
+      }).finally(() => {
+        if (this.#pending === request) {
+          this.#pending = undefined;
+          grid.removeAttribute("aria-busy");
+        }
+      });
+    return request.promise;
+  }
 
   project() {
     const grid = this.#grid;
@@ -890,11 +954,18 @@ class KwicProjection {
     const { surface, section, occurrence } = this.#filters;
     const query = detail.querySelector("[data-kwic-search]")?.value.trim() ?? "";
     const originalRows = [...detail.querySelectorAll(".kwic-row")];
+    if (grid.dataset.pageUrl) {
+      this.#total = Number(grid.tBodies[0].dataset.total ?? detail.dataset.retainedCount);
+      const start = this.#pageIndex * this.#pageSize;
+      const page = { pageIndex: this.#pageIndex, pageCount: Math.max(1, Math.ceil(this.#total / this.#pageSize)),
+        start, end: start + originalRows.length, rows: originalRows };
+      return { rows: originalRows, total: this.#total, page, textQuery: query };
+    }
     const rows = sortKwicRows(originalRows,
       detail.querySelector("[data-kwic-sort]")?.value ?? "original",
       detail.querySelector("[data-kwic-sort-direction]")?.value === "descending");
     if (rows.some((row, index) => row !== originalRows[index])) grid.tBodies[0].append(...rows);
-    this.#filteredRows = rows.filter(row => {
+    const filteredRows = rows.filter(row => {
       const sectionIds = (row.dataset.sectionIds ?? "").split(" ").filter(Boolean);
       const text = query === "" ? "" : (row.querySelector(".kwic-sentence")?.textContent ?? "");
       return visibleForVariation(row.dataset.variation, surface)
@@ -902,9 +973,10 @@ class KwicProjection {
         && visibleForOccurrence(row.dataset.inChain, occurrence)
         && visibleForQuery(text, query);
     });
-    const page = pageProjection(this.#filteredRows, this.#pageIndex, this.#pageSize);
+    this.#total = filteredRows.length;
+    const page = pageProjection(filteredRows, this.#pageIndex, this.#pageSize);
     this.#pageIndex = page.pageIndex;
-    return { rows, filteredRows: this.#filteredRows, page, textQuery: query };
+    return { rows, total: this.#total, page, textQuery: query };
   }
 }
 
@@ -1110,6 +1182,25 @@ function queueMeasurement(controller, row) {
     for (const queued of controller.measureQueue) rowOverflows(queued);
     controller.measureQueue.clear();
   });
+}
+
+function replacePage(controller, next) {
+  const { grid, selection } = controller;
+  const selected = grid.querySelector('.kwic-row[aria-selected="true"]');
+  if (selected) {
+    const retained = next.querySelector(`.kwic-row[data-hit-ordinal="${selected.dataset.hitOrdinal}"]`);
+    if (retained) retained.replaceWith(selected);
+    else clearHitSelection(grid.closest(".pattern-detail"));
+  }
+  controller.observer?.disconnect();
+  controller.resizeObserver?.disconnect();
+  controller.nearRows.clear();
+  controller.measureQueue.clear();
+  grid.tBodies[0].replaceWith(next);
+  localize(next);
+  globalThis.htmx.process(next);
+  applyHitState(grid, selection.state);
+  observeNearRows(grid, controller);
 }
 
 function observeNearRows(grid, controller) {
@@ -1380,11 +1471,13 @@ function setFilter(detail, kind, value) {
   applyRowFilters(detail);
 }
 
-function applyRowFilters(detail) {
+async function applyRowFilters(detail, after) {
   if (!detail) return;
   const grid = detail.querySelector("[data-hit-grid]");
   if (!grid) return;
   const controller = controllerFor(grid);
+  const loading = controller.projection.loadPage(detail, controller);
+  if (loading && !await loading) return;
   const { surface: surfaceSelected, section: sectionSelected, occurrence: occurrenceSelected } = controller.projection.filters;
   for (const [kind, group] of Object.entries(FILTER_GROUPS)) {
     for (const button of detail.querySelectorAll(group.controls)) {
@@ -1394,17 +1487,17 @@ function applyRowFilters(detail) {
   const surfaceButton = detail.querySelector('.surface-filter[aria-pressed="true"]');
   const sectionButton = detail.querySelector('.section-filter[aria-pressed="true"]');
   const hasSectionDimension = detail.querySelector(".section-distribution") !== null;
-  const { rows, filteredRows, page, textQuery } = controller.projection.project();
+  const { rows, total, page, textQuery } = controller.projection.project();
   applyFilterEmptyNote(
     detail,
-    filteredRows.length,
+    total,
     surfaceSelected,
     sectionSelected,
     textQuery,
   );
   applyOccurrenceEmptyNote(
     detail,
-    filteredRows.length,
+    total,
     occurrenceSelected,
     surfaceSelected,
     sectionSelected,
@@ -1442,7 +1535,7 @@ function applyRowFilters(detail) {
     status.textContent = pageRangeLabel(
       page.start,
       page.end,
-      filteredRows.length,
+      total,
       surfaceLabel,
       sectionLabel,
       textQuery,
@@ -1487,13 +1580,14 @@ function applyRowFilters(detail) {
   const viewSurface = detail.querySelector('[data-view-filtered-concordance="surface"]');
   if (viewSurface) {
     viewSurface.hidden = surfaceSelected === "all";
-    viewSurface.textContent = t("detail.view_filtered_concordance", { count: filteredRows.length });
+    viewSurface.textContent = t("detail.view_filtered_concordance", { count: total });
   }
   const viewSection = detail.querySelector('[data-view-filtered-concordance="section"]');
   if (viewSection) {
     viewSection.hidden = sectionSelected === "all";
-    viewSection.textContent = t("detail.view_filtered_concordance", { count: filteredRows.length });
+    viewSection.textContent = t("detail.view_filtered_concordance", { count: total });
   }
+  after?.(page.rows);
 }
 
 /**
@@ -1553,7 +1647,30 @@ function applyFilter(button, kind) {
   setFilter(detail, kind, kind !== "occurrence" && selected === value ? "all" : value);
 }
 
+function materializeSurfaces(list) {
+  if (!list?.dataset.surfaceTail) return;
+  const first = list.querySelector("[data-ranked-entry]");
+  const rows = document.createDocumentFragment();
+  for (const { index, form, count } of JSON.parse(list.dataset.surfaceTail)) {
+    const row = first.cloneNode(true);
+    row.hidden = true;
+    row.dataset.rankedIndex = index;
+    row.dataset.searchValue = form;
+    row.dataset.count = count;
+    const button = row.querySelector(".surface-filter");
+    button.dataset.variation = index;
+    button.setAttribute("aria-pressed", "false");
+    button.querySelector("[lang]").textContent = form;
+    button.querySelector(".ranked-count").textContent = formatCount(count);
+    button.querySelector(".surface-bar-fill").style.inlineSize = Math.floor(count * 100 / first.dataset.count) + "%";
+    rows.append(row);
+  }
+  list.querySelector("[data-ranked-tail]").before(rows);
+  delete list.dataset.surfaceTail;
+}
+
 function applyRankedList(list) {
+  materializeSurfaces(list);
   const limit = Number(list.dataset.rankedLimit);
   const expanded = list.dataset.rankedExpanded === "true";
   const search = list.querySelector("[data-ranked-search]");
@@ -1637,6 +1754,7 @@ function rankedOrder(list) {
 }
 
 function reorderRankedList(list, value) {
+  materializeSurfaces(list);
   const body = list?.querySelector("ol");
   if (!body) return;
   const [key, direction] = value.split("-");
@@ -1710,6 +1828,7 @@ function disposeHitGrid(grid) {
   controller.observer?.disconnect();
   controller.resizeObserver?.disconnect();
   if (controller.measureFrame !== null) cancelAnimationFrame(controller.measureFrame);
+  controller.projection.cancel();
   controller.mount.dispose();
   hitControllers.delete(grid);
 }
@@ -1737,6 +1856,7 @@ function restorePatternUi(detailBody) {
   const grid = detail.querySelector("[data-hit-grid]");
   if (!grid) return;
   const controller = controllerFor(grid);
+  if (saved.filters.surface !== "all") materializeSurfaces(detail.querySelector("[data-surface-tail]"));
   controller.projection.restore(saved.filters, saved.pageIndex);
   const searchInput = detail.querySelector("[data-kwic-search]");
   if (searchInput) searchInput.value = saved.query ?? "";
@@ -1744,13 +1864,10 @@ function restorePatternUi(detailBody) {
   const direction = detail.querySelector("[data-kwic-sort-direction]");
   if (sort) sort.value = saved.sort ?? "original";
   if (direction) direction.value = saved.sortDirection ?? "ascending";
-  applyRowFilters(detail);
-  if (saved.selectedOrdinal !== null) {
-    const row = grid.querySelector(
-      `.kwic-row[data-hit-ordinal="${CSS.escape(saved.selectedOrdinal)}"]`,
-    );
-    if (row && !row.hidden) activateRow(row, { forceRequest: true });
-  }
+  applyRowFilters(detail, rows => {
+    const row = rows.find(row => row.dataset.hitOrdinal === saved.selectedOrdinal);
+    if (row) activateRow(row, { forceRequest: true });
+  });
 }
 
 function orientDendrogram(view, orientation) {
@@ -1765,28 +1882,11 @@ function orientDendrogram(view, orientation) {
   else geometry.removeAttribute("transform");
 }
 
-// The open reader's hit, `read=sentence.start.end` with `scope`, is in the
-// address hash, so that Back closes the reader and the address reopens it.
-// `readerEntry` is "pushed" while the current history entry is the one opening
-// a reader added, and "popping" from a close until the Back that removes that
-// entry is traversed; an address opened meanwhile waits in `queued`.
-let readerEntry = null, queued = null;
-
-function addressReader(url) {
-  if (readerEntry === "popping") queued = url;
-  else {
-    if (readerEntry === "pushed") history.replaceState(history.state, "", url);
-    else history.pushState(history.state, "", url);
-    readerEntry = "pushed";
-  }
-}
+const reader = readerHistory(globalThis.history);
 
 export function readerAddress(hash) {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
-  const found = /^(\d+)\.(\d+)\.(\d+)$/.exec(params.get("read") ?? "");
-  if (!found) return null;
-  const [, sentence, start, end] = found;
-  return { read: found[0], sentence, start, end, scope: params.get("scope") === "paragraph" ? "paragraph" : "document" };
+  return readingTarget(params.get("read"), params.get("scope"));
 }
 
 function readerUrl(read, scope) {
@@ -1813,14 +1913,13 @@ function openAddressedReader(address) {
   body.textContent = t("reading.loading");
   if (!dialog.open) dialog.showModal();
   const corpus = document.querySelector("form[data-corpus-search] input[name=corpus]")?.value || "default";
-  htmx.trigger(body, "htmx:abort");
-  htmx.ajax("GET", `api/read/${encodeURIComponent(corpus)}/${address.sentence}/${address.start}/${address.end}/${address.scope}`, { source: body, target: body, swap: "innerHTML" });
+  loadReading(body, corpus, address);
 }
 
 if (typeof document !== "undefined") {
   document.addEventListener("htmx:beforeRequest", (event) => {
     if (!event.detail.elt.closest?.(WORKBENCH_READER)) return;
-    const scope = /\/(paragraph|document)(?:\?|$)/.exec(event.detail.pathInfo?.requestPath ?? "")?.[1];
+    const scope = readingScope(event);
     const address = readerAddress(location.hash);
     if (scope && address) history.replaceState(history.state, "", readerUrl(address.read, scope));
   });
@@ -1828,27 +1927,12 @@ if (typeof document !== "undefined") {
   document.addEventListener("close", (event) => {
     if (!event.target.matches?.(WORKBENCH_READER) || event.target.open) return;
     if (event.target.matches("[data-addressed-reader]")) {
-      const body = event.target.querySelector(".reading-body");
-      htmx.trigger(body, "htmx:abort");
-      body.replaceChildren();
+      clearReading(event.target.querySelector(".reading-body"));
     }
-    if (readerAddress(location.hash)) {
-      if (readerEntry === "pushed") {
-        readerEntry = "popping";
-        history.back();
-      } else history.replaceState(history.state, "", readerUrl(null));
-    }
+    if (readerAddress(location.hash)) reader.close(readerUrl(null));
   }, true);
   addEventListener("popstate", () => {
-    if (!onWorkbench()) return;
-    if (readerEntry === "popping") {
-      readerEntry = null;
-      const url = queued;
-      queued = null;
-      if (url) addressReader(url);
-      return;
-    }
-    readerEntry = null;
+    if (!onWorkbench() || reader.pop()) return;
     const address = readerAddress(location.hash);
     const open = [...document.querySelectorAll(WORKBENCH_READER)].find((dialog) => dialog.open);
     if (!address) {
@@ -1924,19 +2008,10 @@ if (typeof document !== "undefined") {
       if (status) status.textContent = "";
       return;
     }
-    if (event.detail.target?.matches?.(".reading-body") && event.detail.xhr?.status >= 400) {
-      event.detail.shouldSwap = true;
-    }
     if (event.detail.target?.id === "sample-results" && event.detail.xhr?.status >= 400 &&
         isErrorFragment(event.detail.xhr.responseText)) {
       event.detail.shouldSwap = true;
       event.detail.isError = false;
-    }
-  });
-
-  document.addEventListener("htmx:sendError", (event) => {
-    if (event.detail.target?.matches?.(".reading-body")) {
-      event.detail.target.textContent = t("reading.failed");
     }
   });
 
@@ -2074,7 +2149,7 @@ if (typeof document !== "undefined") {
       if (dialog && !dialog.open) {
         dialog.showModal();
         const scope = reading.getAttribute("hx-get")?.endsWith("/paragraph") ? "paragraph" : "document";
-        addressReader(readerUrl(reading.dataset.read, scope));
+        reader.open(readerUrl(reading.dataset.read, scope));
       }
       return;
     }
@@ -2170,7 +2245,7 @@ if (typeof document !== "undefined") {
     if (compared) {
       event.preventDefault();
       const url = readerUrl(compared.dataset.compareRead, "document");
-      addressReader(url);
+      reader.open(url);
       openAddressedReader(readerAddress(new URL(url, location.href).hash));
       return;
     }
@@ -2265,8 +2340,7 @@ if (typeof document !== "undefined") {
       const controller = controllerFor(grid);
       const action = pageButton.matches("[data-page-next]") ? "next" : "previous";
       controller.projection.changePage({ type: action });
-      applyRowFilters(detail);
-      controller.projection.firstRow()?.focus();
+      applyRowFilters(detail, rows => rows[0]?.focus());
       return;
     }
 
@@ -2358,6 +2432,7 @@ if (typeof document !== "undefined") {
         if (opening && !drawer.querySelector(".kwic-quick-chips")) {
           const wrap = document.createElement("div");
           wrap.className = "kwic-quick-chips";
+          if (kind === "surface") materializeSurfaces(detail.querySelector("[data-surface-tail]"));
           const group = FILTER_GROUPS[kind];
           const selected = controllerFor(detail.querySelector("[data-hit-grid]")).projection.filters[kind];
           for (const button of detail.querySelectorAll(group.source)) {

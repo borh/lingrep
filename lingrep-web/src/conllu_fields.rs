@@ -1,3 +1,4 @@
+use lingrep_core::corpus::conllu::annotations;
 use lingrep_core::token_match::{
     AttributeKey, AttributeValueRef, ProjectedAttributeValue, TokenSequence,
 };
@@ -9,12 +10,16 @@ pub(crate) static RAW: LazyLock<[AttributeKey; 2]> = LazyLock::new(|| {
     ["conllu.feats", "conllu.misc"].map(|s| AttributeKey::new(s).expect("canonical CoNLL-U key"))
 });
 
-pub(crate) fn fields(words: &dyn TokenSequence, id: usize) -> BTreeMap<String, Value> {
-    let [feats, misc] = RAW.each_ref().map(|key| match words.value_key(id, key) {
+fn raw(words: &dyn TokenSequence, id: usize) -> [&[compact_str::CompactString]; 2] {
+    RAW.each_ref().map(|key| match words.value_key(id, key) {
         Some(AttributeValueRef::StringSet(values)) => values,
         _ => &[],
-    });
-    lingrep_core::corpus::conllu::annotations::observed(feats, misc)
+    })
+}
+
+pub(crate) fn fields(words: &dyn TokenSequence, id: usize) -> BTreeMap<String, Value> {
+    let [feats, misc] = raw(words, id);
+    annotations::observed(feats, misc)
         .into_iter()
         .filter_map(|(key, value)| {
             let value = match value {
@@ -38,9 +43,14 @@ pub(crate) fn sample(reader: &lingrep_corpus::PreparedTokenReader) -> Vec<String
         let ordinal = i * (count - 1) / count.min(12).saturating_sub(1).max(1);
         if let Ok(Some(words)) = reader.sentence_projection_bounded(ordinal, &*RAW, 128 * 1024) {
             for id in 0..words.len() {
-                for key in fields(&words, id).into_keys() {
-                    if let Some(scalar) =
-                        lingrep_core::corpus::conllu::annotations::feature_value_key(&key)
+                let [feats, misc] = raw(&words, id);
+                // Preserve lexical order when a word crosses the completion limit.
+                let mut names = BTreeSet::new();
+                annotations::visit_observed_keys(feats, misc, |key| {
+                    names.insert(key.to_owned());
+                });
+                for key in names {
+                    if let Some(scalar) = annotations::feature_value_key(&key)
                         && keys.len() < 255
                     {
                         keys.insert(scalar.to_string());
@@ -71,15 +81,10 @@ struct Coverage {
 }
 
 impl Coverage {
-    fn record<'a>(
-        &mut self,
-        values: impl IntoIterator<Item = &'a str>,
-        set: bool,
-        budget: &mut usize,
-    ) {
+    fn record(&mut self, value: AttributeValueRef<'_>, budget: &mut usize) {
         self.words += 1;
-        self.set = set;
-        for item in values.into_iter().collect::<BTreeSet<_>>() {
+        self.set = matches!(value, AttributeValueRef::StringSet(_));
+        let mut count_value = |item: &str| {
             if let Some(count) = self.values.get_mut(item) {
                 *count += 1;
             } else if self.values.len() < 64 && item.len() <= 256 && *budget >= item.len() + 64 {
@@ -88,6 +93,15 @@ impl Coverage {
             } else {
                 self.truncated = true;
             }
+        };
+        match value {
+            AttributeValueRef::Scalar(item) => count_value(item),
+            // Bound tokens already store sorted, distinct members.
+            AttributeValueRef::StringSet(items) => {
+                for item in items {
+                    count_value(item);
+                }
+            }
         }
     }
 }
@@ -95,45 +109,44 @@ impl Coverage {
 pub(crate) fn inventory(
     reader: &lingrep_corpus::PreparedTokenReader,
 ) -> Result<Inventory, lingrep_corpus::CorpusError> {
+    const MAX_FIELDS: usize = 4096;
     let mut result = Inventory::default();
     let mut budget = 4 * 1024 * 1024usize;
-    let mut discovered = BTreeSet::new();
     reader.visit_word_projection(&*RAW, |words| {
         result.words += words.len() as u64;
         for id in 0..words.len() {
-            for key in fields(words, id).into_keys() {
-                discovered.insert(AttributeKey::new(key).expect("observed annotation key"));
-                if discovered.len() > 4096 {
-                    return Err(lingrep_corpus::CorpusError::Io(std::io::Error::other(
-                        "annotation inventory exceeds 4096 keys",
-                    )));
+            let [feats, misc] = raw(words, id);
+            annotations::visit_observed_keys(feats, misc, |key| {
+                if result.fields.len() <= MAX_FIELDS && !result.fields.contains_key(key) {
+                    result.fields.insert(key.to_owned(), Coverage::default());
                 }
+            });
+            if result.fields.len() > MAX_FIELDS {
+                return Err(lingrep_corpus::CorpusError::Io(std::io::Error::other(
+                    format!("annotation inventory exceeds {MAX_FIELDS} keys"),
+                )));
             }
         }
         Ok(())
     })?;
     // Count through the query projection. A fallback can match words on which
     // the inspector shows a more specific field instead.
-    for keys in discovered.into_iter().collect::<Vec<_>>().chunks(64) {
-        for key in keys {
-            result.fields.insert(key.to_string(), Coverage::default());
-        }
+    let keys = result
+        .fields
+        .keys()
+        .map(|key| AttributeKey::new(key).expect("observed annotation key"))
+        .collect::<Vec<_>>();
+    for keys in keys.chunks(64) {
         reader.visit_word_projection(keys, |words| {
             for key in keys {
                 let field = result
                     .fields
                     .get_mut(key.as_str())
                     .expect("discovered field");
+                let ordinal = words.ordinal(key).expect("projected field");
                 for id in 0..words.len() {
-                    match words.value_key(id, key) {
-                        Some(AttributeValueRef::Scalar(v)) => field.record([v], false, &mut budget),
-                        Some(AttributeValueRef::StringSet(items)) if !items.is_empty() => field
-                            .record(
-                                items.iter().map(compact_str::CompactString::as_str),
-                                true,
-                                &mut budget,
-                            ),
-                        _ => {}
+                    if let Some(value) = words.token(id).and_then(|token| token.value(ordinal)) {
+                        field.record(value, &mut budget);
                     }
                 }
             }

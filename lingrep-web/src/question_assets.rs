@@ -167,6 +167,14 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
             "text/javascript; charset=utf-8",
             include_str!("../question-ui/model.js"),
         ),
+        "pages.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../question-ui/pages.js"),
+        ),
+        "results.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../question-ui/results.js"),
+        ),
         "sections.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../question-ui/sections.js"),
@@ -249,6 +257,8 @@ mod tests {
             "/research/tools/assets/questions/theme.js",
             "/research/tools/assets/questions/app.js",
             "/research/tools/assets/questions/service.js",
+            "/research/tools/assets/questions/pages.js",
+            "/research/tools/assets/questions/results.js",
             "/research/tools/assets/questions/dependency.js",
             "/research/tools/assets/questions/state.mjs",
         ] {

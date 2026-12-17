@@ -94,14 +94,14 @@ struct UnidicRecord<'a> {
 }
 
 impl UnidicRecord<'_> {
-    fn scalar(&self, index: usize) -> Option<CompactString> {
+    fn scalar(&self, index: usize) -> Option<&str> {
         if self.packed && index < 8 {
             return None;
         }
         self.fields
             .get(index)
             .filter(|v| !v.is_empty())
-            .map(CompactString::new)
+            .map(AsRef::as_ref)
     }
 
     fn components(&self, index: usize) -> Vec<CompactString> {
@@ -279,7 +279,9 @@ impl Annotation {
             Self::Components(i) => {
                 Cell::StringSet(record().map_or_else(Vec::new, |r| r.components(*i)))
             }
-            Self::Unidic(i) => Cell::Scalar(record().and_then(|r| r.scalar(*i))),
+            Self::Unidic(i) => {
+                Cell::Scalar(record().and_then(|r| r.scalar(*i)).map(CompactString::new))
+            }
             Self::Pairs => pairs(morphemes(entries)),
             Self::Segments | Self::Glosses => {
                 Cell::string_set(morphemes(entries).into_iter().flat_map(|(s, g)| {
@@ -290,20 +292,50 @@ impl Annotation {
     }
 }
 
+enum Observations<'a> {
+    Keys(&'a mut dyn FnMut(&str)),
+    Values(&'a mut BTreeMap<String, Cell>),
+}
+
+impl Observations<'_> {
+    fn insert(&mut self, key: &str, value: impl FnOnce() -> Cell) {
+        match self {
+            Self::Keys(visit) => visit(key),
+            Self::Values(fields) => {
+                fields.insert(key.to_owned(), value());
+            }
+        }
+    }
+}
+
+/// Visits the keys from [`observed`] in discovery order. Names can repeat.
+pub fn visit_observed_keys(
+    features: &[CompactString],
+    misc: &[CompactString],
+    mut visit: impl FnMut(&str),
+) {
+    observe(features, misc, Observations::Keys(&mut visit));
+}
+
 pub fn observed(features: &[CompactString], misc: &[CompactString]) -> BTreeMap<String, Cell> {
     let mut fields = BTreeMap::new();
+    observe(features, misc, Observations::Values(&mut fields));
+    fields
+}
+
+fn observe(features: &[CompactString], misc: &[CompactString], mut fields: Observations<'_>) {
     let mut remaining = Vec::new();
     for raw in features {
         if let Some((name, value)) = raw.split_once('=')
             && let Ok(key) = AttributeKey::new(format!("feat.{name}"))
         {
-            fields.insert(key.to_string(), Cell::string_set(value.split(',')));
+            fields.insert(key.as_str(), || Cell::string_set(value.split(',')));
         } else {
             remaining.push(raw.clone());
         }
     }
     if !remaining.is_empty() {
-        fields.insert("conllu.feats".into(), Cell::StringSet(remaining));
+        fields.insert("conllu.feats", || Cell::StringSet(remaining));
     }
     let decoded = unidic(misc);
     let aligned = morphemes(misc);
@@ -330,14 +362,13 @@ pub fn observed(features: &[CompactString], misc: &[CompactString]) -> BTreeMap<
         let suffix = misc_suffix(name);
         let prefix = if values.len() == 1 { "misc" } else { "miscset" };
         if let Ok(key) = AttributeKey::new(format!("{prefix}.{suffix}")) {
-            fields.insert(
-                key.to_string(),
+            fields.insert(key.as_str(), || {
                 if values.len() == 1 {
                     Cell::scalar(values[0])
                 } else {
                     Cell::string_set(values)
-                },
-            );
+                }
+            });
         } else {
             raw.extend(
                 values
@@ -347,33 +378,53 @@ pub fn observed(features: &[CompactString], misc: &[CompactString]) -> BTreeMap<
         }
     }
     if !raw.is_empty() {
-        fields.insert("conllu.misc".into(), Cell::StringSet(raw));
+        fields.insert("conllu.misc", || Cell::StringSet(raw));
     }
     if let Some(record) = decoded {
         for (i, key) in UNIDIC.into_iter().enumerate() {
             if let Some(value) = record.scalar(i) {
-                fields.insert(key.into(), Cell::scalar(value));
+                fields.insert(key, || Cell::scalar(value));
             } else {
                 let values = record.components(i);
                 if !values.is_empty() {
-                    fields.insert(key.replacen("unidic.", "suw.", 1), Cell::StringSet(values));
+                    fields.insert(&key.replacen("unidic.", "suw.", 1), || {
+                        Cell::StringSet(values)
+                    });
                 }
             }
         }
     }
     if let Some((segments, glosses)) = aligned {
-        fields.insert("morph.pair".into(), pairs(aligned));
+        fields.insert("morph.pair", || pairs(aligned));
         for (key, value) in [("morph.segment", segments), ("morph.gloss", glosses)] {
-            fields.insert(key.into(), Cell::string_set(value.split(['-', '='])));
+            fields.insert(key, || Cell::string_set(value.split(['-', '='])));
         }
     }
-    fields
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    #[test]
+    fn key_discovery_agrees_with_inspection_for_fallbacks_and_packed_fields() {
+        let feats = ["Number=Plur,Sing", "Unknown", "Person[psor]=3"].map(CompactString::new);
+        let misc = [
+            "Flag",
+            "Lang=en",
+            "Lang=fr",
+            "MSeg=bye-bye",
+            "MGloss=bye-bye",
+            "UnidicInfo=ア;イ,亜;井,亜;井,亜;井,ア;イ,;,;,ア;イ,アイ,亜井",
+        ]
+        .map(CompactString::new);
+        let mut keys = std::collections::BTreeSet::new();
+        visit_observed_keys(&feats, &misc, |key| {
+            keys.insert(key.to_owned());
+        });
+        assert_eq!(keys, observed(&feats, &misc).into_keys().collect());
+    }
+
     #[test]
     fn quoted_and_empty_fields_preserve_csv_boundaries() {
         let entries = [CompactString::new(

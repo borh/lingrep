@@ -1,9 +1,11 @@
+mod page;
 use axum::{
     Router,
     extract::{Path, State},
     response::Response,
     routing::get,
 };
+use std::sync::Arc;
 
 use crate::inspection::{MatchInspection, TokenRole};
 use crate::pattern_detail::{PatternDetailProjection, RetainedHitText};
@@ -25,7 +27,9 @@ pub fn routes() -> Router<RequestStore> {
         .merge(super::published_overlaps::routes())
         .route(
             "/pattern-detail/{workbench_id}/{revision}/{pattern_key}",
-            get(pattern_detail),
+            get(pattern_detail)
+                .post(pattern_detail)
+                .layer(axum::Extension(page::Cache::default())),
         )
         .route(
             "/hit-detail/{workbench_id}/{revision}/{pattern_key}/{reference_ordinal}",
@@ -226,20 +230,47 @@ pub(super) fn token_data(token: &crate::inspection::InspectedToken) -> KwicToken
 async fn pattern_detail(
     State(store): State<RequestStore>,
     Path((workbench_id, revision, pattern_key)): Path<(String, u64, usize)>,
+    axum::Extension(cache): axum::Extension<page::Cache>,
+    axum::Form(query): axum::Form<page::Query>,
 ) -> Response {
+    if query.page.is_some() && !matches!(query.size, 50 | 100 | 250 | 500 | 1000) {
+        return axum::response::IntoResponse::into_response(axum::http::StatusCode::BAD_REQUEST);
+    }
     let workbench = WorkbenchId::new(&workbench_id);
     let (snapshot, inspector, ready, runtime) =
         match super::bound_inspector(&store, &workbench, RevisionId(revision)).await {
             Ok(bound) => bound,
             Err(error) => return super::inspection_response(error),
         };
-    let provenance = super::BoundProvenance::open_or_degrade(&ready).await;
     let Some(key) = PatternKey::new(pattern_key) else {
         return super::inspection_response(EndpointInspectionError::UnknownPattern);
     };
     let Some(pattern) = snapshot.pattern(key) else {
         return super::inspection_response(EndpointInspectionError::UnknownPattern);
     };
+    let page_only = query.page.is_some();
+    let render_page = |rows: Arc<page::Rows>| {
+        let lang = ready.language().to_owned();
+        let id = workbench_id.clone();
+        let coordinators = store.coordinators.clone();
+        async move {
+            let permit = coordinators.acquire_reading_permit().await;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                query.render(&rows, &id, revision, pattern_key, &lang)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                axum::response::IntoResponse::into_response(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                )
+            })
+        }
+    };
+    if page_only && let Some(rows) = cache.get(&snapshot, key) {
+        return render_page(rows).await;
+    }
+    let provenance = super::BoundProvenance::open_or_degrade(&ready).await;
     let refs = snapshot
         .match_refs
         .iter()
@@ -295,6 +326,17 @@ async fn pattern_detail(
         names.extend(overlaps.into_iter().map(|candidate| candidate.name));
     }
     projection.overlap_names = names.into_iter().collect();
+    let remember = |projection: PatternDetailProjection| {
+        let rows = Arc::new(page::Rows {
+            hits: projection.hits,
+            has_sections: projection.has_hit_sections,
+        });
+        cache.remember(&snapshot, key, &rows);
+        rows
+    };
+    if page_only {
+        return render_page(remember(projection)).await;
+    }
     let definition_snapshot = std::sync::Arc::clone(&snapshot);
     let definition = match store
         .coordinators
@@ -333,7 +375,9 @@ async fn pattern_detail(
         revision,
         pattern_key,
     };
-    super::render_or_500(fragment)
+    let response = super::render_or_500(fragment);
+    remember(projection);
+    response
 }
 
 /// Resolve the selected pattern against the catalog *this revision ran*.

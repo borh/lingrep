@@ -283,26 +283,15 @@ function install(dialog) {
       if (!local.has(rel)) local.set(rel, []);
       local.get(rel).push(id);
     }
-    const before = choices.contains(document.activeElement) ? document.activeElement.dataset.rel : null;
-    const rows = new Map([...local.keys()].map(relation => [relation, { relation }]));
-    for (const entry of result?.relations || []) {
-      if (validRelation(entry.relation)) rows.set(entry.relation, entry);
-    }
-    part("available").textContent = result ? count(rows.size) : "";
+    part("available").textContent = "";
     const table = element("table");
     const header = table.createTHead().insertRow();
     for (const key of ["explore.relation", "explore.here", "explore.starts", "explore.matches"]) {
       header.append(element("th", t(key)));
     }
     const body = table.createTBody();
-    let separated = false;
-    for (const { relation, matches, starts, example } of rows.values()) {
-      const ids = local.get(relation) || [];
+    function addRow(relation, ids, example) {
       const row = body.insertRow();
-      if (!ids.length && !separated && local.size) {
-        row.className = "de-elsewhere";
-        separated = true;
-      }
       const add = button(relation, () => {
         if (ids.length) return choose(ids[0]);
         const next = fromExample(draft, example);
@@ -313,14 +302,37 @@ function install(dialog) {
       if (add.disabled) add.title = t("explore.unavailable");
       row.insertCell().append(add);
       row.insertCell().textContent = ids.map(id => draft.words[id].text).join(", ") || "—";
-      row.insertCell().textContent = result ? count(starts ?? 0) : "—";
-      row.insertCell().textContent = result ? count(matches ?? 0) : "—";
+      row.insertCell().textContent = "—";
+      row.insertCell().textContent = "—";
+      return row;
     }
-    choices.replaceChildren(rows.size ? table : element("p", result ? t("explore.leaf") : "…"));
-    if (before) choices.querySelector('[data-rel="' + before + '"]')?.focus({ preventScroll: true });
+
+    const rows = new Map();
+    for (const [relation, ids] of local) rows.set(relation, addRow(relation, ids));
+    choices.replaceChildren(local.size ? table : element("p", "…"));
+
+    return relations => {
+      const counts = new Map();
+      for (const entry of relations) {
+        if (validRelation(entry.relation)) counts.set(entry.relation, entry);
+      }
+      for (const [relation, { example }] of counts) {
+        if (rows.has(relation)) continue;
+        const row = addRow(relation, [], example);
+        if (local.size && rows.size === local.size) row.className = "de-elsewhere";
+        rows.set(relation, row);
+      }
+      for (const [relation, row] of rows) {
+        const entry = counts.get(relation);
+        row.cells[2].textContent = count(entry?.starts ?? 0);
+        row.cells[3].textContent = count(entry?.matches ?? 0);
+      }
+      part("available").textContent = count(rows.size);
+      if (!local.size) choices.replaceChildren(rows.size ? table : element("p", t("explore.leaf")));
+    };
   }
 
-  async function preview() {
+  async function preview(updateCounts) {
     request?.abort();
     const controller = new AbortController();
     request = controller;
@@ -340,7 +352,7 @@ function install(dialog) {
       const filter = part("filters").contains(document.activeElement) ? document.activeElement.closest("label") : null;
       const visible = filter?.checkVisibility() && filter.getBoundingClientRect().top < dialog.querySelector("footer").getBoundingClientRect().top
         && filter.getBoundingClientRect().bottom > sentence.getBoundingClientRect().bottom;
-      renderChoices();
+      updateCounts(counts.relations ?? []);
       renderDraft();
       if (visible) filter.scrollIntoView({ block: "nearest" });
     } catch (error) {
@@ -414,7 +426,7 @@ function install(dialog) {
       if (title) section.prepend(element("legend", t(title)));
       filters.append(section);
     }
-    renderChoices();
+    const updateCounts = renderChoices();
     choices.scrollTop = 0;
     renderDraft();
     if (restore !== filters) {
@@ -433,10 +445,11 @@ function install(dialog) {
     choices.setAttribute("aria-busy", String(live));
     part("preview").hidden = live;
     part("totals").textContent = live ? t("explore.counting") : t("explore.paused");
-    if (live) timer = setTimeout(preview, 100);
+    const refresh = () => preview(updateCounts);
+    part("preview").onclick = refresh;
+    if (live) timer = setTimeout(refresh, 100);
   }
 
-  part("preview").onclick = preview;
   part("pin").onclick = () => {
     pinned = pinned ? null : comparison();
     renderDraft();
@@ -492,6 +505,7 @@ function install(dialog) {
   dialog.onclose = () => {
     clearTimeout(timer);
     request?.abort();
+    part("preview").onclick = null;
     undo = [];
     initial = draft = result = pinned = previous = opener = null;
   };

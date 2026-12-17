@@ -1,8 +1,7 @@
 import { currentLocale, onLocaleChange, t } from "./i18n.js";
 import { createConditionPicker } from "./condition-picker.js";
 import { count as num, fixed, places, significant } from "./numbers.js";
-import { hashHolds, shortForms, validConditions } from "./frequency.js";
-import { api, copyCommand, conditionText, countTablePair, esc, fieldName, fullStop, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, showCorpus } from "./views.js";
+import { api, copyCommand, conditionText, countTablePair, esc, fieldName, fullStop, hashHolds, isAny, latestRequest, loadMeta, pager, phrase, reasonText, redrawKeepingFocus, resolveCountTableSelection, scopeDocuments, shortForms, showCorpus, validConditions } from "./views.js";
 
 const PAGE = 100;
 const SCOPES = ["where", "versus"];

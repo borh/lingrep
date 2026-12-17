@@ -1,22 +1,33 @@
-import {serviceURL,ServiceError,expiredSearch,workbenchLinkRequest,workbenchHref} from './service.js';
-import {parseSections,restoreSections,searchRequest,recipeFromRun,replayQuestion} from './sections.js';
+import { clearSortedView, documentView, prunePages, loadSortedPage, type DocumentTarget, type DocumentView, type WorkView, resultView } from './pages.js';
+import { renderPatternPicker, lineContent, writeLine, setConcordanceText, lineText, resultList, selectLines } from './results.js';
+import {AnalysisChanged,SentenceStore,SearchSession,request,serviceURL,ServiceError,expiredSearch,workbenchLinkRequest,workbenchHref} from './service.js';
+import {parseSections,restoreSections,recipeFromRun,replayQuestion} from './sections.js';
 import type {SectionOrigin,SectionLink,QueryRecipe} from './sections.js';
 import {addCondition,patternSource} from './composer.js';
 import type {TokenCondition} from './composer.js';
-import {expectedAnalysis,defaultView,parseView,locationHash,locationURL,questionFile,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
+import {expectedAnalysis,defaultView,parseView,viewLinks,locationURL,questionFile,savedQuestion,seedParams,catalogParams,resolveCatalog,parseOccurrence,parseEntryLines,frequencyReturn,entryContext} from './location.js';
 import type {ViewLocation, ResultLayout,ConcordanceOrder,ConcordanceLocation,HitLocation,OccurrenceTarget,EntryLines} from './location.js';
-import { begin, receive, receiveUpdate, visible } from './state.mjs';
+import { begin, receive, RunReplay, visible } from './state.mjs';
 import { initQuestion, questionSettings } from './document.js';
 import {boundOutside,dependencyView,evidenceWords,matchValues,hasDependencies,annotatedBunsetsu,bunsetsuStarts,dependencyUnits,focusLayout,verticalArcs,headLabel,valueName,tokenDetails as detailsOf} from './dependency.js';
 import type {Arc,DependencyView,EvidenceWord,DetailRow} from './dependency.js';
 
-import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseUpdate, parseSnapshot, parseStoredSentence, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, diagnosticText } from './model.js';
-import type { SourceLink, WorkFile, OverlapOverride, SearchLimit, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunSnapshot, CompletedSnapshot, SearchState, StoredSentence, MatchRecord, Token, DocumentPage, WorkGroup, WorkSamplesPage, WorkResultsPage, DocumentView, SavedQuestion, Question } from './model.js';
+import { overlapOverride, element as $, definitionOffset, errorMessage, runError, runningSnapshot, parseSnapshot, surfaceOf, textOf, textAround, workExcerpts, attributeMembers, sourceSelection, documentTitle, sourceLinks, metadataValueLink, storedLocale, LOCALE_KEY, overflowingDefinitions, diagnosticText } from './model.js';
+import type { SourceLink, WorkFile, OverlapOverride, SearchLimit, Behavior, Locale, Configuration, CatalogDefinition, QuestionControls, RunningSnapshot, RunSnapshot, SearchState, StoredSentence, MatchRecord, DocumentPage, WorkResultsPage, SavedQuestion, Question } from './model.js';
 const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]??c));
-const words = (tokens: readonly Token[] | undefined) => textOf(tokens ?? []);
-const lineText = (row: MatchRecord) => textOf([...(row.left_context ?? []), ...row.tokens, ...(row.right_context ?? [])]);
 const count = (value: number | undefined) => Number(value ?? 0).toLocaleString(locale === 'ja' ? 'ja-JP' : 'en-US');
-let locale: Locale = storedLocale(globalThis.localStorage,navigator.language);
+function readSession(key: string): string | null {
+  try { return sessionStorage.getItem(key); } catch { return null; }
+}
+
+function saveSession(key: string, value: string | null) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {}
+}
+
+let locale: Locale = storedLocale({getItem: key => localStorage.getItem(key)}, navigator.language);
 const en = Object.fromEntries([...document.querySelectorAll<HTMLElement>('[data-t]')].map(element => [element.dataset.t, element.textContent]));
 const ja: Record<string,string> = {
   readingOptions:'表示の設定',questionActions:'問いの操作',questionNav:'問い',sampleNav:'サンプルデバッガー',neighborsNav:'類似語',remix:'問いを複製',saveQuestion:'問いを保存',openQuestion:'開く',searchFor:'',among:'の',update:'検索する',exclude:'選んだ値を除外',previousValues:'前の値',nextValues:'次の値',clearConditions:'条件を消去',textClause:'条件式を直接編集',kwicLines:'KWIC の表示行数',contextLabel:'前後の文脈',contextTokens:'トークンずつ',closeAnalysis:'用例を閉じる',tokenHelp:'トークンを選ぶと、属性を確認できます。',remixTest:'条件を追加',showLatest:'新しい結果を表示',prototypeOptions:'検索の設定',searchNav:'検索',incumbentNav:'分析ツール',frequencyNav:'頻度',compareNav:'比較',helpNav:'ヘルプ',stopReplay:'再生を停止', find:'', in:'', patternSource:'パターンのソース', toSearch:'で検索', draft:'Ctrl+Enter または「検索する」で検索します。',formatSource:'パターンを整形',run:'検索する',where:'文書の条件',edited:'編集済み · 検索して適用',ready:'検索できます。',stop:'検索を停止',retry:'もう一度検索',live:'途中の結果を表示',compare:'前回と今回を並べる',replay:'検索の経過を再生',replayNote:'検索の経過を再生しています。',boundary:'検索結果について',paragraph:'段落を読む',document:'文書を読む',
@@ -84,11 +95,11 @@ function renderReaderMetadata(row:MatchRecord){
   if(!group){group=sourceRow('inspector-source-files');panel.querySelector(':scope>summary')?.after(group)??panel.prepend(group);}
   fillSourceRow(group,filesPinned?(locale==='ja'?'この公開版のファイル':'Files in this release'):(locale==='ja'?'ファイル':'Files'),files.map(workFileHTML));
 }
-function localizeExample(){exampleSteps.setAttribute('aria-label',locale==='ja'?'用例':'Matches');tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';$('[data-example-step="-1"]',exampleSteps).textContent=locale==='ja'?'前の用例':'Previous match';$('[data-example-step="1"]',exampleSteps).textContent=locale==='ja'?'次の用例':'Next match';if(inspecting)renderSourceLinks(tokenSourceLinks,inspecting.row);const activeReader=readerTarget??inspecting;if(activeReader){renderSourceLinks(readerSourceLinks,activeReader.row);if(readerContentKey===`${activeReader.run.id}:${activeReader.row.corpus_sentence_ordinal}`)renderReaderMetadata(activeReader.row);}}
+function localizeExample(){exampleSteps.setAttribute('aria-label',locale==='ja'?'用例':'Matches');tokenSummary.textContent=locale==='ja'?'トークンを調べる':'Inspect tokens';$('[data-example-step="-1"]',exampleSteps).textContent=locale==='ja'?'前の用例':'Previous match';$('[data-example-step="1"]',exampleSteps).textContent=locale==='ja'?'次の用例':'Next match';if(inspecting)renderSourceLinks(tokenSourceLinks,inspecting.row);const activeReader=readerTarget;if(activeReader){renderSourceLinks(readerSourceLinks,activeReader.row);if(readerContentKey===`${activeReader.run.id}:${activeReader.row.corpus_sentence_ordinal}`)renderReaderMetadata(activeReader.row);}}
 const readerStatus=document.createElement('p');readerStatus.className='reader-status';readerStatus.setAttribute('role','status');$('#document-body').before(readerStatus);
 let readerContentKey:string|null=null;
 const readerDisabled=new WeakMap<HTMLButtonElement,boolean>();
-let readerTarget:{run:RunSnapshot;row:MatchRecord}|null=null;
+let readerTarget:{run:RunSnapshot;row:MatchRecord;navigation:AbortController;body?:AbortController}|null=null;
 let tokenData: StoredSentence | null=null;
 let tokenIndex=0;
 let attributeKey='lemma';
@@ -99,31 +110,33 @@ let keptPresentation:string|null=null;
 let vectorsExpectation:string|undefined;
 let draftOverlaps:OverlapOverride|undefined;
 let configRefresh:ReturnType<typeof setTimeout>|undefined;
-const tokenCache=new Map<string,StoredSentence>();
+const sentences = new SentenceStore();
 let state: SearchState = { current:null, completed:null, previous:null };
-let stream: EventSource | undefined;
-let activeId: string | null = null;
-let requestEpoch = 0;
+const session = new SearchSession(() => {
+  $('#status').textContent=locale==='ja'?'接続を再開しています。結果はそのまま保持します。':'Reconnecting. Displayed results are retained.';
+});
+let failedRequests = 0;
 let replayEpoch = 0;
-let history: RunSnapshot[] = [];
-let recorded: RunSnapshot[] = [];
-let inspectionEpoch=0;
+let recorded = new RunReplay();
 let inspectionFailure:{runId:string;sequence:number;message:string}|null=null;
 let conditions:readonly TokenCondition[]=[];
 let conditionSentence='';
 let inspecting: { run: RunSnapshot; row: MatchRecord } | null | undefined;
-const selection = new Map<string,string>();
-const filters = new Map<string,string>();
 const panels = new Map<string,HTMLElement>();
 const documentSections=new Map<string,{run:RunSnapshot;origin:SectionOrigin|null}>();
-let savedManifest:readonly SectionLink[]=[];
+let savedManifest=new Map<string,SectionLink>();
 let restoreController:AbortController|null=null;
 const unavailableSearches=new Map<string,{expired:boolean;message:string}>();
 let loadingSaved=false;
-const submittedRecipes = new Map<string, QueryRecipe>();
-const submittedScopes = new Map<string,{where:string; labels:Record<Locale,string>}>();
+function scopeLabels(where:string){
+  return where?{where,labels:{en:controls.scopeSummary('en'),ja:controls.scopeSummary('ja')}}:undefined;
+}
+function restoreControls(run:RunSnapshot,params:URLSearchParams){
+  controls.restore(params);
+  if(controls.where()===run.where)resultView(run.id).scope??=scopeLabels(run.where);
+}
 function savedRecipe(id: string): QueryRecipe | undefined {
-  return submittedRecipes.get(id) ?? savedManifest.find(link => link.id === id)?.recipe;
+  return resultView(id).recipe ?? savedManifest.get(id)?.recipe;
 }
 function draftVectors(source:string):string|undefined{
   const completed=state.current?.source===source&&state.current.phase==='complete'?state.current:null;
@@ -133,16 +146,36 @@ function draftVectors(source:string):string|undefined{
 function recipeFor(run: RunSnapshot): QueryRecipe {
   return recipeFromRun(run, savedRecipe(run.id), config.datasets[run.dataset]?.analysis_identity ?? undefined);
 }
-function sectionLinks():readonly SectionLink[]{
-  const links=savedManifest.map(link=>{const live=documentSections.get(link.id);return live?{...link,recipe:recipeFor(live.run),origin:live.origin}:link;});
-  for(const [id,section] of documentSections)if(!links.some(link=>link.id===id))links.push({id,origin:section.origin,recipe:recipeFor(section.run)});
-  if(!links.length&&state.current)links.push({id:state.current.id,origin:null,recipe:recipeFor(state.current)});
+function indexSections(links:readonly SectionLink[]){
+  return new Map(links.map(link=>[link.id,link]));
+}
+function sectionLinks(){
+  const links=new Map(savedManifest);
+  for(const [id,{run,origin}] of documentSections)links.set(id,{id,origin,recipe:recipeFor(run)});
+  if(!links.size&&state.current){
+    const run=state.current;
+    links.set(run.id,{id:run.id,origin:null,recipe:recipeFor(run)});
+  }
   return links;
 }
+function storeSections(links:Map<string,SectionLink>){
+  savedManifest=links;
+  saveSession('ling-questions-sections',JSON.stringify([...links.values()]));
+}
 function availableRun(id:string):RunSnapshot|undefined{return documentSections.get(id)?.run??[state.current,state.completed,state.previous].find(run=>run?.id===id)??undefined;}
-function saveSections(){if(restoreController)return; if(!documentSections.size&&state.current&&savedManifest.every(link=>availableRun(link.id)))savedManifest=[{id:state.current.id,origin:null,recipe:recipeFor(state.current)}];else savedManifest=sectionLinks();try{sessionStorage.setItem('ling-questions-sections',JSON.stringify(savedManifest));}catch{}renderSavedSearches();}
+function missingSections(){
+  return [...savedManifest.values()].filter(link=>!availableRun(link.id));
+}
+function saveSections(){
+  if(restoreController)return;
+  if(!documentSections.size&&state.current&&!missingSections().length){
+    const run=state.current;
+    storeSections(new Map([[run.id,{id:run.id,origin:null,recipe:recipeFor(run)}]]));
+  }else storeSections(sectionLinks());
+  renderSavedSearches();
+}
 function renderSavedSearches(){
-  const missing=savedManifest.filter(link=>!availableRun(link.id));
+  const missing=missingSections();
   $('#saved-searches').hidden=!missing.length&&!restoreController;
   const notice=$('#saved-searches-note');
   notice.textContent=restoreError??(restoreController?(locale==='ja'?'保存した検索を順番に実行しています。表示中の用例はそのまま残ります。':'Running saved questions in order. Completed results remain visible.'):(locale==='ja'?'検索結果の保存期間が終了しました。保存した検索条件と、検索どうしのつながりは残っています。':'Results expire with the server session. Saved questions and their relationships are retained.'));
@@ -153,13 +186,13 @@ function renderSavedSearches(){
 let restoreError:string|null=null;
 async function loadSavedSections(){
   loadingSaved=true;renderSavedSearches();
-  try{for(const link of savedManifest){
+  try{for(const link of savedManifest.values()){
     if(availableRun(link.id))continue;
     try{const run=await readRun(link.id);documentSections.set(link.id,{run,origin:link.origin});unavailableSearches.delete(link.id);}
     catch(error){unavailableSearches.set(link.id,{expired:expiredSearch(error),message:errorMessage(error)});}
   }
   const loaded=new Map(documentSections);documentSections.clear();
-  for(const link of savedManifest){const section=loaded.get(link.id);if(section){documentSections.set(link.id,section);loaded.delete(link.id);}}
+  for(const link of savedManifest.values()){const section=loaded.get(link.id);if(section){documentSections.set(link.id,section);loaded.delete(link.id);}}
   for(const [id,section] of loaded)documentSections.set(id,section);
   }finally{loadingSaved=false;renderSavedSearches();}
 }
@@ -170,79 +203,62 @@ async function executeSavedSection(link:SectionLink&{recipe:QueryRecipe},signal:
   setSource(recipe.source);$<HTMLSelectElement>('#corpus').value=recipe.dataset;
   searchLimit = {source: recipe.source, pattern: recipe.pattern ?? null, document: recipe.document ?? null};
   analysisExpectation=recipe.analysis;vectorsExpectation=recipe.vectors_blake3;draftOverlaps=recipe.overlaps;controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:recipe.where}));updateCorpus();
-  const {id} = await post('api/questions/runs', searchRequest(recipe), signal);
-  submittedRecipes.set(id, recipe);
-  if(signal.aborted){await post(`api/questions/runs/${id}/cancel`);throw new Error('Saved-question restore stopped. Run saved questions to continue.');}
-  state=begin(state,runningSnapshot(id,recipe));viewEvidence=null;activeId=id;render();
-  return new Promise<string>((resolve,reject)=>{
-    const events=new EventSource(serviceURL(`api/questions/runs/${id}/events`));stream=events;
-    const stop=()=>{events.close();signal.removeEventListener('abort',cancel);if(activeId===id)activeId=null;};
-    const cancel=()=>{stop();void post(`api/questions/runs/${id}/cancel`).catch(()=>{});if(state.current?.id===id)state={...state,current:{...state.current,phase:'cancelled'}};reject(new Error('Saved-question restore stopped. Run saved questions to continue.'));};
-    signal.addEventListener('abort',cancel,{once:true});
-    events.addEventListener('update',event=>{
-      if(signal.aborted||activeId!==id)return;
-      try{
-        state=receiveUpdate(state,parseUpdate(event.data));const run=state.current!;render();
-        if(run.phase==='running')return;
-        stop();
-        if(run.phase!=='complete'){reject(new Error(runError(run,t)??'Saved question did not complete. Run saved questions to retry.'));return;}
-        documentSections.set(id,{run,origin:link.origin});sessionStorage.setItem('ling-questions-completed',id);sessionStorage.setItem('ling-questions-run',id);resolve(id);
-      }catch(error){stop();void post(`api/questions/runs/${id}/cancel`).catch(()=>{});reject(error);}
-    });
-    events.onerror=()=>{if(activeId===id)$('#status').textContent=locale==='ja'?'接続を再開しています。表示中の用例はそのまま残ります。':'Reconnecting. Completed results remain visible.';};
-  });
+  const id = await session.submit(recipe,signal);
+  if (!id) throw signal.reason;
+  resultView(id).recipe=recipe;
+  const initial = runningSnapshot(id,recipe);
+  state = begin(state,initial);
+  viewEvidence = null;
+  const completion = session.follow(initial, snapshot => {
+    state = receive(state,snapshot);
+    render();
+  },signal);
+  render();
+  const run = await completion;
+  if (!run) {
+    state = receive(state,{...state.current!,phase:'cancelled'});
+    throw signal.reason;
+  }
+  if (run.phase !== 'complete') throw new Error(runError(run,t)??'Saved question did not complete. Run saved questions to retry.');
+  documentSections.set(id,{run,origin:link.origin});
+  saveSession('ling-questions-completed',id);
+  saveSession('ling-questions-run',id);
+  return id;
 }
 $('#restore-searches').addEventListener('click',async()=>{
   if(restoreController)return;
   if([...unavailableSearches.values()].some(value=>!value.expired)){await loadSavedSections();render();return;}
-  if(activeId){$('#saved-searches-note').textContent=locale==='ja'?'実行中の検索を停止してから再試行してください。':'Stop the current run before restoring saved questions.';return;}
-  restoreError=null;restoreController=new AbortController();++requestEpoch;++navigationEpoch;viewLocation=defaultView();render();renderSavedSearches();
+  if(session.activeId || session.submitting){$('#saved-searches-note').textContent=locale==='ja'?'実行中の検索を停止してから再試行してください。':'Stop the current run before restoring saved questions.';return;}
+  restoreError=null;restoreController=new AbortController();beginNavigation();viewLocation=defaultView();render();renderSavedSearches();
   try{
-    await restoreSections(savedManifest,new Set(savedManifest.filter(link=>availableRun(link.id)?.phase==='complete').map(link=>link.id)),link=>executeSavedSection(link,restoreController!.signal),manifest=>{
-      savedManifest=manifest;unavailableSearches.clear();
+    const links=[...savedManifest.values()];
+    await restoreSections(links,new Set(links.filter(link=>availableRun(link.id)?.phase==='complete').map(link=>link.id)),link=>executeSavedSection(link,restoreController!.signal),manifest=>{
+      unavailableSearches.clear();
       for(const link of manifest){const section=documentSections.get(link.id);if(section)section.origin=link.origin;}
-      try{sessionStorage.setItem('ling-questions-sections',JSON.stringify(savedManifest));}catch{}
+      storeSections(indexSections(manifest));
       renderSavedSearches();
     });
   }catch(error){restoreError=restoreController?.signal.aborted?(locale==='ja'?'保存した検索の実行を停止しました。再実行すると続きから再開します。':'Saved-question restore stopped. Run saved questions to continue.'):errorMessage(error);}
   finally{restoreController=null;render();renderSavedSearches();updateDraft();}
 });
 
-const documentViews=new Map<string,DocumentView>();
-const resultLayouts=new Map<string,ResultLayout>();
 const DEFAULT_WORK_CONTEXT=4;
 let preferredLayout:ResultLayout='kwic',preferredWorkContext=DEFAULT_WORK_CONTEXT;
-const resultLayout=(run:RunSnapshot):ResultLayout=>resultLayouts.get(run.id)??preferredLayout;
-interface WorkView {
-  groups: WorkGroup[];
-  total: number | null;
-  after: number;
-  overview: boolean;
-  start: number;
-  next: number | null;
-  previous: number | null;
-  loading: Promise<void> | null;
-  error: string | null;
-  pinned: MatchRecord | null;
-}
-const workViews=new WeakMap<DocumentView,WorkView>();
+const resultLayout=(run:RunSnapshot):ResultLayout=>resultView(run.id).layout??preferredLayout;
 const workRows=new WeakMap<HTMLElement,MatchRecord[]>();
-function workView(page:DocumentView):WorkView {
-  let view=workViews.get(page);
-  if(!view){
-    view={groups:[],total:null,after:-1,overview:false,start:0,next:null,previous:null,loading:null,error:null,pinned:null};
-    workViews.set(page,view);
-  }
-  return view;
-}
 const byWork=(run:RunSnapshot)=>!isReplay&&run.phase==='complete'&&resultLayout(run)==='works';
 
 let isReplay = false;
 let viewLocation: ViewLocation=defaultView();
 let viewEvidence: RunSnapshot | null=null;
-let navigationEpoch=0;
-let pendingView: ViewLocation | null=null;
-let pendingOccurrence: OccurrenceTarget | null=null;
+type Destination = ViewLocation | OccurrenceTarget;
+class Navigation extends AbortController { pending?: { runId: string; target: Destination } }
+let activeNavigation = new Navigation();
+function beginNavigation(): Navigation {
+  activeNavigation.abort();
+  activeNavigation = new Navigation();
+  return activeNavigation;
+}
 let entryLines:(EntryLines&Pick<OccurrenceTarget,'pattern'|'analysis'|'fingerprint'>)|null=null;
 const entryLine=(at:number):OccurrenceTarget=>({...entryLines!.lines[at],pattern:entryLines!.pattern,analysis:entryLines!.analysis,fingerprint:entryLines!.fingerprint});
 function entryActive():boolean{return !!entryLines&&!!inspecting&&!tokenLab.hidden&&inspecting.row.pattern===entryLines.pattern&&inspecting.row.corpus_sentence_ordinal===entryLines.lines[entryLines.at].sentence;}
@@ -252,7 +268,6 @@ let searchLimit:(SearchLimit&{readonly source:string})|null=null;
 const documentTitles=new Map<string,string>();
 let preferredPattern='';
 // Runs whose shown definition the page chose, so it may move to one that has matches.
-const autoChosen=new Set<string>();
 function activeLimit():SearchLimit|null{const source=$<HTMLTextAreaElement>('#source').value;return searchLimit&&(searchLimit.source===source||!!searchLimit.pattern&&definitionOffset(source,searchLimit.pattern)>=0)&&(searchLimit.pattern||searchLimit.document!=null)?searchLimit:null;}
 const documentName=(dataset:string,document:number)=>documentTitles.get(`${dataset}:${document}`)??(locale==='ja'?`文書${document}`:`document ${document}`);
 let revealedFailure:string|null=null;
@@ -340,14 +355,6 @@ adaptQuestionActions();
 questionActions.addEventListener('keydown',event=>{if(event.key!=='Escape'||actionsInline||!questionActions.open)return;event.preventDefault();event.stopPropagation();questionActions.open=false;actionsSummary.focus();});
 new ResizeObserver(adaptQuestionActions).observe($('.site'));
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(serviceURL(path), options);
-  const result = await response.json();
-  if (!response.ok) throw new ServiceError(response.status,result.error ?? `HTTP ${response.status}`);
-  return result as T;
-}
-const post = <T = {id: string}>(path:string,body:object={},signal?:AbortSignal) => request<T>(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
-
 function translate() {
   document.documentElement.lang = locale;document.title=locale==='ja'?'問い · lingrep':'Question · lingrep';void editorLocale?.(locale);
   localizeExample();renderMatchValues();renderDependencies();if(tokenData&&inspecting)selectToken(tokenIndex);
@@ -378,7 +385,7 @@ function translate() {
   $('.reader-document-nav').setAttribute('aria-label',locale==='ja'?'文書の移動':'Document navigation');
   updateCorpus();
   updateDraft();
-  render(true);
+  render();
 }
 
 function updateCorpus() {
@@ -403,7 +410,7 @@ const workbenchBody=()=>{
 };
 function selectedLink(href:string){
   const run=state.current;
-  const pattern=activeLimit()?.pattern??(run?.source===$<HTMLTextAreaElement>('#source').value?selection.get(run.id):null);
+  const pattern=activeLimit()?.pattern??(run?.source===$<HTMLTextAreaElement>('#source').value?resultView(run.id).pattern:null);
   return pattern?href.split('#')[0]+'#'+new URLSearchParams({pattern}):href;
 }
 function mintWorkbenchLink():Promise<string|null>{
@@ -482,20 +489,24 @@ function updateDraft(commit: boolean | Event=true) {
   const dirty = state.current && (source !== state.current.source || (controls?.where()??$<HTMLInputElement>('#where').value) !== state.current.where || $<HTMLSelectElement>('#corpus').value !== state.current.dataset || draftOverlaps!==ranRecipe?.overlaps || (limit?.pattern??null)!==(ranRecipe?.pattern??null) || (limit?.document??null)!==(ranRecipe?.document??null));
   $('#draft-badge').hidden = !dirty;
   $('#draft-badge').textContent=state.completed?t('edited'):(locale==='ja'?'変更あり・未検索':'Edited · not searched yet');
-  if(commit)draftFeedback();
+  if(commit){
+    draftFeedback();
+    updateAddress();
+  }
+}
+
+function updateAddress(){
   if(!config||!controls)return;
   const evidence=displayedEvidence();
-  const params: Record<string,string|number>={...questionDocument(),behavior:$<HTMLSelectElement>('#behavior').value};
-  delete params.format;delete params.question;delete params.sections;delete params.where;delete params.evidence;delete params.view;
-  if(evidence&&source===evidence.source)delete params.source;
-  if(evidence&&$<HTMLSelectElement>('#corpus').value===evidence.dataset){delete params.corpus;delete params.analysis;}
+  const params: Record<string,string|number>={...questionFields(),behavior:$<HTMLSelectElement>('#behavior').value};
+  if(evidence&&params.source===evidence.source)delete params.source;
+  if(evidence&&params.corpus===evidence.dataset){delete params.corpus;delete params.analysis;}
   params.follow=!viewEvidence&&!inspecting?'1':'0';
-  if(activeId){params.attempt=activeId;if(state.completed)params.completed=state.completed.id;}
+  if(session.activeId){params.attempt=session.activeId;if(state.completed)params.completed=state.completed.id;}
   const linked=catalogParams(params,servedCatalog());
   if(changedCatalog!==null&&'catalog' in linked)linked.catalog=changedCatalog;
   const url=locationURL(location.href,linked,evidence?.id??null,viewLocation);
-  if(commit)window.history.replaceState(null,'',url);
-
+  window.history.replaceState(null,'',url);
 }
 
 const limitChips=document.createElement('div');limitChips.className='scope-chips limit-chips';$('#scope-chips').after(limitChips);
@@ -523,19 +534,7 @@ function restoreLimit(params: URLSearchParams) {
     : null;
 }
 
-function saveReplay(final: CompletedSnapshot) {
-  const frames=history.map(({id,phase,received,counts,version,definitions})=>({id,phase,received,counts,version,definitions}));
-  try {sessionStorage.setItem('ling-questions-replay',JSON.stringify({final,frames}));} catch {}
-}
-function restoreReplay(final: CompletedSnapshot): RunSnapshot[] {
-  try {
-    const saved=JSON.parse(sessionStorage.getItem('ling-questions-replay')??'null');
-    if(saved?.final.id!==final.id) return [];
-    return (saved.frames as Pick<RunSnapshot,'id'|'phase'|'received'|'counts'|'version'|'definitions'>[]).map(frame=>({...final,...frame,rows:Object.fromEntries(Object.entries(final.rows).map(([name,rows])=>[name,rows.slice(0,frame.counts[name]??0)]))}));
-  } catch {return [];}
-}
-
-async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:OccurrenceTarget) {
+async function search(event?: Event,derivedFrom?:SectionOrigin,destination?:Destination) {
   event?.preventDefault();
   if(restoreController)return;
   controls?.cancelPendingSearch();
@@ -543,12 +542,13 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   const parent=displayedEvidence();
   const origin=derivedFrom??(documentSections.size&&parent?{parent:parent.id,view:viewLocation,label:locale==='ja'?'前の検索':'previous run'}:undefined);
   if(origin&&parent&&!documentSections.has(parent.id)){documentSections.set(parent.id,{run:parent,origin:null});saveSections();}
-  const epoch = ++requestEpoch;
-  viewEvidence=null;pendingView=null;++navigationEpoch;++inspectionEpoch;
+  viewEvidence=null;
+  const navigation = beginNavigation();
+  const occurrence = destination && !('kind' in destination) ? destination : null;
   const source=$<HTMLTextAreaElement>('#source').value;
   if(occurrence)searchLimit={source,pattern:occurrence.pattern,document:occurrence.document};
   const where=controls?.where()??$<HTMLInputElement>('#where').value;
-  const labels=controls&&where?{en:controls.scopeSummary('en'),ja:controls.scopeSummary('ja')}:null;
+  const scope=scopeLabels(where);
   if(where&&searchLimit?.document!=null)searchLimit={...searchLimit,document:null};
   const limit=activeLimit();
   const digest=draftVectors(source);
@@ -563,86 +563,110 @@ async function search(event?: Event,derivedFrom?:SectionOrigin,occurrence?:Occur
   isReplay = false;
   $('#replay-note').hidden = true;
   $<HTMLButtonElement>('#run').disabled = true;
-  const prior = activeId;
-  stream?.close();
-  activeId = null;
   try {
-    if(prior){await post(`api/questions/runs/${prior}/cancel`);const section=documentSections.get(prior);if(section?.run.phase==='running')section.run={...section.run,phase:'cancelled'};}
-    if (epoch !== requestEpoch) return;
-    const result = await post('api/questions/runs',searchRequest(recipe));
-    if (epoch !== requestEpoch) {
-      await post(`api/questions/runs/${result.id}/cancel`);
-      return;
-    }
-    submittedRecipes.set(result.id, recipe);
-    if(labels)submittedScopes.set(result.id,{where,labels});
-    activeId = result.id;
-    if(occurrence)entryRuns.add(result.id);
-    state = begin(state,runningSnapshot(result.id,recipe));
-    if(origin&&parent)documentSections.set(result.id,{run:state.current!,origin});
+    const id = await session.submit(recipe);
+    if (!id) return;
+    const reading=resultView(id);
+    reading.recipe=recipe;
+    reading.scope=scope;
+    if(occurrence)entryRuns.add(id);
+    if(destination)navigation.pending={runId:id,target:destination};
+    const initial = runningSnapshot(id,recipe);
+    state = begin(state,initial);
+    if(origin&&parent)documentSections.set(id,{run:initial,origin});
     saveSections();
-    history = [];
-    sessionStorage.setItem('ling-questions-run',result.id);
-    render(true);
+    saveSession('ling-questions-run',id);
+    connect(initial);
+    render();
     updateDraft();
-    connect(result.id);
   } catch(error) {
-    if (epoch!==requestEpoch) return;
-    state=begin(state,runningSnapshot(`request-${epoch}`,recipe));
-    state={...state,current:{...runningSnapshot(`request-${epoch}`,recipe),phase:'failed',error:errorMessage(error)}};
-    render(true);
+    const failed = runningSnapshot(`request-${++failedRequests}`,recipe);
+    state=receive(begin(state,failed),{...failed,phase:'failed',error:errorMessage(error)});
+    render();
   } finally {
-    if (epoch === requestEpoch) $<HTMLButtonElement>('#run').disabled=false;
+    $<HTMLButtonElement>('#run').disabled=session.submitting;
   }
 }
 
-function connect(id: string) {
-  stream = new EventSource(serviceURL(`api/questions/runs/${id}/events`));
-  stream.addEventListener('update',event=>{
-    if (id !== activeId) return;
-    try {state=receiveUpdate(state,parseUpdate(event.data));}
-    catch(error){const failed={...state.current!,phase:'failed' as const,error:locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Run updates could not be read. Run the question again.'};state=receive(state,failed);stream?.close();activeId=null;post(`api/questions/runs/${id}/cancel`).catch(()=>{});render(true);return;}
-    const snapshot=state.current!;
+function connect(initial: RunningSnapshot) {
+  const recording = new RunReplay();
+  void session.follow(initial, (snapshot, reset) => {
+    state = receive(state,snapshot);
     if(viewEvidence?.id===snapshot.id)viewEvidence=snapshot;
-    if (snapshot.phase!=='running' || (history.length<239 && (!history.length || snapshot.received!==history.at(-1)!.received))) history.push(snapshot);
-    if (snapshot.phase!=='running') {
-      stream?.close();
-      activeId=null;
-      if (snapshot.phase==='complete') {
-        recorded=history;
-        saveReplay(snapshot);
-        const view=pendingView,occurrence=pendingOccurrence;pendingView=null;pendingOccurrence=null;
-        if(view)void navigateView(hrefFor(snapshot,view),true,'replace');
-        if(occurrence)void openOccurrence(snapshot,occurrence);
-        if (!state.previous && !$('#source-editor').contains(document.activeElement)) {
-          showSourceEditor(false);
-          $('#edit-source').setAttribute('aria-expanded','false');
-        }
-        sessionStorage.setItem('ling-questions-completed',snapshot.id);
-        saveSections();void refreshConfiguration();
+    recording.record(snapshot,reset);
+    if (snapshot.phase==='complete') {
+      recorded=recording;
+      saveSession('ling-questions-replay',recorded.serialize());
+      const pending = activeNavigation.pending;
+      if (pending?.runId === snapshot.id) {
+        const {target} = pending;
+        if ('kind' in target) void navigateView(hrefFor(snapshot,target),true,'replace');
+        else void openOccurrence(snapshot,target);
       }
+      if (!state.previous && !$('#source-editor').contains(document.activeElement)) {
+        showSourceEditor(false);
+        $('#edit-source').setAttribute('aria-expanded','false');
+      }
+      saveSession('ling-questions-completed',snapshot.id);
+      saveSections();void refreshConfiguration();
     }
     render();
     updateDraft();
+  }).then(terminal => {
+    const section = documentSections.get(initial.id);
+    if (!terminal && section?.run.phase === 'running') section.run = {...section.run, phase:'cancelled'};
+  }).catch(() => {
+    const run = state.current;
+    if (run?.id !== initial.id || run.phase !== 'running') return;
+    const error = locale==='ja'?'検索の更新を読み込めませんでした。もう一度検索してください。':'Run updates could not be read. Run the question again.';
+    state = receive(state,{...run,phase:'failed',error});
+    render();
   });
-  stream.onerror=()=>{
-    if (id!==activeId) return;
-    $('#status').textContent=locale==='ja'?'接続を再開しています。結果はそのまま保持します。':'Reconnecting. Displayed results are retained.';
-  };
 }
 
-function render(force=false) {
+function createResultPanel(id:string){
+  const panel=document.createElement('article');
+  panel.id=`search-${id}`;
+  panel.className='result-panel';panel.dataset.run=id;
+  panel.innerHTML='<ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><p class="result-scope"></p><div class="result-reading"><details class="pattern-picker"><summary></summary><p class="pattern-reach"></p><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><p class="match-navigation"></p><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><div class="query-tools"><button type="button" data-copy></button><button type="button" data-question></button></div><p class="cli-inputs"></p><pre></pre></details>';
+  $('.result-scope',panel).id=`result-scope-${id}`;
+  $('.match-navigation',panel).id=`match-navigation-${id}`;
+  $<HTMLDetailsElement>('.document-nav',panel).open=false;
+  bindResultModes(panel,id);
+  $('.kwic-list',panel).addEventListener('click',event=>{const row=(event.target as Element).closest<HTMLElement>('[data-entry-line]');if(row)void openEntryLine(runFor(id),Number(row.dataset.entryLine));});
+  $<HTMLInputElement>('.line-controls input',panel).addEventListener('input',e=>{
+    const run=runFor(id);
+    resultView(id).filter=(e.target as HTMLInputElement).value;
+    viewLocation=concordanceFor(run);
+    renderLines(panel,run);
+    updateDraft();
+  });
+  $('[data-copy]',panel).addEventListener('click',async e=>{
+    const command='ling --json question run question.json';
+    try { await navigator.clipboard.writeText(command);(e.target as HTMLElement).textContent=t('copied'); }
+    catch {window.prompt(t('copy'),command);}
+  });
+  $('[data-question]',panel).addEventListener('click',()=>{
+    const question=replayQuestion(recipeFor(runFor(id)));
+    if(question)downloadQuestion(question,'question.json');
+  });
+  panels.set(id,panel);
+  return panel;
+}
+
+function render() {
   if (!config||!controls) return;
+  prunePages(id=>id===viewEvidence?.id||id===inspecting?.run.id||!!availableRun(id));
   updateDraft(false);
   const current=state.current;
   if(current&&documentSections.has(current.id))documentSections.get(current.id)!.run=current;
   $('#run').toggleAttribute('data-running',current?.phase==='running');
   $<HTMLInputElement>('#timeline').max=String(Math.max(0,recorded.length-1));
   if(!isReplay)$<HTMLInputElement>('#timeline').value=String(Math.max(0,recorded.length-1));
-  $<HTMLButtonElement>('#cancel').hidden=!activeId&&!isReplay&&!restoreController;
+  $<HTMLButtonElement>('#cancel').hidden=!session.activeId&&!isReplay&&!restoreController;
   $<HTMLButtonElement>('#cancel').textContent=restoreController?(locale==='ja'?'保存した検索の実行を停止':'Stop saved questions'):t(isReplay?'stopReplay':'stop');
   $<HTMLButtonElement>('#retry').hidden=!current || current.phase==='running' || current.phase==='complete' || overflowed(current) || current.error_code==='analysis_changed' || !!patternFailure(current);
-  $<HTMLButtonElement>('#replay').disabled=!recorded.length || !!activeId || isReplay;
+  $<HTMLButtonElement>('#replay').disabled=!recorded.length || !!session.activeId || isReplay;
   $('#error').hidden=!current?.error;
   const diagnostic=patternFailure(current),line=diagnostic?.data.location?.line;
   const located=current?.phase==='failed'?(current.diagnostics??[]).filter(d=>d.data.stage==='catalog'&&d.data.severity==='error'):[];
@@ -657,148 +681,91 @@ function render(force=false) {
     const prefix=isReplay?t('replayed'):t('real');
     const keeping=current.phase==='running'&&!isReplay&&$<HTMLSelectElement>('#behavior').value==='keep'&&!!state.completed&&state.completed.id!==current.id;
     $('#status').textContent = current.phase==='running' ? `${prefix} · ${t('running')} · ${current.definitions.length>1?(locale==='ja'?`${count(current.definitions.length)} 定義の合計 ${count(current.received)} ${t('soFar')}`:`${count(current.received)} ${t('soFar')} across ${count(current.definitions.length)} definitions`):`${count(current.received)} ${t('soFar')}`}${keeping?' · '+t('keeping'):''}` : current.phase==='complete' ? `${isReplay?t('replayed')+' · ':''}${t('completed')}` : current.phase==='cancelled' ? t('stopped') : overflowed(current)&&!limitChoices.hidden?t('chooseDefinition') : state.previous?t('failedKeep'):t('errorRetry');
-    $('#live-counts').innerHTML=Object.entries(current.counts).filter(([name])=>name===(selection.get(current.id)??current.definitions[0])).map(([name,total])=>`<span>${escape(name)} <strong>${count(total)}</strong>${current.phase==='running'?` <span>${locale==='ja'?'件（途中）':'so far'}</span>`:locale==='ja'?' 件':''}</span>`).join('');
+    const name=resultView(current.id).pattern??current.definitions[0];
+    const suffix=current.phase==='running'?` <span>${locale==='ja'?'件（途中）':'so far'}</span>`:locale==='ja'?' 件':'';
+    $('#live-counts').innerHTML=name!==undefined&&Object.hasOwn(current.counts,name)
+      ?`<span>${escape(name)} <strong>${count(current.counts[name])}</strong>${suffix}</span>`:'';
   } else $('#status').textContent=t('ready');
   draftFeedback();
   const behavior=$<HTMLSelectElement>('#behavior').value as Behavior;
   const pinned=!documentSections.size&&(!!viewEvidence&&current?.phase==='complete'&&viewEvidence.id!==current.id||behavior==='keep'&&inspecting&&tokenLab.isConnected&&!tokenLab.hidden&&state.current?.phase==='complete'&&inspecting.run.id!==state.current.id);
   $('#show-latest').hidden=!pinned;
   const earlier=isReplay?state.previous:viewEvidence??state.previous;
-  const compared=!documentSections.size&&behavior==='compare' && earlier && earlier.id!==current?.id;
+  const compared=!documentSections.size&&behavior==='compare' && !!earlier && earlier.id!==current?.id;
   let visibleRuns=isReplay?[current]:compared?[earlier,current]:[viewEvidence??(pinned&&inspecting?inspecting.run:visible(state,behavior))];
   if(!isReplay&&behavior==='keep'&&!viewEvidence&&current?.phase==='complete'&&state.previous&&state.previous.id!==current.id){
-    const pattern=selection.get(current.id)??current.definitions[0]??'',page=documentView(current,pattern);
-    const grouped=byWork(current),work=workView(page);
-    const preparing=grouped?!!pattern&&work.total===null&&!work.error:page.documents===null&&!page.error;
+    const pattern=resultView(current.id).pattern??current.definitions[0]??'',documents=documentView(current,pattern);
+    const grouped=byWork(current),work=documents.work;
+    const preparing=grouped?!!pattern&&!work.page&&!work.error:documents.page===null&&!documents.error;
     if(preparing){
       visibleRuns=[state.previous];
       $('#status').textContent=locale==='ja'?'検索完了 · 新しい用例を準備しています…':'Run complete · preparing the new matches…';
-      if(grouped){if(!work.loading)void loadWorkPage(null,current,pattern,work);}
-      else if(!page.loading)void loadDocumentPage(null,current,pattern);
+      if(grouped){if(!work.loading)void work.load(render);}
+      else if(!documents.loading)void loadDocumentPage(null,documents);
     }
   }
-  if(current?.phase==='complete')$<HTMLAnchorElement>('#show-latest').setAttribute('href',hrefFor(current,defaultView()));
+  updateLatestLink();
   $('.search-status').classList.toggle('has-update',!!pinned);
   if(pinned&&current){
     const shownRun=viewEvidence??inspecting?.run,label=config.datasets[current.dataset]?.label??current.dataset,other=shownRun&&shownRun.dataset!==current.dataset?config.datasets[shownRun.dataset]?.label??shownRun.dataset:null;
     $('#status').textContent=locale==='ja'?`${other?`${label} の`:'新しい'}検索が完了しました。開いている用例は${other?` ${other} の`:''}前回の検索結果です。`:`The ${other?`run of ${label}`:'new run'} is complete. The open match is from the previous run${other?` of ${other}`:''}.`;
   }
-  const shown=[...new Map([...documentSections.values()].map(section=>section.run).concat(visibleRuns.filter((run):run is RunSnapshot=>run!=null&&!(run.phase==='failed'&&!Object.keys(run.counts).length))).map(run=>[run.id,run])).values()];
+  const displayed=new Map<string,RunSnapshot>();
+  for(const {run} of documentSections.values())displayed.set(run.id,run);
+  for(const run of visibleRuns){
+    if(run && (run.phase!=='failed'||Object.keys(run.counts).length))displayed.set(run.id,run);
+  }
+  const shown=[...displayed.values()];
   const lineRuns=shown.filter(run=>!byWork(run)&&!entryShown(run));
   const readingByWork=shown.some(run=>byWork(run)&&!entryShown(run))&&!lineRuns.length;
   document.body.classList.toggle('reading-by-work',readingByWork);
   $<HTMLInputElement>('#context-size').disabled=readingByWork;
-  controls.setLineLimit(lineRuns.length>0,lineRuns.some(run=>run.phase!=='complete'||(run.counts[selection.get(run.id)??run.definitions[0]??'']??0)>0));
-  $('#result-panels').className=compared?'comparing':'';
-  const ids=shown.map(run=>run.id);
+  controls.setLineLimit(lineRuns.length>0,lineRuns.some(run=>run.phase!=='complete'||(run.counts[resultView(run.id).pattern??run.definitions[0]??'']??0)>0));
+  const root=$('#result-panels');
+  root.classList.toggle('comparing',compared);
   for (const [id,panel] of panels) {
-    if (!ids.includes(id)) {clearSortedView(id);if(panel.contains(readerPanel))document.body.append(readerPanel);if(panel.contains(tokenLab))document.body.append(tokenLab);panel.remove();panels.delete(id);}
+    if (!displayed.has(id)) {clearSortedView(id);if(panel.contains(readerPanel))document.body.append(readerPanel);if(panel.contains(tokenLab))document.body.append(tokenLab);panel.remove();panels.delete(id);}
   }
-  for (const run of shown) {
-    const limited=recipeFor(run).document,titled=limited==null?undefined:Object.values(run.rows).flat()[0];
+  for (const [index,run] of shown.entries()) {
+    const recipe=recipeFor(run),limited=recipe.document;
+    const titled=limited==null?undefined:Object.values(run.rows).find(rows=>rows.length)?.[0];
     if(titled&&limited!=null)documentTitles.set(`${run.dataset}:${limited}`,documentTitle(titled));
-    let panel=panels.get(run.id);
-    if (!panel) {
-      panel=document.createElement('article');
-      panel.className='result-panel';panel.dataset.run=run.id;
-      panel.innerHTML='<ul class="result-notices" hidden></ul><div class="panel-body"><div class="lines-area"><div class="result-modes" hidden><div class="result-layout" role="group"><button type="button" data-layout="works"></button><button type="button" data-layout="kwic"></button></div><label class="kwic-sort"><span></span><select><option value="original"></option><option value="left"></option><option value="match"></option><option value="right"></option></select></label><div class="work-controls" hidden><label><span class="work-context-label"></span> <input type="number" class="number-span" data-work-context min="0" max="24" step="1" required> <span class="work-context-unit"></span></label><label><input type="checkbox" data-work-overview> <span class="work-overview-label"></span></label></div></div><p class="result-scope"></p><div class="result-reading"><details class="pattern-picker"><summary></summary><p class="pattern-reach"></p><div class="pattern-list"></div></details> <span class="evidence-sentence"></span> <span class="document-scope" hidden></span> <span class="line-controls"><span></span> <input type="search"></span> <details class="document-nav" aria-label="Documents" hidden><summary class="document-jump"></summary><div class="document-finder" hidden></div><div class="document-choice"></div></details> <span class="result-header"></span> <span class="line-note" role="status" hidden></span></div><p class="match-navigation"></p><div class="kwic-list"></div><nav class="document-pages" aria-label="Match pages" hidden></nav><nav class="work-pages" hidden><a data-view data-work-page="previous"></a><a data-view data-work-page="next"></a><button type="button" data-work-retry hidden></button></nav></div></div><details class="query-tools-detail"><summary></summary><div class="query-tools"><button type="button" data-copy></button><button type="button" data-question></button></div><p class="cli-inputs"></p><pre></pre></details>';
-      $('.result-scope',panel).id=`result-scope-${run.id}`;
-      $('.match-navigation',panel).id=`match-navigation-${run.id}`;
-      $<HTMLDetailsElement>('.document-nav',panel).open=false;
-      bindResultModes(panel,run.id);
-      $('.kwic-list',panel).addEventListener('click',event=>{const row=(event.target as Element).closest<HTMLElement>('[data-entry-line]');if(row)void openEntryLine(runFor(run.id),Number(row.dataset.entryLine));});
-      $<HTMLInputElement>('.line-controls input',panel).addEventListener('input',e=>{filters.set(run.id,(e.target as HTMLInputElement).value);viewLocation=concordanceFor(runFor(run.id));renderLines(panel!,runFor(run.id),true);updateDraft();});
-      $('[data-copy]',panel).addEventListener('click',async e=>{
-        const command='ling --json question run question.json';
-        try { await navigator.clipboard.writeText(command);(e.target as HTMLElement).textContent=t('copied'); }
-        catch {window.prompt(t('copy'),command);}
-      });
-      $('[data-question]',panel).addEventListener('click',()=>{
-        const question=replayQuestion(recipeFor(runFor(run.id)));
-        if(question)downloadQuestion(question,'question.json');
-      });
-      panels.set(run.id,panel);
-    }
-    panel.id=`search-${run.id}`;
-    const section=documentSections.get(run.id);
-    if(section?.origin){
-      let landmark=panel.querySelector<HTMLElement>('.section-origin');
-      if(!landmark){landmark=document.createElement('p');landmark.className='section-origin';panel.prepend(landmark);}
-      const parent=documentSections.get(section.origin.parent)?.run;
-      const label=`${locale==='ja'?'派生元':'From'} ${escape(section.origin.label)}`;
-      const markup=`${parent?`<a data-view data-section-origin href="${escape(hrefFor(parent,section.origin.view))}">${label}</a>`:`<span>${label} · ${locale==='ja'?'結果は未読込':'results unavailable'}</span>`} · <code>${escape(run.source)}</code>${parent&&parent.where!==run.where?` · ${escape(run.where||t('all'))}`:''}`;if(renderSignatures.get(landmark)!==markup){landmark.innerHTML=markup;renderSignatures.set(landmark,markup);}
-    }
+    const panel=panels.get(run.id)??createResultPanel(run.id);
     panel.classList.toggle('is-running',run.phase==='running');
-    const root=$('#result-panels');
-    const index=shown.indexOf(run);
     if (root.children[index]!==panel) root.insertBefore(panel,root.children[index]??null);
     const prior=run.id!==current?.id || (run===state.previous && current?.phase==='running');
     const title=prior?t('previous'):t('current');
     const phase=run.phase==='complete'?t('completed'):run.phase==='running'?t('partial'):run.phase==='cancelled'?t('cancelled'):t('failed');
-    const submitted=submittedScopes.get(run.id);
+    const reading=resultView(run.id);
+    const submitted=reading.scope;
     const conditions=submitted?.where===run.where?submitted.labels[locale]:run.where;
     const scope=`${config.datasets[run.dataset]?.label??run.dataset} · ${limited!=null?documentName(run.dataset,limited):conditions||t('all')}`;
     const identity=`${t('runNumber')} ${run.id} · ${phase} · ${scope}`;
     const headerHTML=`${compared||prior&&current?.phase!=='running'&&current?.phase!=='complete'?`<span class="evidence-context">${title}</span>`:''}${run.phase==='complete'&&Object.values(run.counts).some(total=>total>0)?`<a href="api/questions/runs/${run.id}/export" aria-label="${locale==='ja'?'全結果を JSONL で保存':'Download all results as JSONL'}" aria-describedby="result-scope-${run.id}" title="${escape(identity)}">${t('download')}</a>`:''}`;
     const header=$('.result-header',panel);
     header.hidden=!headerHTML;
-    header.title=identity;
+    if(header.title!==identity)header.title=identity;
     if (renderSignatures.get(header)!==headerHTML) {header.innerHTML=headerHTML;renderSignatures.set(header,headerHTML);}
     const scopeRow=$('.result-scope',panel);
     setConcordanceText(scopeRow,prior?`${title} · ${scope}`:scope);
     setConcordanceText($('.match-navigation',panel),locale==='ja'?'上下の矢印キーで移動します。':'Use the up and down arrow keys to move between results.');
     const notices=$('.result-notices',panel),noticeSignature=JSON.stringify(run.notices??[]);
-    notices.hidden=!run.notices?.length;
     if(renderSignatures.get(notices)!==noticeSignature){
+      notices.hidden=!run.notices?.length;
       notices.replaceChildren(...(run.notices??[]).map(text=>{const item=document.createElement('li');item.textContent=text;return item;}));
       renderSignatures.set(notices,noticeSignature);
     }
-    const definitionNames=run.definitions.length?run.definitions:Object.keys(run.counts);
-    let chosen=selection.get(run.id)??'';
-    if (!definitionNames.includes(chosen)) {
-      if(definitionNames.includes(preferredPattern))chosen=preferredPattern;
-      else{chosen=definitionNames[0]??'';autoChosen.add(run.id);}
-    }
-    const matched=definitionNames.filter(name=>(run.counts[name]??0)>0);
-    if(autoChosen.has(run.id)&&!matched.includes(chosen)&&matched.length)chosen=matched.reduce((best,name)=>run.counts[name]>run.counts[best]?name:best);
-    selection.set(run.id,chosen);
+    renderPatternPicker($<HTMLDetailsElement>('.pattern-picker',panel),run,reading,{
+      preferred:preferredPattern,locale,count,partialLabel:t('partialCount'),
+      select(pattern){
+        reading.automatic=false;
+        preferredPattern=pattern;
+        void navigateView(hrefFor(run,{...defaultView(),layout:resultLayout(run),pattern}),true);
+      },
+    });
     if(run===state.current&&workbenchShown)analysisLink.href=$<HTMLAnchorElement>('#incumbent').href=selectedLink(analysisLink.href);
-    const rail=$('.pattern-list',panel);
-    const picker=$<HTMLDetailsElement>('.pattern-picker',panel);
-    picker.hidden=definitionNames.length<2;
-    const summary=$('summary',picker);
-    const reach=run.phase==='complete'?(locale==='ja'?`${count(definitionNames.length)} 定義中 ${count(matched.length)} 定義に用例`:`${count(matched.length)} of ${count(definitionNames.length)} definitions have matches`):'';
-    const compact=definitionNames.length>1&&definitionNames.length<=4;
-    if(definitionNames.length>1&&!picker.hasAttribute('data-initialized')){
-      picker.open=compact;
-      picker.dataset.initialized='';
-    }
-    const total=count(Object.values(run.counts).reduce((sum,value)=>sum+value,0));
-    const aggregate=locale==='ja'?`${definitionNames.length} 定義 · 合計 ${total} 件`:`${total} matches across ${definitionNames.length} definitions`;
-    const updateSummary=()=>setConcordanceText(summary,run.phase==='complete'?`${picker.open?'':chosen+' · '}${aggregate}`:chosen);
-    picker.ontoggle=updateSummary;
-    updateSummary();
-    const coverage=$('.pattern-reach',picker);
-    setConcordanceText(coverage,reach);coverage.hidden=!reach||matched.length===definitionNames.length;
-    // Once the counts are final, definitions with matches come first.
-    const ordered=run.phase==='complete'?[...definitionNames].sort((a,b)=>(run.counts[b]??0)-(run.counts[a]??0)):definitionNames;
-    if (renderSignatures.get(rail)!==JSON.stringify(ordered)) {
-      rail.innerHTML=ordered.map(name=>`<button class="pattern-button" type="button" data-pattern="${escape(name)}"><span>${escape(name)}</span><span class="count"></span></button>`).join('');
-      renderSignatures.set(rail,JSON.stringify(ordered));
-      for (const button of rail.querySelectorAll<HTMLButtonElement>('button')) button.addEventListener('click',()=>{autoChosen.delete(run.id);preferredPattern=button.dataset.pattern??'';selection.set(run.id,preferredPattern);if(!compact){picker.open=false;summary.focus({preventScroll:true});}void navigateView(hrefFor(run,{...defaultView(),layout:resultLayout(run),pattern:preferredPattern}),true);});
-    }
-    for (const button of rail.querySelectorAll<HTMLButtonElement>('button')) {
-      button.setAttribute('aria-pressed',String(button.dataset.pattern===chosen));
-      const total=run.counts[button.dataset.pattern!],partial=run.phase!=='complete';
-      $('.count',button).textContent=total==null?'–':count(total)+(partial?'+':'');
-      button.classList.toggle('partial',partial);
-      button.classList.toggle('empty',!partial&&total===0);
-      button.setAttribute('aria-label',`${button.dataset.pattern} ${total==null?'':count(total)}${partial?' · '+t('partialCount'):''}`);
-      button.title=partial?t('partialCount'):'';
-    }
-    $('.query-tools-detail summary',panel).textContent=t('source');
-    $('.query-tools-detail pre',panel).textContent=run.source;
-    const recipe = recipeFor(run);
+    setConcordanceText($('.query-tools-detail summary',panel),t('source'));
+    setConcordanceText($('.query-tools-detail pre',panel),run.source);
     const saved = savedRecipe(run.id);
     const canReplay = run.phase !== 'failed' && (run.phase === 'complete' || !!saved)
       && !!(run.contract_run?.selection ?? saved)
@@ -806,64 +773,51 @@ function render(force=false) {
     $('.query-tools',panel).hidden = !canReplay;
     const inputs = $('.cli-inputs',panel);
     inputs.hidden = !canReplay;
-    inputs.textContent = [t('cliCorpus'), ...(recipe.vectors_blake3 ? [t('cliVectors')] : [])].join(' ');
-    $('[data-copy]',panel).textContent=t(run.phase==='complete'?'copy':'copyFull');
-    $('[data-question]',panel).textContent=t('savedQuery');
-    renderLines(panel,run,force);
+    setConcordanceText(inputs,[t('cliCorpus'), ...(recipe.vectors_blake3 ? [t('cliVectors')] : [])].join(' '));
+    setConcordanceText($('[data-copy]',panel),t(run.phase==='complete'?'copy':'copyFull'));
+    setConcordanceText($('[data-question]',panel),t('savedQuery'));
+    renderReading(panel,run);
   }
 }
-const runFor=(id: string): RunSnapshot=>{const run=[state.current,state.previous,state.completed,inspecting?.run,viewEvidence,documentSections.get(id)?.run].find(run=>run?.id===id);if(!run)throw new Error('This run is no longer displayed.');return run;};
 
-function documentView(run: RunSnapshot,pattern: string): DocumentView {
-  const key=`${run.id}:${pattern}`;
-  if(!documentViews.has(key))documentViews.set(key,{request:null,scopeDocument:null,returnAfter:-1,landmarks:[],start:0,matchesTotal:0,query:"",documentsTotal:0,documentsOffset:0,selectedDoc:null,position:null,previousDoc:null,nextDoc:null,documents:null,document:null,rows:[],after:-1,next:null,previousAfter:null,loading:false,error:null,epoch:0,limit:0});
-  return documentViews.get(key)!;
+function updateLatestLink(){
+  const current=state.current;
+  if(current?.phase==='complete')$<HTMLAnchorElement>('#show-latest').setAttribute('href',hrefFor(current,defaultView()));
 }
-function loadWorkPage(
-  panel:HTMLElement|null,run:RunSnapshot,pattern:string,view:WorkView,after=view.after,overview=view.overview,
-):Promise<void> {
-  if(view.loading&&view.after===after&&view.overview===overview)return view.loading;
-  if(view.after!==after||view.overview!==overview){
-    Object.assign(view,{after,overview,groups:[],total:null,next:null,previous:null,pinned:null});
+
+function readingChanged(){
+  updateLatestLink();
+  for(const [id,panel] of panels)renderReading(panel,runFor(id));
+  if(inspecting&&!tokenLab.hidden)updateInspectionLinks(inspecting.run,inspecting.row);
+  updateAddress();
+}
+
+function renderReading(panel:HTMLElement,run:RunSnapshot){
+  const section=documentSections.get(run.id);
+  if(section?.origin){
+    let landmark=panel.querySelector<HTMLElement>('.section-origin');
+    if(!landmark){landmark=document.createElement('p');landmark.className='section-origin';panel.prepend(landmark);}
+    const parent=documentSections.get(section.origin.parent)?.run;
+    const label=`${locale==='ja'?'派生元':'From'} ${escape(section.origin.label)}`;
+    const markup=`${parent?`<a data-view data-section-origin href="${escape(hrefFor(parent,section.origin.view))}">${label}</a>`:`<span>${label} · ${locale==='ja'?'結果は未読込':'results unavailable'}</span>`} · <code>${escape(run.source)}</code>${parent&&parent.where!==run.where?` · ${escape(run.where||t('all'))}`:''}`;if(renderSignatures.get(landmark)!==markup){landmark.innerHTML=markup;renderSignatures.set(landmark,markup);}
   }
-  view.error=null;
-  const params=new URLSearchParams({pattern});
-  if(overview)params.set('offset',String(Math.max(0,after)));
-  else params.set('after',String(after));
-  const route=overview?'work-samples':'work-results';
-  const task=request<WorkSamplesPage|WorkResultsPage>(`api/questions/runs/${run.id}/${route}?${params}`)
-    .then(page=>{
-      if(view.loading!==task)return;
-      view.groups=overview?page.groups.map(group=>({...group,rows:group.rows.slice(0,1)})):page.groups;
-      view.total=page.total;
-      view.next=page.next;
-      view.start='start' in page?page.start:Math.max(0,after);
-      view.previous='previous' in page?page.previous:after>0?Math.max(0,after-5):null;
-    })
-    .catch(error=>{if(view.loading===task)view.error=errorMessage(error);})
-    .finally(()=>{
-      if(view.loading!==task)return;
-      view.loading=null;
-      if(panel?.isConnected)renderLines(panel,runFor(run.id));
-      else if(!panel)render();
-    });
-  view.loading=task;
-  if(panel)renderLines(panel,run);
-  return task;
+  renderLines(panel,run);
 }
+
+const runFor=(id: string): RunSnapshot=>{const run=[state.current,state.previous,state.completed,inspecting?.run,viewEvidence,documentSections.get(id)?.run].find(run=>run?.id===id);if(!run)throw new Error('This run is no longer displayed.');return run;};
 
 function bindResultModes(panel:HTMLElement,id:string){
   for(const button of panel.querySelectorAll<HTMLButtonElement>('[data-layout]'))button.addEventListener('click',()=>{
     const run=runFor(id),layout=button.dataset.layout as ResultLayout;
     const previous=resultLayout(run);
     if(previous===layout)return;
-    resultLayouts.set(id,previous);preferredLayout=layout;
+    resultView(id).layout=previous;preferredLayout=layout;
     const active=inspecting?.run.id===id&&!tokenLab.hidden?inspecting.row:null;
     const top=active?tokenLab.getBoundingClientRect().top:null;
     const parent={...concordanceFor(run),layout,sort:undefined,document:null,scopeDocument:null,after:-1,
       ...(layout==='works'?{workContext:preferredWorkContext}:{}),
     };
-    const location=active?{...hitLocation(run,active,'example'),returnTo:parent}:parent;
+    const location=active?hitLocation(parent,active,'example'):parent;
     void navigateView(hrefFor(run,location),true).then(()=>{
       if(top!=null&&top>=0&&top<innerHeight&&inspecting?.run.id===id&&!tokenLab.hidden){
         window.scrollBy(0,tokenLab.getBoundingClientRect().top-top);
@@ -882,19 +836,20 @@ function bindResultModes(panel:HTMLElement,id:string){
     const run=runFor(id);
     if(displayedEvidence()?.id===id){
       viewLocation=inspecting?.run.id===id&&!tokenLab.hidden
-        ?hitLocation(run,inspecting.row,viewLocation.kind==='reader'?'reader':'example')
+        ?hitLocation(concordanceFor(run),inspecting.row,viewLocation.kind==='reader'?'reader':'example')
         :concordanceFor(run);
       updateDraft();
     }
-    render(true);
+    render();
   });
   $<HTMLInputElement>('[data-work-overview]',panel).addEventListener('change',event=>{
     const run=runFor(id),workOverview=(event.currentTarget as HTMLInputElement).checked;
     void navigateView(hrefFor(run,{...concordanceFor(run),workOverview,after:-1}),true);
   });
   $('[data-work-retry]',panel).addEventListener('click',()=>{
-    const run=runFor(id),pattern=selection.get(id)??'';
-    void loadWorkPage(panel,run,pattern,workView(documentView(run,pattern)));
+    const run=runFor(id),pattern=resultView(id).pattern??'';
+    void documentView(run,pattern).work.load(refreshResultPage);
+    renderLines(panel,run);
   });
 
 }
@@ -902,15 +857,15 @@ function bindResultModes(panel:HTMLElement,id:string){
 function renderResultModes(panel:HTMLElement,run:RunSnapshot,grouped:boolean){
   const modes=$('.result-modes',panel);
   modes.hidden=isReplay||run.phase!=='complete'||entryShown(run);
-  modes.querySelector('.result-layout')?.setAttribute('aria-label',locale==='ja'?'結果の表示形式':'Results view');
+  setAttributeIfChanged($('.result-layout',modes),'aria-label',locale==='ja'?'結果の表示形式':'Results view');
   for(const button of modes.querySelectorAll<HTMLButtonElement>('[data-layout]')){
     const works=button.dataset.layout==='works';
     setConcordanceText(button,works?(locale==='ja'?'文書別':'By document'):'KWIC');
-    button.setAttribute('aria-pressed',String(works===grouped));
+    setAttributeIfChanged(button,'aria-pressed',String(works===grouped));
   }
-  $('.work-controls',panel).hidden=!grouped;
+  $('.work-controls',panel).toggleAttribute('hidden',!grouped);
   if(grouped){
-    const work=workView(documentView(run,selection.get(run.id)??''));
+    const work=documentView(run,resultView(run.id).pattern??'').work;
     const input=$<HTMLInputElement>('[data-work-context]',panel);
     if(document.activeElement!==input)input.value=String(preferredWorkContext);
     setConcordanceText($('.work-context-label',panel),t('contextLabel'));
@@ -920,156 +875,138 @@ function renderResultModes(panel:HTMLElement,run:RunSnapshot,grouped:boolean){
   }
   const sort=$('.kwic-sort',modes);
   sort.hidden=grouped;
-  $<HTMLSelectElement>('select',sort).value=resultOrders.get(run.id)??'original';
+  $<HTMLSelectElement>('select',sort).value=resultView(run.id).order??'original';
   setConcordanceText($('span',sort),locale==='ja'?'並べ替え':'Sort');
   const orders=locale==='ja'?['出現順','左の文脈','一致箇所','右の文脈']:['Corpus order','Left context','Match','Right context'];
   sort.querySelectorAll('option').forEach((option,index)=>setConcordanceText(option,orders[index]));
 
 }
 
-type SortedPage=Pick<DocumentPage,'rows'|'after'|'start'|'matches_total'|'previous'|'next'|'document'>;
-interface SortedView {
-  readonly pattern:string;
-  readonly document:number|null;
-  readonly order:ConcordanceOrder;
-  readonly start:number;
-  readonly limit:number;
-  readonly controller:AbortController;
-  task:Promise<void>|null;
-  page:SortedPage|null;
-  error:string|null;
+function refreshResultPage(id:string){
+  const panel=panels.get(id);
+  if(panel?.isConnected)renderLines(panel,runFor(id));
 }
-const resultOrders=new Map<string,ConcordanceOrder>();
-const sortedViews=new Map<string,SortedView>();
-function clearSortedView(id:string){
-  sortedViews.get(id)?.controller.abort();
-  sortedViews.delete(id);
+function loadDocumentPage(panel:HTMLElement|null,view:DocumentView,target?:DocumentTarget){
+  const pending=view.load(controls.state.lines,target);
+  if(panel)renderLines(panel,runFor(view.id));
+  return finishDocumentPage(panel,view,pending);
 }
-function requestSortedPage(
-  run:RunSnapshot,pattern:string,order:ConcordanceOrder,document:number|null,start:number,limit:number,signal?:AbortSignal,
-):Promise<SortedPage>{
-  const params=new URLSearchParams({pattern,order,start:String(start),limit:String(limit)});
-  if(document!=null)params.set('document',String(document));
-  return request<SortedPage>(`api/questions/runs/${run.id}/sorted-documents?${params}`,{signal});
-}
-function loadSortedPage(
-  run:RunSnapshot,pattern:string,order:ConcordanceOrder,document:number|null,start:number,force=false,
-):SortedView{
-  const limit=controls.state.lines,previous=sortedViews.get(run.id);
-  if(!force&&previous?.pattern===pattern&&previous.document===document&&previous.order===order
-      &&previous.limit===limit&&(previous.start===start||previous.page?.start===start))return previous;
-  clearSortedView(run.id);
-  const controller=new AbortController();
-  const view:SortedView={pattern,document,order,start,limit,controller,task:null,page:null,error:null};
-  sortedViews.set(run.id,view);
-  view.task=requestSortedPage(run,pattern,order,document,start,limit,controller.signal)
-    .then(page=>{view.page=page;},error=>{view.error=errorMessage(error);})
-    .finally(()=>{
-      view.task=null;
-      const panel=panels.get(run.id);
-      if(panel?.isConnected&&sortedViews.get(run.id)===view)renderLines(panel,runFor(run.id));
-    });
-  return view;
-}
-async function loadDocumentPage(panel: HTMLElement|null,run: RunSnapshot,pattern: string,document: number | null=null,after=-1,documentsOffset: number | null=null,scopeDocument=documentView(run,pattern).scopeDocument) {
-  const view=documentView(run,pattern),epoch=++view.epoch,limit=controls.state.lines;
-  view.request={document,after,documentsOffset,scopeDocument,limit};view.loading=true;view.error=null;
-  if(panel)renderLines(panel,run);
-  const query=new URLSearchParams({pattern,limit:String(limit),q:view.query,continuous:scopeDocument==null?'1':'0',after:String(after)});
-  const selected=scopeDocument??document;
-  if(selected!=null)query.set('document',String(selected));
-  if(documentsOffset!=null)query.set('documents_offset',String(documentsOffset));
-  try {
-    const data=await request<DocumentPage>(`api/questions/runs/${run.id}/documents?${query}`);
-    if(epoch!==view.epoch)return;
-    Object.assign(view,{request:null,scopeDocument,limit,after:data.after,document:data.document,start:data.start,matchesTotal:data.matches_total,previousAfter:data.previous,documentsTotal:data.documents_total,documentsOffset:data.documents_offset,selectedDoc:data.selected,position:data.position,previousDoc:data.previous_document,nextDoc:data.next_document,documents:data.documents,landmarks:data.landmarks,rows:data.rows,next:data.next,loading:false});
-  } catch(error){if(epoch!==view.epoch)return;view.loading=false;view.error=errorMessage(error);}
-  if(panel?.isConnected){renderLines(panel,runFor(run.id));}
+async function finishDocumentPage(panel:HTMLElement|null,view:DocumentView,pending:Promise<boolean>){
+  if(!await pending)return false;
+  if(panel?.isConnected)renderLines(panel,runFor(view.id));
   else render();
+  return true;
 }
-function retryDocumentPage(panel:HTMLElement,run:RunSnapshot,pattern:string,view:DocumentView){
-  const target=view.request??{document:view.document,after:view.after,documentsOffset:null,scopeDocument:view.scopeDocument};
-  return loadDocumentPage(panel,run,pattern,target.document,target.after,target.documentsOffset,target.scopeDocument);
+function retryDocumentPage(panel:HTMLElement,view:DocumentView){
+  return loadDocumentPage(panel,view,view.request??{document:view.page?.document,after:view.page?.after});
 }
 
-function renderDocumentNavigation(panel: HTMLElement,run: RunSnapshot,pattern: string,view: DocumentView) {
-  const wrapper=$('.document-nav',panel),nav=$('.document-choice',wrapper),finder=$('.document-finder',wrapper),paging=$('.document-pages',panel);
-  wrapper.hidden=isReplay||run.phase!=='complete'||(view.documents!==null&&view.documentsTotal<=1&&!view.query&&!view.error);paging.hidden=true;
-  if(isReplay||run.phase!=='complete')return;
-  if(!finder.children.length){
+function renderDocumentNavigation(panel: HTMLElement,view: DocumentView, documentHref:(ordinal:number)=>string) {
+  const {pattern}=view;
+  const wrapper=$('.document-nav',panel),nav=$('.document-choice',wrapper),finder=$('.document-finder',wrapper);
+  const {documents_total:total=0,documents_offset:offset=0,documents=[],selected,position}=view.page??{};
+  wrapper.toggleAttribute('hidden',view.page!==null&&total<=1&&!view.query&&!view.error);
+  if(renderSignatures.get(wrapper)!==pattern){
+    renderSignatures.set(wrapper,pattern);
     finder.innerHTML='<input type="search"><button type="button" data-titles="-1"></button><button type="button" data-titles="1"></button><span></span>';
     let timer: ReturnType<typeof setTimeout> | undefined;
-    $<HTMLInputElement>('input',finder).addEventListener('input',event=>{clearTimeout(timer);const query=(event.target as HTMLInputElement).value;timer=setTimeout(()=>{view.query=query;loadDocumentPage(panel,run,pattern,view.document,-1,0);},150);});
-    for(const button of finder.querySelectorAll<HTMLButtonElement>('[data-titles]'))button.addEventListener('click',()=>loadDocumentPage(panel,run,pattern,view.document,view.after,view.documentsOffset+Number(button.dataset.titles)*100));
-  }
-  finder.hidden=view.documentsTotal<=100&&!view.query;
-  const searchInput=$<HTMLInputElement>('input',finder);
-  searchInput.placeholder=locale==='ja'?'題名・著者を検索':'Find a document or author';searchInput.setAttribute('aria-label',searchInput.placeholder);
-  $('[data-titles="-1"]',finder).textContent=locale==='ja'?'前の文書一覧':'Previous titles';
-  $('[data-titles="1"]',finder).textContent=locale==='ja'?'次の文書一覧':'Next titles';
-  $<HTMLButtonElement>('[data-titles="-1"]',finder).disabled=view.documentsOffset===0||view.loading;
-  $<HTMLButtonElement>('[data-titles="1"]',finder).disabled=view.documentsOffset+100>=view.documentsTotal||view.loading;
-  $('span',finder).textContent=`${count(view.documentsTotal?view.documentsOffset+1:0)}–${count(Math.min(view.documentsOffset+100,view.documentsTotal))} / ${count(view.documentsTotal)}`;
-  const jump=locale==='ja'?'文書へ移動':'Jump to document';
-  $('.document-jump',wrapper).textContent=view.documents===null?jump:`${jump} · ${count(view.documentsTotal)} ${locale==='ja'?'文書':'documents'}`;
-  const documents=view.documents??[];
-  const options=view.selectedDoc&&!documents.some(d=>d.ordinal===view.selectedDoc!.ordinal)?[view.selectedDoc,...documents]:documents;
-  if(!nav.children.length){
+    const input=$<HTMLInputElement>('input',finder);
+    input.value=view.query;
+    input.addEventListener('input',()=>{
+      clearTimeout(timer);
+      timer=setTimeout(()=>{
+        if(!input.isConnected)return;
+        view.query=input.value;
+        void loadDocumentPage(panel,view,{document:view.page?.document,documentsOffset:0});
+      },150);
+    });
+    for(const button of finder.querySelectorAll<HTMLButtonElement>('[data-titles]')){
+      button.addEventListener('click',()=>{
+        const page=view.page;
+        if(page)void loadDocumentPage(panel,view,{document:page.document,after:page.after,documentsOffset:page.documents_offset+Number(button.dataset.titles)*100});
+      });
+    }
     nav.innerHTML='<select></select><a data-view data-document-step="-1"></a><a data-view data-document-step="1"></a><span role="status"></span><button type="button" data-document-retry hidden></button>';
     $<HTMLSelectElement>('select',nav).addEventListener('change',event=>{
       const value=(event.target as HTMLSelectElement).value,document=value===''?null:Number(value);
+      const run=runFor(view.id);
       void navigateView(hrefFor(run,{...concordanceFor(run),document,scopeDocument:view.scopeDocument!=null?document:null,after:-1}),true);
     });
-    $('[data-document-retry]',nav).addEventListener('click',()=>retryDocumentPage(panel,run,pattern,view));
+    $('[data-document-retry]',nav).addEventListener('click',()=>retryDocumentPage(panel,view));
   }
+  finder.toggleAttribute('hidden',total<=100&&!view.query);
+  labelSearch($('input',finder),locale==='ja'?'題名・著者を検索':'Find a document or author');
+  const prev=$('[data-titles="-1"]',finder),next=$('[data-titles="1"]',finder);
+  setConcordanceText(prev,locale==='ja'?'前の文書一覧':'Previous titles');
+  setConcordanceText(next,locale==='ja'?'次の文書一覧':'Next titles');
+  prev.toggleAttribute('disabled',offset===0||view.loading);
+  next.toggleAttribute('disabled',offset+100>=total||view.loading);
+  setConcordanceText($('span',finder),`${count(total?offset+1:0)}–${count(Math.min(offset+100,total))} / ${count(total)}`);
+  const jump=locale==='ja'?'文書へ移動':'Jump to document';
+  setConcordanceText($('.document-jump',wrapper),view.page===null?jump:`${jump} · ${count(total)} ${locale==='ja'?'文書':'documents'}`);
+  const options=selected&&!documents.some(d=>d.ordinal===selected.ordinal)?[selected,...documents]:documents;
   const select=$<HTMLSelectElement>('select',nav),optionSignature=JSON.stringify([options,locale]);
   if(renderSignatures.get(select)!==optionSignature){
     select.innerHTML=`<option value="">${locale==='ja'?'すべての文書':'All documents'}</option>${options.map(d=>`<option value="${d.ordinal}">${escape(d.title)}${d.author?' · '+escape(d.author):''} (${count(d.matches)})</option>`).join('')}`;
     renderSignatures.set(select,optionSignature);
   }
-  select.setAttribute('aria-label',locale==='ja'?'文書へ移動':'Jump to document');select.value=String(view.document??'');
+  setAttributeIfChanged(select,'aria-label',jump);
+  const value=String(view.page?.document??'');
+  if(select.value!==value)select.value=value;
   for(const link of nav.querySelectorAll<HTMLAnchorElement>('[data-document-step]')){
-    const direction=Number(link.dataset.documentStep),target=direction<0?view.previousDoc:view.nextDoc;
-    link.hidden=view.scopeDocument==null;
-    link.textContent=locale==='ja'?(direction<0?'前の文書':'次の文書'):(direction<0?'Previous document':'Next document');
-    updateNavigationLink(link,target==null?null:hrefFor(run,{...concordanceFor(run),scopeDocument:target,document:target,after:-1}),view.loading);
+    const direction=Number(link.dataset.documentStep),target=direction<0?view.page?.previous_document:view.page?.next_document;
+    link.toggleAttribute('hidden',view.scopeDocument==null);
+    setConcordanceText(link,locale==='ja'?(direction<0?'前の文書':'次の文書'):(direction<0?'Previous document':'Next document'));
+    updateNavigationLink(link,target==null?null:documentHref(target),view.loading);
   }
-  $('span',nav).textContent=view.error??(view.loading?(locale==='ja'?'読み込み中…':'Loading…'):view.position!=null?`${view.position+1} / ${count(view.documentsTotal)}`:`${count(view.documentsTotal)} ${locale==='ja'?'文書に用例':'matching documents'}`);
-  const retry=$<HTMLButtonElement>('[data-document-retry]',nav);retry.hidden=!view.error;retry.textContent=locale==='ja'?'もう一度読み込む':'Retry loading documents';
-  renderPageNavigation(panel,run,view.previousAfter,view.next,view.loading,view.error,()=>retryDocumentPage(panel,run,pattern,view));
+  setConcordanceText($('span',nav),view.error??(view.loading?(locale==='ja'?'読み込み中…':'Loading…'):position!=null?`${position+1} / ${count(total)}`:`${count(total)} ${locale==='ja'?'文書に用例':'matching documents'}`));
+  const retry=$('[data-document-retry]',nav);
+  retry.toggleAttribute('hidden',!view.error);
+  setConcordanceText(retry,locale==='ja'?'もう一度読み込む':'Retry loading documents');
 }
 function renderPageNavigation(
-  panel:HTMLElement,run:RunSnapshot,previous:number|null,next:number|null,busy:boolean,error:string|null,retry:()=>void,
+  panel:HTMLElement,page:Pick<DocumentPage,'previous'|'next'>|null,busy:boolean,error:string|null,
+  pageHref:(after:number)=>string,retry:()=>void,
 ){
   const paging=$('.document-pages',panel);
   if(!paging.children.length)paging.innerHTML='<a data-view data-page-step="-1"></a><a data-view data-page-step="1"></a><button type="button" data-page-retry hidden></button>';
-  paging.hidden=!error&&previous==null&&next==null;
+  const {previous,next}=page??{previous:null,next:null};
+  paging.toggleAttribute('hidden',!error&&previous==null&&next==null);
+  const lines=count(controls.state.lines);
   for(const link of paging.querySelectorAll<HTMLAnchorElement>('[data-page-step]')){
     const direction=Number(link.dataset.pageStep),after=direction<0?previous:next;
-    const lines=count(controls.state.lines);link.textContent=locale==='ja'?(direction<0?`前の${lines}件`:`次の${lines}件`):(direction<0?`Previous ${lines}`:`Next ${lines}`);
-    updateNavigationLink(link,after==null?null:hrefFor(run,{...concordanceFor(run),after}),busy);
+    setConcordanceText(link,locale==='ja'?(direction<0?`前の${lines}件`:`次の${lines}件`):(direction<0?`Previous ${lines}`:`Next ${lines}`));
+    updateNavigationLink(link,after==null?null:pageHref(after),busy);
   }
   const button=$<HTMLButtonElement>('[data-page-retry]',paging);
-  button.hidden=!error;
-  button.textContent=locale==='ja'?'用例を再読み込み':'Retry loading matches';
+  button.toggleAttribute('hidden',!error);
+  setConcordanceText(button,locale==='ja'?'用例を再読み込み':'Retry loading matches');
   button.onclick=retry;
 }
-function updateNavigationLink(link:HTMLAnchorElement,href:string|null,busy:boolean){
-  if(href){if(link.getAttribute('href')!==href)link.setAttribute('href',href);}else link.removeAttribute('href');
-  const disabled=href==null||busy;link.setAttribute('aria-disabled',String(disabled));link.tabIndex=disabled?-1:0;
+function setAttributeIfChanged(element:Element,name:string,value:string){
+  if(element.getAttribute(name)!==value)element.setAttribute(name,value);
 }
-let readerNavigationEpoch=0;
+function labelSearch(input:HTMLInputElement,label:string){
+  setAttributeIfChanged(input,'placeholder',label);
+  setAttributeIfChanged(input,'aria-label',label);
+}
+function updateNavigationLink(link:HTMLAnchorElement,href:string|null,busy:boolean){
+  if(href)setAttributeIfChanged(link,'href',href);
+  else link.removeAttribute('href');
+  const disabled=href==null||busy;
+  setAttributeIfChanged(link,'aria-disabled',String(disabled));
+  setAttributeIfChanged(link,'tabindex',disabled?'-1':'0');
+}
 function updateReaderNavigation() {
-  const inspection=readerTarget??inspecting,epoch=++readerNavigationEpoch;
   const nav=$('.reader-document-nav',readerPanel);
   const links=[...nav.querySelectorAll<HTMLAnchorElement>('[data-reader-document]')];
   nav.querySelector('[data-reader-retry]')?.remove();
   for(const link of links){link.setAttribute('aria-disabled','true');link.removeAttribute('href');}
-  if(!inspection||inspection.run.phase!=='complete')return;
-  const {run,row}=inspection;
+  if(readerTarget?.run.phase!=='complete'){nav.removeAttribute('aria-busy');return;}
+  const {run,row,navigation:{signal}}=readerTarget;
   nav.setAttribute('aria-busy','true');
-  void request<DocumentPage>(`api/questions/runs/${run.id}/documents?${new URLSearchParams({pattern:row.pattern,document:String(row.document_ordinal),limit:'1'})}`).then(page=>{
-    if((readerTarget??inspecting)!==inspection||epoch!==readerNavigationEpoch)return;
+  void documentView(run,row.pattern).readerNeighbors(row.document_ordinal,signal).then(page=>{
+    if(signal.aborted)return;
     nav.setAttribute('aria-busy','false');
     for(const link of links){
       const target=Number(link.dataset.readerDocument)<0?page.previous_document:page.next_document;
@@ -1077,42 +1014,14 @@ function updateReaderNavigation() {
       if(target!=null)link.setAttribute('href',hrefFor(run,{kind:'reader',pattern:row.pattern,document:target,sequence:null,returnTo:viewLocation.kind==='reader'?viewLocation.returnTo:{kind:'example',pattern:row.pattern,document:row.document_ordinal,sequence:row.sequence,returnTo:concordanceFor(run)}}));
     }
   }).catch(error=>{
-    if((readerTarget??inspecting)!==inspection||epoch!==readerNavigationEpoch)return;
+    if(signal.aborted)return;
     nav.setAttribute('aria-busy','false');
     const retry=document.createElement('button');retry.type='button';retry.dataset.readerRetry='';retry.textContent=locale==='ja'?'文書の移動を再読み込み':'Retry document navigation';retry.title=errorMessage(error);retry.addEventListener('click',updateReaderNavigation);nav.append(retry);
   });
 }
 
 const renderSignatures=new WeakMap<HTMLElement,string>();
-const concordanceNodes=new WeakMap<HTMLElement,Map<string,HTMLElement>>();
-const concordanceContent=new WeakMap<HTMLElement,{
-  row:MatchRecord|null;
-  ordinal:number;
-  context:number;
-  hrefScope:string;
-  number:HTMLElement;
-  left:HTMLElement;
-  hit:HTMLElement;
-  right:HTMLElement;
-}>();
 const concordanceHeadings=new WeakMap<HTMLElement,{title:HTMLElement;author:HTMLElement;count:HTMLElement}>();
-function setConcordanceText(element:HTMLElement,text:string){
-  if(element.childNodes.length===1&&element.firstChild!.nodeType===Node.TEXT_NODE){if(element.firstChild!.nodeValue!==text)element.firstChild!.nodeValue=text;}
-  else element.replaceChildren(text);
-}
-function setContext(element:HTMLElement,tokens:readonly Token[],bound:ReadonlyMap<number,readonly string[]>){
-  if(!tokens.some(token=>bound.has(token.index))){setConcordanceText(element,words(tokens));return;}
-  element.replaceChildren(...tokens.flatMap((token,at)=>{const space=at&&token.space_before?[document.createTextNode(' ')]:[],roles=bound.get(token.index);if(!roles)return [...space,document.createTextNode(surfaceOf(token))];const mark=document.createElement('mark');mark.className='bound-word';mark.title=roles.join(', ');mark.textContent=surfaceOf(token);return [...space,mark];}));
-}
-
-function mountResultNodes(parent:HTMLElement,children:readonly HTMLElement[]){
-  const desired=new Set(children);
-  for(const child of [...parent.children])if(!desired.has(child as HTMLElement)){
-    if(child===tokenLab||child===readerPanel)document.body.append(child);else child.remove();
-  }
-  children.forEach((child,index)=>{if(parent.children[index]!==child)parent.insertBefore(child,parent.children[index]??null);});
-}
-
 function workPosition(row:MatchRecord){
   const location=row.work_location;
   const sentence=location?.sentence??(row.document_sentence_ordinal===undefined?undefined:row.document_sentence_ordinal+1);
@@ -1131,10 +1040,11 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
   $('.document-scope',panel).hidden=true;
 
   const total=run.counts[pattern]??0;
-  const pageCount=work.groups.reduce((size,group)=>size+group.rows.length,0);
-  const works=work.groups.length;
-  const range=pageCount===1?count(work.start+1):`${count(work.start+1)}–${count(work.start+pageCount)}`;
-  const workTotal=work.total??works;
+  const {groups:pageGroups=[],start=0,previous,next}=work.page??{};
+  const pageCount=pageGroups.reduce((size,group)=>size+group.rows.length,0);
+  const works=pageGroups.length;
+  const range=pageCount===1?count(start+1):`${count(start+1)}–${count(start+pageCount)}`;
+  const workTotal=work.page?.total??works;
   const worksShown=locale==='ja'?`${count(workTotal)} 文書中 ${count(works)} 文書`
     :`${count(works)} of ${count(workTotal)} ${workTotal===1?'document':'documents'}`;
   let summary=locale==='ja'?`全 ${count(total)} 件`:`${count(total)} ${total===1?'match':'matches'}`;
@@ -1146,33 +1056,26 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
   setConcordanceText($('.evidence-sentence',panel),summary);
   const note=$('.line-note',panel);
   setConcordanceText(note,work.error??(work.loading?(locale==='ja'?'用例を読み込んでいます…':'Loading matches…'):''));
-  note.hidden=!note.textContent;
-  list.setAttribute('aria-busy',String(!!work.loading));
+  note.toggleAttribute('hidden',!note.textContent);
+  setAttributeIfChanged(list,'aria-busy',String(!!work.loading));
 
+  const linkTo=linksFor(run),returnTo=concordanceFor(run);
   const pages=$('.work-pages',panel);
-  pages.hidden=work.previous==null&&work.next==null&&!work.error;
+  pages.hidden=previous==null&&next==null&&!work.error;
   pages.setAttribute('aria-label',locale==='ja'?'用例のページ':'Match pages');
   for(const link of pages.querySelectorAll<HTMLAnchorElement>('[data-work-page]')){
-    const forward=link.dataset.workPage==='next',after=forward?work.next:work.previous;
+    const forward=link.dataset.workPage==='next',after=forward?next:previous;
     link.hidden=after==null;
-    if(after!=null)link.href=hrefFor(run,{...concordanceFor(run),after});
+    if(after!=null)link.href=linkTo({...returnTo,after});
     setConcordanceText(link,locale==='ja'?(forward?'次へ':'前へ'):(forward?'Next':'Previous'));
   }
   const retry=$<HTMLButtonElement>('[data-work-retry]',pages);
   retry.hidden=!work.error;
   setConcordanceText(retry,locale==='ja'?'もう一度読み込む':'Retry loading matches');
 
-  let nodes=concordanceNodes.get(list);
-  if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
-  const used=new Set<string>();
-  function node<K extends keyof HTMLElementTagNameMap>(key:string,tag:K,className:string):HTMLElementTagNameMap[K]{
-    used.add(key);
-    let element=nodes!.get(key);
-    if(!element){element=document.createElement(tag);element.className=className;nodes!.set(key,element);}
-    return element as HTMLElementTagNameMap[K];
-  }
-  const desired:HTMLElement[]=[],visible:MatchRecord[]=[];
-  const groups=[...work.groups];
+  const {node, desired, mount, finish} = resultList(list,tokenLab,readerPanel);
+  const visible:MatchRecord[]=[];
+  const groups=[...pageGroups];
   const active=inspecting?.run.id===run.id&&!tokenLab.hidden?inspecting.row:work.pinned;
   if(active&&!groups.some(group=>group.rows.some(row=>row.sequence===active.sequence))){
     const at=groups.findIndex(group=>group.document.ordinal===active.document_ordinal);
@@ -1194,7 +1097,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
     source.hidden=!source.textContent;
     setConcordanceText(workCount,matches==null?'':locale==='ja'?`${count(matches)} 件`:`${count(matches)} ${matches===1?'match':'matches'}`);
     workCount.hidden=matches==null;
-    mountResultNodes(heading,[workTitle,source,workCount]);
+    mount(heading,[workTitle,source,workCount]);
     desired.push(heading);
     const flow=node(`work-excerpts:${ordinal}`,'div','work-excerpts');
     const excerpts:HTMLElement[]=[];
@@ -1217,7 +1120,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         label.lang=locale;
         setConcordanceText(chapter,position.chapter?(position.short?`${position.chapter} · `:position.chapter):'');
         setConcordanceText(location,position.short);
-        mountResultNodes(label,[chapter,location]);
+        mount(label,[chapter,location]);
         label.setAttribute('aria-hidden','true');
         excerpts.push(label);
       }
@@ -1240,14 +1143,14 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         const omittedText=locale==='ja'?'用例の全文は JSONL で確認できます':'Full match in JSONL download';
         mark.lang=omitted?locale:corpusLang(run.dataset);
         setConcordanceText(mark,omitted?omittedText:text||'+');
-        mountResultNodes(link,[mark]);
+        mount(link,[mark]);
         link.dataset.sequence=String(sequence);
         link.toggleAttribute('data-view',!omitted);
         link.classList.toggle('work-overlap',!omitted&&!text);
         if(omitted){link.removeAttribute('href');link.setAttribute('aria-disabled','true');}
         else{
-          const href=hrefFor(run,hitLocation(run,row,'example'));
-          if(link.getAttribute('href')!==href)link.setAttribute('href',href);
+          const href=linkTo(hitLocation(returnTo,row,'example'));
+          setAttributeIfChanged(link,'href',href);
           link.removeAttribute('aria-disabled');
         }
         const overlap=locale==='ja'?'重なる用例':'Overlapping match';
@@ -1256,7 +1159,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         ].filter(Boolean).join(', ');
         if(link.getAttribute('aria-label')!==label)link.setAttribute('aria-label',label);
         const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===sequence&&!tokenLab.hidden);
-        if(link.getAttribute('aria-expanded')!==expanded)link.setAttribute('aria-expanded',expanded);
+        setAttributeIfChanged(link,'aria-expanded',expanded);
         excerpts.push(link);
         visible.push(row);
       }
@@ -1276,7 +1179,7 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
         if(readerPanel.open)excerpts.push(readerPanel);
       }
     }
-    mountResultNodes(flow,excerpts);
+    mount(flow,excerpts);
     desired.push(flow);
     if(inspectionFailure?.runId===run.id){
       const failed=group.rows.find(row=>row.sequence===inspectionFailure?.sequence);
@@ -1286,16 +1189,14 @@ function renderWorkLines(panel:HTMLElement,run:RunSnapshot,list:HTMLElement,patt
       }
     }
   }
-  if(work.total!==null&&!visible.length&&!work.error){
+  if(work.page&&!visible.length&&!work.error){
     const empty=node('work-empty','p','line-note');
     setConcordanceText(empty,t('noMatches'));
     desired.push(empty);
   }
   workRows.set(panel,visible);
-  mountResultNodes(list,desired);
-  roveList(list);
+  finish();
   if(inspecting?.run.id===run.id&&!tokenLab.hidden)renderExampleSteps();
-  for(const key of nodes.keys())if(!used.has(key))nodes.delete(key);
 }
 
 function analysisError(notice:HTMLElement,run:RunSnapshot,row:MatchRecord,link:HTMLElement,message:string){
@@ -1311,85 +1212,86 @@ function analysisError(notice:HTMLElement,run:RunSnapshot,row:MatchRecord,link:H
   }
   return notice;
 }
-function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=false) {
+function renderLines(panel: HTMLElement,run: RunSnapshot | undefined) {
   if (!run) return;
   panel.classList.toggle('listing-entry',entryShown(run));
   const grouped=byWork(run)&&!entryShown(run);
   const list=$('.kwic-list',panel);
   panel.classList.toggle('work-results',grouped);
   list.classList.toggle('work-sample-list',grouped);
-  $('.work-pages',panel).hidden=true;
-  $('.document-pages',panel).hidden=true;
   renderResultModes(panel,run,grouped);
-  if(entryShown(run)){renderEntryList(panel,run);return;}
-  const pattern=selection.get(run.id)??'',view=documentView(run,pattern);
-  if(grouped){
-    const work=workView(view);
-    if(pattern&&work.total===null&&!work.loading&&!work.error)void loadWorkPage(panel,run,pattern,work);
-    else renderWorkLines(panel,run,list,pattern,work);
+  if(!grouped)$('.work-pages',panel).toggleAttribute('hidden',true);
+  if(entryShown(run)){
+    $('.document-pages',panel).toggleAttribute('hidden',true);
+    renderEntryList(panel,run);
     return;
   }
-  const order=run.phase==='complete'&&!isReplay?resultOrders.get(run.id):undefined;
-  const sortedMode=order!==undefined;
-  let sorted:SortedView|undefined;
-  if(order){
-    const previous=sortedViews.get(run.id);
-    const start=previous?.pattern===pattern&&previous.order===order&&previous.document===view.scopeDocument?previous.start:0;
-    sorted=loadSortedPage(run,pattern,order,view.scopeDocument,start);
-    $('.document-nav',panel).hidden=true;
-    const page=sorted.page;
-    renderPageNavigation(panel,run,page?.previous??null,page?.next??null,sorted.task!==null,sorted.error,()=>{
-      loadSortedPage(run,pattern,order,view.scopeDocument,start,true);
+  const reading=resultView(run.id),pattern=reading.pattern??'',view=documentView(run,pattern);
+  if(grouped){
+    const work=view.work;
+    if(pattern&&!work.page&&!work.loading&&!work.error)void work.load(refreshResultPage);
+    renderWorkLines(panel,run,list,pattern,work);
+    return;
+  }
+  const paged=run.phase==='complete'&&!isReplay;
+  const order=paged?reading.order:undefined;
+  if(paged&&!order&&!view.loading&&(view.error?view.request?.limit!==controls.state.lines:!view.page||view.limit!==controls.state.lines)){
+    void loadDocumentPage(panel,view,{document:view.page?.document,after:view.page?.after});
+    return;
+  }
+  const sorted=order?loadSortedPage(run.id,pattern,order,view.scopeDocument,controls.state.lines,refreshResultPage):null;
+  const page=sorted?sorted.page:paged?view.page:null;
+  const busy=sorted?sorted.task!==null:view.loading,error=sorted?sorted.error:view.error;
+  const linkTo=linksFor(run),returnTo=concordanceFor(run);
+  if(paged&&!sorted){
+    renderDocumentNavigation(panel,view,target=>linkTo({...returnTo,scopeDocument:target,document:target,after:-1}));
+  }else $('.document-nav',panel).toggleAttribute('hidden',true);
+  if(paged){
+    renderPageNavigation(panel,page,busy,error,after=>linkTo({...returnTo,after}),()=>{
+      if(!order)return retryDocumentPage(panel,view);
+      loadSortedPage(run.id,pattern,order,view.scopeDocument,controls.state.lines,refreshResultPage,undefined,true);
       renderLines(panel,run);
     });
-  } else {
-    if(!isReplay&&run.phase==='complete'&&!view.loading&&(!view.error&&(view.documents===null||view.limit!==controls.state.lines)||view.error&&view.request?.limit!==controls.state.lines)){void loadDocumentPage(panel,run,pattern,view.document,view.after);return;}
-    renderDocumentNavigation(panel,run,pattern,view);
-  }
+  }else $('.document-pages',panel).toggleAttribute('hidden',true);
   $('.line-controls',panel).hidden=false;
-  const sortedPage=sorted?.page;
-  const pageReady=sortedMode?sortedPage!=null:!isReplay&&run.phase==='complete'&&view.documents!==null;
-  const prefixVisible=!view.request||view.request.after===-1&&view.request.document==null&&view.request.scopeDocument==null;
-  const allRows=sortedMode?(sortedPage?.rows??[]):pageReady?view.rows:prefixVisible?(run.rows[pattern]??[]):[];
-  const filter=filters.get(run.id)??'',limit=controls.state.lines,context=controls.state.context;
-  const landmarks=new Map(view.landmarks.map(document=>[document.ordinal,document]));
-  const rows=allRows.filter(row=>!filter||lineText(row).includes(filter)).slice(0,limit);
-  const shownCounts=new Map<number,number>();
-  for(const row of rows)shownCounts.set(row.document_ordinal,(shownCounts.get(row.document_ordinal)??0)+1);
-  const total=sortedMode?(sortedPage?.matches_total??run.counts[pattern]??0):pageReady?view.matchesTotal:run.counts[pattern]??0;
-  const shownLines=Math.min(allRows.length,limit),start=sortedMode?(sortedPage?.start??0):view.start;
-  const busy=sortedMode?sorted?.task!=null:view.loading,error=sortedMode?sorted?.error:view.error;
+  const prefixVisible=!sorted&&(!view.request||view.request.after===-1&&view.request.document==null&&view.request.scopeDocument==null);
+  const allRows=page?.rows??(prefixVisible?run.rows[pattern]??[]:[]);
+  const filter=reading.filter,limit=controls.state.lines,context=controls.state.context;
+  const landmarks=new Map(view.page?.landmarks.map(document=>[document.ordinal,document]));
+  const {indices,shownCounts} = selectLines(allRows,filter,limit);
+  const total=page?.matches_total??run.counts[pattern]??0;
+  const shownLines=Math.min(allRows.length,limit),start=page?.start??0;
   {
     const input=$<HTMLInputElement>('.line-controls input',panel),hint=locale==='ja'?`表示中の${count(shownLines)}件から絞り込む`:`Filter the ${count(shownLines)} lines shown`;
-    input.placeholder=hint;input.setAttribute('aria-label',hint);
-    $('.line-controls span',panel).textContent=run.phase==='complete'&&!isReplay
-      ? filter?(locale==='ja'?`表示中の ${count(shownLines)} 件のうち ${count(rows.length)} 件 · 全 ${count(total)} 件`:`${count(rows.length)} of the ${count(shownLines)} lines shown · ${count(total)} total matches`)
-      :!rows.length?'':(locale==='ja'?`${count(start+1)}–${count(start+rows.length)} 件を表示。`:`Reading ${count(rows.length?start+1:0)}–${count(start+rows.length)}.`)
-      : locale==='ja'?`${count(total)} 件が見つかりました · ${count(rows.length)} 件を表示`:`${count(rows.length)} shown · ${count(total)} found`;
-    if(busy&&!rows.length)$('.line-controls span',panel).textContent=locale==='ja'?`全 ${count(total)} 件`:`${count(total)} total matches`;
+    labelSearch(input,hint);
+    const range=busy&&!indices.length?(locale==='ja'?`全 ${count(total)} 件`:`${count(total)} total matches`)
+      :paged
+      ? filter?(locale==='ja'?`表示中の ${count(shownLines)} 件のうち ${count(indices.length)} 件 · 全 ${count(total)} 件`:`${count(indices.length)} of the ${count(shownLines)} lines shown · ${count(total)} total matches`)
+      :!indices.length?'':(locale==='ja'?`${count(start+1)}–${count(start+indices.length)} 件を表示。`:`Reading ${count(indices.length?start+1:0)}–${count(start+indices.length)}.`)
+      : locale==='ja'?`${count(total)} 件が見つかりました · ${count(indices.length)} 件を表示`:`${count(indices.length)} shown · ${count(total)} found`;
+    setConcordanceText($('.line-controls span',panel),range);
   }
-  const matchingDocuments=pageReady?(view.scopeDocument!=null?(total?1:0):sortedMode||view.query?null:view.documentsTotal):null;
+  const matchingDocuments=page?(view.scopeDocument!=null?(total?1:0):sorted||view.query?null:view.page?.documents_total??null):null;
   setConcordanceText($('.evidence-sentence',panel),run.phase!=='complete'&&!isReplay?(run.definitions.length>1?(locale==='ja'?`${pattern}：途中までに ${count(total)} 件。`:`${pattern}: ${count(total)} ${total===1?'match':'matches'} so far.`):(locale==='ja'?`途中までに ${count(total)} 件。`:`${count(total)} ${total===1?'match':'matches'} so far.`)):locale==='ja'?`${count(total)} 件${matchingDocuments==null?'':` · ${count(matchingDocuments)} 文書`}。`:`${count(total)} ${total===1?'match':'matches'}${matchingDocuments==null?'':` in ${count(matchingDocuments)} ${matchingDocuments===1?'document':'documents'}`}.`);
   const scope=$('.document-scope',panel);
-  scope.hidden=view.scopeDocument==null;
+  scope.toggleAttribute('hidden',view.scopeDocument==null);
   if(!scope.hidden){
-    const markup=`<a data-view href="${escape(hrefFor(run,{...concordanceFor(run),scopeDocument:null,document:null,after:order?0:view.returnAfter}))}">${locale==='ja'?'すべての文書に戻る':'Return to all documents'}</a>`;
+    const markup=`<a data-view href="${escape(linkTo({...returnTo,scopeDocument:null,document:null,after:order?0:view.returnAfter}))}">${locale==='ja'?'すべての文書に戻る':'Return to all documents'}</a>`;
     if(renderSignatures.get(scope)!==markup){scope.innerHTML=markup;renderSignatures.set(scope,markup);}
   }
-  const note=$('.line-note',panel);note.setAttribute('role','status');
-  note.textContent=sortedMode
+  const note=$('.line-note',panel);setAttributeIfChanged(note,'role','status');
+  setConcordanceText(note,sorted
     ?error?(locale==='ja'?`用例を読み込めませんでした。${error}`:`Matches could not be loaded. ${error}`)
       :busy?(locale==='ja'?'用例を並べ替えています…':'Sorting matches…'):''
-    :view.loading&&(!rows.length||view.documents!==null)?(locale==='ja'?'用例を読み込んでいます…':'Loading matches…'):view.loading?'':view.error?(locale==='ja'?`用例を読み込めませんでした。${view.error}`:`Matches could not be loaded. ${view.error}`):run.phase==='running'?t('notTotal'):'';
-  note.hidden=!note.textContent;
-  list.setAttribute('aria-busy',String(busy));
-  let nodes=concordanceNodes.get(list);if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
-  const desired:HTMLElement[]=[],used=new Set<string>();
-  const node=(key:string,tag:'div'|'a'|'p'|'button',className:string)=>{used.add(key);let value=nodes!.get(key);if(!value){value=document.createElement(tag);value.className=className;nodes!.set(key,value);}return value;};
-  const hrefScope=hrefFor(run,concordanceFor(run));
+    :view.loading&&(!indices.length||view.page!==null)?(locale==='ja'?'用例を読み込んでいます…':'Loading matches…'):view.loading?'':view.error?(locale==='ja'?`用例を読み込めませんでした。${view.error}`:`Matches could not be loaded. ${view.error}`):run.phase==='running'?t('notTotal'):'');
+  note.toggleAttribute('hidden',!note.textContent);
+  setAttributeIfChanged(list,'aria-busy',String(busy));
+  const {node, desired, finish} = resultList(list,tokenLab,readerPanel);
+  const hrefScope=linkTo(returnTo);
   let previousDocument:number|undefined;
-  for(const row of rows){
-    if(!sortedMode&&previousDocument!==row.document_ordinal){
+  for(const index of indices){
+    const row=allRows[index];
+    if(!sorted&&previousDocument!==row.document_ordinal){
       const ordinal=row.document_ordinal;
       const heading=node(`document:${ordinal}:`,'div','document-heading');
       const landmark=landmarks.get(ordinal);
@@ -1405,34 +1307,29 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
         concordanceHeadings.set(heading,content);
       }
       if(content.title instanceof HTMLAnchorElement){
-        const href=hrefFor(run,{...concordanceFor(run),layout:'kwic',scopeDocument:ordinal,returnAfter:view.scopeDocument==null?view.after:view.returnAfter,document:ordinal,after:-1});
-        if(content.title.getAttribute('href')!==href)content.title.setAttribute('href',href);
+        const href=linkTo({...returnTo,layout:'kwic',scopeDocument:ordinal,returnAfter:view.scopeDocument==null?view.page?.after??-1:view.returnAfter,document:ordinal,after:-1});
+        setAttributeIfChanged(content.title,'href',href);
       }
       setConcordanceText(content.title,landmark?.title||documentTitle(row));
       const source=landmark?.author||row.source_metadata?.document?.author||'';
-      content.author.hidden=!source;
+      content.author.toggleAttribute('hidden',!source);
       setConcordanceText(content.author,source);
       setConcordanceText(content.count,landmark?count(landmark.matches)+(locale==='ja'?' 件':landmark.matches===1?' match':' matches'):count(shown)+(locale==='ja'?' 件を表示':' shown'));
       desired.push(heading);previousDocument=row.document_ordinal;
     }
-    const link=node(`match:${row.sequence}`,'a','kwic-row') as HTMLAnchorElement;
+    const link=node(`match:${row.sequence}`,'a','kwic-row');
     if(!link.hasAttribute('data-sequence'))link.dataset.sequence=String(row.sequence);
     const omitted=row.preview_omitted===true;
     link.toggleAttribute('data-view',!omitted);
     if(omitted)link.setAttribute('aria-disabled','true');else link.removeAttribute('aria-disabled');
     const matchText=omitted?(locale==='ja'?'用例の全文は JSONL で確認できます':'Full match in JSONL download'):row.surface;
-    const ordinal=start+allRows.indexOf(row)+1;
-    const rowTitle=sortedMode?documentTitle(row):'';if(link.title!==rowTitle)link.title=rowTitle;
-    const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden);if(link.getAttribute('aria-expanded')!==expanded)link.setAttribute('aria-expanded',expanded);
-    let content=concordanceContent.get(link);
-    if(!content){
-      link.innerHTML='<span class="line-number"></span><span class="context-left"><span></span></span><mark></mark><span class="context-right"></span>';
-      content={row:null,ordinal:-1,context:-1,hrefScope:'',number:link.children[0] as HTMLElement,left:link.children[1].firstElementChild as HTMLElement,hit:link.children[2] as HTMLElement,right:link.children[3] as HTMLElement};
-      concordanceContent.set(link,content);
-    }
+    const ordinal=start+index+1;
+    const rowTitle=sorted?documentTitle(row):'';if(link.title!==rowTitle)link.title=rowTitle;
+    const expanded=String(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden);setAttributeIfChanged(link,'aria-expanded',expanded);
+    const content=lineContent(link);
     const rowChanged=content.row!==row;
     if(rowChanged||content.hrefScope!==hrefScope){
-      if(omitted)link.removeAttribute('href');else link.href=hrefFor(run,hitLocation(run,row,'example'));
+      if(omitted)link.removeAttribute('href');else link.href=linkTo(hitLocation(returnTo,row,'example'));
       content.hrefScope=hrefScope;
     }
     if(rowChanged||content.ordinal!==ordinal||omitted){
@@ -1441,12 +1338,10 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
       content.ordinal=ordinal;
     }
     if(rowChanged||content.context!==context||omitted){
-      const bound=boundOutside(row,row.span.end+(row.right_context?.length??0));
       const lang=corpusLang(run.dataset);
-      content.left.parentElement!.lang=lang;content.hit.lang=omitted?locale:lang;content.right.lang=lang;
-      setConcordanceText(content.hit,matchText);
       const left=context?(row.left_context??[]).slice(-context):[],right=(row.right_context??[]).slice(0,context);
-      setContext(content.left,left,bound);setContext(content.right,right,bound);
+      const bound=boundOutside(row,row.span.start-left.length,row.span.end+right.length);
+      writeLine(content,{left,hit:matchText,right,bound},lang,omitted?locale:lang);
       content.row=row;content.context=context;
     }
     desired.push(link);
@@ -1454,67 +1349,26 @@ function renderLines(panel: HTMLElement,run: RunSnapshot | undefined,_force=fals
       desired.push(analysisError(node(`error:${row.sequence}`,'p','line-note analysis-error'),run,row,link,inspectionFailure.message));
     if(inspecting?.run.id===run.id&&inspecting.row.sequence===row.sequence&&!tokenLab.hidden){desired.push(tokenLab);if(readerPanel.open)desired.push(readerPanel);}
   }
-  if(!rows.length&&(!sortedMode||!busy&&!error)){const empty=node('empty','p','line-note');if(filter)filterEmpty(empty,run,pattern,filter,shownLines);else{renderSignatures.delete(empty);empty.textContent=t(run.phase==='complete'?'noMatches':'noLines');}desired.push(empty);}
-  mountResultNodes(list,desired);
-  roveList(list);
-  for(const key of nodes.keys())if(!used.has(key))nodes.delete(key);
+  if(!indices.length&&(!sorted||!busy&&!error)){const empty=node('empty','p','line-note');if(filter)filterEmpty(empty,run,pattern,filter,shownLines);else{renderSignatures.delete(empty);empty.textContent=t(run.phase==='complete'?'noMatches':'noLines');}desired.push(empty);}
+  finish();
 }
 
-const listStops=new WeakMap<Element,HTMLElement>();
-const listItems=(list:Element)=>[...list.querySelectorAll<HTMLElement>(':scope>.kwic-row[href],:scope>button.kwic-row,:scope>.work-excerpts>.kwic-row[href],:scope>.document-heading>a[href]')];
-function roveList(list:Element){
-  const items=listItems(list),remembered=listStops.get(list);
-  const stop=remembered&&items.includes(remembered)?remembered:
-    items.find(item=>item.matches('.kwic-row[aria-expanded=true]'))??items.find(item=>item.matches('.kwic-row'))??items[0];
-  const instruction=list.previousElementSibling?.id;
-  for(const item of items){
-    const index=item===stop?'0':'-1';
-    if(item.getAttribute('tabindex')!==index)item.setAttribute('tabindex',index);
-    if(instruction&&item.getAttribute('aria-describedby')!==instruction)item.setAttribute('aria-describedby',instruction);
-  }
-}
-$('#result-panels').addEventListener('focusin',event=>{const list=(event.target as Element).closest('.kwic-list');if(list&&listItems(list).includes(event.target as HTMLElement)){listStops.set(list,event.target as HTMLElement);roveList(list);}});
-$('#result-panels').addEventListener('keydown',event=>{
-  const list=(event.target as Element).closest('.kwic-list');
-  if(!list||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
-  const items=listItems(list),at=items.indexOf(event.target as HTMLElement);
-  if(at<0)return;
-  event.preventDefault();
-  items[event.key==='Home'?0:event.key==='End'?items.length-1:Math.max(0,Math.min(items.length-1,at+(event.key==='ArrowDown'?1:-1)))].focus();
-});
-
-const entryTexts=new Map<string,readonly Token[]|{error:string}>();
-let entryReading=false;
-async function readEntryTexts(run:RunSnapshot){
-  if(entryReading||!entryLines)return;
-  const keys=[...new Set(entryLines.lines.map(line=>`${run.dataset}:${line.sentence}`))].filter(key=>!entryTexts.has(key));
-  if(!keys.length)return;
-  entryReading=true;
-  try{
-    for(let at=0;at<keys.length;at+=6)await Promise.all(keys.slice(at,at+6).map(async key=>{
-      const sentence=key.slice(key.lastIndexOf(':')+1);
-      try{const data=tokenCache.get(key)??parseStoredSentence(await request<unknown>(`api/questions/data/${encodeURIComponent(run.dataset)}/tokens?sentence=${sentence}`));
-        entryTexts.set(key,entryLines&&data.analysis_identity!==entryLines.analysis?{error:t('occurrenceChanged')}:data.tokens);}
-      catch(error){entryTexts.set(key,{error:errorMessage(error)});}
-    }));
-  }finally{entryReading=false;}
-  render(true);
-}
 function renderEntryList(panel:HTMLElement,run:RunSnapshot){
   const entry=entryLines!,pattern=entry.pattern,context=controls.state.context,list=$('.kwic-list',panel);
-  void readEntryTexts(run);
+  const listed = sentences.entry(run.dataset,entry.analysis);
+  if (!listed) void sentences.loadEntry(run.dataset,entry.analysis,entry.lines).then(changed => {
+    if (changed) render();
+  });
   const works=entry.works??new Set(entry.lines.map(line=>line.document)).size,name=entry.words.join('');
   $('.evidence-sentence',panel).textContent=locale==='ja'?`${name} · ${count(entry.total)} 件 · ${count(works)} 文書。`:`${name} · ${count(entry.total)} ${entry.total===1?'match':'matches'} in ${count(works)} ${works===1?'document':'documents'}.`;
   const note=$('.line-note',panel);
-  note.textContent=entry.lines.length<entry.total?(locale==='ja'?`頻度表に並んだ最初の ${count(entry.lines.length)} 件です。`:`The first ${count(entry.lines.length)} lines listed in Frequencies.`):'';note.hidden=!note.textContent;
+  note.textContent=entry.lines.length<entry.total?(locale==='ja'?`頻度表に並んだ最初の ${count(entry.lines.length)} 件です。`:`The first ${count(entry.lines.length)} lines listed in Frequencies.`):'';note.toggleAttribute('hidden',!note.textContent);
   let exit=panel.querySelector<HTMLButtonElement>('.entry-exit');
   if(!exit){exit=document.createElement('button');exit.type='button';exit.className='entry-exit';exit.addEventListener('click',leaveEntry);$('.evidence-sentence',panel).after(exit);}
   const limited=recipeFor(run).document,total=count(run.counts[pattern]??0);
   exit.hidden=run.phase!=='complete';
   exit.textContent=limited!=null?(locale==='ja'?`${documentName(run.dataset,limited)}の${pattern}をすべて表示（${total} 件）`:`Show all ${total} ${pattern} matches in ${documentName(run.dataset,limited)}`):(locale==='ja'?`${pattern}の結果をすべて表示（${total} 件）`:`Show all ${total} ${pattern} matches`);
-  let nodes=concordanceNodes.get(list);if(!nodes){nodes=new Map();concordanceNodes.set(list,nodes);}
-  const desired:HTMLElement[]=[],used=new Set<string>();
-  const node=(key:string,tag:'div'|'button',className:string)=>{used.add(key);let value=nodes!.get(key);if(!value){value=document.createElement(tag);value.className=className;nodes!.set(key,value);}return value;};
+  const {node, desired, finish} = resultList(list,tokenLab,readerPanel);
   const open=entryActive();
   entry.lines.forEach((line,index)=>{
     const title=entry.names?.[line.document]??documentName(run.dataset,line.document);
@@ -1523,44 +1377,53 @@ function renderEntryList(panel:HTMLElement,run:RunSnapshot){
       if(renderSignatures.get(heading)!==signature){heading.replaceChildren(Object.assign(document.createElement('span'),{className:'entry-document',textContent:title}));renderSignatures.set(heading,signature);}
       desired.push(heading);
     }
-    const row=node(`entry:${index}`,'button','kwic-row entry-row') as HTMLButtonElement;row.type='button';row.dataset.entryLine=String(index);
-    const texts=entryTexts.get(`${run.dataset}:${line.sentence}`),expanded=String(open&&index===entry.at);
+    const row=node(`entry:${index}`,'button','kwic-row entry-row');row.type='button';row.dataset.entryLine=String(index);
+    const texts=listed?.get(line.sentence),expanded=String(open&&index===entry.at);
     if(row.getAttribute('aria-expanded')!==expanded)row.setAttribute('aria-expanded',expanded);
-    const failure=texts&&'error' in texts?texts.error:null,read=texts&&!('error' in texts)?entryContext(texts,line,context):null,signature=JSON.stringify([locale,context,read?0:failure??null,title]);
+    const failure = texts instanceof AnalysisChanged ? t('occurrenceChanged') : texts instanceof Error ? texts.message : null;
+    const data = texts instanceof Error ? null : texts;
+    const signature=JSON.stringify([locale,context,data?0:failure??null,title]);
     if(renderSignatures.get(row)!==signature){
-      row.innerHTML='<span class="line-number"></span><span class="context-left"><span></span></span><mark></mark><span class="context-right"></span>';
-      const [number,left,hit,right]=[row.children[0] as HTMLElement,row.children[1].firstElementChild as HTMLElement,row.children[2] as HTMLElement,row.children[3] as HTMLElement];
+      const read = data ? entryContext(data.tokens,line,context) : null;
+      const content=lineContent(row);
       const lang=corpusLang(run.dataset);
-      left.parentElement!.lang=lang;hit.lang=lang;right.lang=read?lang:locale;
-      number.textContent=String(index+1);
-      if(read){setContext(left,read.left,read.bound);hit.textContent=read.hit;setContext(right,read.right,read.bound);row.setAttribute('aria-label',`${title}, ${index+1}: ${read.text}`);}
-      else{right.textContent=failure!=null?(locale==='ja'?`文を読み込めませんでした。${failure}`:`Could not load the sentence. ${failure}`):(locale==='ja'?'読み込んでいます…':'Loading…');row.setAttribute('aria-label',`${title}, ${index+1}`);}
+      setConcordanceText(content.number,String(index+1));
+      if(read){
+        writeLine(content,read,lang);
+        row.setAttribute('aria-label',`${title}, ${index+1}: ${read.text}`);
+      }else{
+        content.left.parentElement!.lang=lang;
+        content.hit.lang=lang;
+        content.right.lang=locale;
+        content.left.replaceChildren();
+        content.hit.replaceChildren();
+        setConcordanceText(content.right,failure!=null?(locale==='ja'?`文を読み込めませんでした。${failure}`:`Could not load the sentence. ${failure}`):(locale==='ja'?'読み込んでいます…':'Loading…'));
+        row.setAttribute('aria-label',`${title}, ${index+1}`);
+      }
       renderSignatures.set(row,signature);
     }
     desired.push(row);
     if(open&&index===entry.at){desired.push(tokenLab);if(readerPanel.open)desired.push(readerPanel);}
   });
-  const desiredNodes=new Set(desired);
-  for(const child of [...list.children])if(!desiredNodes.has(child as HTMLElement)){if(child===tokenLab||child===readerPanel)document.body.append(child);else child.remove();}
-  desired.forEach((child,index)=>{if(list.children[index]!==child)list.insertBefore(child,list.children[index]??null);});
-  roveList(list);
-  for(const key of nodes.keys())if(!used.has(key))nodes.delete(key);
+  finish();
   list.setAttribute('aria-busy','false');
 }
 function leaveEntry(){
+  beginNavigation();
   entryLines=null;
+  sentences.clearEntry();
   for(const exit of document.querySelectorAll<HTMLElement>('.entry-exit'))exit.remove();
-  renderExampleSteps();updateDraft();render(true);
+  renderExampleSteps();updateDraft();render();
   const open=inspecting;if(!open||tokenLab.hidden){$('#results').focus({preventScroll:true});return;}
   const panel=panels.get(open.run.id),view=documentView(open.run,open.row.pattern);
-  if(panel&&!view.rows.some(row=>row.sequence===open.row.sequence))void loadDocumentPage(panel,open.run,open.row.pattern,open.row.document_ordinal,open.row.sequence-1);
+  if(panel&&!view.page?.rows.some(row=>row.sequence===open.row.sequence))void loadDocumentPage(panel,view,{document:open.row.document_ordinal,after:open.row.sequence-1});
   $('#token-origin').focus({preventScroll:true});
 }
 
 let frequencyPairs:readonly {corpus:string;catalog:string;source:string;patterns:readonly {name:string}[]}[]|null|undefined;
 function loadFrequencyPairs(){frequencyPairs=null;return request<{pairs:typeof frequencyPairs}>('api/frequency/meta').then(meta=>{frequencyPairs=meta.pairs??[];},()=>{frequencyPairs=[];});}
 function filterEmpty(element:HTMLElement,run:RunSnapshot,pattern:string,filter:string,shown:number){
-  if(frequencyPairs===undefined)void loadFrequencyPairs().then(()=>render(true));
+  if(frequencyPairs===undefined)void loadFrequencyPairs().then(()=>render());
   const pair=frequencyPairs?.find(pair=>pair.corpus===run.dataset&&pair.patterns.some(item=>item.name===pattern));
   const signature=JSON.stringify([locale,run.id,pattern,filter,shown,pair?.catalog??null]);if(renderSignatures.get(element)===signature)return;renderSignatures.set(element,signature);
   element.textContent=locale==='ja'?`表示中の${count(shown)}件に「${filter}」を含む用例はありません。`:`None of the ${count(shown)} lines shown contain “${filter}”.`;
@@ -1570,16 +1433,24 @@ function filterEmpty(element:HTMLElement,run:RunSnapshot,pattern:string,filter:s
     element.append(' ',link);
   }else element.append(locale==='ja'?' 絞り込みは表示中の用例だけを対象にします。コーパス全体で探すには、パターンを変えて検索してください。':' The filter searches only these lines. To search the whole corpus, change the pattern and search again.');
 }
-async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement) {
+
+function updateInspectionLinks(run:RunSnapshot,row:MatchRecord){
+  const linkTo=linksFor(run),returnTo=concordanceFor(run);
+  const reader=hitLocation(returnTo,row,'reader');
+  $<HTMLAnchorElement>('#document').href=linkTo(reader);
+  $<HTMLAnchorElement>('#close-token').href=linkTo(returnTo);
+  $<HTMLAnchorElement>('#close-inspector').href=linkTo(viewLocation.kind==='reader'?viewLocation.returnTo:reader.returnTo);
+}
+
+async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement,navigation=beginNavigation()) {
   if(row.preview_omitted)return;
-  const epoch=++inspectionEpoch;inspectionFailure=null;
+  inspectionFailure=null;
   button.setAttribute('aria-busy','true');
   try {
-    const key=`${run.dataset}:${row.corpus_sentence_ordinal}`;
-    let data=tokenCache.get(key);
-    if(!data){data=parseStoredSentence(await request<unknown>(`api/questions/data/${encodeURIComponent(run.dataset)}/tokens?sentence=${row.corpus_sentence_ordinal}`));if(tokenCache.size>=16)tokenCache.delete(tokenCache.keys().next().value!);tokenCache.set(key,data);}
-    if(epoch!==inspectionEpoch)return;
-    if(data.analysis_identity!==run.contract_run!.analysis_identity)throw new Error('The stored sentence belongs to another corpus realization. Run this question again.');
+    const analysis = run.contract_run!.analysis_identity;
+    const data = await sentences.read(run.dataset,analysis,row.corpus_sentence_ordinal);
+    if(navigation.signal.aborted)return;
+    const key = JSON.stringify([run.dataset,analysis,data.sentence]);
     if(conditionSentence!==key){conditions=[];conditionSentence=key;}
     if(!inspecting)tokenDetails.open=!compactLayout.matches;
     inspecting={run,row};tokenData=data;tokenIndex=row.span.start;
@@ -1598,12 +1469,9 @@ async function inspect(run: RunSnapshot,row: MatchRecord,button: HTMLElement) {
     if(!byWork(run)||entryShown(run))button.after(tokenLab);
     button.setAttribute('aria-expanded','true');renderExampleSteps();
     renderDependencies();
-    $<HTMLAnchorElement>('#document').setAttribute('href',hrefFor(run,hitLocation(run,row,'reader')));
-    $<HTMLAnchorElement>('#close-token').setAttribute('href',hrefFor(run,concordanceFor(run)));
-    $<HTMLAnchorElement>('#close-inspector').setAttribute('href',hrefFor(run,viewLocation.kind==='reader'?viewLocation.returnTo:hitLocation(run,row,'example')));
+    updateInspectionLinks(run,row);
     const panel=panels.get(run.id);if(panel)renderLines(panel,run);
-    if(readerPanel.open)updateReaderNavigation();
-  } catch(error){if(epoch===inspectionEpoch){inspectionFailure={runId:run.id,sequence:row.sequence,message:errorMessage(error)};const panel=panels.get(run.id);if(panel)renderLines(panel,run);}}
+  } catch(error){if(!navigation.signal.aborted){inspectionFailure={runId:run.id,sequence:row.sequence,message:errorMessage(error)};const panel=panels.get(run.id);if(panel)renderLines(panel,run);}}
   finally{button.removeAttribute('aria-busy');}
 }
 
@@ -1628,45 +1496,39 @@ function renderExampleSteps(){
     $('#token-origin').textContent=[documentTitle(row),workPosition(row).long].filter(Boolean).join(' · ');
     return;
   }
-  const page=documentView(run,row.pattern),sorted=sortedViews.get(run.id)?.page;
-  const rows=sorted?.rows??page.rows,position=rows.findIndex(value=>value.sequence===row.sequence);
-  previous.disabled=!adjacentExample(rows,row.sequence,-1)&&(sorted?sorted.previous:page.previousAfter)==null;
-  next.disabled=!adjacentExample(rows,row.sequence,1)&&(sorted?sorted.next:page.next)==null;
-  $('#token-origin').textContent=`${documentTitle(row)} · ${count(position<0?row.sequence+1:(sorted?.start??page.start)+position+1)}`;
+  const page=resultView(run.id).sorted?.page??documentView(run,row.pattern).page;
+  const rows=page?.rows??[],position=rows.findIndex(value=>value.sequence===row.sequence);
+  previous.disabled=!adjacentExample(rows,row.sequence,-1)&&page?.previous==null;
+  next.disabled=!adjacentExample(rows,row.sequence,1)&&page?.next==null;
+  $('#token-origin').textContent=`${documentTitle(row)} · ${count(position<0?row.sequence+1:(page?.start??0)+position+1)}`;
 }
 async function openEntryLine(run:RunSnapshot,at:number){
-  const from=entryLines!.at,target=entryLine(at),limited=recipeFor(run).document;
+  const target=entryLine(at),limited=recipeFor(run).document;
+  if(limited==null||limited===target.document)return openOccurrence(run,target,at);
   entryLines={...entryLines!,at};
-  if(limited==null||limited===target.document){if(!await openOccurrence(run,target)&&entryLines)entryLines={...entryLines,at:from};return;}
-  await search(undefined,undefined,target);pendingView=null;pendingOccurrence=target;
+  await search(undefined,undefined,target);
 }
 for(const control of exampleSteps.querySelectorAll<HTMLButtonElement>('button'))control.addEventListener('click',async()=>{
   const origin=inspecting;if(!origin)return;
   if(entryActive()){control.disabled=true;try{await openEntryLine(origin.run,entryLines!.at+Number(control.dataset.exampleStep));}finally{if(inspecting===origin)renderExampleSteps();}return;}
   const {run,row}=origin,step=Number(control.dataset.exampleStep),view=documentView(run,row.pattern);
   const panel=panels.get(run.id),samples=panel&&byWork(run)?workRows.get(panel):undefined;
-  const top=tokenLab.getBoundingClientRect().top,epoch=navigationEpoch,hadFocus=document.activeElement===control;let successor:number|null=null;control.disabled=true;
+  const top=tokenLab.getBoundingClientRect().top,{signal}=activeNavigation,hadFocus=document.activeElement===control;let successor:number|null=null;control.disabled=true;
   try{
-    const sorted=sortedViews.get(run.id);
-    let next=adjacentExample(samples??sorted?.page?.rows??view.rows,row.sequence,step);let page:SortedPage|undefined;
-    if(samples&&!next)return;
-    if(!next){
-      if(sorted){
-        const start=step<0?sorted.page?.previous:sorted.page?.next;
-        if(start==null)return;
-        page=await requestSortedPage(run,row.pattern,sorted.order,sorted.document,start,sorted.limit,sorted.controller.signal);
-      }else{
-        const query=new URLSearchParams({pattern:row.pattern,limit:String(controls.state.lines),continuous:view.scopeDocument==null?'1':'0',after:String(step<0?view.previousAfter??-1:view.next??row.sequence),q:view.query});
-        if(view.scopeDocument!=null)query.set('document',String(view.scopeDocument));
-        page=await request<DocumentPage>(`api/questions/runs/${run.id}/documents?${query}`);
-      }
-      next=step<0?page.rows.findLast(row=>!row.preview_omitted):page.rows.find(row=>!row.preview_omitted);
-    }
-    if(!next||epoch!==navigationEpoch||inspecting!==origin)return;
-    const target=hitLocation(run,next,'example');successor=next.sequence;
-    await navigateView(hrefFor(run,page?{...target,returnTo:{...concordanceFor(run),after:page.after,document:page.document}}:target),true);
+    const current=()=>!signal.aborted&&inspecting===origin;
+    const reading=resultView(run.id);
+    const rows=samples??reading.sorted?.page?.rows??view.page?.rows??[];
+    let next=adjacentExample(rows,row.sequence,step);
+    const crossing=!next&&!samples;
+    if(crossing)next=await view.stepAcrossPage(step,current);
+    if(!next||!current())return;
+    const parent=concordanceFor(run);
+    const sorted=reading.sorted?.page;
+    const returnTo=crossing?{...parent,document:sorted?sorted.document:view.page?.document??null}:parent;
+    successor=next.sequence;
+    await navigateView(hrefFor(run,hitLocation(returnTo,next,'example')),true);
     if(inspecting?.run.id===run.id&&inspecting.row.sequence===next.sequence)window.scrollBy(0,tokenLab.getBoundingClientRect().top-top);
-  }catch(error){if(epoch===navigationEpoch&&inspecting===origin){const notice=document.createElement('p');notice.className='error';notice.setAttribute('role','alert');notice.textContent=errorMessage(error);exampleSteps.after(notice);}}
+  }catch(error){if(!signal.aborted&&inspecting===origin){const notice=document.createElement('p');notice.className='error';notice.setAttribute('role','alert');notice.textContent=errorMessage(error);exampleSteps.after(notice);}}
   finally{
     if(inspecting===origin)control.disabled=false;
     if(hadFocus&&document.activeElement===document.body&&(inspecting===origin||inspecting?.run.id===run.id&&inspecting.row.sequence===successor)){const target=control.disabled?exampleSteps.querySelector<HTMLButtonElement>('button:not(:disabled)'):control;(target??focusedSentence).focus({preventScroll:true});}
@@ -1704,7 +1566,7 @@ function selectToken(index: number) {
   const annotations=(tokenData.spans??[]).flatMap((span,id)=>{
     if(index<span.start||index>=span.end)return [];
     const end=Math.min(span.end,span.start+12);
-    const unit=words(tokenData!.tokens.slice(span.start,end))+(end<span.end?'…':'');
+    const unit=textOf(tokenData!.tokens.slice(span.start,end))+(end<span.end?'…':'');
     return [`<li><strong>${escape(span.kind)} #${id}</strong> ${escape(unit)}${span.label?` (${escape(span.label)})`:''}${span.head!=null?` · ${locale==='ja'?'主辞':'head'} ${escape(surfaceOf(tokenData!.tokens[span.head]))}`:''}${span.governor!=null?` → #${span.governor}`:''}</li>`];
   }).join('');
   attributes.innerHTML=`<details><summary>${locale==='ja'?'詳しく':'Details'}</summary><p class="attribute-span">${escape(place)}</p>${annotations?`<ul>${annotations}</ul>`: ''}<div class="attribute-basics">${details.basics.map(row).join('')}</div>${details.all?`<details class="attribute-more"><summary>${locale==='ja'?'全属性':'All attributes'} (${details.all.length})</summary><div class="attribute-all">${details.all.map(row).join('')}</div></details>`:''}</details>`;
@@ -1784,27 +1646,57 @@ function scrollCue(){const {scrollLeft,scrollWidth,clientWidth}=evidenceScroll,l
 evidenceScroll.addEventListener('scroll',scrollCue,{passive:true});new ResizeObserver(scrollCue).observe(evidenceScroll);
 dependencyPanel.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-dependency-view]');if(!button)return;dependencyChoice=button.dataset.dependencyView as DependencyView;renderDependencies();});
 
-async function openOccurrence(run:RunSnapshot,target:OccurrenceTarget):Promise<boolean>{
+async function openOccurrence(run:RunSnapshot,target:OccurrenceTarget,at?:number):Promise<void>{
+  const navigation=beginNavigation();
   try{
     const query=new URLSearchParams({pattern:target.pattern,sentence:String(target.sentence),roles:JSON.stringify(target.roles),analysis:target.analysis,fingerprint:target.fingerprint});
-    const found=await request<{document:number;sequence:number}>(`api/questions/runs/${run.id}/occurrence?${query}`);
-    await navigateView(hrefFor(run,{kind:'example',pattern:target.pattern,document:found.document,sequence:found.sequence,returnTo:{...defaultView(),pattern:target.pattern}}),true,'replace');
+    const found=await request<{document:number;sequence:number}>(`api/questions/runs/${run.id}/occurrence?${query}`, {signal: navigation.signal});
+    if(navigation.signal.aborted)return;
+    if(at!=null&&entryLines)entryLines={...entryLines,at};
+    await navigateView(hrefFor(run,{kind:'example',pattern:target.pattern,document:found.document,sequence:found.sequence,returnTo:{...defaultView(),pattern:target.pattern}}),true,'replace',navigation);
+    if(navigation.signal.aborted)return;
     if(!tokenLab.hidden&&!tokenLab.contains(document.activeElement)){const heading=$('#token-origin');heading.tabIndex=-1;heading.focus({preventScroll:true});tokenLab.scrollIntoView({block:'nearest'});}
-    return true;
   }catch(error){
+    if(navigation.signal.aborted)return;
     const detail=error instanceof ServiceError&&error.status===404?t('occurrenceNotFound'):error instanceof ServiceError&&error.status===409&&/frequency table/.test(error.message)?t('occurrenceChanged'):errorMessage(error);
     $('#error').hidden=false;$('#error').textContent=`${t('occurrenceMissing')} ${detail}`;
-    return false;
   }
 }
-let readerEpoch=0;
-function openReader(){const reader=$<HTMLDialogElement>('#inspector');tokenLab.after(reader);reader.show();reader.setAttribute('aria-modal','false');tokenLab.classList.add('reading');tokenLab.scrollIntoView({block:'start'});}
-readerPanel.addEventListener('close',()=>tokenLab.classList.remove('reading'));
-async function readDocument(scope: string,path: string | null=null) {
-  const epoch=++readerEpoch;
-  const inspection=readerTarget??inspecting;
-  if(!inspection)return;
-  const {run,row}=inspection;
+function stopReading(){
+  readerTarget?.navigation.abort();
+  readerTarget?.body?.abort();
+  readerTarget=null;
+}
+function openReader(run:RunSnapshot,row:MatchRecord){
+  stopReading();
+  readerTarget={run,row,navigation:new AbortController()};
+  if(!readerPanel.open){
+    tokenLab.after(readerPanel);
+    readerPanel.show();
+    readerPanel.setAttribute('aria-modal','false');
+    tokenLab.classList.add('reading');
+    tokenLab.scrollIntoView({block:'start'});
+  }
+  updateReaderNavigation();
+  return readDocument();
+}
+readerPanel.addEventListener('close',()=>{
+  if(readerPanel.open)return;
+  stopReading();
+  tokenLab.classList.remove('reading');
+  readerContentKey=null;
+  readerStatus.replaceChildren();
+  const body=$('#document-body');
+  body.replaceChildren();
+  body.removeAttribute('aria-busy');
+  if(viewLocation.kind==='reader'&&inspecting)void navigateView(hrefFor(inspecting.run,viewLocation.returnTo),true,'replace');
+  if(document.activeElement===document.body)$('#results').focus({preventScroll:true});
+});
+async function readDocument(path:string|null=null) {
+  if(!readerTarget)return;
+  readerTarget.body?.abort();
+  readerTarget.body=new AbortController();
+  const {run,row,body:{signal}}=readerTarget;
   renderSourceLinks(readerSourceLinks,row);
   const target=$('#document-body'),title=documentTitle(row);
   readerStatus.classList.remove('error');readerStatus.textContent=locale==='ja'?`${title}を読み込んでいます…`:`Loading ${title}…`;target.setAttribute('aria-busy','true');
@@ -1812,15 +1704,15 @@ async function readDocument(scope: string,path: string | null=null) {
   for(const button of target.querySelectorAll<HTMLButtonElement>('button')){if(!readerDisabled.has(button))readerDisabled.set(button,button.disabled);button.disabled=readerContentKey!==targetKey||readerDisabled.get(button)!;}
   if(!readerContentKey){$('#inspect-title').textContent=title;$('#inspect-origin').textContent=row.pattern;target.textContent=t('loadingRead');}
   try {
-    const url=path??`api/read/${run.dataset}/${row.corpus_sentence_ordinal}/${row.span.start}/${row.span.end}/${scope}`;
-    const response=await fetch(serviceURL(url));
+    const url=path??`api/read/${run.dataset}/${row.corpus_sentence_ordinal}/${row.span.start}/${row.span.end}/document`;
+    const response=await fetch(serviceURL(url),{signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const html=await response.text();
-    if ((readerTarget??inspecting)!==inspection||epoch!==readerEpoch) return;
+    if (signal.aborted) return;
     const parsed=new DOMParser().parseFromString(html,'text/html');
     parsed.querySelectorAll<HTMLElement>('script,style').forEach(element=>element.remove());
     await localizeReader(parsed.body);
-    if((readerTarget??inspecting)!==inspection||epoch!==readerEpoch)return;
+    if(signal.aborted)return;
     const header=parsed.body.querySelector('header');header?.querySelector('h1,h2,h3')?.remove();
     header?.querySelector('.reading-source')?.remove();
     target.replaceChildren(...parsed.body.childNodes);
@@ -1829,14 +1721,14 @@ async function readDocument(scope: string,path: string | null=null) {
     for (const button of target.querySelectorAll<HTMLElement>('[hx-get]')) {
       const href=button.getAttribute('hx-get')!;
       button.removeAttribute('hx-get');
-      button.addEventListener('click',event=>{const owner=readerTarget??inspecting;if(!owner||`${owner.run.id}:${owner.row.corpus_sentence_ordinal}`!==targetKey){event.preventDefault();return;}void readDocument(scope,href);});
+      button.addEventListener('click',event=>{const owner=readerTarget;if(!owner||`${owner.run.id}:${owner.row.corpus_sentence_ordinal}`!==targetKey){event.preventDefault();return;}void readDocument(href);});
     }
   } catch(error) {
-    if((readerTarget??inspecting)!==inspection||epoch!==readerEpoch)return;
+    if(signal.aborted)return;
     readerStatus.classList.add('error');readerStatus.textContent=(locale==='ja'?`${title}を読み込めませんでした。`:`Could not load ${title}. `)+errorMessage(error)+(readerContentKey?(locale==='ja'?' 前の原文を表示しています。':' Previous text remains visible. '):' ');
     if(!readerContentKey)target.replaceChildren();
-    const retry=document.createElement('button');retry.type='button';retry.dataset.readRetry='';retry.textContent=locale==='ja'?'原文を再読み込み':'Retry reading';retry.addEventListener('click',()=>readDocument(scope,path));readerStatus.append(retry);
-  }finally{if((readerTarget??inspecting)===inspection&&epoch===readerEpoch)target.setAttribute('aria-busy','false');}
+    const retry=document.createElement('button');retry.type='button';retry.dataset.readRetry='';retry.textContent=locale==='ja'?'原文を再読み込み':'Retry reading';retry.addEventListener('click',()=>readDocument(path));readerStatus.append(retry);
+  }finally{if(!signal.aborted)target.setAttribute('aria-busy','false');}
 }
 
 const siteHelp=$<HTMLDialogElement>('#site-help');
@@ -1881,24 +1773,40 @@ function downloadQuestion(question: Record<string,unknown>, filename: string) {
   const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function replay() {
-  if (!recorded.length || activeId) return;
+  if (!recorded.length || session.activeId) return;
   const epoch=++replayEpoch;
   isReplay=true;$('#replay-note').hidden=false;
-  const frames=recorded.slice();
-  const final=frames.at(-1)!;
+  const frames=recorded;
+  const final=frames.at(frames.length-1);
   state=begin(state,runningSnapshot(final.id,final));
-  for (const frame of frames) {
+  for (let index=0;index<frames.length;index++) {
     if (epoch!==replayEpoch) return;
-    state=receive(state,frame);render();
+    state=receive(state,frames.at(index));render();
     await new Promise(resolve=>setTimeout(resolve,Math.max(100,Math.min(700,9000/frames.length))));
   }
   isReplay=false;render();
 }
 
-function questionDocument(overrides: Partial<SavedQuestion>={}): SavedQuestion {
+function questionFields(){
   const source=$<HTMLTextAreaElement>('#source').value;
+  const corpus=$<HTMLSelectElement>('#corpus').value;
   const digest=draftVectors(source);
-  return {format:'lingrep.question/v1',...(draftOverlaps?{overlaps:draftOverlaps}:{}),...(digest?{vectors_blake3:digest}:{}),evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),question:'',sections:JSON.stringify(sectionLinks()),...(documentSections.size&&state.current?{attempt:state.current.id}:{}),source,...limitFields(),corpus:$<HTMLSelectElement>('#corpus').value,analysis:analysisExpectation??config.datasets[$<HTMLSelectElement>('#corpus').value].analysis_identity??'',where:controls.where(),...controls.entries(),...(keptPresentation!==null?{presentation:keptPresentation}:{}),...overrides};
+  return {
+    ...(draftOverlaps?{overlaps:draftOverlaps}:{}),
+    ...(digest?{vectors_blake3:digest}:{}),
+    ...(documentSections.size&&state.current?{attempt:state.current.id}:{}),
+    source,...limitFields(),corpus,
+    analysis:analysisExpectation??config.datasets[corpus].analysis_identity??'',
+    ...controls.entries(),
+    ...(keptPresentation!==null?{presentation:keptPresentation}:{}),
+  };
+}
+function questionDocument(): SavedQuestion {
+  return {
+    format:'lingrep.question/v1',question:'',...questionFields(),
+    evidence:displayedEvidence()?.id??'',view:JSON.stringify(viewLocation),
+    sections:JSON.stringify([...sectionLinks().values()]),where:controls.where(),
+  };
 }
 function limitFields():{pattern?:string;document?:number}{const limit=activeLimit();return {...(limit?.pattern?{pattern:limit.pattern}:{}),...(limit?.document!=null?{document:limit.document}:{})};}
 function questionOpenParams(doc: SavedQuestion):URLSearchParams {
@@ -1935,14 +1843,14 @@ $('#clear-pattern').addEventListener('click',()=>{conditions=[];selectToken(toke
 $('#use-pattern').addEventListener('click',()=>{
   if(!inspecting||!conditions.length)return;
   const run=inspecting.run, recipe=recipeFor(run);draftOverlaps=recipe.overlaps;vectorsExpectation=recipe.vectors_blake3;analysisExpectation=run.contract_run?.analysis_identity??null;
-  const origin:SectionOrigin={parent:run.id,view:hitLocation(run,inspecting.row,'example'),label:`${documentTitle(inspecting.row)} · ${inspecting.row.surface}`};
+  const origin:SectionOrigin={parent:run.id,view:hitLocation(concordanceFor(run),inspecting.row,'example'),label:`${documentTitle(inspecting.row)} · ${inspecting.row.surface}`};
   setSource(patternSource(conditions));$<HTMLSelectElement>('#corpus').value=run.dataset;
   controls.restore(new URLSearchParams({...controls.entries(),metadata:'{}',raw:run.where}));updateCorpus();updateDraft();
-  const pending=search(undefined,origin),navigation=navigationEpoch;
-  void pending.then(()=>{const current=state.current;if(navigation===navigationEpoch&&current&&documentSections.get(current.id)?.origin===origin){viewEvidence=current;viewLocation=defaultView();window.history.pushState(null,'',hrefFor(current,viewLocation));updateDraft();const panel=panels.get(current.id);panel?.scrollIntoView({block:'start'});panel?.querySelector<HTMLAnchorElement>('.section-origin a')?.focus({preventScroll:true});}});
+  const pending=search(undefined,origin),navigation=activeNavigation;
+  void pending.then(()=>{const current=state.current;if(!navigation.signal.aborted&&current&&documentSections.get(current.id)?.origin===origin){viewEvidence=current;viewLocation=defaultView();window.history.pushState(null,'',hrefFor(current,viewLocation));updateDraft();const panel=panels.get(current.id);panel?.scrollIntoView({block:'start'});panel?.querySelector<HTMLAnchorElement>('.section-origin a')?.focus({preventScroll:true});}});
 });
 
-$<HTMLInputElement>('#timeline').addEventListener('input',()=>{if(activeId||!recorded.length)return;++replayEpoch;isReplay=true;state={...state,previous:state.completed,current:recorded[Number($<HTMLInputElement>('#timeline').value)]};$('#replay-note').hidden=false;render();});
+$<HTMLInputElement>('#timeline').addEventListener('input',()=>{if(session.activeId||!recorded.length)return;++replayEpoch;isReplay=true;state={...state,previous:state.completed,current:recorded.at(Number($<HTMLInputElement>('#timeline').value))};$('#replay-note').hidden=false;render();});
 
 const readingOptions=$<HTMLDetailsElement>('#reading-options');
 function fitReadingOptions(){readingOptions.open=!compactLayout.matches;}
@@ -1960,13 +1868,13 @@ $('#source').addEventListener('pattern:valid',draftFeedback);
 
 $<HTMLSelectElement>('#corpus').addEventListener('change',()=>{analysisExpectation=null;updateCorpus();updateDraft();void patternEditor?.then(editor=>editor?.recheck($<HTMLTextAreaElement>('#source')));});
 $('#format-source').addEventListener('click',()=>{void patternEditor?.then(editor=>editor?.formatCurrent($<HTMLTextAreaElement>('#source')));});
-$<HTMLSelectElement>('#behavior').addEventListener('change',()=>{updateDraft();render(true);});
+$<HTMLSelectElement>('#behavior').addEventListener('change',()=>{updateDraft();render();});
 $<HTMLButtonElement>('#cancel').addEventListener('click',async()=>{
   if(restoreController){restoreController.abort();return;}
   if(isReplay){++replayEpoch;isReplay=false;state={...state,current:state.completed};$('#replay-note').hidden=true;render();return;}
-  if (activeId) {
+  if (session.activeId) {
     $<HTMLButtonElement>('#cancel').disabled=true;
-    try {await post(`api/questions/runs/${activeId}/cancel`);}catch(error){$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
+    try {await session.cancel();}catch(error){$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
     finally {$<HTMLButtonElement>('#cancel').disabled=false;}
   }
 });
@@ -2044,9 +1952,8 @@ definitionMenu.addEventListener('click',event=>{
   closeDefinitionMenu();updateDraft();void search();
 });
 $('#token-attributes').addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-attribute]');if(!button)return;attributeKey=button.dataset.attribute!;attributeMember=button.dataset.member;const all=!!button.closest('.attribute-all');selectToken(tokenIndex);[...$('#token-attributes').querySelectorAll<HTMLButtonElement>(all?'.attribute-all [data-attribute]':'.attribute-basics [data-attribute]')].find(item=>item.dataset.attribute===attributeKey&&item.dataset.member===attributeMember)?.focus({preventScroll:true});});
-$<HTMLDialogElement>('#inspector').addEventListener('close',()=>{++readerEpoch;if(viewLocation.kind==='reader'&&inspecting)void navigateView(hrefFor(inspecting.run,viewLocation.returnTo),true,'replace');if(document.activeElement===document.body)$('#results').focus({preventScroll:true});});
 $<HTMLButtonElement>('#replay').addEventListener('click',replay);
-document.addEventListener('keydown',event=>{if(event.key==='Escape'&&$<HTMLDialogElement>('#inspector').open){$<HTMLDialogElement>('#inspector').close();event.preventDefault();}
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&readerPanel.open){readerPanel.close();event.preventDefault();}
   else if(event.key==='Escape'&&!event.defaultPrevented&&!tokenLab.hidden&&(tokenLab.contains(document.activeElement)||!document.activeElement?.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),dialog'))){event.preventDefault();const close=$<HTMLAnchorElement>('#close-token');close.focus({preventScroll:true});close.click();}if(!event.isComposing&&(event.ctrlKey||event.metaKey||event.altKey)&&event.key==='Enter'){event.preventDefault();search();}});
 
 function displayedEvidence(): RunSnapshot | null {
@@ -2055,34 +1962,37 @@ function displayedEvidence(): RunSnapshot | null {
   return visible(state,$<HTMLSelectElement>('#behavior').value as Behavior);
 }
 function concordanceFor(run:RunSnapshot):ConcordanceLocation {
-  const pattern=selection.get(run.id)??run.definitions[0]??'',page=documentView(run,pattern);
-  const layout=resultLayout(run),sort=layout==='kwic'?resultOrders.get(run.id):undefined;
-  const sorted=sortedViews.get(run.id);
-  const work=workView(page);
+  const reading=resultView(run.id),pattern=reading.pattern??run.definitions[0]??'',documents=documentView(run,pattern);
+  const layout=resultLayout(run),sort=layout==='kwic'?reading.order:undefined;
+  const sorted=reading.sorted;
+  const work=documents.work;
   return {
-    kind:'concordance',layout,pattern,scopeDocument:layout==='works'?null:page.scopeDocument,
-    returnAfter:page.returnAfter,document:null,after:layout==='works'?work.after:sort?(sorted?.page?.start??sorted?.start??0):page.after,
+    kind:'concordance',layout,pattern,scopeDocument:layout==='works'?null:documents.scopeDocument,
+    returnAfter:documents.returnAfter,document:null,after:layout==='works'?work.after:sort?(sorted?.page?.start??sorted?.start??0):documents.page?.after??-1,
     ...(sort?{sort}:{}),
-    filter:filters.get(run.id)??'',
+    filter:reading.filter,
     ...(layout==='works'&&work.overview?{workOverview:true}:{}),
     ...(layout==='works'&&preferredWorkContext!==DEFAULT_WORK_CONTEXT?{workContext:preferredWorkContext}:{}),
   };
 }
-function hitLocation(run:RunSnapshot,row:MatchRecord,kind:'example'|'reader'):HitLocation {
-  const example={kind:'example' as const,pattern:row.pattern,document:row.document_ordinal,sequence:row.sequence,returnTo:concordanceFor(run)};
+function hitLocation(returnTo:ConcordanceLocation,row:MatchRecord,kind:'example'|'reader'):HitLocation {
+  const example={kind:'example' as const,pattern:row.pattern,document:row.document_ordinal,sequence:row.sequence,returnTo};
   return kind==='example'?example:{...example,kind:'reader',returnTo:example};
 }
-function hrefFor(run:RunSnapshot,view:ViewLocation):string {
+function linksFor(run:RunSnapshot) {
   const limit = recipeFor(run);
   const params:Record<string,string|number>={...controls.entries(),behavior:$<HTMLSelectElement>('#behavior').value};
   if (limit.pattern) params.pattern = limit.pattern;
   if (limit.document != null) params.document = limit.document;
   if(controls.where()!==run.where){params.metadata='{}';params.raw=run.where;}
   for(const [key,value] of Object.entries({metadata:'{}',raw:'',context:12,lines:20,behavior:'keep'}))if(String(params[key])===String(value))delete params[key];
-  return locationHash(params,run.id,view);
+  return viewLinks(params,run.id);
 }
-async function readRun(identifier:string):Promise<RunSnapshot> {
-  const run=parseSnapshot(await request<unknown>(`api/questions/runs/${encodeURIComponent(identifier)}`));
+function hrefFor(run:RunSnapshot,view:ViewLocation):string {
+  return linksFor(run)(view);
+}
+async function readRun(identifier:string, signal?:AbortSignal):Promise<RunSnapshot> {
+  const run=parseSnapshot(await request<unknown>(`api/questions/runs/${encodeURIComponent(identifier)}`, {signal}));
   if(!Object.hasOwn(config.datasets,run.dataset)||run.contract_run&&config.datasets[run.dataset].analysis_identity!=null&&config.datasets[run.dataset].analysis_identity!==run.contract_run.analysis_identity)throw new Error('The corpus for this saved question is unavailable.');
   return run;
 }
@@ -2097,79 +2007,88 @@ function questionParams(url:URL,run:RunSnapshot):URLSearchParams {
   if(!params.has('metadata')&&!params.has('raw')){params.set('metadata','{}');params.set('raw',run.where);}
   return params;
 }
-async function readLocatedMatch(run:RunSnapshot,pattern:string,target:HitLocation):Promise<MatchRecord|undefined>{
+async function readLocatedMatch(run:RunSnapshot,pattern:string,target:HitLocation,signal:AbortSignal):Promise<MatchRecord|undefined>{
   const params=new URLSearchParams({pattern,document:String(target.document),after:String(target.sequence==null?-1:target.sequence-1),limit:'1'});
   const row=byWork(run)&&!entryShown(run)
-    ?(await request<WorkResultsPage>(`api/questions/runs/${run.id}/work-results?${params}`)).groups[0]?.rows[0]
-    :(await request<DocumentPage>(`api/questions/runs/${run.id}/documents?${params}`)).rows[0];
+    ?(await request<WorkResultsPage>(`api/questions/runs/${run.id}/work-results?${params}`, {signal})).groups[0]?.rows[0]
+    :(await documentView(run,pattern).readerPage(target.document,target.sequence,signal)).rows[0];
   return target.sequence===null||row?.sequence===target.sequence?row:undefined;
 }
-async function applyView(run:RunSnapshot,target:ViewLocation,pin=true,epoch=++navigationEpoch):Promise<void> {
+async function applyView(run:RunSnapshot,target:ViewLocation,pin:boolean,navigation:Navigation):Promise<void> {
   if(run.phase==='complete'&&target.pattern&&!run.definitions.includes(target.pattern)&&!Object.hasOwn(run.counts,target.pattern))throw new Error('This pattern is not part of the saved question.');
   viewEvidence=pin?run:null;viewLocation=target;
   const parent=target.kind==='concordance'?target:target.returnTo;
   const context=parent.kind==='concordance'?parent:parent.returnTo;
   const layout=context.scopeDocument!=null||context.sort?'kwic':context.layout??(target.kind!=='concordance'||context.after>=0||context.document!=null||context.filter?'kwic':resultLayout(run));
   const changedLayout=layout!==resultLayout(run);
-  resultLayouts.set(run.id,layout);
+  const reading=resultView(run.id);
+  reading.layout=layout;
   if(layout==='works')preferredWorkContext=context.workContext??DEFAULT_WORK_CONTEXT;
-  if(target.kind!=='reader'&&$<HTMLDialogElement>('#inspector').open)$<HTMLDialogElement>('#inspector').close();
+  if(target.kind!=='reader'&&readerPanel.open)readerPanel.close();
   if(target.kind==='reader'&&target.returnTo.kind==='example'){
     const origin=target.returnTo;
     if(!inspecting||inspecting.run.id!==run.id||inspecting.row.sequence!==origin.sequence){
-      await applyView(run,origin,pin,epoch);if(epoch!==navigationEpoch)return;viewLocation=target;
+      await applyView(run,origin,pin,navigation);if(navigation.signal.aborted)return;viewLocation=target;
     }
     const row=inspecting?.run.id===run.id&&inspecting.row.sequence===target.sequence
-      ?inspecting.row:await readLocatedMatch(run,target.pattern,target);
-    if(epoch!==navigationEpoch)return;
+      ?inspecting.row:await readLocatedMatch(run,target.pattern,target,navigation.signal);
+    if(navigation.signal.aborted)return;
     if(!row)throw new Error('This saved location has no match. Choose another document.');
-    readerTarget={run,row};viewLocation={...target,sequence:row.sequence,returnTo:origin.sequence==null&&inspecting?{...origin,sequence:inspecting.row.sequence}:origin};
-    if(!readerPanel.open)openReader();updateReaderNavigation();await readDocument('document');updateDraft();return;
+    viewLocation={...target,sequence:row.sequence,returnTo:origin.sequence==null&&inspecting?{...origin,sequence:inspecting.row.sequence}:origin};
+    await openReader(run,row);updateDraft();return;
   }
 
   if(!changedLayout&&target.kind!=='concordance'&&inspecting?.run.id===run.id&&target.sequence===inspecting.row.sequence&&!tokenLab.hidden){
     $<HTMLAnchorElement>('#close-inspector').setAttribute('href',hrefFor(run,target.kind==='reader'?target.returnTo:target));
-    if(target.kind==='reader'){readerTarget=inspecting;if(!$<HTMLDialogElement>('#inspector').open)openReader();updateReaderNavigation();await readDocument('document');}
+    if(target.kind==='reader') await openReader(run,inspecting.row);
     updateDraft();return;
   }
   const returnFocus=target.kind==='concordance'&&inspecting?.run.id===run.id&&tokenLab.contains(document.activeElement)?inspecting.row.sequence:null;
-  ++inspectionEpoch;inspectionFailure=null;
+  inspectionFailure=null;
   if(target.kind==='concordance'||inspecting?.run.id!==run.id){tokenLab.hidden=true;inspecting=null;}
   const pattern=target.pattern||run.definitions[0]||'';
-  selection.set(run.id,pattern);filters.set(run.id,context.filter);
-  const page=documentView(run,pattern),scope=context.scopeDocument??null;
-  const work=workView(page),grouped=byWork(run)&&!entryShown(run);
+  if(reading.pattern && reading.pattern!==pattern){
+    const previous=reading.patterns.get(reading.pattern);
+    previous?.cancel();
+    previous?.work.cancel();
+  }
+  reading.pattern=pattern;reading.filter=context.filter;
+  const documents=documentView(run,pattern),scope=context.scopeDocument??null;
+  const work=documents.work,grouped=byWork(run)&&!entryShown(run);
+  if(!grouped)work.cancel();
   if(grouped&&pattern&&(work.after!==context.after||work.overview!==!!context.workOverview)){
-    void loadWorkPage(null,run,pattern,work,context.after,!!context.workOverview);
+    void work.load(render,context.after,!!context.workOverview);
   }
   if(grouped&&target.kind==='concordance'&&returnFocus===null)work.pinned=null;
-  if(page.loading){++page.epoch;page.loading=false;page.request=null;}
+  if(documents.loading)documents.cancel();
   const order=layout==='kwic'&&!entryShown(run)&&run.phase==='complete'?context.sort:undefined;
-  const needsPage=!order&&!byWork(run)&&run.phase==='complete'&&(page.documents===null||page.scopeDocument!==scope||page.after!==context.after||context.document!=null&&context.document!==page.document);
+  const needsPage=!order&&!byWork(run)&&run.phase==='complete'&&(documents.page===null||documents.scopeDocument!==scope||documents.page.after!==context.after||context.document!=null&&context.document!==documents.page.document);
+  reading.order=order;
   if(order){
-    resultOrders.set(run.id,order);
-    if(page.scopeDocument!==scope){page.scopeDocument=scope;page.documents=null;page.error=null;}
+    documents.setScope(scope);
   }else{
-    resultOrders.delete(run.id);
     clearSortedView(run.id);
   }
-  const ordered=order?loadSortedPage(run,pattern,order,scope,Math.max(0,context.after)):null;
-  page.returnAfter=context.returnAfter??-1;
+  const ordered=order?loadSortedPage(run.id,pattern,order,scope,controls.state.lines,refreshResultPage,Math.max(0,context.after)):null;
+  const pending=needsPage?documents.load(controls.state.lines,{
+    document:context.document,after:context.after,scopeDocument:scope,
+  }):null;
+  documents.returnAfter=context.returnAfter??-1;
   render();
   const panel=panels.get(run.id);if(!panel)return;
   if(ordered?.task)await ordered.task;
-  else if(needsPage)await loadDocumentPage(panel,run,pattern,context.document,context.after,null,scope);
+  else if(pending){if(!await finishDocumentPage(panel,documents,pending))return;}
   else if(grouped&&work.loading)await work.loading;
-  if(epoch!==navigationEpoch)return;
+  if(navigation.signal.aborted)return;
   if(returnFocus!=null&&document.activeElement===document.body)(panel.querySelector<HTMLElement>(`[data-sequence="${returnFocus}"]`)??$('#results')).focus({preventScroll:true});
   if(target.kind!=='concordance') {
     const matchesTarget=(row:MatchRecord)=>target.sequence!=null&&row.sequence===target.sequence;
-    let row=grouped?work.groups.flatMap(group=>group.rows).find(matchesTarget)
-      :(ordered?.page?.rows??page.rows).find(matchesTarget)??run.rows[pattern]?.find(matchesTarget);
+    let row=grouped?work.page?.groups.flatMap(group=>group.rows).find(matchesTarget)
+      :(ordered?.page?.rows??documents.page?.rows??[]).find(matchesTarget)??run.rows[pattern]?.find(matchesTarget);
     if(!row&&inspecting?.run.id===run.id&&matchesTarget(inspecting.row)&&(!grouped||inspecting.row.work_location))row=inspecting.row;
-    if(!row&&run.phase!=='complete'){pendingView=target;return;}
-    if(!row)row=await readLocatedMatch(run,pattern,target);
-    if(epoch!==navigationEpoch)return;
+    if(!row&&run.phase!=='complete'){navigation.pending={runId:run.id,target};return;}
+    if(!row)row=await readLocatedMatch(run,pattern,target,navigation.signal);
+    if(navigation.signal.aborted)return;
     if(!row)throw new Error('This saved location has no match. Choose another document.');
     const entryRow=entryShown(run)&&entryLines!.lines[entryLines!.at].sentence===row.corpus_sentence_ordinal?panel.querySelector<HTMLElement>(`[data-entry-line="${entryLines!.at}"]`):null;
     let link=entryRow??panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
@@ -2177,32 +2096,31 @@ async function applyView(run:RunSnapshot,target:ViewLocation,pin=true,epoch=++na
       work.pinned=row;renderLines(panel,run);
       link=panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
     }else if(!link){
-      filters.set(run.id,'');
+      reading.filter='';
       if(ordered)renderLines(panel,run);
-      else await loadDocumentPage(panel,run,pattern,scope==null?null:row.document_ordinal,row.sequence-1,null,scope);
+      else await loadDocumentPage(panel,documents,{document:scope==null?null:row.document_ordinal,after:row.sequence-1,scopeDocument:scope});
       link=panel.querySelector<HTMLElement>(`[data-sequence="${row.sequence}"]`);
     }
-    if(epoch!==navigationEpoch||!link)return;
+    if(navigation.signal.aborted||!link)return;
     viewLocation=target.kind==='reader'&&target.returnTo.kind==='example'&&target.returnTo.sequence==null?{...target,sequence:row.sequence,returnTo:{...target.returnTo,sequence:row.sequence}}:{...target,sequence:row.sequence};
-    await inspect(run,row,link);
-    if(epoch!==navigationEpoch)return;
-    if(target.kind==='reader') {readerTarget={run,row};if(!$<HTMLDialogElement>('#inspector').open)openReader();updateReaderNavigation();await readDocument('document');}
+    await inspect(run,row,link,navigation);
+    if(navigation.signal.aborted)return;
+    if(target.kind==='reader') await openReader(run,row);
   }
   updateDraft();
 }
-async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'replace'|'none'='push'):Promise<void> {
-  const epoch=++navigationEpoch;pendingView=null;pendingOccurrence=null;
+async function navigateView(href:string,preserveDraft=false,historyMode:'push'|'replace'|'none'='push',navigation=beginNavigation()):Promise<void> {
   if(isReplay){++replayEpoch;isReplay=false;state={...state,current:state.completed};$('#replay-note').hidden=true;}
   try {
     const url=new URL(href,location.href),params=new URLSearchParams(url.hash.slice(1)),identifier=params.get('evidence');
     if(!identifier)throw new Error('This link has no saved question.');
     const target=parseView(params.get('view'));
-    const run=[viewEvidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)?.run].find(run=>run?.id===identifier)??await readRun(identifier);
-    if(epoch!==navigationEpoch)return;
-    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??recipeFor(run).vectors_blake3;draftOverlaps=overlapOverride(question.get('overlaps')??undefined);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);controls.restore(question);updateCorpus();}
+    const run=[viewEvidence,state.current,state.previous,state.completed,inspecting?.run,documentSections.get(identifier)?.run].find(run=>run?.id===identifier)??await readRun(identifier,navigation.signal);
+    if(navigation.signal.aborted)return;
+    if(!preserveDraft){analysisExpectation=run.contract_run?.analysis_identity??null;const question=questionParams(url,run);vectorsExpectation=question.get('vectors_blake3')??recipeFor(run).vectors_blake3;draftOverlaps=overlapOverride(question.get('overlaps')??undefined);setSource(question.get('source')??run.source);$<HTMLSelectElement>('#corpus').value=question.get('corpus')??run.dataset;restoreLimit(question);restoreControls(run,question);updateCorpus();}
     if(historyMode!=='none')window.history[historyMode==='push'?'pushState':'replaceState'](null,'',url.href);
-    await applyView(run,target,true,epoch);
-  }catch(error){if(epoch!==navigationEpoch)return;$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
+    await applyView(run,target,true,navigation);
+  }catch(error){if(navigation.signal.aborted)return;$('#error').hidden=false;$('#error').textContent=errorMessage(error);}
 }
 document.addEventListener('click',event=>{
   if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
@@ -2211,9 +2129,9 @@ document.addEventListener('click',event=>{
   if(!link?.hasAttribute('href'))return;
   const url=new URL(link.href);
   if(url.origin!==location.origin||url.pathname!==location.pathname)return;
-  event.preventDefault();const pending=navigateView(link.href,true),navigation=navigationEpoch;void pending.then(()=>{
-    if(navigation===navigationEpoch&&link.hasAttribute('data-section-origin')&&inspecting){const panel=panels.get(inspecting.run.id);const row=panel?.querySelector<HTMLElement>(`[data-sequence="${inspecting.row.sequence}"]`);row?.scrollIntoView({block:'center'});row?.focus({preventScroll:true});}
-    if(navigation===navigationEpoch&&link.hasAttribute('data-work-page')){
+  event.preventDefault();const pending=navigateView(link.href,true),navigation=activeNavigation;void pending.then(()=>{
+    if(!navigation.signal.aborted&&link.hasAttribute('data-section-origin')&&inspecting){const panel=panels.get(inspecting.run.id);const row=panel?.querySelector<HTMLElement>(`[data-sequence="${inspecting.row.sequence}"]`);row?.scrollIntoView({block:'center'});row?.focus({preventScroll:true});}
+    if(!navigation.signal.aborted&&link.hasAttribute('data-work-page')){
       const panel=link.closest('.result-panel'),first=panel?.querySelector<HTMLElement>('.work-excerpts a[href]');
       panel?.querySelector('.result-modes')?.scrollIntoView({block:'start'});
       first?.focus({preventScroll:true});
@@ -2255,14 +2173,16 @@ async function init() {
     : parseView(params.get('view'));
   viewLocation=initialView;
   const seededQuestion=!!seed&&!params.has('evidence')&&!params.has('attempt')&&!params.has('sections');
-  if(params.get('fresh')==='1')for(const name of ['run','completed','replay','sections'])sessionStorage.removeItem(`ling-questions-${name}`);
+  if(params.get('fresh')==='1')for(const name of ['run','completed','replay','sections'])saveSession(`ling-questions-${name}`, null);
   $('#corpus').innerHTML=Object.entries(config.datasets).map(([key,dataset])=>`<option value="${escape(key)}">${escape(dataset.label)}</option>`).join('');
-  savedManifest=parseSections(params.get('sections')??(params.get('fresh')==='1'||seededQuestion?null:sessionStorage.getItem('ling-questions-sections')));
-  const recipe=savedManifest.find(link=>link.id===params.get('evidence'))?.recipe;
+  const saved=params.get('sections')??(params.get('fresh')==='1'||seededQuestion?null:readSession('ling-questions-sections'));
+  savedManifest=indexSections(parseSections(saved));
+  const recipe=savedManifest.get(params.get('evidence')??'')?.recipe;
   const addressed = params.get('attempt') ?? params.get('evidence');
+  const link = savedManifest.get(addressed??'');
   const addressedSource = params.get('source');
-  if (addressedSource !== null) {
-    savedManifest = savedManifest.map(link => link.id === addressed && !link.recipe ? {
+  if (addressedSource !== null && link && !link.recipe) {
+    savedManifest.set(link.id,{
       ...link,
       recipe: {
         source: addressedSource,
@@ -2273,7 +2193,7 @@ async function init() {
         ...(params.has('overlaps') ? {overlaps: overlapOverride(params.get('overlaps')!)} : {}),
         ...addressLimit(params),
       },
-    } : link);
+    });
   }
   if (recipe) {
     const settings = {
@@ -2290,23 +2210,23 @@ async function init() {
   $<HTMLSelectElement>('#corpus').value=corpus;analysisExpectation=params.get('analysis')||null;vectorsExpectation=params.get('vectors_blake3')??undefined;
   draftOverlaps=overlapOverride(params.get('overlaps')??undefined);
   setSource(params.get('source')??config.source);
-  controls=initQuestion(config,{changed:updateDraft,viewChanged:()=>render(true),search:()=>search(),getLocale:()=>locale},params);
+  controls=initQuestion(config,{changed:updateDraft,viewChanged:readingChanged,search:()=>search(),getLocale:()=>locale},params);
   if(['keep','live','compare'].includes(params.get('behavior')??''))$<HTMLSelectElement>('#behavior').value=params.get('behavior')!;
-  const explicit=params.get('evidence'),attemptId=params.get('attempt')??(!explicit&&!seededQuestion?sessionStorage.getItem('ling-questions-run'):null),completedId=params.get('completed')??(!explicit&&!seededQuestion?sessionStorage.getItem('ling-questions-completed'):null);
+  const explicit=params.get('evidence'),attemptId=params.get('attempt')??(!explicit&&!seededQuestion?readSession('ling-questions-run'):null),completedId=params.get('completed')??(!explicit&&!seededQuestion?readSession('ling-questions-completed'):null);
   const ids=[...new Set([explicit,attemptId,completedId].filter((id):id is string=>!!id))];
   let expired=false;
   const loaded=new Map<string,RunSnapshot>();
   for(const id of ids){try{loaded.set(id,await readRun(id));}catch(error){
     const expiry=expiredSearch(error);expired ||= expiry;unavailableSearches.set(id,{expired:expiry,message:errorMessage(error)});
-    if (!savedManifest.some(link => link.id === id)) {
+    if (!savedManifest.has(id)) {
       const source = params.get('source');
       const where = controls.where();
-      savedManifest = [...savedManifest, {id, origin:null, ...(source !== null ? {recipe: {
+      savedManifest.set(id, {id, origin:null, ...(source !== null ? {recipe: {
         source, dataset: corpus, where, analysis: analysisExpectation,
         ...(vectorsExpectation ? {vectors_blake3: vectorsExpectation} : {}),
         ...(draftOverlaps ? {overlaps: draftOverlaps} : {}),
         ...(id === (attemptId ?? explicit) ? addressLimit(params) : {}),
-      }} : {})}];
+      }} : {})});
     }
   }}
   let evidence=explicit?loaded.get(explicit)??null:null;
@@ -2317,31 +2237,41 @@ async function init() {
     const limit = addressLimit(params);
     if (!savedRecipe(current.id) && (limit.pattern || limit.document != null)
       && (addressed === current.id || params.get('source') === current.source)) {
-      submittedRecipes.set(current.id, {...recipeFor(current), ...limit});
+      resultView(current.id).recipe={...recipeFor(current), ...limit};
     }
     for(const [key,value] of new URLSearchParams({source:current.source,corpus:current.dataset,raw:current.where}))if(!params.has(key)&&(key!=='raw'||!params.has('metadata')))params.set(key,value);
     analysisExpectation=expectedAnalysis(params,current);
     vectorsExpectation=params.get('vectors_blake3')??recipeFor(current).vectors_blake3;
     draftOverlaps=overlapOverride(params.get('overlaps')??undefined)??recipeFor(current).overlaps;
-    $<HTMLSelectElement>('#corpus').value=params.get('corpus')!;setSource(params.get('source')!);controls.restore(params);
+    $<HTMLSelectElement>('#corpus').value=params.get('corpus')!;setSource(params.get('source')!);restoreControls(current,params);
   }
   state={current:null,previous:null,completed:previous?.phase==='complete'?previous:evidence?.phase==='complete'?evidence:null};
-  if(current){if(savedManifest.length>1)documentSections.set(current.id,{run:current,origin:savedManifest.find(link=>link.id===current.id)?.origin??null});state=receive(begin(state,runningSnapshot(current.id,current)),current);if(current.phase==='running'){activeId=current.id;connect(current.id);}else if(current.phase==='complete')recorded=restoreReplay(current);}
-  if(!recorded.length&&state.completed)recorded=restoreReplay(state.completed);
+  if(current){if(savedManifest.size>1)documentSections.set(current.id,{run:current,origin:savedManifest.get(current.id)?.origin??null});state=receive(begin(state,runningSnapshot(current.id,current)),current);if(current.phase==='running'){connect(current);}}
+  if(state.completed)recorded=RunReplay.restore(state.completed,readSession('ling-questions-replay'));
   const follow=params.get('follow')==='1'||!explicit;viewEvidence=follow?null:evidence;
-  for(const link of savedManifest){const run=loaded.get(link.id);if(run&&savedManifest.length>1)documentSections.set(link.id,{run,origin:link.origin});}
+  for(const link of savedManifest.values()){const run=loaded.get(link.id);if(run&&savedManifest.size>1)documentSections.set(link.id,{run,origin:link.origin});}
   await loadSavedSections();
-  savedManifest=sectionLinks();
-  try{sessionStorage.setItem('ling-questions-sections',JSON.stringify(savedManifest));}catch{}
+  storeSections(sectionLinks());
   restoreLimit(params);
   translate();renderSavedSearches();
   if(params.get('notice')){$('#error').hidden=false;$('#error').textContent=params.get('notice')!;}
   const returnHref=frequencyReturn(params.get('return'));if(returnHref){$<HTMLAnchorElement>('#frequency-return').href=returnHref;$('#frequency-return').hidden=false;}
   const occurrence=parseOccurrence(params.get('occurrence')),entry=parseEntryLines(params.get('entry'));
   if(occurrence&&entry)entryLines={...entry,pattern:occurrence.pattern,analysis:occurrence.analysis,fingerprint:occurrence.fingerprint};
-  (window as Window & {__probe?:object}).__probe={get state(){return state;},get recorded(){return recorded;},get controls(){return controls;},get view(){return viewLocation;},search,questionDocument};
-  if(current)await applyView(follow&&current.phase==='complete'&&initialView.kind==='concordance'?current:evidence??current,follow&&current.phase==='complete'&&initialView.kind==='concordance'?defaultView():initialView,!follow);
-  if(changedCatalog===null&&!expired&&!savedManifest.some(link=>!availableRun(link.id))&&params.get('run')==='1'&&(!current||current.source!==$<HTMLTextAreaElement>('#source').value||current.dataset!==$<HTMLSelectElement>('#corpus').value||current.where!==controls.where())){await search(undefined,undefined,occurrence??undefined);pendingView=current?defaultView():initialView;if(occurrence){pendingView=null;pendingOccurrence=occurrence;}}
+  (window as Window & {__probe?:object}).__probe={get state(){return state;},get recorded(){return Array.from({length:recorded.length},(_,i)=>recorded.at(i));},get controls(){return controls;},get view(){return viewLocation;},search,questionDocument};
+  if(current){
+    const navigation=beginNavigation();
+    const latest=follow&&current.phase==='complete'&&initialView.kind==='concordance';
+    try {
+      await applyView(latest?current:evidence??current,latest?defaultView():initialView,!follow,navigation);
+    } catch(error) {
+      if(!navigation.signal.aborted)throw error;
+    }
+    if(navigation.signal.aborted)return;
+  }
+  if(changedCatalog===null&&!expired&&!missingSections().length&&params.get('run')==='1'&&(!current||current.source!==$<HTMLTextAreaElement>('#source').value||current.dataset!==$<HTMLSelectElement>('#corpus').value||current.where!==controls.where())){
+    await search(undefined,undefined,occurrence??(current?defaultView():initialView));
+  }
   else if(occurrence&&current?.phase==='complete')await openOccurrence(current,occurrence);
 }
 

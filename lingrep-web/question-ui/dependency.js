@@ -33,17 +33,35 @@ export function matchValues(row, locale) {
     return values;
 }
 export function evidenceWords(row, length) {
+    return evidenceIn(row, 0, length);
+}
+function evidenceIn(row, from, to) {
+    if (from >= to)
+        return [];
     const roles = new Map();
-    const add = (index, role) => { if (!Number.isSafeInteger(index) || index < 0 || index >= length)
-        return; const set = roles.get(index) ?? new Set(); if (role)
-        set.add(role); roles.set(index, set); };
-    for (let index = row.span.start; index < row.span.end; index++)
-        add(index);
+    const add = (index, role) => {
+        if (!Number.isSafeInteger(index) || index < from || index >= to)
+            return;
+        let names = roles.get(index);
+        if (!names) {
+            names = new Set();
+            roles.set(index, names);
+        }
+        if (role)
+            names.add(role);
+    };
+    const span = ({ start, end }, role) => {
+        const stop = Math.min(end, to);
+        for (let index = Math.max(start, from); index < stop; index++)
+            add(index, role);
+    };
+    span(row.span);
     for (const capture of row.captures ?? [])
-        for (let index = capture.span.start; index < capture.span.end; index++)
-            add(index, capture.name);
-    const bind = (node, role) => { if (node.node_kind === 'word' && node.token_index !== undefined)
-        add(node.token_index, role); };
+        span(capture.span, capture.name);
+    const bind = (node, role) => {
+        if (node.node_kind === 'word' && node.token_index !== undefined)
+            add(node.token_index, role);
+    };
     for (const binding of row.graph_bindings ?? []) {
         if (binding.binding_kind === 'node')
             bind(binding.node, binding.name);
@@ -149,8 +167,17 @@ export function verticalArcs(tokens, words) {
     return placed;
 }
 /** The context words a match binds outside its span, by sentence token index, with their roles. */
-export function boundOutside(row, length) {
-    return new Map(evidenceWords(row, length).filter(word => !word.inSpan && word.roles.length).map(word => [word.index, word.roles]));
+export function boundOutside(row, from, to) {
+    const bound = new Map();
+    if (!row.captures?.length && !row.graph_bindings?.length)
+        return bound;
+    for (const word of evidenceIn(row, from, row.span.start))
+        if (word.roles.length)
+            bound.set(word.index, word.roles);
+    for (const word of evidenceIn(row, row.span.end, to))
+        if (word.roles.length)
+            bound.set(word.index, word.roles);
+    return bound;
 }
 /** The reader's choice of view, else 文節 when every word is labelled with one, else the whole sentence on a narrow screen; a 文節 choice without labels shows words. */
 export function dependencyView(choice, bunsetsu, compact) {
@@ -211,7 +238,7 @@ const KEY_NAMES = {
 };
 /** Token `index`'s details as the evidence table words them: `dep.head` as the head's word and number (`root` at the root) and other values by their names in `names`. */
 export function tokenDetails(tokens, index, row, names, locale, root) {
-    const attributes = tokens[index].attributes, word = evidenceWords(row, tokens.length).find(word => word.index === index);
+    const attributes = tokens[index].attributes, word = evidenceIn(row, index, index + 1)[0];
     const detail = (key) => ({ key, name: KEY_NAMES[key]?.[locale] ?? null, values: attributeMembers(attributes[key]).map(value => ({ value, gloss: key === 'dep.head' ? (value === '0' ? root : headLabel(tokens, index)) : valueName(names, key, value, locale) })) });
     const basics = basicAttributeKeys(attributes).map(detail), keys = Object.keys(attributes);
     return { place: word?.inSpan ? 'span' : word?.roles.length ? 'bound' : 'outside', roles: word?.roles ?? [], basics, all: keys.length > basics.length ? keys.map(detail) : null };

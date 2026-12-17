@@ -7,20 +7,24 @@
     <meta name="color-scheme" content="light dark">
     <link rel="icon" href="data:,">
     <script src="assets/questions/theme.js"></script>
+    {% if current_page == "corpus" || current_page == "sample" || current_page == "frequencies" %}
     <script defer src="assets/vendor/htmx.min.js"></script>
+    {% endif %}
+    {% if current_page == "corpus" %}
     <script defer src="assets/vendor/htmx-ext-sse.min.js"></script>
-    {# A module, not a `defer` classic script: app.js exports `shouldRunOnReady`
-       so the guard is unit-testable, and `export` is a syntax error in a classic
-       script. A module is deferred by default and still executes after the two
-       `defer` scripts above, so htmx is loaded before any listener registers. #}
+    {% endif %}
+    {% if current_page != "help" %}
     <script type="module" src="assets/app.js"></script>
+    {% endif %}
+    {% if current_page == "corpus" || current_page == "sample" %}
     <script type="module" src="assets/results-explorer.js"></script>
+    {% endif %}
     <script type="module" src="assets/i18n.js"></script>
     {% block head %}{% endblock %}
     <link rel="stylesheet" href="assets/questions/site.css">
     <link rel="stylesheet" href="assets/app.css">
 </head>
-<body hx-ext="sse">
+<body{% if current_page == "corpus" %} hx-ext="sse"{% endif %}>
     <a class="skip" href="#main" data-i18n="nav.skip">Skip to content</a>
     {% include "partials/nav.html" %}
     <main id="main" tabindex="-1">{% block content %}{% endblock %}</main>

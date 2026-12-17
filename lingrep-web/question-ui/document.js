@@ -390,10 +390,19 @@ export function initQuestion(config, { changed, viewChanged, search, getLocale }
         $('#reading-validation').hidden = valid;
         localizeNumberErrors();
     }
-    scrubNumber($('#context-size'), () => { if (!$('#context-size').checkValidity() || $('#context-size').value === '')
-        return; state.context = Number($('#context-size').value); validateReadingNumbers(); viewChanged(); changed(); }, validateReadingNumbers);
-    scrubNumber($('#line-limit'), () => { if (!$('#line-limit').checkValidity() || $('#line-limit').value === '')
-        return; state.lines = Number($('#line-limit').value); validateReadingNumbers(); viewChanged(); changed(); }, validateReadingNumbers);
+    for (const [field, selector] of [['context', '#context-size'], ['lines', '#line-limit']]) {
+        const input = $(selector);
+        scrubNumber(input, () => {
+            if (!input.checkValidity() || input.value === '')
+                return;
+            validateReadingNumbers();
+            const value = Number(input.value);
+            if (state[field] === value)
+                return;
+            state[field] = value;
+            viewChanged();
+        }, validateReadingNumbers);
+    }
     renderChips();
     void checkFields();
     return { state, cancelPendingSearch() { clearTimeout(searchTimer); }, setLineLimit(visible, hasLines) {

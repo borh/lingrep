@@ -39,3 +39,21 @@ mod analyzer_selection;
 
 #[cfg(unix)]
 mod external_analyzer;
+
+#[cfg(test)]
+fn run_isolated_test(module: &str, test: &str) {
+    let temporary = tempfile::tempdir().unwrap();
+    let module = module.split_once("::").unwrap().1;
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("TMPDIR", temporary.path())
+        .args(["--ignored", "--exact"])
+        .arg(format!("{module}::{test}"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

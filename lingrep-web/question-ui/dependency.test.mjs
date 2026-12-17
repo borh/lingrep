@@ -109,8 +109,8 @@ test('dependency views require a basic head on every word',()=>{
 test('context words bound only by a where clause are reported with their roles, span words are not',async()=>{
   const {boundOutside}=await import('./dependency.js');
   const row={span:{start:3,end:5},captures:[{name:'n',span:{start:3,end:4}},{name:'p',span:{start:4,end:5}}],graph_bindings:[{binding_kind:'node',name:'v',node:{node_kind:'word',token_index:11}},{binding_kind:'node',name:'n',node:{node_kind:'word',token_index:3}}]};
-  assert.deepEqual([...boundOutside(row,20)],[[11,['v']]]);
-  assert.deepEqual([...boundOutside({span:{start:0,end:1}},5)],[]);
+  assert.deepEqual([...boundOutside(row,0,20)],[[11,['v']]]);
+  assert.deepEqual([...boundOutside({span:{start:0,end:1}},0,5)],[]);
 });
 
 test('the dependency view is the reader\'s choice, else bunsetsu when labelled, else the whole sentence on a narrow screen',async()=>{
@@ -220,5 +220,33 @@ test('inspect counts, measurements and grouping keys independently in either lan
       {label:locale==='ja'?'投影キー':'Projected key',value:locale==='ja'?'なし':'None'},
     ]);
     assert.deepEqual(rows([]),[]);
+  }
+});
+
+test('visible context and individual token roles agree with the full evidence for every span and window',async()=>{
+  const {boundOutside,tokenDetails}=await import('./dependency.js');
+  const tokens=unlabelled(KUSAMAKURA.slice(0,7));
+  const word=token_index=>({node_kind:'word',token_index});
+  for(let start=0; start<tokens.length; start++) for(let end=start+1; end<=tokens.length; end++){
+    const row={span:{start,end},captures:[
+      {name:'z',span:{start:0,end:4}},
+      {name:'a',span:{start:2,end:6}},
+      {name:'z',span:{start:3,end:5}},
+    ],graph_bindings:[
+      {binding_kind:'edge',name:'arc',head:word(3),dependent:word(6)},
+      {binding_kind:'node',name:'a',node:word(2)},
+      {binding_kind:'node',name:'skip',node:{node_kind:'empty',token_index:5}},
+    ]};
+    const all=evidenceWords(row,tokens.length);
+    for(let from=0; from<=start; from++) for(let to=end; to<=tokens.length; to++){
+      const expected=all.filter(w=>!w.inSpan&&w.index>=from&&w.index<to&&w.roles.length);
+      assert.deepEqual([...boundOutside(row,from,to)],expected.map(w=>[w.index,w.roles]));
+    }
+    for(const {index} of tokens){
+      const expected=all.find(w=>w.index===index);
+      const {place,roles}=tokenDetails(tokens,index,row,undefined,'en','root');
+      assert.equal(place,expected?.inSpan?'span':expected?.roles.length?'bound':'outside');
+      assert.deepEqual(roles,expected?.roles??[]);
+    }
   }
 });

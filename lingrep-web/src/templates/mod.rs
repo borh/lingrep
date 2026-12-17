@@ -360,6 +360,23 @@ pub struct PatternDetailFragment<'a> {
 }
 
 impl PatternDetailFragment<'_> {
+    fn surface_tail(&self) -> serde_json::Result<String> {
+        serde_json::to_string(&self.projection.variations[self.projection.overview_len..])
+    }
+
+    fn paged(&self) -> bool {
+        self.projection.hits.len() > crate::pattern_detail::FIRST_PAGE
+    }
+
+    fn has_sections(&self) -> bool {
+        self.projection.has_hit_sections
+    }
+
+    fn page_rows(&self) -> &[crate::pattern_detail::ProjectedHit] {
+        let hits = &self.projection.hits;
+        &hits[..hits.len().min(crate::pattern_detail::FIRST_PAGE)]
+    }
+
     /// Whether the rows below are a sample rather than every match.
     ///
     /// The distinction is not cosmetic: the pane retains a reservoir sample,

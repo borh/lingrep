@@ -24,8 +24,9 @@ mod projection;
 mod run_update;
 
 use projection::{
-    OccurrenceOutput, decode_projected_sentences, document_field, document_labels,
-    document_metadata, project_occurrences, project_occurrences_with_provenance, provenance,
+    OccurrenceOutput, ProjectionCatalog, decode_projected_sentences, document_field,
+    document_labels, document_metadata, project_occurrences, project_occurrences_with_provenance,
+    provenance,
 };
 
 use run_update::RunUpdate;
@@ -37,7 +38,7 @@ use crate::result_index::{
     ConcordanceOrder, ResultIndex, ResultIndexError, ResultOccurrence, SortScope, SortedIndex,
 };
 use crate::revision::{AttemptPhase, ErrorCategory, RevisionId, WorkbenchId};
-use crate::snapshot::{CompletedSnapshot, PatternKey};
+use crate::snapshot::{CompletedSnapshot, PatternDescriptor, PatternKey};
 use crate::state::RequestStore;
 
 /// Every row of a document page is decoded before the response size is checked.
@@ -255,6 +256,14 @@ fn check_evidence_corpus(ready: &ReadyCorpus, expected: &CorpusIdentity) -> Resu
     Ok(())
 }
 
+fn run_pattern<'a>(snapshot: &'a CompletedSnapshot, name: &str) -> Result<&'a PatternDescriptor> {
+    snapshot
+        .patterns
+        .iter()
+        .find(|pattern| pattern.name == name)
+        .ok_or_else(|| invalid("Choose a pattern from this run."))
+}
+
 async fn completed(
     store: &RequestStore,
     id: &str,
@@ -358,19 +367,17 @@ async fn project_run_with_cache(
         }
         if let (Some(index), Some(ready)) = (&snapshot.result_index, &current_ready) {
             for pattern in &snapshot.patterns {
-                let page = index
-                    .page(pattern.key, None, -1, 30)
+                let occurrences = index
+                    .scan_after(pattern.key, None, -1, 30)
                     .await
                     .map_err(unavailable)?;
-                let group: Vec<PreviewRow> = page
-                    .rows
+                let group: Vec<PreviewRow> = occurrences
                     .iter()
                     .zip(
                         project_occurrences(
                             ready,
-                            &page.rows,
-                            &snapshot.capture_catalog,
-                            &definitions,
+                            &occurrences,
+                            ProjectionCatalog::Completed(snapshot),
                             index.publication_attributes(),
                             INSPECTION_BYTES,
                             OccurrenceOutput::Matches,
@@ -414,8 +421,10 @@ async fn project_run_with_cache(
                 project_occurrences(
                     ready,
                     &uncached,
-                    &summary.capture_catalog,
-                    &definitions,
+                    ProjectionCatalog::Live {
+                        patterns: &definitions,
+                        captures: &summary.capture_catalog,
+                    },
                     &summary.publication_attributes,
                     INSPECTION_BYTES,
                     OccurrenceOutput::Matches,
@@ -731,12 +740,7 @@ async fn occurrence(
             "This run's catalog differs from the one the frequency table counts. The occurrence cannot be located.".into(),
         ));
     }
-    let key = snapshot
-        .patterns
-        .iter()
-        .find(|pattern| pattern.name == query.pattern)
-        .map(|p| p.key)
-        .ok_or_else(|| invalid("Choose a pattern from this run."))?;
+    let key = run_pattern(&snapshot, &query.pattern)?.key;
     let found = index
         .sentence_occurrences(key, query.sentence)
         .await
@@ -760,8 +764,16 @@ async fn occurrence(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReaderProjection {
+    Match,
+    Neighbors,
+}
+
 #[derive(Default, Deserialize)]
 struct PageQuery {
+    reader: Option<ReaderProjection>,
     pattern: String,
     document: Option<u64>,
     after: Option<i64>,
@@ -837,10 +849,9 @@ async fn document_inventory_unfiltered(
         Vec::new()
     } else {
         index
-            .documents(pattern, resolved, 100)
+            .documents_at(pattern, resolved, 100)
             .await
             .map_err(unavailable)?
-            .documents
     };
     let mut sentences: Vec<u64> = page.iter().map(|d| d.first_sentence).collect();
     let extra_selected = selected_row
@@ -1014,17 +1025,46 @@ async fn documents(
     }
     let _permit = store.coordinators.acquire_reading_permit().await;
     let (snapshot, ready, index) = completed(&store, &id).await?;
-    let key = snapshot
-        .patterns
-        .iter()
-        .find(|pattern| pattern.name == query.pattern)
-        .map(|p| p.key)
-        .ok_or_else(|| invalid("Choose a pattern from this run."))?;
+    let descriptor = run_pattern(&snapshot, &query.pattern)?;
+    let key = descriptor.key;
     let continuous = query.continuous == Some(1);
     let scoped = if continuous { None } else { query.document };
     let mut after = query.after.unwrap_or(-1);
     let limit = query.limit.unwrap_or(20).clamp(1, MAX_DOCUMENT_PAGE_ROWS);
     let filter_q = query.q.as_deref().unwrap_or_default();
+    if let Some(reader) = query.reader {
+        let Some(document) = scoped else {
+            return Err(invalid("Choose a document to read."));
+        };
+        if !filter_q.is_empty() || query.documents_offset.is_some() || after < -1 {
+            return Err(invalid("Reader links use the unfiltered document order."));
+        }
+        let (previous, next) = index
+            .adjacent_documents(key, document)
+            .await
+            .map_err(unavailable)?;
+        let rows = match reader {
+            ReaderProjection::Neighbors => Vec::new(),
+            ReaderProjection::Match => {
+                let occurrences = index
+                    .scan_after(key, scoped, after, 1)
+                    .await
+                    .map_err(unavailable)?;
+                project_occurrences(
+                    &ready,
+                    &occurrences,
+                    ProjectionCatalog::Completed(&snapshot),
+                    index.publication_attributes(),
+                    INSPECTION_BYTES,
+                    OccurrenceOutput::DocumentPage,
+                )
+                .await?
+            }
+        };
+        return Ok(Json(
+            json!({"document":document, "previous_document":previous, "next_document":next, "rows":rows}),
+        ));
+    }
     if continuous
         && let Some(selected_doc) = query.document
         && after < 0
@@ -1047,7 +1087,7 @@ async fn documents(
         }
     }
     let page = index
-        .page(key, scoped, after, limit)
+        .completed_page(descriptor, scoped, after, limit)
         .await
         .map_err(unavailable)?;
     let document = page
@@ -1064,16 +1104,10 @@ async fn documents(
         filter_q,
     )
     .await?;
-    let patterns = snapshot
-        .patterns
-        .iter()
-        .map(|p| p.name.clone())
-        .collect::<Vec<_>>();
     let (rows, origins_by_sentence) = project_occurrences_with_provenance(
         &ready,
         &page.rows,
-        &snapshot.capture_catalog,
-        &patterns,
+        ProjectionCatalog::Completed(&snapshot),
         index.publication_attributes(),
         INSPECTION_BYTES,
         OccurrenceOutput::DocumentPage,
@@ -1251,12 +1285,7 @@ async fn sorted_documents(
 ) -> Result<Json<Value>> {
     let Query(query) = query.map_err(|_| invalid("Choose a supported concordance sort order."))?;
     let (snapshot, ready, index) = completed(&store, &id).await?;
-    let pattern = snapshot
-        .patterns
-        .iter()
-        .find(|pattern| pattern.name == query.pattern)
-        .map(|pattern| pattern.key)
-        .ok_or_else(|| invalid("Choose a pattern from this run."))?;
+    let pattern = run_pattern(&snapshot, &query.pattern)?.key;
     let scope = SortScope {
         pattern,
         document: query.document,
@@ -1298,16 +1327,10 @@ async fn sorted_documents(
             .map_err(sort_error)?
     };
     let _permit = store.coordinators.acquire_reading_permit().await;
-    let patterns: Vec<_> = snapshot
-        .patterns
-        .iter()
-        .map(|pattern| pattern.name.clone())
-        .collect();
     let rows = project_occurrences(
         &ready,
         &page.rows,
-        &snapshot.capture_catalog,
-        &patterns,
+        ProjectionCatalog::Completed(&snapshot),
         index.publication_attributes(),
         INSPECTION_BYTES,
         OccurrenceOutput::DocumentPage,
@@ -1327,6 +1350,7 @@ async fn sorted_documents(
 #[derive(Deserialize)]
 struct WorkSampleQuery {
     pattern: String,
+    per_work: Option<usize>,
     document: Option<u64>,
     offset: Option<u64>,
     after: Option<i64>,
@@ -1346,12 +1370,16 @@ async fn work_samples(
     query: std::result::Result<Query<WorkSampleQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Value>> {
     const WORKS_PER_PAGE: usize = 5;
-    const MATCHES_PER_WORK: usize = 3;
+    const MAX_PER_WORK: usize = 3;
 
     let Query(query) =
         query.map_err(|_| invalid("Choose a valid position in the work samples."))?;
     let after = query.after.unwrap_or(-1);
     let offset = query.offset.unwrap_or(0);
+    let per_work = query
+        .per_work
+        .unwrap_or(MAX_PER_WORK)
+        .clamp(1, MAX_PER_WORK);
     if after < -1
         || after >= 0 && query.document.is_none()
         || offset > i64::MAX as u64
@@ -1363,12 +1391,7 @@ async fn work_samples(
     }
     let _permit = store.coordinators.acquire_reading_permit().await;
     let (snapshot, ready, index) = completed(&store, &id).await?;
-    let pattern = snapshot
-        .patterns
-        .iter()
-        .find(|pattern| pattern.name == query.pattern)
-        .ok_or_else(|| invalid("Choose a pattern from this run."))?
-        .key;
+    let pattern = run_pattern(&snapshot, &query.pattern)?.key;
     let (documents, total, next) = if let Some(document) = query.document {
         (vec![document], None, None)
     } else {
@@ -1390,7 +1413,7 @@ async fn work_samples(
     let mut occurrences = Vec::new();
     for ordinal in documents {
         let page = index
-            .page(pattern, Some(ordinal), after, MATCHES_PER_WORK)
+            .page(pattern, Some(ordinal), after, per_work)
             .await
             .map_err(unavailable)?;
         if let Some(first) = page.rows.first() {
@@ -1442,14 +1465,10 @@ async fn work_results(
     let limit = query.limit.unwrap_or(80).clamp(1, MAX_DOCUMENT_PAGE_ROWS);
     let _permit = store.coordinators.acquire_reading_permit().await;
     let (snapshot, ready, index) = completed(&store, &id).await?;
-    let pattern = snapshot
-        .patterns
-        .iter()
-        .find(|pattern| pattern.name == query.pattern)
-        .ok_or_else(|| invalid("Choose a pattern from this run."))?
-        .key;
+    let descriptor = run_pattern(&snapshot, &query.pattern)?;
+    let pattern = descriptor.key;
     let page = index
-        .page(pattern, query.document, after, limit)
+        .completed_page(descriptor, query.document, after, limit)
         .await
         .map_err(unavailable)?;
     let total = if query.document.is_some() {
@@ -1507,17 +1526,11 @@ async fn project_work_groups(
     pages: Vec<WorkGroupPage>,
     projection: OccurrenceOutput,
 ) -> Result<Vec<Value>> {
-    let patterns = snapshot
-        .patterns
-        .iter()
-        .map(|p| p.name.clone())
-        .collect::<Vec<_>>();
     let include_work_cursor = matches!(projection, OccurrenceOutput::WorkSamples);
     let (projected, origins_by_sentence) = project_occurrences_with_provenance(
         ready,
         occurrences,
-        &snapshot.capture_catalog,
-        &patterns,
+        ProjectionCatalog::Completed(snapshot),
         index.publication_attributes(),
         INSPECTION_BYTES,
         projection,
@@ -1596,11 +1609,6 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
         completed(&store, &id).await?
     };
     let coordinators = store.coordinators.clone();
-    let patterns = snapshot
-        .patterns
-        .iter()
-        .map(|p| p.name.clone())
-        .collect::<Vec<_>>();
     let mut data = json!({"analysis_identity":lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes()),"source":snapshot.source});
     if let Some(vectors) = &snapshot.vectors_binding {
         data["vectors_blake3"] = json!(vectors.digest.to_hex().as_str());
@@ -1611,12 +1619,11 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
             snapshot,
             ready,
             index,
-            patterns,
             -1_i64,
             Some(prefix),
             coordinators,
         ),
-        |(snapshot, ready, index, patterns, cursor, prefix, coordinators)| async move {
+        |(snapshot, ready, index, cursor, prefix, coordinators)| async move {
             if cursor == i64::MAX {
                 return Ok(None);
             }
@@ -1645,8 +1652,7 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
                     let values = project_occurrences(
                         &ready,
                         &page,
-                        &snapshot.capture_catalog,
-                        &patterns,
+                        ProjectionCatalog::Completed(&snapshot),
                         index.publication_attributes(),
                         usize::MAX,
                         OccurrenceOutput::Matches,
@@ -1677,7 +1683,6 @@ async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Re
                     snapshot,
                     ready,
                     index,
-                    patterns,
                     if finished { i64::MAX } else { next },
                     None,
                     coordinators,
@@ -2055,8 +2060,10 @@ mod tests {
         let batched = super::project_occurrences(
             &ready,
             &batch_input,
-            &[],
-            &patterns,
+            super::ProjectionCatalog::Live {
+                patterns: &patterns,
+                captures: &[],
+            },
             &pub_attrs,
             super::INSPECTION_BYTES,
             super::OccurrenceOutput::Matches,
@@ -2070,8 +2077,10 @@ mod tests {
                 super::project_occurrences(
                     &ready,
                     std::slice::from_ref(occ),
-                    &[],
-                    &patterns,
+                    super::ProjectionCatalog::Live {
+                        patterns: &patterns,
+                        captures: &[],
+                    },
                     &pub_attrs,
                     super::INSPECTION_BYTES,
                     super::OccurrenceOutput::Matches,

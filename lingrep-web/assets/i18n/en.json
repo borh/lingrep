@@ -334,6 +334,7 @@
   "detail.order_rate": "Rate ↓",
   "detail.other_surface": "Other: {hits} matches across {kinds} variations ({pct}% of retained matches)",
   "detail.other_surface_corpus": "Other: {hits} sentences across {kinds} variations ({pct}% of this pattern's total)",
+  "detail.retry_page": "Could not load concordance. Retry",
   "detail.page": "{page} / {pages}",
   "detail.pager": "Retained match pages",
   "detail.previous": "Previous",

@@ -312,6 +312,23 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently() {
         }
         assert_eq!(group["next"], first_sequence + 4);
     }
+    let capped = json_response(
+        request(&app, Method::GET, &format!("{endpoint}&per_work=4"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(capped, page);
+    let overview = json_response(
+        request(&app, Method::GET, &format!("{endpoint}&per_work=1"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let mut expected = page.clone();
+    for group in expected["groups"].as_array_mut().unwrap() {
+        group["rows"].as_array_mut().unwrap().truncate(1);
+        group["next"] = group["rows"][0]["sequence"].clone();
+    }
+    assert_eq!(overview, expected);
     let more = json_response(
         request(
             &app,
@@ -326,6 +343,53 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently() {
     assert_eq!(more["groups"].as_array().unwrap().len(), 1);
     assert_eq!(more["groups"][0]["rows"][0]["sequence"], 76);
     assert_eq!(more["groups"][0]["next"], 80);
+}
+
+#[tokio::test]
+async fn reader_requests_only_the_selected_match_and_adjacent_document_ordinals() {
+    let (_fixture, store, identity) = fixture(8);
+    let app = lingrep_web::app_router(store);
+    let id = submit(&app, SOURCE, "", Some(&identity)).await;
+    assert_eq!(
+        updates(&app, &id).await.last().unwrap()["patch"]["phase"],
+        "complete"
+    );
+    let endpoint = format!("/api/questions/runs/{id}/documents?pattern=phrase");
+    let get = |query: &str| {
+        let address = format!("{endpoint}&{query}");
+        let app = &app;
+        async move {
+            json_response(
+                request(app, Method::GET, &address, None).await,
+                StatusCode::OK,
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        get("reader=match&document=0&limit=1").await,
+        json!({"document":0,"previous_document":null,"next_document":1,"rows":[expected_match(0)]})
+    );
+    assert_eq!(
+        get("reader=match&document=1&after=71").await,
+        json!({"document":1,"previous_document":0,"next_document":null,"rows":[expected_match(72)]})
+    );
+    assert_eq!(
+        get("reader=neighbors&document=1").await,
+        json!({"document":1,"previous_document":0,"next_document":null,"rows":[]})
+    );
+    assert_eq!(
+        get("reader=match&document=9").await,
+        json!({"document":9,"previous_document":null,"next_document":null,"rows":[]})
+    );
+    for query in [
+        "reader=match",
+        "reader=neighbors&document=1&q=foo",
+        "reader=match&document=1&continuous=1",
+    ] {
+        let response = request(&app, Method::GET, &format!("{endpoint}&{query}"), None).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 }
 
 #[tokio::test]

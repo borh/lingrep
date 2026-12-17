@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { defaultView, locationHash, locationURL, parseView, questionFile, savedQuestion } from './location.js';
+import { defaultView, viewLinks, locationURL, parseView, questionFile, savedQuestion } from './location.js';
 import { questionSettings, scopeClause, metadataValueLabel } from './document.js';
 
 test('reader locations preserve their document, occurrence and return page through a URL',()=>{
@@ -92,7 +92,11 @@ test('standalone question fragments preserve reader locations and literal query 
   const view={kind:'example',pattern:'かもしれない',document:5,sequence:12,returnTo:defaultView()};
   for(const evidence of [null,'a'.repeat(32)]){
     const values={source:'p := [text="a+b & \'()!"].',context:24,lines:8000};
-    const hash=locationHash(values,evidence,view);
+    const link=viewLinks(values,evidence);
+    const hash=link(view);
+    const other={...view,sequence:13,pattern:'別の例 & +'};
+    assert.equal(link(other),new URL(locationURL('http://localhost/',values,evidence,other)).hash);
+    assert.equal(link(view),hash);
     assert.equal(hash,new URL(locationURL('http://localhost:9992/?old=1#old',values,evidence,view)).hash);
     const params=new URLSearchParams(hash.slice(1));
     assert.equal(params.get('source'),values.source);
@@ -274,7 +278,7 @@ test('saved overlap overrides survive file, address and linked-run restoration',
     const file={...v2,overlaps};
     const opened=savedQuestion(file);
     assert.deepEqual(questionFile(opened),file);
-    assert.equal(seedParams(null,locationHash(opened,null,defaultView())).get('overlaps'),overlaps);
+    assert.equal(seedParams(null,viewLinks(opened,null)(defaultView())).get('overlaps'),overlaps);
     const [link]=parseSections(JSON.stringify([{id:'one',origin:null,recipe:{
       source:opened.source,dataset:opened.corpus,where:opened.where,analysis:opened.analysis,overlaps,
     }}]));
@@ -285,4 +289,15 @@ test('saved overlap overrides survive file, address and linked-run restoration',
   const legacy=questionFile(savedQuestion({...fixture('./question-v1.json'),overlaps:'keep'}));
   assert.equal(legacy.overlaps,undefined);
   assert.equal(legacy.presentation.overlaps,'keep');
+});
+
+test('entry roles are restricted to visible context even when a role crosses the hit',async()=>{
+  const {entryContext}=await import('./location.js');
+  const tokens=Array.from('甲乙丙丁戊己庚', (text,index)=>({index,attributes:{text}}));
+  const line={sentence:0,document:0,start:2,end:5,roles:[
+    {name:'whole',start:0,end:10},{name:'left',start:0,end:3},{name:'right',start:4,end:7},
+  ]};
+  assert.deepEqual([...entryContext(tokens,line,1).bound],[[1,['whole','left']],[5,['whole','right']]]);
+  assert.deepEqual([...entryContext(tokens,line,0).bound],[]);
+  assert.deepEqual([...entryContext(tokens,line,24).bound.keys()],[0,1,5,6]);
 });

@@ -334,6 +334,7 @@
   "detail.order_rate": "出現率順 ↓",
   "detail.other_surface": "その他：{kinds} 種 {hits} 件（用例の {pct}%）",
   "detail.other_surface_corpus": "その他：{kinds} 種のゆれで {hits} 文（このパターン全体の {pct}%）",
+  "detail.retry_page": "用例を読み込めませんでした。再試行",
   "detail.page": "{page} / {pages}",
   "detail.pager": "用例のページ",
   "detail.previous": "前へ",

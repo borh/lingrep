@@ -69,6 +69,7 @@ async fn static_assets_revalidate_with_etag() {
         "/views.js",
         "/numbers.js",
         "/results-explorer.js",
+        "/reader.js",
         "/vendor/htmx.min.js",
     ] {
         let first = get(&app, uri).await;
@@ -218,4 +219,47 @@ async fn permalink_assets_pin_copy_fallback_and_verified_autorun_hooks() {
     assert!(stylesheet.contains(".permalink-controls"));
     assert!(stylesheet.contains(".permalink-fallback"));
     assert!(stylesheet.contains(".permalink-notice"));
+}
+
+#[tokio::test]
+async fn shared_layout_loads_only_the_search_modules_each_page_uses() {
+    let router = lingrep_web::app_router(RequestStore::default());
+    for path in [
+        "/help",
+        "/neighbors",
+        "/compare",
+        "/frequencies",
+        "/sample",
+        "/workbench",
+    ] {
+        let response = get(&router, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        let needs_results = matches!(path, "/workbench" | "/sample");
+        assert_eq!(
+            html.contains("assets/results-explorer.js"),
+            needs_results,
+            "{path}"
+        );
+        assert_eq!(
+            html.contains("assets/vendor/htmx-ext-sse.min.js"),
+            path == "/workbench",
+            "{path}"
+        );
+        assert_eq!(
+            html.contains("assets/vendor/htmx.min.js"),
+            needs_results || path == "/frequencies",
+            "{path}"
+        );
+        assert!(html.contains("assets/i18n.js"), "{path}");
+    }
 }

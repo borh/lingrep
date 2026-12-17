@@ -39,14 +39,8 @@ async fn explore(app: &Router, revision: u64, source: &str, focus: &str) -> (Sta
     )
 }
 
-#[tokio::test]
-async fn counts_unbound_continuations_in_the_displayed_scope_without_replacing_results() {
-    let (_fixture, runtime) = crate::v6_support::dependency_fixture(
-        "1\tWe\twe\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
-         2\tsaw\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
-         3\tdogs\tdog\tNOUN\tNNS\tNumber=Plur|Person[psor]=3\t2\tobj\t_\tLang=en|MSeg=dog-s|MGloss=dog-PL\n\
-         4\tcats\tcat\tNOUN\t_\t_\t2\tobj\t_\tLang=en|Lang=fr\n",
-    );
+fn dependency_store(text: &str) -> (crate::v6_support::ArtifactFixture, RequestStore) {
+    let (fixture, runtime) = crate::v6_support::dependency_fixture(text);
     let store = RequestStore::with_runtime(
         Config {
             dict_path: None,
@@ -59,6 +53,63 @@ async fn counts_unbound_continuations_in_the_displayed_scope_without_replacing_r
             detail_limits: DetailLimits { max_kwic: 10 },
         },
         runtime,
+    );
+    (fixture, store)
+}
+
+async fn annotations(app: &Router) -> Value {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/annotations")
+                .body(Body::empty())
+                .expect("annotation request"),
+        )
+        .await
+        .expect("annotation response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("annotation body")
+        .to_bytes();
+    serde_json::from_slice(&bytes).expect("annotation JSON")
+}
+
+#[tokio::test]
+async fn inventory_counts_each_word_once_per_value_across_projection_chunks() {
+    let mut misc = vec!["MSeg=bye-bye".to_owned(), "MGloss=bye-bye".to_owned()];
+    misc.extend((0..70).map(|i| format!("Tag{i}=value{i}")));
+    let (_fixture, store) = dependency_store(&format!(
+        "1\tbye-bye\tbye-bye\tINTJ\t_\t_\t0\troot\t_\t{}\n",
+        misc.join("|")
+    ));
+    let app = lingrep_web::app_router(store);
+    for _ in 0..2 {
+        let body = annotations(&app).await;
+        assert_eq!(body["words"], 1);
+        let fields = &body["fields"];
+        assert_eq!(
+            fields["morph.segment"],
+            json!({"words":1,"set":true,"values":{"bye":1},"truncated":false})
+        );
+        for i in 0..70 {
+            assert_eq!(
+                fields[format!("misc.tag{i}")]["values"][format!("value{i}")],
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn counts_unbound_continuations_in_the_displayed_scope_without_replacing_results() {
+    let (_fixture, store) = dependency_store(
+        "1\tWe\twe\tPRON\t_\t_\t2\tnsubj\t_\t_\n\
+         2\tsaw\tsee\tVERB\t_\t_\t0\troot\t_\t_\n\
+         3\tdogs\tdog\tNOUN\tNNS\tNumber=Plur|Person[psor]=3\t2\tobj\t_\tLang=en|MSeg=dog-s|MGloss=dog-PL\n\
+         4\tcats\tcat\tNOUN\t_\t_\t2\tobj\t_\tLang=en|Lang=fr\n",
     );
     let workbench = WorkbenchId::new("draft");
     let slot = store.corpora.resolve(None).expect("default corpus");
@@ -145,19 +196,7 @@ async fn counts_unbound_continuations_in_the_displayed_scope_without_replacing_r
             assert_eq!(status, StatusCode::OK);
             assert_eq!(result["matches"], expected);
         }
-        let response = app
-            .clone()
-            .oneshot(
-                Request::get("/api/annotations")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+        let body = annotations(&app).await;
         assert_eq!(body["words"], 4);
         assert_eq!(body["fields"]["feat.Person[psor]"]["words"], 1);
         assert_eq!(body["fields"]["morph.pair"]["values"]["s:PL"], 1);

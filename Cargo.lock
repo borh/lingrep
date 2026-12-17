@@ -2885,6 +2885,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-lingrep",
  "trycmd",
+ "unicode-segmentation",
  "uuid",
 ]
 

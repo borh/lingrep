@@ -810,6 +810,27 @@ async fn exploration_preserves_the_original_search_and_applies_one_editor_change
         "#de-remove",
         "#de-confirm [value='remove']",
     ] {
+        if selector == "#de-reset" {
+            driver
+                .execute(
+                    r#"document.querySelector('#de-reset').click();
+                       window.localChoice = document.querySelector('#de-choices [data-rel="obl"]');
+                       window.localChoice.focus();"#,
+                    vec![],
+                )
+                .await?;
+            wait_for_selector(&driver, "#de-choices[aria-busy=false]").await?;
+            let preserved: bool = driver
+                .execute(
+                    r#"return document.activeElement === window.localChoice &&
+                       window.localChoice.closest('tr').lastElementChild.textContent !== '—'"#,
+                    vec![],
+                )
+                .await?
+                .convert()?;
+            assert!(preserved, "live counts replaced the focused relation");
+            continue;
+        }
         driver
             .query(By::Css(selector))
             .wait(Duration::from_secs(10), Duration::from_millis(40))
@@ -1005,11 +1026,24 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
         .await?;
     wait_for_selector(&driver, "[data-reading-open]").await?;
     driver
+        .execute(
+            "document.body.insertAdjacentHTML('beforeend', '<div hidden class=reading-body><div data-doc-reader></div></div>')",
+            Vec::new(),
+        )
+        .await?;
+    driver
         .find(By::Css("[data-reading-open][hx-get$='/document']"))
         .await?
         .click()
         .await?;
     wait_for_selector(&driver, "dialog[open] [data-reading-page]").await?;
+    assert!(
+        driver
+            .find_all(By::Css(".reading-body[hidden] [data-marked]"))
+            .await?
+            .is_empty(),
+        "a swap must leave other readers untouched"
+    );
     let hash = || async {
         driver
             .execute("return location.hash", Vec::new())
@@ -1902,6 +1936,15 @@ async fn fixture_server_with(format_mode: FormatMode) -> FixtureServer {
                         include_str!("../../question-ui/site.css"),
                         include_str!("../../assets/app.css")
                     ),
+                )
+            }),
+        )
+        .route(
+            "/assets/reader.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../assets/reader.js"),
                 )
             }),
         )

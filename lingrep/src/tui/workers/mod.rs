@@ -256,22 +256,7 @@ mod tests {
 
     #[test]
     fn quitting_during_detail_scans_leaves_no_temporary_file() {
-        // The scans' files are told apart from other tests' by a temporary
-        // directory of their own, which is per process.
-        let temporary = tempfile::tempdir().unwrap();
-        let module = module_path!().split_once("::").unwrap().1;
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .env("TMPDIR", temporary.path())
-            .args(["--ignored", "--exact"])
-            .arg(format!("{module}::exercise_quit_during_detail_scans"))
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::run_isolated_test(module_path!(), "exercise_quit_during_detail_scans");
     }
 
     #[test]

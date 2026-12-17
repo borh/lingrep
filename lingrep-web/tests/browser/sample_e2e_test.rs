@@ -1590,9 +1590,28 @@ async fn live_workbench_waits_for_composition_and_keeps_the_editor_focused() -> 
         driver.execute("window.checked = null; document.querySelector('[data-live-search]').focus();", vec![]).await?;
         wait_for(&driver, "return !!window.checked", "blur check").await?;
         observed(&driver, "return document.querySelector('#corpus-pattern').value", json!("p := [text=HIT]."), "inspecting results leaves the draft untouched").await?;
+        observed(&driver, r#"
+          const live = document.querySelector('[data-live-search]');
+          live.click();
+          const stale = () => !!document.querySelector('#results-stale [data-key-draft]');
+          if (stale()) return "initial";
+          for (const input of document.querySelectorAll('[data-run-options] [name]:enabled')) {
+            const initial = input.value;
+            const toggle = () => {
+              if (input.type === 'checkbox') input.checked = !input.checked;
+              else input.value = input.value === initial ? [...input.options].find(o => o.value !== initial).value : initial;
+              input.dispatchEvent(new Event('change', {bubbles:true}));
+            };
+            toggle();
+            if (!stale()) return input.name;
+            toggle();
+            if (stale()) return input.name;
+          }
+          return null;
+        "#, json!(null), "paused options mark and restore the displayed run").await?;
         driver.execute("editor.focus(); edit('p := [');", vec![]).await?;
         wait_for(&driver, "return !!document.querySelector('#results-stale .stale-notice')", "previous results marked").await?;
-        driver.execute("document.querySelector('[data-live-search]').click(); edit('p := [text=OTHER].');", vec![]).await?;
+        driver.execute("edit('p := [text=OTHER].');", vec![]).await?;
         wait_for(&driver, "return window.checked === 'p := [text=OTHER].'", "paused draft").await?;
         observed(&driver, "return posts", json!(["p := [text=HIT]."]), "only the final valid live edit").await?;
         driver.execute("editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true}))", vec![]).await?;

@@ -201,21 +201,28 @@ async function runLiveSummary(state) {
   }
 }
 
+function runSettings(form) {
+  const fields = new FormData(form);
+  fields.delete("pattern");
+  return new URLSearchParams(fields).toString();
+}
+
 function markDraftResults(state) {
   if (!state.keyPicker) return;
-  // A finished search status describes the submitted source; CSS hides it
-  // while the editor holds a different one.
+  const source = state.source();
+  let settings;
+  const matches = run => run?.source === source && run.settings === (settings ??= runSettings(state.textarea.form));
   document.getElementById("search-status")?.toggleAttribute(
-    "data-draft",
-    corpusRun.submittedSource !== undefined && corpusRun.submittedSource !== state.source(),
+    "data-draft", !!corpusRun.submitted && !matches(corpusRun.submitted),
   );
   const notice = document.getElementById("results-stale");
   if (!notice || !document.querySelector("#results:not(:empty)")) return;
   if (document.querySelector("#results [data-idle-start]")) return;
-  if (corpusRun.completedSource === state.source()) {
+  if (matches(corpusRun.completed)) {
     notice.querySelector("[data-key-draft]")?.remove();
     return;
   }
+  if (notice.firstElementChild) return;
   const message = document.createElement("p");
   message.className = "stale-notice";
   message.dataset.keyDraft = "";
@@ -1196,8 +1203,8 @@ function patternCompare(state, textarea) {
   };
   panel.querySelector("[data-compare-run]").addEventListener("click", () => {
     const source = state.source();
-    if (corpusRun.submittedSource === undefined) return say("diff.no_search");
-    if (corpusRun.submittedSource === source) return say("diff.same");
+    if (!corpusRun.submitted) return say("diff.no_search");
+    if (corpusRun.submitted.source === source) return say("diff.same");
     const form = textarea.closest("form");
     const field = (name) => form?.querySelector(`[name="${name}"]`)?.value ?? "";
     say("diff.running");
@@ -1206,7 +1213,7 @@ function patternCompare(state, textarea) {
       target: body,
       swap: "innerHTML",
       values: {
-        a: corpusRun.submittedSource,
+        a: corpusRun.submitted.source,
         b: source,
         corpus: field("corpus"),
         level: panel.querySelector("[data-compare-level]").value,
@@ -3125,7 +3132,11 @@ async function enhance(textarea, grammar, cm, options = {}) {
       }
     };
     const form = textarea.closest("form");
-    form?.addEventListener("scope:updated", rerunSummaryOnChange);
+    form?.addEventListener("scope:updated", () => {
+      markDraftResults(state);
+      rerunSummaryOnChange();
+    });
+    form?.querySelector("[data-run-options]")?.addEventListener("change", () => markDraftResults(state));
     form?.querySelector("select[name=overlaps]")?.addEventListener("change", rerunSummaryOnChange);
   }
   states.set(textarea, state);
@@ -3371,12 +3382,12 @@ if (typeof document !== "undefined") {
     const textarea = document.getElementById("corpus-pattern");
     if (!textarea || event.detail?.elt !== textarea.form) return;
     const state = states.get(textarea);
-    corpusRun.submittedSource = state?.source() ?? textarea.value;
+    corpusRun.submitted = { source: state?.source() ?? textarea.value, settings: runSettings(textarea.form) };
     if (state) markDraftResults(state);
   });
   document.addEventListener("htmx:oobAfterSwap", (event) => {
     const target = event.detail?.target?.id;
-    if (target === "results") corpusRun.completedSource = corpusRun.submittedSource;
+    if (target === "results") corpusRun.completed = corpusRun.submitted;
     const slot = event.detail?.target?.querySelector?.("[data-empty-run-cause]");
     const state = states.get(document.getElementById("corpus-pattern"));
     if (state && (target === "results" || target === "results-stale")) {

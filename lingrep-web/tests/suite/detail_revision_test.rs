@@ -296,3 +296,63 @@ async fn row_ordinal_round_trips_to_the_same_retained_reference() {
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     assert!(body_string(response).await.contains("食べる"));
 }
+
+#[tokio::test]
+async fn concordance_pages_filter_before_slicing_and_keep_revision_ordinals() {
+    let (fixture, runtime) = runtime_fixture(
+        "paged",
+        (0..205)
+            .map(|i| {
+                vec![
+                    TokenInfo::default()
+                        .with_orth(if i % 2 == 0 { "猫" } else { "犬" })
+                        .with_pos("NOUN"),
+                ]
+            })
+            .collect(),
+    );
+    let store = store_over(runtime, 1000);
+    let id = WorkbenchId::new("pages");
+    let rev = complete(&store, &id, "n := [upos=NOUN].").await;
+    let app = lingrep_web::handlers::pattern_detail::routes().with_state(store.clone());
+    let path = format!("/pattern-detail/pages/{}/0", rev.0);
+    let page = |query: &'static str| {
+        app.clone().oneshot(
+            Request::post(&path)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(Body::from(query))
+                .unwrap(),
+        )
+    };
+    let first = get(&app, path.clone()).await;
+    assert_eq!(first.matches("class=\"kwic-row\"").count(), 100);
+    assert!(first.contains("205 retained matches"));
+    let last = body_string(page("page=2&size=100").await.unwrap()).await;
+    assert_eq!(last.matches("class=\"kwic-row\"").count(), 5);
+    assert!(last.contains("data-hit-ordinal=\"204\""));
+    let filtered = body_string(
+        page("page=1&size=100&q=%E7%8C%AB&descending=true")
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(filtered.contains("data-total=\"103\""));
+    assert_eq!(filtered.matches("class=\"kwic-row\"").count(), 3);
+    assert!(
+        filtered.find("data-hit-ordinal=\"4\"").unwrap()
+            < filtered.find("data-hit-ordinal=\"0\"").unwrap()
+    );
+    assert!(
+        page("page=0&size=10000")
+            .await
+            .unwrap()
+            .status()
+            .is_client_error()
+    );
+    complete(&store, &id, "next := [].").await;
+    assert_eq!(
+        page("page=1&size=100").await.unwrap().status(),
+        axum::http::StatusCode::CONFLICT
+    );
+    drop(fixture);
+}
