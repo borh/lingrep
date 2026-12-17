@@ -560,6 +560,7 @@ pub fn event_types(events: &[serde_json::Value]) -> Vec<&str> {
 }
 
 /// Assert a child exited successfully, printing both streams when it did not.
+#[track_caller]
 pub fn assert_success(output: &Output) {
     assert!(
         output.status.success(),

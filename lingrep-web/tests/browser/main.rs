@@ -32,6 +32,20 @@ async fn chromedriver_url() -> String {
     url
 }
 
+pub(crate) async fn headless(
+    driver_url: impl Into<String>,
+    extra: &[&str],
+) -> thirtyfour::prelude::WebDriverResult<thirtyfour::WebDriver> {
+    use thirtyfour::prelude::*;
+    let mut capabilities = DesiredCapabilities::chrome();
+    capabilities.add_arg("--headless")?;
+    capabilities.add_arg("--no-sandbox")?;
+    for arg in extra {
+        capabilities.add_arg(arg)?;
+    }
+    session(driver_url, capabilities).await
+}
+
 pub(crate) async fn session(
     driver_url: impl Into<String>,
     capabilities: impl Into<thirtyfour::Capabilities>,

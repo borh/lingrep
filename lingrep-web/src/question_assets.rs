@@ -130,74 +130,39 @@ pub(crate) fn site_routes(current: &str, frequency_view: bool) -> String {
 }
 
 async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
-    let (content_type, contents) = match name.as_str() {
-        "site.css" => (
+    use crate::handlers::asset::{AssetEntry, javascript, static_asset};
+    const ASSETS: &[AssetEntry] = &[
+        (
+            "site.css",
+            include_bytes!("../question-ui/site.css"),
             "text/css; charset=utf-8",
-            include_str!("../question-ui/site.css"),
         ),
-        "theme.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/theme.js"),
-        ),
-        "style.css" => (
+        (
+            "style.css",
+            include_bytes!("../question-ui/style.css"),
             "text/css; charset=utf-8",
-            include_str!("../question-ui/style.css"),
         ),
-        "app.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/app.js"),
-        ),
-        "composer.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/composer.js"),
-        ),
-        "dependency-panel.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/dependency-panel.js"),
-        ),
-        "dependency.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/dependency.js"),
-        ),
-        "document.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/document.js"),
-        ),
-        "location.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/location.js"),
-        ),
-        "model.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/model.js"),
-        ),
-        "pages.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/pages.js"),
-        ),
-        "query.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/query.js"),
-        ),
-        "results.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/results.js"),
-        ),
-        "sections.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/sections.js"),
-        ),
-        "service.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/service.js"),
-        ),
-        "state.mjs" => (
-            "text/javascript; charset=utf-8",
-            include_str!("../question-ui/state.mjs"),
-        ),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    crate::handlers::asset::static_asset(&headers, contents.as_bytes(), content_type)
+        javascript!("/question-ui/", "app.js"),
+        javascript!("/question-ui/", "composer.js"),
+        javascript!("/question-ui/", "dependency-panel.js"),
+        javascript!("/question-ui/", "dependency.js"),
+        javascript!("/question-ui/", "document.js"),
+        javascript!("/question-ui/", "inspector.js"),
+        javascript!("/question-ui/", "location.js"),
+        javascript!("/question-ui/", "model.js"),
+        javascript!("/question-ui/", "pages.js"),
+        javascript!("/question-ui/", "query.js"),
+        javascript!("/question-ui/", "reader.js"),
+        javascript!("/question-ui/", "results.js"),
+        javascript!("/question-ui/", "sections.js"),
+        javascript!("/question-ui/", "service.js"),
+        javascript!("/question-ui/", "state.mjs"),
+        javascript!("/question-ui/", "theme.js"),
+    ];
+    match ASSETS.iter().find(|entry| entry.0 == name) {
+        Some((_, bytes, mime)) => static_asset(&headers, bytes, mime),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +232,8 @@ mod tests {
             "/research/tools/assets/questions/service.js",
             "/research/tools/assets/questions/pages.js",
             "/research/tools/assets/questions/query.js",
+            "/research/tools/assets/questions/inspector.js",
+            "/research/tools/assets/questions/reader.js",
             "/research/tools/assets/questions/results.js",
             "/research/tools/assets/questions/dependency.js",
             "/research/tools/assets/questions/dependency-panel.js",

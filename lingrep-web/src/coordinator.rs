@@ -1376,7 +1376,7 @@ mod tests {
             lingrep_core::fsm::BoundExecutionError::Resource(
                 lingrep_core::fsm::MatchResourceError::Sentence {
                     pattern: "connected".into(),
-                    resource: "graph assignments",
+                    resource: lingrep_core::fsm::SentenceResource::GraphAssignments,
                     limit: 65_536,
                 },
             ),

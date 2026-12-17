@@ -65,9 +65,9 @@ test("UTF-8 diagnostic ranges map to Unicode-safe browser positions", () => {
 });
 
 test("highlight threshold counts UTF-8 bytes", () => {
-  assert.equal(highlightingEnabled("a".repeat(65_536)), true);
-  assert.equal(highlightingEnabled("a".repeat(65_537)), false);
-  assert.equal(highlightingEnabled("猫".repeat(21_846)), false);
+  assert.equal(highlightingEnabled(createPositionIndex("a".repeat(65_536))), true);
+  assert.equal(highlightingEnabled(createPositionIndex("a".repeat(65_537))), false);
+  assert.equal(highlightingEnabled(createPositionIndex("猫".repeat(21_846))), false);
 });
 
 test("selection mapping preserves UTF-16 positions around Japanese text", () => {

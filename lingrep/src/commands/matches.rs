@@ -35,10 +35,11 @@ use crate::output::{
 use crate::presentation::{
     ColorMode, OutputMode, ResultDelivery, resolve_match_context, resolve_match_limit,
 };
-use crate::protocol::query::matches::{ProjectedTokens, borrowed_match_envelope, span_char_range};
+use crate::protocol::query::matches::{ProjectedTokens, borrowed_match_envelope};
 use crate::protocol::query::{
     CharSpan as ProtocolCharSpan, CommittedPrefix, Coverage, EvidenceWord, MatchEvidence,
-    PublishedProjection, QueryComplete, QueryEnvelope, QueryEvent, QueryMode, Termination,
+    OpportunityCounts, PublishedProjection, QueryComplete, QueryEnvelope, QueryEvent, QueryMode,
+    Termination,
 };
 use crate::terminal::{PresentationProgress, TerminalArbiter};
 
@@ -88,6 +89,7 @@ fn human_renderer(args: &MatchesArgs, color_mode: ColorMode, env: &TerminalEnv) 
 
 /// The argument-derived decisions of one `matches` run, made before any input is read.
 struct MatchesPlan {
+    inspection: lingrep_core::fsm::Inspection,
     context: usize,
     limit: Option<u64>,
     sink_output: MatchSinkOutput,
@@ -100,6 +102,7 @@ impl MatchesPlan {
         output: OutputMode,
         color_mode: ColorMode,
         env: &TerminalEnv,
+        storing: bool,
     ) -> Result<Self, CliError> {
         if let Some(path) = &args.ending_report
             && path.try_exists()?
@@ -115,12 +118,36 @@ impl MatchesPlan {
                     .map_err(|error| CliError::InvalidArgs(error.to_string()))
             })
             .transpose()?;
+        let limit = if args.ending_report.is_some() {
+            None
+        } else {
+            resolve_match_limit(output, args.limit)
+        };
+        if storing
+            && (output != OutputMode::Jsonl
+                || limit.is_some()
+                || args.retain.is_some()
+                || args.raw_matches
+                || args.plan)
+        {
+            return Err(CliError::InvalidArgs(
+                "a match set requires complete, published JSON records".into(),
+            ));
+        }
+        if (args.candidates || args.witnesses || args.opportunities.is_some())
+            && output != OutputMode::Jsonl
+        {
+            return Err(CliError::InvalidArgs(
+                "match inspection requires --json".into(),
+            ));
+        }
         Ok(Self {
             context: resolve_match_context(output, args.context),
-            limit: if args.ending_report.is_some() {
-                None
-            } else {
-                resolve_match_limit(output, args.limit)
+            limit,
+            inspection: lingrep_core::fsm::Inspection {
+                candidates: args.candidates,
+                witnesses: args.witnesses,
+                derivations: args.derivations,
             },
             sink_output: match output {
                 OutputMode::Jsonl => MatchSinkOutput::Jsonl,
@@ -189,56 +216,42 @@ pub(super) fn run_with_writers(
     color_mode: ColorMode,
     mut stored: Option<MatchSetWriters<'_>>,
 ) -> Result<CommandOutcome, CliError> {
-    let plan = MatchesPlan::parse(args, output, color_mode, &TerminalEnv::read())?;
     let storing = stored.is_some();
-    if storing
-        && (output != OutputMode::Jsonl
-            || plan.limit.is_some()
-            || args.retain.is_some()
-            || args.raw_matches
-            || args.plan)
-    {
-        return Err(CliError::InvalidArgs(
-            "a match set requires complete, published JSON records".into(),
-        ));
-    }
+    let plan = MatchesPlan::parse(args, output, color_mode, &TerminalEnv::read(), storing)?;
     let started = Instant::now();
-    if (args.candidates || args.witnesses || args.opportunities.is_some())
-        && output != OutputMode::Jsonl
-    {
-        return Err(CliError::InvalidArgs(
-            "match inspection requires --json".into(),
-        ));
-    }
     let catalog = load_for_inspection(
         &args.catalog.catalog_input()?,
         args.vectors.as_deref(),
         args.overlaps.into(),
-        lingrep_core::fsm::Inspection {
-            candidates: args.candidates,
-            witnesses: args.witnesses,
-            derivations: args.derivations,
-        },
+        plan.inspection,
     )?;
     write_vectors_notice(&catalog, config)?;
     let word_vectors = super::query_support::word_vectors_report(&catalog);
     let matcher = &catalog.output.matcher;
-    if let Some(pair) = &args.opportunities {
+    let opportunities = if let Some(pair) = &args.opportunities {
         let domain = matcher.catalog_policy().definitions();
         let valid = |name: &str| {
             domain
                 .id(name)
                 .is_some_and(|id| domain.eligible().contains(&id))
         };
-        if !pair
+        let (hit, unit) = pair
             .split_once('/')
-            .is_some_and(|(hit, unit)| valid(hit) && valid(unit))
-        {
-            return Err(CliError::InvalidArgs(
-                "--opportunities needs two emitting definition names HIT/UNIT".into(),
-            ));
-        }
-    }
+            .filter(|(hit, unit)| valid(hit) && valid(unit))
+            .ok_or_else(|| {
+                CliError::InvalidArgs(
+                    "--opportunities needs two emitting definition names HIT/UNIT".into(),
+                )
+            })?;
+        Some(OpportunityCounts {
+            hit: hit.into(),
+            unit: unit.into(),
+            hits: 0,
+            eligible: 0,
+        })
+    } else {
+        None
+    };
     if output == OutputMode::Tsv
         && !matcher
             .catalog_policy()
@@ -290,7 +303,7 @@ pub(super) fn run_with_writers(
     let session = MatchingQuerySession::open(
         MatchingQuerySpec {
             input: &args.input,
-            selected_corpus: resolved_corpus.corpus.as_deref(),
+            selected_corpus: resolved_corpus.path(),
             compiled: &compiled,
             projection: QueryProjection {
                 selected: &projected_attributes,
@@ -352,9 +365,9 @@ pub(super) fn run_with_writers(
                 document: args.selection.document,
                 pattern: args.catalog.question_pattern.clone(),
                 raw_matches: args.raw_matches,
-                candidates: args.candidates,
-                witnesses: args.witnesses,
-                derivations: args.derivations,
+                candidates: plan.inspection.candidates,
+                witnesses: plan.inspection.witnesses,
+                derivations: plan.inspection.derivations,
                 opportunities: args.opportunities.clone(),
             },
             catalog_fingerprint,
@@ -396,6 +409,7 @@ pub(super) fn run_with_writers(
             published_projection.clone(),
             char_offsets_available,
             conllu_spacing,
+            opportunities,
             args,
         );
         sink.stored_groups = groups;
@@ -697,7 +711,9 @@ impl JsonlRecordFormat<'_> {
         let end = record.end.min(sentence.len()).max(start);
         matched_surface_into(sentence, record.start..record.end, location, surface)
             .map_err(ExecutionError::from)?;
-        let char_span = span_char_range(sentence, record.start..record.end);
+        let char_span = sentence
+            .char_span_for(record.start..record.end)
+            .map(ProtocolCharSpan::from);
         let offsets_missing = self.char_offsets && char_span.is_none();
         let evidence = self
             .evidence
@@ -751,7 +767,7 @@ struct DirectMatchSink<'a, W> {
     /// The original attribute projection, present when `--evidence` adds fields.
     evidence: Option<Vec<lingrep_core::token_match::AttributeKey>>,
     endings: Option<super::ending_report::EndingReport>,
-    opportunities: Option<crate::protocol::query::OpportunityCounts>,
+    opportunities: Option<OpportunityCounts>,
     retention: Option<MatchRetention>,
     stored_groups: Option<(
         &'a mut io::BufWriter<std::fs::File>,
@@ -838,6 +854,7 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
         projection: PublishedProjection,
         char_offsets: bool,
         conllu_spacing: bool,
+        opportunities: Option<OpportunityCounts>,
         args: &MatchesArgs,
     ) -> Self {
         Self {
@@ -856,16 +873,7 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
             last_committed: None,
             scratch: Vec::new(),
             surface_scratch: String::new(),
-            opportunities: args
-                .opportunities
-                .as_deref()
-                .and_then(|s| s.split_once('/'))
-                .map(|(hit, unit)| crate::protocol::query::OpportunityCounts {
-                    hit: hit.into(),
-                    unit: unit.into(),
-                    hits: 0,
-                    eligible: 0,
-                }),
+            opportunities,
             endings: args
                 .ending_report
                 .as_ref()
@@ -999,7 +1007,9 @@ impl<'a, W: Write> DirectMatchSink<'a, W> {
                             &mut self.surface_scratch,
                         )
                         .map_err(ExecutionError::from)?;
-                        let char_span = span_char_range(sentence, record.start..record.end);
+                        let char_span = sentence
+                            .char_span_for(record.start..record.end)
+                            .map(ProtocolCharSpan::from);
                         let offsets_missing = self.char_offsets && char_span.is_none();
                         if offsets_missing {
                             self.offsets_omitted = self.offsets_omitted.saturating_add(1);
@@ -2132,7 +2142,6 @@ mod tests {
     fn borrowed_match_envelope_is_byte_identical_to_owned_match_data() {
         use crate::commands::query_support::token_evidence;
         use crate::protocol::query::SourceSpan;
-        use crate::protocol::query::matches::graph_node_attribute_published;
         use crate::protocol::query::{
             Capture, GraphBinding as ProtocolGraphBinding, LexicalMatchData, MatchData,
             ProtocolKeyField, TagField,
@@ -2241,6 +2250,18 @@ mod tests {
                 ]
                 .into(),
             },
+            GraphBinding::Node {
+                name: "elided".into(),
+                node: EnhancedNodeId::Empty {
+                    boundary: 1,
+                    subindex: 1,
+                },
+                attributes: vec![GraphNodeAttribute {
+                    name: AttributeKey::new("upos").unwrap(),
+                    value: "NOUN".into(),
+                }]
+                .into(),
+            },
             GraphBinding::Edge {
                 name: "rel".into(),
                 head: EnhancedNodeId::Word { token_index: 2 },
@@ -2280,7 +2301,9 @@ mod tests {
             let left = start.saturating_sub(requested_context)..start;
             let right = end..end.saturating_add(requested_context).min(bound.len());
             let surface = matched_surface(&bound, record.start..record.end, &location).unwrap();
-            let char_span = span_char_range(&bound, record.start..record.end);
+            let char_span = bound
+                .char_span_for(record.start..record.end)
+                .map(ProtocolCharSpan::from);
             let evidence_owned = published_keys
                 .is_some()
                 .then(|| match_evidence(&bound, &record, &location).unwrap());
@@ -2323,7 +2346,9 @@ mod tests {
                             start: capture.start as u64,
                             end: capture.end as u64,
                         },
-                        char_span: span_char_range(&bound, capture.start..capture.end),
+                        char_span: bound
+                            .char_span_for(capture.start..capture.end)
+                            .map(ProtocolCharSpan::from),
                     })
                     .collect(),
                 graph_bindings: record
@@ -2331,7 +2356,8 @@ mod tests {
                     .iter()
                     .map(|binding| {
                         ProtocolGraphBinding::new(binding, |node, attribute| {
-                            graph_node_attribute_published(node, attribute, published_keys)
+                            matches!(node, EnhancedNodeId::Empty { .. })
+                                || published_keys.is_none_or(|keys| keys.contains(&attribute.name))
                         })
                     })
                     .collect(),

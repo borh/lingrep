@@ -719,6 +719,17 @@ fn a_run_whose_command_contradicts_the_seal_is_refused() {
         .expected_argv(&catalog)
         .expect("the command resolves")
         .expect("the template was sealed");
+    let mut changed = campaign.clone();
+    changed.manifest.campaign.push_str("-changed");
+    write_campaign(&path, &changed).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        run(&sealed, 0),
+        Err(OrchestrateError::NotACampaign { .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    write_campaign(&path, &campaign).unwrap();
+
     let mut contradicting = sealed.clone();
     contradicting.extend(["--limit".to_owned(), "5".to_owned()]);
 
@@ -996,4 +1007,19 @@ fn calibration_seals_the_tolerance_and_only_the_primary_catalog() {
     let mut changed = campaign.manifest.clone();
     changed.calibration_wall_tolerance_pct = Some(3.0);
     assert_ne!(changed.digest().unwrap(), campaign.manifest_digest);
+}
+
+#[test]
+fn calibration_rejects_non_wall_metrics_before_measurement() {
+    let dir = scratch("calibration-metric");
+    let binary = dir.path().join("arm");
+    write(&binary, "binary");
+    for metric in [Metric::User, Metric::PeakRss] {
+        let mut plan = declaration(vec![TemplateArg::Catalog], &binary);
+        plan.calibration_wall_tolerance_pct = Some(2.0);
+        plan.escalation_ladder = vec![16];
+        plan.primary_metric = metric;
+        let error = declare(plan).expect_err("invalid calibration");
+        assert!(error.to_string().contains("--primary-metric wall"));
+    }
 }

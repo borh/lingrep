@@ -19,7 +19,7 @@ spacy = [
     "click>=8.4.2,<9",
     "numpy>=2,<3",
     # GiNZA 5.3 requires spaCy 3.8.16 or newer.
-    "spacy>=3.8.18,<3.8.19",
+    "spacy>=3.8.21,<3.8.22",
 ]
 ginza = [
     "ginza==5.3.1",

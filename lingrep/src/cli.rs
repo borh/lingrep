@@ -622,7 +622,7 @@ pub enum DictionaryCommand {
     /// Dictionaries are installed in `$XDG_DATA_HOME/lingrep/dictionaries`
     /// (`~/.local/share/lingrep/dictionaries` when `XDG_DATA_HOME` is unset).
     /// The installed `cwj` dictionary is used when neither `--dict-path` nor
-    /// `LINGREP_DICTIONARY_PATH` names one; pass any other with `--dict-path`.
+    /// `LINGREP_DICTIONARY_PATH` names one. Use `ling matches --dictionary NAME` to select an installed edition.
     Install(DictionaryInstallArgs),
 }
 
@@ -927,6 +927,9 @@ pub enum CheckSchemaArg {
 
 #[derive(Debug, Args)]
 pub struct MatchesArgs {
+    /// Select an installed UniDic edition for direct text, overriding LINGREP_DICTIONARY_PATH.
+    #[arg(long, value_enum, value_name = "EDITION", conflicts_with_all = ["dict_path", "corpus"], help_heading = "Input")]
+    pub dictionary: Option<crate::packaged_dictionaries::DictionaryName>,
     #[command(flatten)]
     pub catalog: CatalogArgs,
     /// Word2vec text file or word-vector bundle directory for the catalog's `near` tests.
@@ -3023,6 +3026,15 @@ impl Cli {
             ));
         }
         let mut cli = Self::from_arg_matches(&matches)?;
+        if let Command::Matches(args) = &mut cli.command
+            && let Some(name) = args.dictionary.take()
+        {
+            args.input.dict_path = Some(
+                crate::packaged_dictionaries::installed_path(name).map_err(|error| {
+                    Self::command().error(clap::error::ErrorKind::ValueValidation, error)
+                })?,
+            );
+        }
         let (path, leaf) = leaf_subcommand(&matches);
         if ["patterns", "root"].iter().all(|id| {
             leaf.try_get_one::<PathBuf>(id)

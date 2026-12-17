@@ -1873,7 +1873,7 @@ pub(crate) struct InterpretationRecipe {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExecutionDefinition {
-    pub(crate) inspection: super::Inspection,
+    pub(crate) inspection: super::InspectionPlan,
     pub(crate) measures: Box<[ExecutionMeasure]>,
     pub(crate) interpretation: Option<Box<InterpretationRecipe>>,
     pub(crate) annotation_constraints: Box<[BoundAnnotationConstraint]>,

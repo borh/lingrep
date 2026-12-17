@@ -2,7 +2,7 @@
 """Validate i18n key coverage for lingrep-web.
 
 Contract:
-- Every `data-i18n*` key referenced in templates (or via `t("…")` in JS) must
+- Every `data-i18n*` key referenced in templates (or via `t("…")` in TypeScript) must
   exist in BOTH assets/i18n/en.json and assets/i18n/ja.json.
 - Japanese values must be non-empty (an empty value silently leaves English —
   acceptable TEMPORARILY during rollout only).
@@ -15,22 +15,7 @@ import pathlib
 
 WEB = pathlib.Path(__file__).resolve().parent.parent / "lingrep-web"
 TEMPLATES = (WEB / "templates").rglob("*.html")
-JS = [
-    WEB / "assets" / "results-explorer.js",
-    WEB / "assets" / "reader.js",
-    WEB / "assets" / "dependency-explorer.js",
-    WEB / "assets" / "app.js",
-    WEB / "assets" / "i18n.js",
-    WEB / "assets" / "query-library.js",
-    # Relabels the editor size toggle, so it owns two keys of its own.
-    WEB / "assets" / "editor-sizing.js",
-    WEB / "assets" / "editor" / "pattern-editor.js",
-    WEB / "assets" / "views.js",
-    WEB / "assets" / "frequency.js",
-    WEB / "assets" / "compare.js",
-    WEB / "assets" / "condition-picker.js",
-    WEB / "assets" / "search-scope.js",
-]
+TYPESCRIPT = (WEB / "browser/assets").rglob("*.ts")
 
 KEY_ATTR = re.compile(r'data-i18n(?:-title|-placeholder|-aria-label)?="([a-z][\w.]*\w)"')
 JS_TKEY = re.compile(r'\bt\("([a-z][\w.]*\w)"')
@@ -67,10 +52,10 @@ def template_keys():
         # A key handed to a template macro is a reference too: the macro emits
         # `data-i18n="{{ … }}"`, which the attribute scan cannot see.
         keys.update(NAMESPACED.findall(source))
-    for path in JS:
-        if path.exists():
-            keys.update(JS_TKEY.findall(path.read_text()))
-            keys.update(NAMESPACED.findall(path.read_text()))
+    for path in TYPESCRIPT:
+        source = path.read_text()
+        keys.update(JS_TKEY.findall(source))
+        keys.update(NAMESPACED.findall(source))
     for path in RUST:
         # Rust string literals escape their quotes, so unescaping first lets the
         # same attribute scan the templates get see an inline `data-i18n="…"`.

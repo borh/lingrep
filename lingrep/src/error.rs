@@ -630,12 +630,11 @@ fn execution_classification(
         )) => failure("match_batch_too_large", Matching, AfterChange),
         E::Matching(lingrep_core::fsm::BoundExecutionError::Resource(
             lingrep_core::fsm::MatchResourceError::Sentence { resource, .. },
-        )) if resource.starts_with("interpretation") => {
-            failure("interpretation_limit", Matching, AfterChange)
-        }
-        E::Matching(lingrep_core::fsm::BoundExecutionError::Resource(
-            lingrep_core::fsm::MatchResourceError::Sentence { .. },
-        )) => failure("graph_assignment_limit", Matching, AfterChange),
+        )) => failure(
+            crate::protocol::diagnostic::sentence_limit_code(*resource),
+            Matching,
+            AfterChange,
+        ),
         E::Matching(_) => failure("matching", Matching, AfterChange),
         E::Analysis {
             ordinal,
@@ -791,12 +790,32 @@ mod tests {
     }
 
     #[test]
+    fn candidate_limit_does_not_report_a_graph_failure() {
+        for resource in [
+            lingrep_core::fsm::SentenceResource::CandidateBytes,
+            lingrep_core::fsm::SentenceResource::ValueBytes,
+            lingrep_core::fsm::SentenceResource::ValueSteps,
+        ] {
+            let error = CliError::Execution(lingrep_core::execution::ExecutionError::Matching(
+                lingrep_core::fsm::BoundExecutionError::Resource(
+                    lingrep_core::fsm::MatchResourceError::Sentence {
+                        pattern: "permutation".into(),
+                        resource,
+                        limit: 1024,
+                    },
+                ),
+            ));
+            assert_eq!(error.code(), "candidate_search_limit");
+            assert_eq!(error.retry_policy(), RetryPolicy::AfterChange);
+        }
+    }
+    #[test]
     fn graph_resource_error_has_a_matching_code_and_pattern_remedy() {
         let error = CliError::Execution(lingrep_core::execution::ExecutionError::Matching(
             lingrep_core::fsm::BoundExecutionError::Resource(
                 lingrep_core::fsm::MatchResourceError::Sentence {
                     pattern: "connected".into(),
-                    resource: "graph assignments",
+                    resource: lingrep_core::fsm::SentenceResource::GraphAssignments,
                     limit: 65_536,
                 },
             ),

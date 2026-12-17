@@ -639,12 +639,28 @@ async fn going_back_to_a_draft_for_another_corpus_keeps_its_analysis() -> WebDri
         let root = served.base.trim_end_matches("frequencies");
         let hash = serde_urlencoded::to_string([
             ("fresh", "1"), ("run", "1"), ("corpus", "default"), ("source", CATALOG),
+            ("pattern", "cat"), ("document", "0"),
         ]).unwrap();
         driver.goto(format!("{root}#{hash}")).await?;
         let ready = "return window.__probe?.state.current?.phase === 'complete' && !!document.querySelector('.kwic-list[aria-busy=false] .kwic-row')";
         wait_for(&driver, ready, "the original results").await?;
         let identity = "const doc = window.__probe.questionDocument(); return [doc.corpus, doc.analysis]";
         let run = wait_for(&driver, "return window.__probe.state.current.id", "the run id").await?;
+        observed(
+            &driver,
+            "return window.__probe.questionDocument().document",
+            json!(0),
+            "the selected document in the first corpus",
+        ).await?;
+        observed(
+            &driver,
+            "const corpus = document.querySelector('#corpus'); corpus.value = 'plain'; \
+             corpus.dispatchEvent(new Event('change')); \
+             const draft = window.__probe.questionDocument(), hash = new URLSearchParams(location.hash.slice(1)); \
+             return [draft.corpus, draft.pattern, draft.document ?? null, hash.get('pattern'), hash.get('document')]",
+            json!(["plain", "cat", null, "cat", null]),
+            "switching corpora keeps the definition and releases the previous corpus's document",
+        ).await?;
         driver.goto("about:blank").await?;
         driver.goto(format!("{root}#fresh=1&run=0&corpus=plain&evidence={}", run.as_str().unwrap())).await?;
         wait_for(&driver, ready, "the draft beside the original results").await?;

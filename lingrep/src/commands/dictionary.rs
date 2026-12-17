@@ -87,15 +87,7 @@ pub fn run_list(mode: OutputMode) -> Result<CommandOutcome, CliError> {
 
 fn dictionary_path(selection: &DictionarySelection) -> Result<PathBuf, CliError> {
     if let Some(name) = selection.name {
-        return install_directory()
-            .map(|directory| directory.join(name.0.file_name))
-            .filter(|path| path.is_file())
-            .ok_or_else(|| {
-                CliError::InvalidArgs(format!(
-                    "UniDic edition '{}' is unavailable locally. Run `ling dictionary install {}`.",
-                    name.0.name, name.0.name
-                ))
-            });
+        return crate::packaged_dictionaries::installed_path(name);
     }
     selection.dictionary.resolve().ok_or_else(|| {
         CliError::InvalidArgs(format!("No dictionary selected. {MISSING_DICTIONARY_HINT}"))

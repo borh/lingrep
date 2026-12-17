@@ -2,8 +2,8 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "datasets==5.0.1",
-#   "ud-hf-parquet-tools==1.2.0",
+#   "datasets==5.2.0",
+#   "ud-hf-parquet-tools==1.4.0",
 # ]
 #
 # [tool.uv]

@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+The bundled LX catalogs moved into topic directories. Update script paths
+using the table below. To discover every catalog, search `patterns/`
+recursively. Review definitions before comparing counts across versions,
+as several catalogs also changed their patterns.
+
+<details>
+<summary>Catalog paths relative to <code>patterns/</code></summary>
+
+| Previous path | Current path |
+|---|---|
+| `double-wo-dep.lx` | `argument-structure/double-wo-dependency.lx` |
+| `double-wo.lx` | `argument-structure/double-wo.lx` |
+| `ud-object-realization.lx` | `argument-structure/object-realization.lx` |
+| `passive-agent-dep.lx` | `argument-structure/passive-agent-dependency.lx` |
+| `passive-oblique-realization.lx` | `argument-structure/passive-oblique-realization.lx` |
+| `ud-valency.lx` | `argument-structure/valency.lx` |
+| `wo-predicate-dep.lx` | `argument-structure/wo-predicate-dependency.lx` |
+| `collexeme.lx` | `constructions/collexemes.lx` |
+| `alternation.lx` | `constructions/construction-alternations.lx` |
+| `concord.lx` | `constructions/correlative-concord.lx` |
+| `reduplication.lx` | `constructions/reduplication.lx` |
+| `ud-dependency.lx` | `dependency-structure/basic-dependencies.lx` |
+| `ud-enhanced-argument.lx` | `dependency-structure/enhanced-arguments.lx` |
+| `ud-enhanced-consistency.lx` | `dependency-structure/enhanced-consistency.lx` |
+| `ud-enhanced-propagation.lx` | `dependency-structure/enhanced-propagation.lx` |
+| `ud-nonprojectivity.lx` | `dependency-structure/nonprojectivity.lx` |
+| `ud-subtree-profile.lx` | `dependency-structure/subtree-profiles.lx` |
+| `counting.lx` | `diagnostics/bounded-counting.lx` |
+| `test-simple.lx` | `diagnostics/smoke-test.lx` |
+| `comment-register.lx` | `discourse/comment-register.lx` |
+| `sf-experimental.lx` | `discourse/sentence-final-experimental.lx` |
+| `sfe.lx` | `discourse/sentence-final-expressions.lx` |
+| `sentence-final.lx` | `discourse/sentence-final.lx` |
+| `portable-content-words.lx` | `lexicon/content-words.lx` |
+| `ngrams.lx` | `lexicon/ngrams.lx` |
+| `npv-collocation.lx` | `lexicon/noun-particle-verb.lx` |
+| `distributions.lx` | `lexicon/pos-distributions.lx` |
+| `sketch-grammar.lx` | `lexicon/sketch-grammar.lx` |
+| `psycholinguistics.lx` | `processing/reading-predictors.lx` |
+
+</details>
+
+Broad queries can now stop at the sentence search budget. JSON consumers
+should handle `candidate_search_limit` for candidate and value-binding
+limits, `graph_assignment_limit` for graph searches and `interpretation_limit`
+for interpreted readings. Narrow predicates or repetition ranges before
+retrying a candidate search.
+
+### Added
+
+- LX supports named anchors, relation families and regular dependency paths.
+  See the [language reference](docs/pattern-language-reference.md).
+- The web editor supports live search, dependency exploration and inspection
+  of graph bindings. Stop also cancels a search awaiting a server response.
+- `ling matches --dictionary novel` selects an installed UniDic edition.
+- `ling self upgrade` updates installer-managed binaries. Existing installations
+  without a receipt need one run of the new release installer first. Update
+  Nix installations through Nix.
+- Python can read complete LX counts. See the [gravity example](examples/gravity.py).
+
 ## [0.13.1] - 2026-12-11
 
 See the [0.13.1 release notes](docs/release-notes/v0.13.1.md) for an overview and upgrade steps.

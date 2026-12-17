@@ -58,6 +58,7 @@
           buildDeps = with pkgs; [
             pkg-config
             openssl
+            typescript
           ];
           # Available on both platforms. `util-linux` stays here because it is
           # what supplies `flock(1)`, which the ling test harness spawns.
@@ -69,7 +70,6 @@
             time
             util-linux
             nodejs_24
-            typescript
             jq
             duckdb
             ripgrep
@@ -126,9 +126,7 @@
                 # BCCWJ reader with include_str!.
                 isNdc9Data = toString path == toString ./lingrep-core/src/corpus/bccwj/data/ndc9.tsv;
                 isLabelNames = toString path == toString ./lingrep-core/src/fsm/label_names.json;
-                # lingrep-web include_bytes!s assets under lingrep-web/assets (both the pattern
-                # subdir and top-level results-explorer.js / app.css), so keep the
-                # whole tree, not just assets/editor.
+                isBrowserSource = lib.hasPrefix "${toString ./lingrep-web/browser}/" (toString path);
                 isWebAsset = lib.hasPrefix "${toString ./lingrep-web/assets}/" (toString path);
                 isQuestionAsset = lib.hasPrefix "${toString ./lingrep-web/question-ui}/" (toString path);
                 # lingrep-web's sqlx::query_as macros compile against this committed
@@ -148,6 +146,7 @@
               || isSgx
               || isNdc9Data
               || isLabelNames
+              || isBrowserSource
               || isWebAsset
               || isQuestionAsset
               || isSqlxCache
@@ -364,7 +363,7 @@
             version = "0.1.0";
             src = inputs.mecab-dic-converter-src;
             patches = [
-              ./nix/patches/mecab-dic-converter-vibrato-rkyv-0.7.18.patch
+              ./nix/patches/mecab-dic-converter-vibrato-rkyv-0.7.20.patch
               ./nix/patches/mecab-dic-converter-stream-matrix.patch
             ];
             postPatch = ''
@@ -373,7 +372,7 @@
             cargoLock = {
               lockFile = ./nix/mecab-dic-converter/Cargo.lock;
               outputHashes = {
-                "vibrato-rkyv-0.7.18" = "sha256-3xirbGNxZBKAaow51pRH1IGpHEvoEQPilsEsFEel/Po=";
+                "vibrato-rkyv-0.7.20" = "sha256-UX8v17DHb9O3FS9+hdCmEvOBEq0zC/56JMBvVjrIIoI=";
               };
             };
             # zstd-sys links the system libzstd through pkg-config; newer nixpkgs

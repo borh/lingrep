@@ -18,7 +18,8 @@
 use std::collections::BTreeSet;
 
 use crate::campaign::{
-    Campaign, Coverage, StreamOutcome, Verdict, adjudicate, progress, required_coverage,
+    Adjudication, Campaign, Coverage, Refusal, StreamOutcome, Verdict, adjudicate,
+    calibration_effect, progress, required_coverage,
 };
 
 /// One catalog's standing.
@@ -59,32 +60,49 @@ fn next_rung(ladder: &[usize], blocks: usize) -> Option<usize> {
 }
 
 /// What every catalog in the campaign's suite still owes.
-#[must_use]
-pub fn plan(campaign: &Campaign) -> Vec<Row> {
-    let manifest = &campaign.manifest;
+///
+/// # Errors
+/// Returns the refusal if the evidence is invalid. Incomplete campaigns can resume.
+pub fn plan(campaign: &Campaign) -> Result<Vec<Row>, Refusal> {
+    let assessment = if campaign.manifest.calibration_wall_tolerance_pct.is_some() {
+        calibration_effect(campaign).map(|_| None)
+    } else {
+        adjudicate(campaign).map(Some)
+    };
+    let result = match assessment {
+        Ok(result) => result,
+        Err(Refusal::CatalogNotMeasured { .. } | Refusal::CoverageShort { .. }) => None,
+        Err(Refusal::UnbalancedArms { ref catalog, block })
+            if progress(campaign, catalog).next.0 == block =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(rows(campaign, result.as_ref()))
+}
 
-    let escalating: BTreeSet<String> =
-        adjudicate(campaign)
-            .ok()
-            .map_or_else(BTreeSet::new, |adjudication| {
-                let mut catalogs: BTreeSet<String> = adjudication
-                    .streams
-                    .iter()
-                    .filter(|stream| {
-                        matches!(
-                            stream.outcome,
-                            StreamOutcome::UnresolvedGuardrail | StreamOutcome::EscalateGuardrail
-                        )
-                    })
-                    .map(|stream| stream.catalog.clone())
-                    .collect();
-                // The primary straddles a landmark: more blocks on the primary is
-                // precisely what the ladder is for.
-                if adjudication.verdict == Verdict::Inconclusive {
-                    catalogs.insert(manifest.primary_catalog.clone());
-                }
-                catalogs
-            });
+pub(crate) fn rows(campaign: &Campaign, result: Option<&Adjudication>) -> Vec<Row> {
+    let manifest = &campaign.manifest;
+    let escalating = result.map_or_else(BTreeSet::new, |adjudication| {
+        let mut catalogs: BTreeSet<String> = adjudication
+            .streams
+            .iter()
+            .filter(|stream| {
+                matches!(
+                    stream.outcome,
+                    StreamOutcome::UnresolvedGuardrail | StreamOutcome::EscalateGuardrail
+                )
+            })
+            .map(|stream| stream.catalog.clone())
+            .collect();
+        // The primary straddles a landmark: more blocks on the primary is
+        // precisely what the ladder is for.
+        if adjudication.verdict == Verdict::Inconclusive {
+            catalogs.insert(manifest.primary_catalog.clone());
+        }
+        catalogs
+    });
 
     let mut rows = Vec::new();
     for catalog in &manifest.catalogs {
@@ -131,6 +149,8 @@ pub fn plan(campaign: &Campaign) -> Vec<Row> {
                 .find(|rung| *rung >= standing.blocks)
                 .unwrap_or(standing.blocks);
             (rung, "promoted from a screen; finishing its first rung")
+        } else if manifest.calibration_wall_tolerance_pct.is_some() {
+            (minimum, "fixed calibration sample")
         } else {
             (minimum, "tier minimum")
         };

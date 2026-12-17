@@ -224,6 +224,45 @@ pub struct Inspection {
     pub derivations: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InspectionPlan {
+    pub(crate) candidates: bool,
+    pub(crate) witnesses: WitnessMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WitnessMode {
+    #[default]
+    Off,
+    Selected,
+    Derivations,
+}
+
+impl WitnessMode {
+    pub(crate) fn records(self) -> bool {
+        self != Self::Off
+    }
+
+    pub(crate) fn keeps_derivations(self) -> bool {
+        self == Self::Derivations
+    }
+}
+
+impl From<Inspection> for InspectionPlan {
+    fn from(request: Inspection) -> Self {
+        Self {
+            candidates: request.candidates,
+            witnesses: if request.derivations {
+                WitnessMode::Derivations
+            } else if request.witnesses {
+                WitnessMode::Selected
+            } else {
+                WitnessMode::Off
+            },
+        }
+    }
+}
+
 /// Compiles a catalog for raw match inspection.
 ///
 /// # Errors
@@ -235,10 +274,6 @@ pub fn compile_catalog_for_inspection(
     vectors: Option<&dyn WordVectors>,
     inspection: Inspection,
 ) -> Result<CompileOutput, CompileError> {
-    let inspection = Inspection {
-        witnesses: inspection.witnesses || inspection.derivations,
-        ..inspection
-    };
     let lowered = lower_document_with_stats(&source, &limits)?;
     let mut program = lowered.program;
     let mut deselected_emitters = BTreeSet::new();
@@ -279,7 +314,7 @@ pub fn compile_catalog_for_inspection(
         &limits,
         lowered.stats,
         lowered.warnings,
-        inspection,
+        inspection.into(),
         vectors,
     )?;
     output.deselected_emitters = deselected_emitters;
@@ -371,7 +406,7 @@ impl DefinitionAccumulator {
             limits,
             self.stats,
             self.lowering_warnings,
-            Inspection::default(),
+            InspectionPlan::default(),
             vectors,
         )
     }
@@ -456,7 +491,7 @@ fn compile_program(
     limits: &CompileLimits,
     lowered_stats: CompilerStats,
     mut lowering_warnings: Vec<Diagnostic>,
-    inspection: Inspection,
+    inspection: InspectionPlan,
     vectors: Option<&dyn WordVectors>,
 ) -> Result<CompileOutput, CompileError> {
     lowering_warnings.extend(text_key::check_set_references(&program)?);
@@ -635,7 +670,7 @@ fn compile_program(
         capture_key::editable_capture_keys(&catalog_policy, &execution, &bound.sources);
     let mut inspections = analyze_program(&mut execution, &bound.sources)?;
     DefinitionInspection::attach_attributes(&mut inspections, &analysis);
-    if inspection.candidates || inspection.witnesses {
+    if inspection.candidates || inspection.witnesses.records() {
         for definition in &mut execution {
             definition.route = model::ExecutionRoute::WholeDefinition;
         }

@@ -35,11 +35,7 @@ fn build(dictionary: &MiniDictionary, source: &Path) -> PathBuf {
         .arg(source)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     artifact_directories(source.parent().unwrap())
         .into_iter()
         .next()
@@ -64,11 +60,7 @@ fn variants_json(target: &Path) -> Vec<serde_json::Value> {
         .arg(target)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     parse_jsonl(&output.stdout)
 }
 
@@ -109,11 +101,7 @@ fn two_readers_over_one_tree_are_a_reader_difference_with_no_analyzer_difference
             .arg(&root)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
     }
 
     let artifacts = artifact_directories(directory.path());
@@ -213,11 +201,7 @@ fn a_directory_source_root_reports_the_realizations_beside_it() {
             .arg(&root)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
     }
 
     assert_eq!(
@@ -425,11 +409,7 @@ fn the_variants_contract_appears_in_schema_discovery() {
         .args(["contracts", "lingrep.variants/v1", "--json"])
         .output()
         .unwrap();
-    assert!(
-        detail.status.success(),
-        "{}",
-        String::from_utf8_lossy(&detail.stderr)
-    );
+    crate::support::assert_success(&detail);
 }
 
 /// Copies `from` to the canonical-looking `name` beside it, applying `edit` to
@@ -557,11 +537,7 @@ fn prune_deletes_only_older_format_artifacts_of_the_source() {
         .arg(&source)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let text = String::from_utf8_lossy(&output.stdout);
     for (path, bytes) in &prunable {
         assert!(

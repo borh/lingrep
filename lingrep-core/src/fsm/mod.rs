@@ -71,7 +71,7 @@ pub use matcher::{
     AnalyzerCompatibility, AnchorEvaluator, CatalogAnalyzerConstraint, CompiledCatalog,
     CompiledLexiconDefinition, ContextSegment, ContextWindow, EnhancedMatchError, FsmBuilder,
     LookaroundContext, LookaroundReach, MatchPublicationError, MatchResourceError, PredicateDigest,
-    TokenWindow, WindowKeyField, clear_pools,
+    SentenceResource, TokenWindow, WindowKeyField, clear_pools,
 };
 #[cfg(feature = "bench-instrumentation")]
 pub use matcher::{

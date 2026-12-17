@@ -83,11 +83,7 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     for (normalization, status, differences) in [
         ("none", 0, serde_json::json!([])),
         ("nfc", 1, serde_json::json!(["normalization"])),
@@ -158,11 +154,7 @@ fn analyzer_file_runs_tokens_matches_and_prepared_builds() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     assert!(String::from_utf8(output.stdout).unwrap().contains("hello"));
 }
 
@@ -273,11 +265,7 @@ fn an_adapter_build_keeps_each_batch_within_the_raw_byte_limit() {
             .args(["--output", &artifact])
             .output()
             .unwrap();
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
+        crate::support::assert_success(&run);
     }
 }
 
@@ -531,11 +519,7 @@ fn analyzer_file_preserves_the_selected_python_virtual_environment() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("hello"));
 }
 
@@ -597,11 +581,7 @@ fn stanza_file_loads_its_sealed_schema_and_supported_provider_settings() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = String::from_utf8(output.stdout).unwrap();
     assert!(records.contains("bonjour"));
     assert!(records.contains("\"family\":\"stanza\""));
@@ -668,18 +648,10 @@ fn installed_setup_case(kind: &str, arguments: &[&str], input: &str) {
             .args(arguments).arg("--output").arg(&bundle).output().unwrap()
     };
     let first = setup();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    crate::support::assert_success(&first);
     let profile = std::fs::read(bundle.join(format!("model/lingrep-{kind}-model.json"))).unwrap();
     let second = setup();
-    assert!(
-        second.status.success(),
-        "{}",
-        String::from_utf8_lossy(&second.stderr)
-    );
+    crate::support::assert_success(&second);
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(
         profile,
@@ -698,11 +670,7 @@ fn installed_setup_case(kind: &str, arguments: &[&str], input: &str) {
     let mut identity = None;
     for command in ["matches", "summarize"] {
         let output = query(command);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         assert!(String::from_utf8_lossy(&output.stdout).contains("\"complete\""));
         let run: serde_json::Value =
             serde_json::from_slice(output.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
@@ -716,11 +684,7 @@ fn installed_setup_case(kind: &str, arguments: &[&str], input: &str) {
     changed.extend_from_slice(b"\n");
     std::fs::write(&package, changed).unwrap();
     let altered = query("matches");
-    assert!(
-        altered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&altered.stderr)
-    );
+    crate::support::assert_success(&altered);
     let run: serde_json::Value =
         serde_json::from_slice(altered.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
     assert_ne!(
@@ -767,11 +731,7 @@ fn tei_source_annotations_compose_with_external_tokens_and_change_analysis_ident
             ])
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let events = output
             .stdout
             .split(|b| *b == b'\n')
@@ -816,11 +776,7 @@ fn tei_source_annotations_compose_with_external_tokens_and_change_analysis_ident
                 ])
                 .output()
                 .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            crate::support::assert_success(&output);
         }
     }
     assert_ne!(identities[0].0, identities[1].0);
@@ -837,11 +793,7 @@ fn tei_source_annotations_compose_with_external_tokens_and_change_analysis_ident
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = output
         .stdout
         .split(|b| *b == b'\n')
@@ -885,11 +837,7 @@ fn graph_norm_keys_group_orthographic_variants_in_direct_and_prepared_summaries(
     .unwrap();
     let run = |args: &[&str]| {
         let output = lingrep_std().current_dir(root).args(args).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         output.stdout
     };
     let summaries = |bytes: Vec<u8>| {
@@ -1038,11 +986,7 @@ fn an_adapter_reads_the_folded_view_and_tokens_carry_the_exact_source_surface() 
     .unwrap();
     let run = |args: &[&str]| {
         let output = lingrep_std().current_dir(root).args(args).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         assert!(
             !String::from_utf8_lossy(&output.stderr).contains("text_unfolded"),
             "{}",

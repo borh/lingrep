@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {orderSections,parseSections,sectionRecovery,restoreSections} from './sections.js';
+import {orderSections,parseSections,SavedSections} from './sections.js';
+import {ServiceError} from './service.js';
 import {searchRequest, recipeFromAddress} from './query.js';
 import {defaultView} from './location.js';
 
@@ -21,11 +22,33 @@ test('linked search documents reject duplicate identities, missing parents, cycl
   assert.throws(()=>parseSections('{'),/The linked runs could not be read/);
 });
 
+test('a linked search requires a reading location with a valid document ID',()=>{
+  const links=[{id:'first',origin:null},{id:'second',origin:{parent:'first',label:'source'}}];
+  assert.throws(()=>parseSections(JSON.stringify(links)),/parent reference/);
+  links[1].origin.view={...defaultView(),document:123};
+  assert.throws(()=>parseSections(JSON.stringify(links).replace('123','1e400')),/reading location/);
+});
+
+function openSections(links) {
+  const saved=new SavedSections({current:null,completed:null,previous:null},run=>run.recipe);
+  saved.open(JSON.stringify(links));
+  return saved;
+}
+
 test('saved linked recipes survive expiry and sequential replay remaps parent identities',async()=>{
   const recipe={source:'p := [lemma near 猫 >= 0.8].',dataset:'custom',where:'year > 1900',analysis:'expected',vectors_blake3:'a'.repeat(64)};
   const links=parseSections(JSON.stringify([{id:'old-root',origin:null,recipe},{id:'old-child',origin:{parent:'old-root',label:'猫',view:defaultView()},recipe:{...recipe,source:'q := 犬. r := 猫.',where:'',pattern:'q',document:0}}]));
   let active=0;const seen=[],progress=[];
-  const result=await restoreSections(links,new Set(),async link=>{assert.equal(++active,1);seen.push(link);await Promise.resolve();--active;return 'new-'+link.id;},manifest=>progress.push(manifest));
+  const saved=openSections(links);
+  await saved.load(async id=>{throw new ServiceError(410,id);});
+  await saved.restore(async link=>{
+    assert.equal(++active,1);
+    seen.push(link);
+    await Promise.resolve();
+    --active;
+    return {id:'new-'+link.id,phase:'complete',recipe:link.recipe};
+  },text=>progress.push(JSON.parse(text)));
+  const result=JSON.parse(saved.serialize());
   assert.deepEqual(seen[0].recipe,recipe);
   assert.deepEqual(seen[1].recipe,{...recipe,source:'q := 犬. r := 猫.',where:'',pattern:'q',document:0});
   assert.deepEqual(searchRequest(seen[1].recipe), {
@@ -36,19 +59,6 @@ test('saved linked recipes survive expiry and sequential replay remaps parent id
   assert.equal(result[1].origin.parent,'new-old-root');
   assert.deepEqual(progress[0][1].recipe,links[1].recipe);
   assert.equal(links[1].origin.parent,'old-root');
-});
-
-test('interrupted restore retains recipes and completed replacements for an explicit retry',async()=>{
-  const recipe={source:'p := 猫.',dataset:'custom',where:'',analysis:null};
-  const links=[{id:'root',origin:null,recipe},{id:'child',origin:{parent:'root',label:'猫',view:defaultView()},recipe}];
-  let retained=links;
-  await assert.rejects(restoreSections(links,new Set(),async link=>{if(link.id==='child')throw new Error('interrupted');return 'new-root';},next=>{retained=next;}),/interrupted/);
-  assert.equal(retained[0].id,'new-root');assert.equal(retained[1].origin.parent,'new-root');assert.deepEqual(retained.map(s=>s.recipe),[recipe,recipe]);
-  const calls=[];
-  const result=await restoreSections(retained,new Set(['new-root']),async link=>{calls.push(link.id);return 'new-child';},()=>{});
-  assert.deepEqual(calls,['child']);assert.equal(result[1].origin.parent,'new-root');
-  const legacy=[{id:'legacy',origin:null}];
-  assert.deepEqual(await restoreSections(legacy,new Set(),async()=>{throw Error('must not scan');},()=>{}),legacy);
 });
 
 test('a recovered query retains the addressed selection only for the run it belongs to', async () => {
@@ -99,21 +109,55 @@ test('retry loads unreachable results before rerunning only expired recipes', as
   const offline = {id:'offline',origin:null,recipe};
   const retained = ['running','complete','failed','cancelled'].map(phase=>({id:phase,origin:null,recipe}));
   const links = [expired,legacy,offline,...retained];
-  const loaded = new Map(retained.map(({id})=>[id,{id,phase:id}]));
-  const failures = new Map([['expired',{expired:true}],['legacy',{expired:true}],['offline',{expired:false}]]);
-  const plan = () => sectionRecovery(links,id=>loaded.get(id),failures);
+  const saved=openSections(links);
+  saved.attach(new Map(retained.map(({id})=>[id,{id,phase:id,recipe}])));
+  await saved.load(async id=>{throw new ServiceError(id==='offline'?503:410,id);});
+  const plan = () => saved.recovery();
+  await saved.restore(async()=>assert.fail('must retry loading first'),()=>{});
   const retry = plan();
   assert.equal(retry.action,'load');
   assert.deepEqual(retry.load,[offline]);
   assert.deepEqual(retry.missing,[expired,legacy,offline]);
-  loaded.set('offline',{id:'offline',phase:'complete'});
+  await saved.load(async id=>{assert.equal(id,'offline');return {id,phase:'complete',recipe};});
   const run = plan();
   assert.equal(run.action,'run');
   assert.deepEqual(run.load,[]);
   const calls = [];
-  await restoreSections(links,run.available,async link=>{calls.push(link.id);return 'replacement';},()=>{});
+  await saved.restore(async link=>{calls.push(link.id);return {id:'replacement',phase:'complete',recipe:link.recipe};},()=>{});
   assert.deepEqual(calls,['expired']);
-  loaded.set('expired',{id:'expired',phase:'complete'});
+  await saved.restore(async()=>assert.fail('must not scan legacy searches'),()=>{});
   assert.equal(plan().action,'none');
   assert.deepEqual(plan().missing,[legacy]);
+});
+
+test('recovery saves each completed replacement before the next search and resumes after interruption',async()=>{
+  const recipe={source:'p := [].',dataset:'news',where:'',analysis:null};
+  const saved=openSections([
+    {id:'root',origin:null,recipe},
+    {id:'child',origin:{parent:'root',label:'first',view:defaultView()},recipe},
+  ]);
+  await saved.load(async id=>{throw new ServiceError(410,id);});
+  assert.equal(saved.recovery().action,'run');
+  const checkpoints=[], calls=[];
+  const record=text=>checkpoints.push(JSON.parse(text));
+  const completed=id=>({id,phase:'complete',recipe:{...recipe,analysis:'resolved'}});
+  await assert.rejects(saved.restore(async link=>{
+    calls.push(link.id);
+    if(link.id==='child'){
+      assert.equal(link.origin.parent,'new-root');
+      throw new Error('stopped');
+    }
+    return completed('new-root');
+  },record),/stopped/);
+  assert.equal(checkpoints.length,1);
+  assert.equal(checkpoints[0][0].recipe.analysis,'resolved');
+  assert.equal(checkpoints[0][1].origin.parent,'new-root');
+  assert.deepEqual([...saved.runs.keys()],['new-root']);
+  await saved.restore(async link=>{calls.push(link.id);return completed('new-child');},record);
+  assert.deepEqual(calls,['root','child','child']);
+  assert.deepEqual([...saved.runs.keys()],['new-root','new-child']);
+  assert.equal(checkpoints.length,2);
+  assert.equal(checkpoints[1][1].origin.parent,'new-root');
+  assert.deepEqual(checkpoints[0][1].recipe,recipe);
+  assert.equal(saved.recovery().action,'none');
 });

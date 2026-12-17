@@ -147,6 +147,19 @@ pub trait TokenSequence {
         None
     }
 
+    /// Sentence-relative code points covered by a nonempty token range.
+    /// Both endpoint tokens must have offsets. Words sharing a surface can
+    /// have the same offsets.
+    fn char_span_for(&self, tokens: std::ops::Range<usize>) -> Option<CharSpan> {
+        if tokens.is_empty() {
+            return None;
+        }
+        Some(
+            self.char_span(tokens.start)?
+                .join(self.char_span(tokens.end - 1)?),
+        )
+    }
+
     fn get(&self, token: usize, attribute: TokenAttributeIndex) -> Option<&CompactString>;
 
     fn get_key(&self, token: usize, key: &AttributeKey) -> Option<&CompactString> {
@@ -279,6 +292,21 @@ mod offset_tests {
                 prop_assert_eq!(actual, expected.as_str());
             }
         }
+    }
+
+    #[test]
+    fn token_ranges_cover_shared_surfaces_and_require_both_offsets() {
+        use crate::token_match::{TokenInfo, TokenInfoSentence, TokenSequence};
+
+        let offsets =
+            CharSpan::from_surface_ranges("🍣 猫", 3, [(0..4, 0..2), (5..8, 2..3)]).unwrap();
+        let tokens = vec![TokenInfo::default(); 3];
+        let sentence = TokenInfoSentence::new(tokens.clone(), Some(offsets.into()));
+        assert_eq!(sentence.char_span_for(0..2), Some(CharSpan::new(0, 1)));
+        assert_eq!(sentence.char_span_for(1..3), Some(CharSpan::new(0, 3)));
+        assert_eq!(sentence.char_span_for(1..1), None);
+        assert_eq!(sentence.char_span_for(0..4), None);
+        assert_eq!(tokens.char_span_for(0..2), None);
     }
 
     #[test]

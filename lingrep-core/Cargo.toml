@@ -81,19 +81,19 @@ log.workspace = true
 rkyv.workspace = true
 blake3.workspace = true
 compact_str.workspace = true
-pulldown-cmark = { version = "0.12", default-features = false }
-tree-sitter = "0.26.11"
+pulldown-cmark = { version = "0.13", default-features = false }
+tree-sitter = "0.27"
 tree-sitter-lingrep.workspace = true
 sudachi.workspace = true
 unicode-width = "0.2"
 unicode-normalization = "0.1.26"
-serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize", "serialize"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 serde_regex = "1.1.0"
 thiserror.workspace = true
 # Detection only: names a Shift_JIS (CP932) file in an invalid-UTF-8 error.
 # Already in the graph through serde-saphyr and reqwest.
 encoding_rs = "0.8.44"
-roaring = { version = "0.10.6", features = ["serde"] }
+roaring = { version = "0.12", features = ["serde"] }
 libc = "0.2"
 # Proptest for property-based testing (optional, dev-only)
 proptest = { version = "1.5", optional = true }
@@ -109,7 +109,7 @@ tikv-jemallocator.workspace = true
 tikv-jemalloc-ctl = { git = "https://github.com/tikv/jemallocator.git", rev = "66b124bdf4f1c65f154135f4e9d4b25206540091", features = ["stats"] }
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 hegeltest.workspace = true
 yare = "3.0.0"
 proptest.workspace = true

@@ -1,16 +1,18 @@
 use std::collections::HashSet;
 
-const MAX_SHEET_CHARS: usize = 31;
+use super::text::split_utf16;
+
+const MAX_SHEET_UNITS: usize = 31;
 const FORBIDDEN: [char; 7] = [':', '\\', '/', '?', '*', '[', ']'];
 
 fn sanitize_one(raw: &str, index: usize) -> String {
     let cleaned: String = raw.chars().filter(|c| !FORBIDDEN.contains(c)).collect();
     let trimmed = cleaned.trim().trim_matches('\'').trim();
-    let truncated: String = trimmed.chars().take(MAX_SHEET_CHARS).collect();
+    let (truncated, _) = split_utf16(trimmed, MAX_SHEET_UNITS);
     if truncated.is_empty() {
         format!("pattern-{index}")
     } else {
-        truncated
+        truncated.to_owned()
     }
 }
 
@@ -27,8 +29,8 @@ impl SheetNames {
         while candidate.eq_ignore_ascii_case("About") || !self.used.insert(candidate.to_lowercase())
         {
             let tag = format!("~{suffix}");
-            let keep = MAX_SHEET_CHARS.saturating_sub(tag.chars().count());
-            let stem: String = base.chars().take(keep).collect();
+            let keep = MAX_SHEET_UNITS.saturating_sub(tag.chars().count());
+            let (stem, _) = split_utf16(&base, keep);
             candidate = format!("{stem}{tag}");
             suffix += 1;
         }
@@ -48,11 +50,15 @@ mod tests {
     }
 
     #[test]
-    fn truncates_to_31_characters_not_bytes() {
+    fn sheet_names_and_suffixes_fit_in_31_utf16_units() {
         assert_eq!(
             SheetNames::default().assign(&"あ".repeat(40)),
             "あ".repeat(31)
         );
+        let mut names = SheetNames::default();
+        let raw = "🦊".repeat(16);
+        assert_eq!(names.assign(&raw), "🦊".repeat(15));
+        assert_eq!(names.assign(&raw), format!("{}~2", "🦊".repeat(14)));
     }
 
     #[test]

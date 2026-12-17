@@ -119,11 +119,7 @@ fn manpages_cover_root_and_every_public_nested_command() {
         .arg(&output_dir)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
 
     let mut paths = Vec::new();
     public_paths(&lingrep::Cli::command(), "", &mut paths);

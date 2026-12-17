@@ -35,7 +35,7 @@ impl CalibrationReference {
         let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         let calibration: Campaign = serde_json::from_slice(&bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        if calibration.manifest.digest().as_ref() != Some(&calibration.manifest_digest) {
+        if calibration.verify_seal().is_err() {
             return Err(format!(
                 "{}: calibration manifest seal is invalid",
                 path.display()

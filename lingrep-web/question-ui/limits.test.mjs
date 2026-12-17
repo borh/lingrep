@@ -126,3 +126,31 @@ test('search, saved files, CLI replay and Analysis tools agree on the query acro
     }
   }
 });
+
+test('draft scope follows its definition, and a new corpus releases the document and analysis', async () => {
+  const {draftFromAddress}=await import('./location.js');
+  const source='noun := [upos=NOUN].';
+  const draft=draftFromAddress(new URLSearchParams('pattern=noun&document=0&analysis=a&overlaps=longest'),source);
+  const form={source,dataset:'works',where:''};
+  const selected={...form,analysis:'a',pattern:'noun',document:0,overlaps:'longest'};
+  assert.deepEqual(draft.recipe(form),selected);
+  const edited=source.slice(0,-1);
+  assert.deepEqual(draft.recipe({...form,source:edited}),{...selected,source:edited});
+  assert.deepEqual(draft.recipe({...form,source:'verb := [].'}),{...form,source:'verb := [].',analysis:'a',overlaps:'longest'});
+  assert.deepEqual(draft.recipe(form),selected);
+  draft.changeCorpus();
+  assert.deepEqual(draft.recipe({...form,dataset:'news'}),{...form,dataset:'news',pattern:'noun',analysis:null,overlaps:'longest'});
+});
+
+test('draft restoration distinguishes the last run from explicit vector and analysis settings', async () => {
+  const {draftFromAddress}=await import('./location.js');
+  const form={source:'w := [].',dataset:'news',where:''};
+  const run={...form,phase:'complete',contract_run:{analysis_identity:'current',vectors_blake3:'recorded'}};
+  const recipe={...form,analysis:'current',vectors_blake3:'recorded',overlaps:'keep'};
+  const draft=draftFromAddress(new URLSearchParams('corpus=news&vectors_blake3=saved'),form.source,run,recipe);
+  assert.deepEqual(draft.recipe(form,run,'configured'),{...recipe,vectors_blake3:'saved'});
+  const noVectors={...run,contract_run:{analysis_identity:'current'}};
+  assert.deepEqual(draft.recipe(form,noVectors,'configured'),{...form,analysis:'current',overlaps:'keep'});
+  const changed=draftFromAddress(new URLSearchParams('corpus=works'),form.source,run,recipe);
+  assert.equal(changed.recipe({...form,dataset:'works'}).analysis,null);
+});

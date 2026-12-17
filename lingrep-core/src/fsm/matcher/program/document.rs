@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{
-    Candidate, GraphAssignment, GraphBinding, MatchBudget, MatchResourceError, span_matches,
-};
+use super::{Assignments, Candidate, GraphBinding, MatchBudget, MatchResourceError, span_matches};
 use crate::corpus::document_relations::{
     DocumentBinding, DocumentEdge, DocumentEndpoint, RelationTarget, SentenceRelationLinks,
     StoredRelation,
@@ -20,15 +18,15 @@ pub(super) fn extend_assignments(
     start: usize,
     spans: &[SentenceSpan],
     links: Option<&SentenceRelationLinks>,
-    mut assignments: Vec<GraphAssignment>,
-) -> Result<Vec<GraphAssignment>, MatchResourceError> {
+    mut assignments: Assignments,
+) -> Result<Assignments, MatchResourceError> {
     for constraint in definition
         .annotation_constraints
         .iter()
         .filter(|c| c.uses_document_links())
     {
         let Some(links) = links else {
-            return Ok(Vec::new());
+            return Ok(Assignments::default());
         };
         if assignments.is_empty() {
             break;
@@ -88,14 +86,14 @@ pub(super) fn extend_assignments(
             _ => continue,
         }
         if witnesses.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Assignments::default());
         }
         if !named {
             continue;
         }
 
         let mut extended = Vec::new();
-        for assignment in &assignments {
+        for assignment in assignments.iter() {
             for bindings in &witnesses {
                 budget.assignment(
                     &definition.name,
@@ -107,7 +105,7 @@ pub(super) fn extend_assignments(
                 extended.push(joined);
             }
         }
-        assignments = extended;
+        assignments = Assignments::Owned(extended);
     }
     Ok(assignments)
 }

@@ -51,11 +51,7 @@ fn matches_tsv_context_is_joined_text_not_dictionary_orth() {
         .arg(&corpus)
         .output()
         .expect("ling runs");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let stdout = String::from_utf8(output.stdout).expect("TSV is UTF-8");
     let columns = stdout.trim_end().split('\t').collect::<Vec<_>>();
     assert_eq!(columns.len(), 11, "matches TSV has its pinned fixed width");
@@ -101,11 +97,7 @@ fn matches_over_full_width(json: bool) -> String {
         .arg(&corpus)
         .output()
         .expect("ling runs");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     String::from_utf8(output.stdout).expect("output is UTF-8")
 }
 
@@ -167,4 +159,59 @@ fn matches_render_the_exact_surface_where_text_is_folded() {
         rows,
         [vec!["左", "ＡＢ", "鍵ＡＢ"], vec!["ＡＢ鍵", "ＡＢ", "右。"]]
     );
+}
+
+#[test]
+fn installed_edition_overrides_environment_and_matches_its_path() {
+    let directory = TempDir::new().unwrap();
+    let installed = directory.path().join("lingrep/dictionaries");
+    std::fs::create_dir_all(&installed).unwrap();
+    let corpus = directory.path().join("text.txt");
+    std::fs::write(&corpus, "左ＡＢ鍵右。\n").unwrap();
+    let search = || {
+        let mut cmd = lingrep();
+        cmd.env("XDG_DATA_HOME", directory.path())
+            .env(
+                "LINGREP_DICTIONARY_PATH",
+                directory.path().join("missing.dic"),
+            )
+            .args(["matches", "--tsv", "--pattern", "[]."])
+            .arg(&corpus);
+        cmd
+    };
+    let mut rows = Vec::new();
+    for (name, source) in [
+        ("cwj", dictionary_with_non_surface_orth(&directory)),
+        ("novel", dictionary_with_full_width_word(&directory)),
+    ] {
+        let path = installed.join(format!("unidic-{name}-202512.dic"));
+        let missing = search().args(["--dictionary", name]).output().unwrap();
+        assert!(!missing.status.success());
+        assert!(
+            String::from_utf8_lossy(&missing.stderr)
+                .contains(&format!("ling dictionary install {name}"))
+        );
+        std::fs::copy(source, &path).unwrap();
+        let named = search()
+            .args(["--dictionary", name])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert!(!named.is_empty());
+        search()
+            .arg("--dict-path")
+            .arg(&path)
+            .assert()
+            .success()
+            .stdout(named.clone());
+        search()
+            .args(["--dictionary", name, "--dict-path"])
+            .arg(path)
+            .assert()
+            .failure();
+        rows.push(named);
+    }
+    assert_ne!(rows[0], rows[1]);
 }

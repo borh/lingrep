@@ -38,7 +38,17 @@ let matches = matcher.try_find_matches(&tokens)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Graph assignment enumeration has sentence-scoped limits: 65,536 completed assignments, 1,000,000 graph work steps (edge visits and bound-node inspection), 64 MiB of cumulative estimated assignment allocation, and 128 relation clauses on a recursive path. The fallible `try_*` APIs return an error and no matches for that sentence when a limit is exceeded. Narrow token or graph predicates, or add ordering constraints between binders to reduce the enumeration. The older `find_matches` conveniences panic on exhaustion.
+Candidate generation, value binding, interpretation and graph search share
+1,000,000 work steps and 64 MiB of cumulative estimated allocation per
+sentence. Even a pattern without graph clauses can exhaust this budget.
+For example, `any_order` can try many placements that ultimately yield the
+same span. Graph search also limits each sentence to 65,536 completed
+assignments and each recursive path to 128 relation clauses.
+
+When a limit is exceeded, the fallible `try_*` APIs return an error and no
+matches for that sentence. The older `find_matches` conveniences panic.
+Narrow token or graph predicates, reduce repetition bounds, or constrain
+the order of binders to reduce the search.
 
 Matching output has a separate 64 MiB budget for cumulative estimated allocation
 across a scheduled batch, shared by its sentence workers. A standalone matching

@@ -24,7 +24,7 @@ against the served bytes, so a stale digest fails the test suite.
 
 ## Notes
 
-- Only symbols re-exported from `entry.js` are bundled. Add a CodeMirror API
+- Only symbols re-exported from `entry.ts` are bundled. Add a CodeMirror API
   there before the editor uses it.
 - The bundle is ESM (`--format=esm`), loaded via dynamic `import()` from
   `pattern-editor.js` so the Node-based js-tests never evaluate it.

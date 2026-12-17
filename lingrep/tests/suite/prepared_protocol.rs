@@ -11,6 +11,7 @@
     clippy::unwrap_used
 )]
 
+use crate::support::assert_success;
 use lingrep_core::testing::execution::execute_fixture;
 use std::collections::BTreeSet;
 use std::fs;
@@ -167,11 +168,7 @@ impl PreparedFixture {
             .arg(&root)
             .output()
             .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
+        crate::support::assert_success(&build);
         assert!(String::from_utf8_lossy(&build.stdout).contains("prepared corpus:"));
         Self {
             _directory: directory,
@@ -359,11 +356,7 @@ fn prepared_query_ignores_inherited_dictionary_environment() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
 }
 
 fn event_type(event: &Value) -> &str {
@@ -530,14 +523,6 @@ fn complete_identity(output: &Output) -> (String, String) {
             .unwrap()
             .to_owned(),
     )
-}
-
-fn assert_success(output: &Output) {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 fn sentence_events(output: &Output) -> Vec<Value> {
@@ -1775,11 +1760,7 @@ fn corpus_build_with_explicit_output_never_replaces_an_existing_artifact() {
         .arg(&source)
         .output()
         .unwrap();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    crate::support::assert_success(&first);
     let manifest = fs::read(artifact.join("manifest.json")).unwrap();
 
     let second = lingrep()
@@ -1820,11 +1801,7 @@ fn corpus_build_without_output_resolves_a_nameless_root_before_naming() {
         .arg(".")
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
 
     assert!(
         artifact_directories(&corpus).is_empty(),
@@ -1859,11 +1836,7 @@ fn corpus_build_without_output_names_a_symlinked_root_as_spelled() {
         .arg(&link)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
 
     assert!(
         artifact_directories(directory.path()).is_empty(),
@@ -1945,11 +1918,7 @@ fn corpus_build_without_output_reuses_an_existing_matching_artifact() {
         .arg(&source)
         .output()
         .unwrap();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    crate::support::assert_success(&first);
     let artifacts = artifact_directories(directory.path());
     assert_eq!(artifacts.len(), 1);
     let manifest = fs::read(artifacts[0].join("manifest.json")).unwrap();
@@ -2004,11 +1973,7 @@ fn corpus_build_reports_each_retained_siblings_size_and_the_prune_plan_command()
             .arg(&source)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         output
     };
     build("text");
@@ -2063,11 +2028,7 @@ fn corpus_build_without_output_keeps_the_old_artifact_when_the_source_changes() 
         .arg(&source)
         .output()
         .unwrap();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    crate::support::assert_success(&first);
     let before = artifact_directories(directory.path());
     assert_eq!(before.len(), 1);
     let first_manifest = fs::read(before[0].join("manifest.json")).unwrap();
@@ -2112,11 +2073,7 @@ fn corpus_build_without_output_refuses_a_canonical_artifact_of_another_identity(
             .arg(&source)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         artifact_directories(directory.path()).remove(0)
     };
 
@@ -2181,11 +2138,7 @@ fn corpus_build_without_output_refuses_a_corrupt_canonical_artifact() {
         .arg(&source)
         .output()
         .unwrap();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    crate::support::assert_success(&first);
     let artifact = artifact_directories(directory.path()).remove(0);
 
     fs::write(artifact.join("manifest.json"), b"not a manifest").unwrap();
@@ -2512,11 +2465,7 @@ fn bccwj_prepared_artifact_needs_no_source_root() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        scoped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&scoped.stderr)
-    );
+    crate::support::assert_success(&scoped);
     let scope = parse_jsonl(&scoped.stdout)
         .into_iter()
         .find(|record| record["type"] == "complete")
@@ -2564,11 +2513,7 @@ fn bccwj_prepared_matches_agree_with_the_live_run() {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(
-        live.status.success(),
-        "{}",
-        String::from_utf8_lossy(&live.stderr)
-    );
+    crate::support::assert_success(&live);
     let prepared = lingrep()
         .arg("--json")
         .args(["matches", "--patterns"])
@@ -2577,11 +2522,7 @@ fn bccwj_prepared_matches_agree_with_the_live_run() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
 
     let live_matches: Vec<Value> = parse_jsonl(&live.stdout)
         .into_iter()
@@ -2636,11 +2577,7 @@ fn bccwj_prepared_matches_agree_with_the_live_run() {
             cmd.arg(input);
         }
         let output = cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         parse_jsonl(&output.stdout)
             .into_iter()
             .filter(|record| record["type"] == "summary")
@@ -2682,11 +2619,7 @@ fn bccwj_zips_are_distinct_targets_and_draw_no_alias_warning() {
                 .arg(&root);
         }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !stderr.contains("aliased_source_documents"),
@@ -3043,11 +2976,7 @@ fn prepared_standoff_labels_match_exact_bccwj_token_extents() {
     };
     write_labels("pet");
     let built = build(&output);
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let stderr = String::from_utf8_lossy(&built.stderr);
     assert!(
         stderr.contains("2 matched, 1 partial, 1 unmatched"),
@@ -3069,11 +2998,7 @@ fn prepared_standoff_labels_match_exact_bccwj_token_extents() {
         .arg(&output)
         .output()
         .unwrap();
-    assert!(
-        queried.status.success(),
-        "{}",
-        String::from_utf8_lossy(&queried.stderr)
-    );
+    crate::support::assert_success(&queried);
     assert!(!String::from_utf8_lossy(&queried.stderr).contains("featurization_policy_mismatch"));
     let matches = parse_jsonl(&queried.stdout)
         .into_iter()
@@ -3089,11 +3014,7 @@ fn prepared_standoff_labels_match_exact_bccwj_token_extents() {
 
     write_labels("other");
     let mutated = build(&changed);
-    assert!(
-        mutated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&mutated.stderr)
-    );
+    crate::support::assert_success(&mutated);
     let identity = |path: &std::path::Path| {
         let manifest: Value =
             serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();

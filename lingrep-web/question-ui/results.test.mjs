@@ -250,7 +250,7 @@ test('after a first-page error users can retry the selected layout without waiti
   const run = {id:'first-page'};
   globalThis.document = {baseURI:'https://example.test/'};
   t.after(() => { delete globalThis.document; prunePages(id => id !== run.id); });
-  const fetchPage = t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
+  const fetchPage = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError(); });
   const pending = () => [false, true].map(grouped => firstPagePending(run.id, grouped));
   assert.deepEqual(pending(), [true, false]);
   selectPattern(run, '', 'noun');
@@ -258,8 +258,14 @@ test('after a first-page error users can retry the selected layout without waiti
   assert.deepEqual(pending(), [true, true]);
   await view.ensure(10);
   assert.deepEqual(pending(), [false, true]);
+  assert.equal(view.error, 'TypeError');
+  assert.equal(view.ensure(10), null);
+  fetchPage.mock.mockImplementation(async () => Response.json({error:''}, {status:503}));
   await view.work.load(() => {});
   assert.deepEqual(pending(), [false, false]);
+  assert.equal(view.work.error, 'HTTP 503');
+  assert.equal(view.work.ensure(() => {}), null);
+  assert.equal(fetchPage.mock.callCount(), 2);
   fetchPage.mock.mockImplementation(async () => Response.json({groups:[], total:0}));
   const retry = view.work.load(() => {});
   assert.deepEqual(pending(), [false, true]);
@@ -303,10 +309,10 @@ test('only the last of three page requests remains visible in every layout and r
   globalThis.document = {baseURI:'https://example.test/'};
   t.after(() => { delete globalThis.document; prunePages(key => key !== id); });
   const requests = [];
-  t.mock.method(globalThis, 'fetch', (url, {signal}) => new Promise(resolve => {
+  t.mock.method(globalThis, 'fetch', (url, {signal}) => new Promise((resolve, reject) => {
     const params = new URL(url).searchParams;
     const start = Number(params.get('after') ?? params.get('offset') ?? params.get('start'));
-    requests.push({signal, reply:() => resolve(Response.json({start, after:start, rows:[], groups:[], total:50}))});
+    requests.push({signal, reject, reply:() => resolve(Response.json({start, after:start, rows:[], groups:[], total:50}))});
   }));
   const positions = n => [
     {kind:'sequence', after:n}, {kind:'sorted', order:'left', offset:n},
@@ -314,8 +320,8 @@ test('only the last of three page requests remains visible in every layout and r
   ];
   const orders = [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]];
   for (const first of positions(10)) for (const second of positions(20)) for (const last of positions(30)) {
-    for (const order of orders) {
-      const trace = JSON.stringify([first, second, last, order]);
+    for (const order of orders) for (const staleFailure of [false, true]) {
+      const trace = JSON.stringify([first, second, last, order, staleFailure]);
       const view = documentView({id}, 'noun');
       let refreshes = 0;
       const refresh = () => refreshes++;
@@ -323,13 +329,16 @@ test('only the last of three page requests remains visible in every layout and r
         view.restorePosition(position, {document:null, filter:'猫'}, 10, refresh));
       assert.deepEqual(requests.map(r => r.signal.aborted), [true, true, false], trace);
       for (const i of order) {
-        requests[i].reply();
+        if (staleFailure && i === 1) requests[i].reject(new Error('stale failure'));
+        else requests[i].reply();
         assert.equal(await tasks[i], i === 2, trace);
       }
       const reading = resultView(id);
       assert.equal(reading.order, last.order, trace);
       assert.equal(view.page?.after, last.kind === 'sequence' ? 30 : undefined, trace);
       const lines = view.lines({rows:{}}, true);
+      assert.equal(lines.error, null, trace);
+      assert.equal(view.work.error, null, trace);
       assert.equal(lines.sorted, last.kind === 'sorted', trace);
       if (lines.sorted) assert.equal(lines.page.start, 30, trace);
       assert.deepEqual(view.position(['works','overview'].includes(last.kind) ? 'works' : 'kwic'), last, trace);
@@ -417,6 +426,37 @@ test('Back to a cached concordance drops the failed destination and its retry', 
   assert.equal(view.page, first);
   assert.equal(view.ensure(10), null);
   assert.deepEqual(requests, ['-1','9','9']);
+});
+
+test('restoring a pending concordance shares only the same document request', async t => {
+  const {documentView, prunePages} = await import('./pages.js');
+  const id = 'pending-lines';
+  globalThis.document = {baseURI:'https://example.test/'};
+  t.after(() => { delete globalThis.document; prunePages(key => key !== id); });
+  const signals = [];
+  t.mock.method(globalThis, 'fetch', async (_, {signal}) => {
+    signals.push(signal);
+    return Response.json({after:5, document:0, rows:[]});
+  });
+  const view = documentView({id}, 'noun');
+  const refresh = t.mock.fn();
+  const restore = (limit, scopeDocument = null) => view.restorePosition(
+    {kind:'sequence', after:5}, {document:0, scopeDocument, filter:''}, limit, refresh);
+  const first = restore(10);
+  assert.equal(restore(10), first);
+  const resized = restore(20);
+  const scoped = restore(20, 0);
+  view.query = '猫';
+  const filtered = restore(20, 0);
+  assert.equal(restore(20, 0), filtered);
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, true, true, false]);
+  assert.deepEqual(await Promise.all([first, resized, scoped, filtered]), [false, false, false, true]);
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.equal(restore(20, 0), null);
+  view.query = '';
+  assert.equal(await restore(20, 0), true);
+  assert.equal(await restore(30, 0), true);
+  assert.equal(signals.length, 6);
 });
 
 test('restoring the first grouped page starts the request without a render pass', async t => {

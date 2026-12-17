@@ -26,7 +26,15 @@ use crate::sidecar::{self, EnvelopeError, HEADER, KeyFields};
 use crate::value_slots::DocumentSlots;
 
 mod contrast;
+mod entry;
+pub use entry::{
+    DocumentCount, DocumentOccurrences, DocumentPosition, EntrySentences, SentenceCount,
+};
 mod key_subset;
+
+#[derive(Clone, Copy)]
+struct EntryId(u32);
+
 pub use contrast::{
     Contrast, ContrastRow, ContrastRows, Direction, RankedContrast, ScopeCount, ScopeRelation,
     Scopes,
@@ -1372,6 +1380,99 @@ pub struct CountTable {
     pool: Option<Arc<rayon::ThreadPool>>,
 }
 
+/// A count table whose document-pattern rows were checked against its entry counts.
+pub struct VerifiedCountTable(CountTable);
+
+impl std::ops::Deref for VerifiedCountTable {
+    type Target = CountTable;
+
+    fn deref(&self) -> &CountTable {
+        &self.0
+    }
+}
+
+impl VerifiedCountTable {
+    /// Counts one pattern across the admitted documents.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a foreign mask, an unknown pattern, a read error or a cancelled query.
+    pub fn pattern_total(
+        &self,
+        pattern: usize,
+        mask: &DocumentMask,
+        cancellation: &CancellationFlag,
+    ) -> Result<PatternTotal, CountTableError> {
+        selected_total(
+            pattern,
+            self.masked_pattern_counts(pattern, mask)?,
+            cancellation,
+        )
+    }
+
+    /// One count per document in table order. A document outside the mask
+    /// or without occurrences contributes `None`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a foreign mask, an unknown pattern or a read error.
+    pub fn masked_pattern_counts<'a>(
+        &'a self,
+        pattern: usize,
+        mask: &'a DocumentMask,
+    ) -> Result<impl ExactSizeIterator<Item = Option<u64>> + 'a, CountTableError> {
+        if mask.table != self.instance {
+            return Err(corrupt("mask was built for a different table"));
+        }
+        if pattern >= self.header.patterns.len() {
+            return Err(corrupt("pattern out of range"));
+        }
+        let offsets = self.u64s(&self.document_pattern_offsets)?;
+        let patterns = self.u32s(&self.document_patterns)?;
+        let counts = self.u64s(&self.document_pattern_counts)?;
+        let width = self.header.patterns.len();
+        Ok(mask
+            .admitted
+            .iter()
+            .enumerate()
+            .map(move |(document, &admit)| {
+                if !admit {
+                    return None;
+                }
+                let start = offsets[document] as usize;
+                let end = offsets[document + 1] as usize;
+                // Verification proves each row is a sorted subset of the catalog.
+                let index = match end - start {
+                    1 => return (patterns[start] as usize == pattern).then(|| counts[start]),
+                    n if n == width => pattern,
+                    _ => patterns[start..end].binary_search(&(pattern as u32)).ok()?,
+                };
+                Some(counts[start + index])
+            }))
+    }
+}
+
+fn selected_total(
+    pattern: usize,
+    mut rows: impl ExactSizeIterator<Item = Option<u64>>,
+    cancellation: &CancellationFlag,
+) -> Result<PatternTotal, CountTableError> {
+    let mut total = PatternTotal {
+        pattern,
+        occurrences: 0,
+        works: 0,
+    };
+    while rows.len() != 0 {
+        check_cancellation(cancellation)?;
+        for count in rows.by_ref().take(1024).flatten() {
+            total.occurrences = checked_sum(total.occurrences, count, "document pattern counts")?;
+            total.works += 1;
+        }
+    }
+    check_cancellation(cancellation)?;
+    Ok(total)
+}
+
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The documents a query admits, indexed like the table's documents. Only
@@ -1819,10 +1920,28 @@ impl CountTable {
     }
 
     pub fn mask(&self, mut admit: impl FnMut(u64) -> bool) -> DocumentMask {
-        DocumentMask {
-            admitted: self.document_ids.iter().map(|id| admit(*id)).collect(),
-            table: self.instance,
+        let Ok(mask) = self.try_mask(|_, id| Ok::<_, std::convert::Infallible>(admit(id)));
+        mask
+    }
+
+    /// Visits each document in table order with its position and corpus ID.
+    /// Positions index table columns. IDs identify documents in the source corpus.
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first error from `admit` and discards the partial mask.
+    pub fn try_mask<E>(
+        &self,
+        mut admit: impl FnMut(usize, u64) -> Result<bool, E>,
+    ) -> Result<DocumentMask, E> {
+        let mut admitted = Vec::with_capacity(self.document_ids.len());
+        for (position, &id) in self.document_ids.iter().enumerate() {
+            admitted.push(admit(position, id)?);
         }
+        Ok(DocumentMask {
+            admitted,
+            table: self.instance,
+        })
     }
 
     fn u32s<'a>(&'a self, section: &'a Section) -> Result<&'a [u32], CountTableError> {
@@ -1861,7 +1980,7 @@ impl CountTable {
     }
 
     /// The schema and key words of `entry`.
-    fn entry_key(&self, entry: u32) -> Result<(u32, &[u32]), CountTableError> {
+    fn entry_key(&self, EntryId(entry): EntryId) -> Result<(u32, &[u32]), CountTableError> {
         let offsets = self.u64s(&self.entry_key_offsets)?;
         let (start, end) = (
             *offsets
@@ -1968,7 +2087,7 @@ impl CountTable {
         while low < high {
             let middle = low + (high - low) / 2;
             let entry = u32::try_from(middle).map_err(|_| corrupt("entry out of range"))?;
-            let (stored, stored_words) = self.entry_key(entry)?;
+            let (stored, stored_words) = self.entry_key(EntryId(entry))?;
             let order = entry_order(schemas, stored, stored_words)
                 .ok_or_else(|| corrupt("entry key does not match its schema"))?;
             match order.cmp(&target) {
@@ -2120,17 +2239,12 @@ impl CountTable {
     ) -> Result<(Admission, crate::MetadataRows), CountTableError> {
         check_cancellation(cancellation)?;
         let mut groups = metadata.into_document_tally()?;
-        let (documents, counts) = self.entry_documents(entry)?;
-        let mut postings = documents
-            .iter()
-            .copied()
-            .zip(counts.iter().copied())
-            .peekable();
+        let mut postings = self.document_counts(EntryId(entry))?.peekable();
         let (admission, _) = self.admission_with(|index| {
             check_cancellation(cancellation)?;
             let count = postings
-                .next_if(|&(doc, _)| doc as usize == index)
-                .map_or(0, |(_, count)| count);
+                .next_if(|row| row.position.index() == index)
+                .map_or(0, |row| row.occurrences);
             let id = self.document_ids[index];
             if !admits(id) {
                 return Ok(false);
@@ -2188,6 +2302,16 @@ impl CountTable {
             }
         }
         Ok((admission, admitted_pairs))
+    }
+
+    /// Runs [`Self::verify`] and retains the verified table for selected-pattern queries.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any verification failure.
+    pub fn into_verified(self) -> Result<VerifiedCountTable, CountTableError> {
+        self.verify()?;
+        Ok(VerifiedCountTable(self))
     }
 
     /// Every pattern's occurrences and works under `mask`, in pattern order,
@@ -2370,7 +2494,7 @@ impl CountTable {
                     (start..stop)
                         .into_par_iter()
                         .with_min_len(4096)
-                        .map(|entry| self.conditioned(entry as u32, &mask.admitted))
+                        .map(|entry| self.conditioned(EntryId(entry as u32), mask))
                         .filter(|row| row.as_ref().map_or(true, |row| row.count > 0))
                         .collect::<Result<Vec<_>, _>>()
                 });
@@ -2401,7 +2525,7 @@ impl CountTable {
             range
                 .into_par_iter()
                 .with_min_len(4096)
-                .map(|entry| self.conditioned(entry as u32, &mask.admitted))
+                .map(|entry| self.conditioned(EntryId(entry as u32), mask))
                 .filter(|row| row.as_ref().map_or(true, |row| row.count > 0))
                 .collect::<Result<Vec<_>, _>>()
         })?;
@@ -2427,7 +2551,7 @@ impl CountTable {
                 (at..stop)
                     .into_par_iter()
                     .with_min_len(4096)
-                    .map(|entry| self.conditioned(entry as u32, &mask.admitted))
+                    .map(|entry| self.conditioned(EntryId(entry as u32), mask))
                     .filter(|row| row.as_ref().map_or(true, |row| row.count > 0))
                     .collect::<Result<Vec<_>, _>>()
             })?;
@@ -2578,16 +2702,15 @@ impl CountTable {
         Ok(sums)
     }
 
-    fn conditioned(&self, entry: u32, mask: &[bool]) -> Result<TopRow, CountTableError> {
-        let (documents, counts) = self.entry_documents(entry)?;
+    fn conditioned(&self, entry: EntryId, mask: &DocumentMask) -> Result<TopRow, CountTableError> {
         let mut row = TopRow {
-            entry,
+            entry: entry.0,
             count: 0,
             works: 0,
         };
-        for (document, count) in documents.iter().zip(counts) {
-            if mask.get(*document as usize).copied() == Some(true) {
-                row.count += u64::from(*count);
+        for posting in self.document_counts(entry)? {
+            if mask.admits(posting.position.index()) {
+                row.count += u64::from(posting.occurrences);
                 row.works += 1;
             }
         }
@@ -2637,7 +2760,7 @@ impl CountTable {
                 order[at..stop]
                     .par_iter()
                     .with_min_len(1024)
-                    .map(|entry| self.conditioned(*entry, &mask.admitted))
+                    .map(|entry| self.conditioned(EntryId(*entry), mask))
                     .filter(|row| {
                         row.as_ref()
                             .map_or(true, |row| row.count > 0 && row.count >= floor)
@@ -2753,7 +2876,7 @@ impl CountTable {
             let range = self.pattern_range(pattern)?;
             let mut last = None;
             for entry in range {
-                let (schema, words) = self.entry_key(entry as u32)?;
+                let (schema, words) = self.entry_key(EntryId(entry as u32))?;
                 let order = entry_order(&self.header.schemas, schema, words)
                     .ok_or_else(|| corrupt("entry key does not match its schema"))?;
                 if last.as_ref().is_some_and(|last| *last >= order) {
@@ -2926,6 +3049,24 @@ fn ranked(mut rows: Vec<TopRow>, limit: usize) -> Vec<TopRow> {
 #[cfg(test)]
 mod transpose_tests {
     use super::*;
+
+    #[test]
+    fn selected_total_stops_during_the_document_scan() {
+        let cancellation = CancellationFlag::new();
+        let mut visited = 0;
+        let rows = (0..10_000).map(|document| {
+            visited += 1;
+            if document == 10 {
+                cancellation.cancel();
+            }
+            Some(3)
+        });
+        assert!(matches!(
+            selected_total(0, rows, &cancellation),
+            Err(CountTableError::Cancelled)
+        ));
+        assert!(visited < 10_000);
+    }
 
     #[test]
     fn a_table_with_only_an_empty_value_can_be_read() {

@@ -76,18 +76,10 @@ fn pattern_match_spans_feed_adjacent_pair_gravity() {
         .write_stdin("猫と犬。\n猫と犬。\n")
         .output()
         .unwrap();
-    assert!(
-        matches.status.success(),
-        "{}",
-        String::from_utf8_lossy(&matches.stderr)
-    );
+    crate::support::assert_success(&matches);
 
     let output = gravity(&matches.stdout, &[]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let rows = parse_jsonl(&output.stdout);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["left"], "猫");
@@ -189,20 +181,12 @@ fn selected_neighbors_agree_across_summaries_and_overlapping_spans() {
             .write_stdin(input)
             .output()
             .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        crate::support::assert_success(&result);
         result.stdout
     };
     let data = summary("all");
     let output = gravity(&data, &[]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let mut events = parse_jsonl(&synthetic_matches(&[&["a", "b", "a", "a"], &["a"]]));
     events.insert(2, events[1].clone());
     events[1]["data"]["tokens"]
@@ -230,11 +214,7 @@ fn selected_neighbors_agree_across_summaries_and_overlapping_spans() {
     )
     .unwrap();
     let totals = run_example("aggregate.py", &data, &[query.path().to_str().unwrap()]);
-    assert!(
-        totals.status.success(),
-        "{}",
-        String::from_utf8_lossy(&totals.stderr)
-    );
+    crate::support::assert_success(&totals);
     assert_eq!(
         parse_jsonl(&totals.stdout),
         vec![

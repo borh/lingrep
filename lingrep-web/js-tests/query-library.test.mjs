@@ -303,6 +303,16 @@ function memoryAdapter(seed = []) {
   };
 }
 
+test("clearing a saved name restores the definition label after reopening", async () => {
+  const saved = entry({ name: "Custom", savedAt: "2026-07-23T00:00:00.000Z" });
+  const adapter = memoryAdapter([saved]);
+  const result = await createQueryStore(adapter).rename(saved.id, normalizeName(" ").value);
+  assert.equal(result.ok, true);
+  const reopened = await createQueryStore(adapter).list();
+  assert.deepEqual(reopened.value, [{ ...saved, name: null }]);
+  assert.equal(entryLabel(reopened.value[0]), "first");
+});
+
 test("store atomically records a submission and preserves saved fields", async () => {
   const adapter = memoryAdapter([
     entry({

@@ -130,11 +130,7 @@ fn char_offsets_address_the_sentence_text_and_the_run_declares_them() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     assert_eq!(
         run_event(&direct)["data"]["char_offsets"],
         Value::Bool(true),
@@ -173,11 +169,7 @@ fn char_offsets_address_the_sentence_text_and_the_run_declares_them() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = lingrep()
         .args([
             "--json",
@@ -191,11 +183,7 @@ fn char_offsets_address_the_sentence_text_and_the_run_declares_them() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     assert_eq!(
         run_event(&prepared)["data"]["char_offsets"],
         Value::Bool(true)
@@ -220,11 +208,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     let direct_matches = match_events(&direct);
     assert_eq!(direct_matches.len(), 1);
     assert_eq!(direct_matches[0]["data"]["surface"], "白い");
@@ -235,11 +219,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = lingrep()
         .args([
             "--json",
@@ -253,11 +233,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     assert_eq!(match_events(&prepared), direct_matches);
 
     let summarized = lingrep()
@@ -265,11 +241,7 @@ fn conllu_queries_dependencies_without_analyzer_and_prepares_the_same_tokens() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        summarized.status.success(),
-        "{}",
-        String::from_utf8_lossy(&summarized.stderr)
-    );
+    crate::support::assert_success(&summarized);
     let summaries = parse_jsonl(&summarized.stdout)
         .into_iter()
         .filter(|event| event["type"] == "summary")
@@ -517,11 +489,7 @@ fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
 
     let built = lingrep()
         .args(["corpus", "build", "--output"])
@@ -529,11 +497,7 @@ fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = lingrep()
         .args([
             "--json",
@@ -547,11 +511,7 @@ fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
 
     let direct_matches = match_events(&direct);
     assert_eq!(match_events(&prepared), direct_matches);
@@ -647,11 +607,7 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     let direct_matches = match_events(&direct);
     let summary: Vec<(String, String)> = direct_matches
         .iter()
@@ -680,11 +636,7 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = lingrep()
         .args(["--json", "matches", "--limit", "all", "--patterns"])
         .arg(&catalog)
@@ -692,11 +644,7 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     assert_eq!(match_events(&prepared), direct_matches);
 }
 
@@ -734,11 +682,7 @@ fn conllu_sentence_identity_scopes_direct_and_prepared_identically() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
 
     let pattern = "pattern noun := [upos=NOUN].";
     let surfaces = |output: &Output| {
@@ -828,11 +772,7 @@ fn conllu_treebank_directory_is_discovered_recursively_for_direct_and_prepared_q
         .arg(&treebank)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     let direct_matches = match_events(&direct);
     assert_eq!(direct_matches.len(), 2);
     assert_eq!(
@@ -850,11 +790,7 @@ fn conllu_treebank_directory_is_discovered_recursively_for_direct_and_prepared_q
         .arg(&treebank)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = lingrep()
         .args([
             "--json",
@@ -868,11 +804,7 @@ fn conllu_treebank_directory_is_discovered_recursively_for_direct_and_prepared_q
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     assert_eq!(match_events(&prepared), direct_matches);
 }
 
@@ -892,11 +824,7 @@ fn an_unavailable_attribute_produces_a_warning_and_the_run_completes() {
     let pattern = "pattern p := [unidic.pos1=名詞].";
 
     let assert_warned_zero_match_run = |output: &Output| {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(output);
         let diagnostics = parse_jsonl(&output.stderr);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         let warning = &diagnostics[0]["data"];
@@ -938,11 +866,7 @@ fn an_unavailable_attribute_produces_a_warning_and_the_run_completes() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = lingrep()
         .args([
             "--json",
@@ -1016,11 +940,7 @@ fn sudachi_portable_catalog_publishes_nonzero_context_without_unidic_fields() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let matches = match_events(&output);
     assert_eq!(matches.len(), 2);
     assert_eq!(
@@ -1273,11 +1193,7 @@ fn scoped_out_markdown_oversize_is_not_an_omission() {
             "65536",
         ],
     );
-    assert!(
-        document.status.success(),
-        "{}",
-        String::from_utf8_lossy(&document.stderr)
-    );
+    crate::support::assert_success(&document);
 
     let section = directory.path().join("sections.md");
     std::fs::write(
@@ -1297,11 +1213,7 @@ fn scoped_out_markdown_oversize_is_not_an_omission() {
             "65536",
         ],
     );
-    assert!(
-        section.status.success(),
-        "{}",
-        String::from_utf8_lossy(&section.stderr)
-    );
+    crate::support::assert_success(&section);
 }
 
 #[test]
@@ -1321,11 +1233,7 @@ fn result_limit_distinguishes_unread_and_observed_omissions() {
             "65536",
         ],
     );
-    assert!(
-        unread.status.success(),
-        "{}",
-        String::from_utf8_lossy(&unread.stderr)
-    );
+    crate::support::assert_success(&unread);
     let unread_events = parse_jsonl(&unread.stdout);
     let complete = unread_events
         .iter()
@@ -1426,11 +1334,7 @@ fn human_conllu_matches_preserve_word_spacing_direct_and_prepared() {
             .arg(input)
             .output()
             .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
+        crate::support::assert_success(&build);
         for source in [input, &artifact] {
             for (pattern, context, expected) in [
                 ("[upos=VERB].", "5", "it was ⟦done⟧ yesterday.\n"),
@@ -1451,11 +1355,7 @@ fn human_conllu_matches_preserve_word_spacing_direct_and_prepared() {
                     command.arg("--corpus");
                 }
                 let output = command.arg(source).output().unwrap();
-                assert!(
-                    output.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                crate::support::assert_success(&output);
                 assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
             }
         }
@@ -1495,11 +1395,7 @@ fn human_matches_keep_the_spaces_the_source_has_between_tokens() {
             .arg(&input)
             .output()
             .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
+        crate::support::assert_success(&build);
         for source in [&input, &artifact] {
             let mut command = lingrep();
             command.args(["matches", "--color", "never", "--pattern", pattern]);
@@ -1509,11 +1405,7 @@ fn human_matches_keep_the_spaces_the_source_has_between_tokens() {
                 command.arg("--dict-path").arg(dictionary.path());
             }
             let output = command.arg(source).output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            crate::support::assert_success(&output);
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
                 expected,
@@ -1532,11 +1424,7 @@ fn human_matches_use_quiet_default_and_custom_morpheme_boundaries() {
     let pattern = "[text=猫] [text=犬].";
 
     let plain = run_human_with_pattern(&corpus, pattern, &["--color", "never", "--context", "1"]);
-    assert!(
-        plain.status.success(),
-        "{}",
-        String::from_utf8_lossy(&plain.stderr)
-    );
+    crate::support::assert_success(&plain);
     let plain = String::from_utf8(plain.stdout).unwrap();
     assert!(plain.contains("私 ⟦猫犬⟧ 鳥"), "{plain:?}");
     assert!(!plain.contains('│'));
@@ -1553,11 +1441,7 @@ fn human_matches_use_quiet_default_and_custom_morpheme_boundaries() {
             "|",
         ],
     );
-    assert!(
-        separated.status.success(),
-        "{}",
-        String::from_utf8_lossy(&separated.stderr)
-    );
+    crate::support::assert_success(&separated);
     assert!(
         String::from_utf8(separated.stdout)
             .unwrap()
@@ -1616,11 +1500,7 @@ fn human_context_coloring_follows_depth_and_explicit_environment() {
         "xterm-256color",
         Some("15;0"),
     );
-    assert!(
-        truecolor.status.success(),
-        "{}",
-        String::from_utf8_lossy(&truecolor.stderr)
-    );
+    crate::support::assert_success(&truecolor);
     let truecolor = String::from_utf8(truecolor.stdout).unwrap();
     let escape = |token| foreground_escape_before(&truecolor, token);
     assert_eq!(escape("調査"), "\x1b[38;2;32;208;176m");
@@ -1649,11 +1529,7 @@ fn human_context_coloring_follows_depth_and_explicit_environment() {
         "xterm-256color",
         Some("15;0"),
     );
-    assert!(
-        context_two.status.success(),
-        "{}",
-        String::from_utf8_lossy(&context_two.stderr)
-    );
+    crate::support::assert_success(&context_two);
     let context_two = String::from_utf8(context_two.stdout).unwrap();
     assert_eq!(
         foreground_escape_before(&truecolor, "実験"),
@@ -1661,11 +1537,7 @@ fn human_context_coloring_follows_depth_and_explicit_environment() {
     );
 
     let ansi256 = run("8", "8", "dark", None, "xterm-256color", Some("15;0"));
-    assert!(
-        ansi256.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ansi256.stderr)
-    );
+    crate::support::assert_success(&ansi256);
     let ansi256 = String::from_utf8(ansi256.stdout).unwrap();
     for index in [43, 11, 13, 178, 122, 136] {
         assert!(
@@ -1683,20 +1555,12 @@ fn human_context_coloring_follows_depth_and_explicit_environment() {
         "xterm-256color",
         Some("0;15"),
     );
-    assert!(
-        light.status.success(),
-        "{}",
-        String::from_utf8_lossy(&light.stderr)
-    );
+    crate::support::assert_success(&light);
     let light = String::from_utf8(light.stdout).unwrap();
     assert!(light.contains("\x1b[38;2;160;80;144m"), "{light:?}");
 
     let auto = run("8", "8", "auto", Some("truecolor"), "xterm-256color", None);
-    assert!(
-        auto.status.success(),
-        "{}",
-        String::from_utf8_lossy(&auto.stderr)
-    );
+    crate::support::assert_success(&auto);
     let auto = String::from_utf8(auto.stdout).unwrap();
     assert!(auto.contains("\x1b[38;2;32;208;176m"), "{auto:?}");
 
@@ -1708,11 +1572,7 @@ fn human_context_coloring_follows_depth_and_explicit_environment() {
         "xterm-256color",
         Some("15;0"),
     );
-    assert!(
-        depth_zero.status.success(),
-        "{}",
-        String::from_utf8_lossy(&depth_zero.stderr)
-    );
+    crate::support::assert_success(&depth_zero);
     let depth_zero = String::from_utf8(depth_zero.stdout).unwrap();
     assert!(depth_zero.contains("\x1b[2m"), "{depth_zero:?}");
     assert!(!depth_zero.contains("\x1b[38;2;"), "{depth_zero:?}");
@@ -1738,11 +1598,7 @@ fn aligned_human_matches_share_one_hit_column() {
         "[text=猫] [text=犬].",
         &["--color", "never", "--context", "1", "--align-hits"],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let output = String::from_utf8(output.stdout).unwrap();
     let rows = output.lines().collect::<Vec<_>>();
     assert_eq!(rows.len(), 2, "{output:?}");
@@ -1773,11 +1629,7 @@ fn direct_dictionary_falls_back_to_the_environment_then_the_installed_default() 
         .arg(&corpus)
         .output()
         .unwrap();
-    assert!(
-        fallback.status.success(),
-        "{}",
-        String::from_utf8_lossy(&fallback.stderr)
-    );
+    crate::support::assert_success(&fallback);
 
     let explicit = lingrep()
         .env(
@@ -1790,11 +1642,7 @@ fn direct_dictionary_falls_back_to_the_environment_then_the_installed_default() 
         .arg(&corpus)
         .output()
         .unwrap();
-    assert!(
-        explicit.status.success(),
-        "{}",
-        String::from_utf8_lossy(&explicit.stderr)
-    );
+    crate::support::assert_success(&explicit);
 
     let data_home = directory.path().join("data");
     let missing = lingrep()
@@ -1830,11 +1678,7 @@ fn direct_dictionary_falls_back_to_the_environment_then_the_installed_default() 
         .arg(&corpus)
         .output()
         .unwrap();
-    assert!(
-        installed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&installed.stderr)
-    );
+    crate::support::assert_success(&installed);
     assert_eq!(installed.stdout, fallback.stdout);
 }
 
@@ -2705,11 +2549,7 @@ fn completed_stdin_reports_stream_digest_but_no_corpus_identity() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     validate_query_jsonl(&output.stdout).unwrap();
     assert_eq!(events[0]["type"], "run");
@@ -2784,11 +2624,7 @@ fn completed_filesystem_run_moves_identity_from_pending_to_known() {
 
     let output = run_direct(&corpus, &[]);
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     assert_eq!(events[0]["data"]["corpus_kind"], "direct");
     assert_eq!(events[0]["data"]["state"], "pending");
@@ -2825,11 +2661,7 @@ fn full_parallel_jsonl_matching_batches_short_documents() {
     );
 
     for output in [&serial, &parallel, &limited] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(output);
         validate_query_jsonl(&output.stdout).unwrap();
     }
     assert_eq!(match_events(&parallel), match_events(&serial));
@@ -2878,11 +2710,7 @@ fn analyzer_segmented_jsonl_batches_charge_each_output_sentence() {
     );
 
     for output in [&serial, &parallel, &limited] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(output);
         validate_query_jsonl(&output.stdout).unwrap();
     }
     assert_eq!(match_events(&parallel), match_events(&serial));
@@ -2977,11 +2805,7 @@ fn direct_pattern_events_and_analysis_identity_are_invariant_to_worker_and_batch
     );
 
     for output in [&one, &four] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(output);
         validate_query_jsonl(&output.stdout).unwrap();
     }
     let pattern_events = |bytes: &[u8]| {
@@ -3033,11 +2857,7 @@ fn markdown_semantics_and_identities_do_not_depend_on_an_unused_raw_batch_bound(
     );
 
     for output in [&smaller, &larger] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(output);
         validate_query_jsonl(&output.stdout).unwrap();
     }
     let result_lines = |bytes: &[u8]| {
@@ -3089,11 +2909,7 @@ fn a_global_limit_stops_after_one_match_across_two_patterns() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     assert_eq!(
         event_types(&events),
@@ -3164,11 +2980,7 @@ fn later_discovery_failure_preserves_only_the_committed_prefix() {
     assert_eq!(diagnostic["data"]["location"]["source_name"], "nested/z.md");
 
     let limited = run_direct_with_pattern(fixture.path(), "[text=猫].", &["--limit", "1"]);
-    assert!(
-        limited.status.success(),
-        "{}",
-        String::from_utf8_lossy(&limited.stderr)
-    );
+    crate::support::assert_success(&limited);
     let events = parse_jsonl(&limited.stdout);
     assert_eq!(events.last().unwrap()["type"], "complete");
     assert_eq!(events.last().unwrap()["data"]["coverage"], "prefix");
@@ -3186,11 +2998,7 @@ fn match_tsv_is_the_exact_eleven_column_projection() {
 
     let output = run_direct(&corpus, &["--tsv", "--context", "1"]);
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     for line in output.stdout.split(|byte| *byte == b'\n') {
         if !line.is_empty() {
             assert_eq!(line.split(|byte| *byte == b'\t').count(), 11);
@@ -3577,11 +3385,7 @@ fn two_runs_of_one_binary_differ_only_in_the_named_run_variant_fields() {
             .arg(&corpus)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         parse_jsonl(&output.stdout)
     };
 
@@ -3637,11 +3441,7 @@ fn a_label_set_reports_which_member_matched_through_an_ordered_key() {
             .arg(&input)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let mut keys: Vec<String> = match_events(&output)
             .iter()
             .map(|event| {
@@ -3678,11 +3478,7 @@ fn a_label_set_reports_which_member_matched_through_an_ordered_key() {
             .arg(&input)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let mut keys: Vec<String> = match_events(&output)
             .iter()
             .map(|event| {
@@ -3754,11 +3550,7 @@ fn sparse_sentence_metadata_scopes_cross_prepared_pages_without_changing_counts(
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     for clause in [
         "@sentence.sent_id in {s1, s321, s599}",
         "@document.newdoc_id = d1 & @sentence.sent_id != s599",
@@ -3782,11 +3574,7 @@ fn sparse_sentence_metadata_scopes_cross_prepared_pages_without_changing_counts(
                 command.arg(&input);
             }
             let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            crate::support::assert_success(&output);
             let surfaces = match_events(&output)
                 .iter()
                 .map(|event| event["data"]["surface"].clone())
@@ -3821,11 +3609,7 @@ fn source_metadata_projection_remains_joinable_after_scope_and_sampling() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     for mode in ["direct", "prepared", "stdin"] {
         let mut command = lingrep();
         command.args(["--json", "matches"]).args([
@@ -3859,11 +3643,7 @@ fn source_metadata_projection_remains_joinable_after_scope_and_sampling() {
                 .arg(&input);
         }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         validate_query_jsonl(&output.stdout).unwrap();
         let records = parse_jsonl(&output.stdout);
         let run = &records
@@ -3926,11 +3706,7 @@ fn a_soranoha_archive_queries_and_publishes_its_catalog_bibliography() {
             "all",
         ],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     validate_query_jsonl(&output.stdout).unwrap();
     let matches = match_events(&output);
     assert_eq!(matches.len(), 1);
@@ -3957,11 +3733,7 @@ fn a_soranoha_archive_queries_and_publishes_its_catalog_bibliography() {
             "all",
         ],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let matches = match_events(&output);
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0]["data"]["source_name"], "hari.txt");
@@ -3990,11 +3762,7 @@ fn jsonl_sentence_metadata_scopes_and_projections_agree_for_direct_and_prepared(
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     for (clause, expected) in [
         ("@sentence.id = s0", vec!["猫"]),
         ("@document.id = document", vec!["猫", "犬", "鳥"]),
@@ -4083,21 +3851,13 @@ fn prepared_metadata_discovery_reports_raw_grains_and_missing_values() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let output = lingrep()
         .args(["--json", "corpus", "inspect", "--metadata"])
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
@@ -4148,11 +3908,7 @@ fn structural_metadata_has_identical_owner_values_and_scope_counts_in_direct_and
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     for (clause, expected) in [
         (None, vec!["first", "second", "third"]),
         (
@@ -4262,11 +4018,7 @@ fn structural_metadata_has_identical_owner_values_and_scope_counts_in_direct_and
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        inspected.status.success(),
-        "{}",
-        String::from_utf8_lossy(&inspected.stderr)
-    );
+    crate::support::assert_success(&inspected);
     let records = parse_jsonl(&inspected.stdout);
     let divisions = &records.last().unwrap()["data"]["metadata"]["divisions"];
     assert_eq!(divisions["paragraph"]["units"], 2);
@@ -4298,11 +4050,7 @@ fn source_offsets_are_identical_when_prepared() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     let built = lingrep()
         .args(["corpus", "build", "--dict-path"])
         .arg(dictionary.path())
@@ -4311,22 +4059,14 @@ fn source_offsets_are_identical_when_prepared() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = crate::support::lingrep_without_dictionary()
         .args(["--json", "matches", "--corpus"])
         .arg(&artifact)
         .args(["--pattern", pattern, "--limit", "all"])
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     let matches = match_events(&direct);
     assert_eq!(matches.len(), 1);
     assert_eq!(matches, match_events(&prepared));
@@ -4348,33 +4088,21 @@ fn prepared_multiword_offsets_preserve_enclosures_and_sentence_wide_absence() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     let built = crate::support::lingrep_without_dictionary()
         .args(["corpus", "build", "--output"])
         .arg(&artifact)
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared = crate::support::lingrep_without_dictionary()
         .args(["--json", "matches", "--corpus"])
         .arg(&artifact)
         .args(["--pattern", pattern, "--limit", "all"])
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     let matches = match_events(&direct);
     assert_eq!(matches, match_events(&prepared));
     assert_eq!(matches.len(), 7);
@@ -4462,11 +4190,7 @@ fn tei_annotations_preserve_soranoha_plaintext_matches_and_prepared_records() {
         .arg(&archive)
         .output()
         .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
     for (query, expected) in [
         ("[tei.ruby has ねこ]", "猫"),
         ("[tei.element has hi]", "文"),
@@ -4526,11 +4250,7 @@ fn tei_annotations_preserve_soranoha_plaintext_matches_and_prepared_records() {
             "p := (?<word> []).",
             &["--input-format", format, "--limit", "all"],
         );
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let records = match_events(&output)
             .into_iter()
             .map(|v| {
@@ -4568,11 +4288,7 @@ fn standalone_tei_directory_preserves_generic_block_and_ruby_queries() {
             "@document.title",
         ],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = match_events(&output);
     assert_eq!(
         records.len(),
@@ -4590,11 +4306,7 @@ fn standalone_tei_directory_preserves_generic_block_and_ruby_queries() {
         "p := (?<word> [text in {猫,犬}]).",
         &["--input-format", "tei", "--limit", "all"],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = match_events(&output);
     assert_eq!(records.len(), 2);
     assert_eq!(records[0]["data"]["corpus_sentence_ordinal"], 1);
@@ -4618,11 +4330,7 @@ fn direct_and_prepared_outputs_distinguish_spaced_surface_groups() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
 
     for prepared in [false, true] {
         let query = |format: &str, command: &str| {
@@ -4634,11 +4342,7 @@ fn direct_and_prepared_outputs_distinguish_spaced_surface_groups() {
                 cmd.arg(&input);
             }
             let output = cmd.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            crate::support::assert_success(&output);
             output
         };
         let events = match_events(&query("--json", "matches"));
@@ -4770,11 +4474,7 @@ fn conllu_native_phrase_edges_survive_preparation_without_word_dependencies() {
             command.arg(&input);
         }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         match_events(&output)
     };
     let direct = query(None);
@@ -4788,11 +4488,7 @@ fn conllu_native_phrase_edges_survive_preparation_without_word_dependencies() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     assert_eq!(query(Some(&artifact)), direct);
 
     let exported = lingrep()
@@ -4886,7 +4582,9 @@ edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?
     )
     .unwrap();
     let query = |prepared: bool, scope: Option<&str>| {
+        let scratch = TempDir::new().unwrap();
         let mut cmd = lingrep();
+        cmd.env("TMPDIR", scratch.path());
         cmd.args(["--json", "matches", "--patterns"]).arg(&patterns);
         if let Some(scope) = scope {
             cmd.args(["--where", scope]);
@@ -4897,11 +4595,14 @@ edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?
             cmd.arg(&input);
         }
         let result = cmd.output().unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        crate::support::assert_success(&result);
+        assert!(std::fs::read_dir(scratch.path()).unwrap().all(|file| {
+            !file
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("lingrep-relations-")
+        }));
         match_events(&result)
     };
     let matches = query(true, None);
@@ -4963,11 +4664,7 @@ edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?
             export.arg(&input);
         }
         let exported = export.output().unwrap();
-        assert!(
-            exported.status.success(),
-            "{}",
-            String::from_utf8_lossy(&exported.stderr)
-        );
+        crate::support::assert_success(&exported);
         assert_eq!(
             relation_comments(&exported.stdout),
             relation_comments(corpus.as_bytes())
@@ -4987,11 +4684,7 @@ edge := (?<p> [lemma=読む]) where relation(pas, $p.head -["ヲ" as $case]-> (?
                 export.arg(&input);
             }
             let exported = export.output().unwrap();
-            assert!(
-                exported.status.success(),
-                "{}",
-                String::from_utf8_lossy(&exported.stderr)
-            );
+            crate::support::assert_success(&exported);
             let comments = relation_comments(&exported.stdout);
             if limit == "1" {
                 assert_eq!(
@@ -5069,11 +4762,7 @@ selected_reading := [lemma=来る & juman.posid=2 & juman.semantics=NIL & knp.fe
             command.arg(&input);
         }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         match_events(&output)
     };
     let direct = query(false);

@@ -1,6 +1,30 @@
 use compact_str::CompactString;
 
-/// Matching exceeded a graph budget for one sentence or the shared memory budget for results.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SentenceResource {
+    #[error("candidate work steps")]
+    CandidateSteps,
+    #[error("candidate allocation bytes")]
+    CandidateBytes,
+    #[error("value binding work steps")]
+    ValueSteps,
+    #[error("value binding allocation bytes")]
+    ValueBytes,
+    #[error("interpretation work steps")]
+    InterpretationSteps,
+    #[error("interpretation allocation bytes")]
+    InterpretationBytes,
+    #[error("graph work steps")]
+    GraphSteps,
+    #[error("estimated graph assignment allocation bytes")]
+    GraphBytes,
+    #[error("graph assignments")]
+    GraphAssignments,
+    #[error("graph relation depth")]
+    GraphDepth,
+}
+
+/// Matching stopped during replay, on cancellation, or at a sentence work or memory limit.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum MatchResourceError {
     #[error(
@@ -12,7 +36,7 @@ pub enum MatchResourceError {
     #[error("Pattern `{pattern}` exceeded the {resource} budget for one sentence (limit {limit}). {remedy}", remedy = resource_remedy(.resource))]
     Sentence {
         pattern: CompactString,
-        resource: &'static str,
+        resource: SentenceResource,
         limit: usize,
     },
     #[error(
@@ -21,20 +45,24 @@ pub enum MatchResourceError {
     BatchOutput { limit: usize },
 }
 
-fn resource_remedy(resource: &str) -> &'static str {
-    if resource == "graph relation depth" {
-        "Reduce the number of graph relation clauses in this pattern."
-    } else if resource.starts_with("value binding") {
-        "Narrow the token predicates or reduce the repetition bounds."
-    } else if resource.starts_with("interpretation") {
-        "Narrow the interpreted alternatives or reduce repeated role occurrences."
-    } else {
-        "Narrow the token or graph predicates, or add an ordering constraint between graph binders."
+fn resource_remedy(resource: &SentenceResource) -> &'static str {
+    use SentenceResource::*;
+    match resource {
+        GraphDepth => "Reduce the number of graph relation clauses in this pattern.",
+        ValueBytes | ValueSteps | CandidateBytes | CandidateSteps => {
+            "Narrow the token predicates or reduce the repetition bounds."
+        }
+        InterpretationBytes | InterpretationSteps => {
+            "Narrow the interpreted alternatives or reduce repeated role occurrences."
+        }
+        GraphAssignments | GraphSteps | GraphBytes => {
+            "Narrow the token or graph predicates, or add an ordering constraint between graph binders."
+        }
     }
 }
 
 const MAX_ASSIGNMENTS: usize = 65_536;
-const MAX_GRAPH_WORK: usize = 1_000_000;
+const MAX_SENTENCE_WORK: usize = 1_000_000;
 const MAX_ALLOCATION_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_RELATION_DEPTH: usize = 128;
 
@@ -49,7 +77,7 @@ impl<'a> MatchBudget<'a> {
     pub(crate) fn with_output(output: &'a OutputBudget<'a>) -> Self {
         Self {
             assignments: MAX_ASSIGNMENTS,
-            steps: MAX_GRAPH_WORK,
+            steps: MAX_SENTENCE_WORK,
             bytes: MAX_ALLOCATION_BYTES,
             output,
         }
@@ -59,7 +87,7 @@ impl<'a> MatchBudget<'a> {
         remaining: &mut usize,
         amount: usize,
         pattern: &str,
-        resource: &'static str,
+        resource: SentenceResource,
         limit: usize,
     ) -> Result<(), MatchResourceError> {
         *remaining = remaining
@@ -72,26 +100,60 @@ impl<'a> MatchBudget<'a> {
         Ok(())
     }
 
+    fn charge_search(
+        &mut self,
+        pattern: &str,
+        steps: usize,
+        bytes: usize,
+        work: SentenceResource,
+        allocation: SentenceResource,
+    ) -> Result<(), MatchResourceError> {
+        self.output.check()?;
+        Self::charge(&mut self.steps, steps, pattern, work, MAX_SENTENCE_WORK)?;
+        Self::charge(
+            &mut self.bytes,
+            bytes,
+            pattern,
+            allocation,
+            MAX_ALLOCATION_BYTES,
+        )
+    }
+
     pub(super) fn interpretation(
         &mut self,
         pattern: &str,
         steps: usize,
         bytes: usize,
     ) -> Result<(), MatchResourceError> {
-        self.output.check()?;
-        Self::charge(
-            &mut self.steps,
+        self.charge_search(
+            pattern,
             steps,
-            pattern,
-            "interpretation work steps",
-            MAX_GRAPH_WORK,
-        )?;
-        Self::charge(
-            &mut self.bytes,
             bytes,
+            SentenceResource::InterpretationSteps,
+            SentenceResource::InterpretationBytes,
+        )
+    }
+
+    #[inline]
+    pub(super) fn candidate_search(
+        &mut self,
+        pattern: &str,
+        steps: usize,
+        bytes: usize,
+    ) -> Result<(), MatchResourceError> {
+        // A search checks cancellation at entry and exit. Poll again when
+        // crossing a 256-step boundary, including batched token probes.
+        if steps <= self.steps % 256 && bytes <= self.bytes {
+            self.steps -= steps;
+            self.bytes -= bytes;
+            return Ok(());
+        }
+        self.charge_search(
             pattern,
-            "interpretation allocation bytes",
-            MAX_ALLOCATION_BYTES,
+            steps,
+            bytes,
+            SentenceResource::CandidateSteps,
+            SentenceResource::CandidateBytes,
         )
     }
 
@@ -101,20 +163,12 @@ impl<'a> MatchBudget<'a> {
         steps: usize,
         bytes: usize,
     ) -> Result<(), MatchResourceError> {
-        self.output.check()?;
-        Self::charge(
-            &mut self.steps,
+        self.charge_search(
+            pattern,
             steps,
-            pattern,
-            "value binding work steps",
-            MAX_GRAPH_WORK,
-        )?;
-        Self::charge(
-            &mut self.bytes,
             bytes,
-            pattern,
-            "value binding allocation bytes",
-            MAX_ALLOCATION_BYTES,
+            SentenceResource::ValueSteps,
+            SentenceResource::ValueBytes,
         )
     }
 
@@ -127,8 +181,8 @@ impl<'a> MatchBudget<'a> {
             &mut self.steps,
             steps,
             pattern,
-            "graph work steps",
-            MAX_GRAPH_WORK,
+            SentenceResource::GraphSteps,
+            MAX_SENTENCE_WORK,
         )
     }
 
@@ -141,7 +195,7 @@ impl<'a> MatchBudget<'a> {
             &mut self.bytes,
             bytes,
             pattern,
-            "estimated graph assignment allocation bytes",
+            SentenceResource::GraphBytes,
             MAX_ALLOCATION_BYTES,
         )
     }
@@ -155,7 +209,7 @@ impl<'a> MatchBudget<'a> {
             &mut self.assignments,
             1,
             pattern,
-            "graph assignments",
+            SentenceResource::GraphAssignments,
             MAX_ASSIGNMENTS,
         )?;
         self.allocate(pattern, bytes)

@@ -74,11 +74,7 @@ fn output_dir_writes_selected_definitions_in_source_order_with_bounded_unique_na
 
     let output = export(&catalog, &destination, &[]);
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let truncated = "n".repeat(64);
     let japanese_stem = "動".repeat(21);
     let expected = [

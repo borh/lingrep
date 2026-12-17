@@ -142,10 +142,7 @@ mod tests {
     use crate::question_runs::{PreviewRow, RunPhase, RunSnapshot};
 
     fn row(sequence: u64) -> PreviewRow {
-        PreviewRow {
-            sequence,
-            row: json!({"sequence": sequence}),
-        }
+        PreviewRow::encode(sequence, &json!({"sequence": sequence})).unwrap()
     }
 
     fn snapshot(version: u64, rows: &[(&str, &[u64])]) -> RunSnapshot {
@@ -181,6 +178,37 @@ mod tests {
 
     fn wire(update: &RunUpdate) -> Value {
         serde_json::to_value(update).unwrap()
+    }
+
+    #[test]
+    fn preview_rows_keep_nested_values_and_escaped_text_in_both_resets_and_appends() {
+        let mut next = snapshot(2, &[("p", &[0, 2])]);
+        let value = json!({
+            "sequence": 2, "surface": "猫\n「犬」\"",
+            "tokens": [{"attributes": {"text": "猫", "dep.enhanced": ["nsubj", "obj"]}}],
+            "captures": [{"name": "subject", "span": {"start": 1, "end": 2}}]
+        });
+        next.rows.get_mut("p").unwrap()[1] = PreviewRow::encode(2, &value).unwrap();
+        for rows in [
+            &next.rows["p"][..0],
+            &next.rows["p"][1..],
+            &next.rows["p"][..],
+        ] {
+            assert_eq!(
+                PreviewRow::array_bytes(rows),
+                serde_json::to_vec(rows).unwrap().len()
+            );
+        }
+        let prior = snapshot(1, &[("p", &[0])]);
+        for previous in [None, Some(&prior)] {
+            let update = delta(previous, &next);
+            let encoded = serde_json::to_string(&update).unwrap();
+            let event: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(
+                event["append"]["p"].as_array().unwrap().last(),
+                Some(&value)
+            );
+        }
     }
 
     #[test]

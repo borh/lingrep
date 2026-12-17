@@ -4,13 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response, Sse, sse::Event};
 use axum::{
     Json, Router,
     routing::{get, post},
 };
-use futures::StreamExt;
 use lingrep_cli_common::protocol::diagnostic::{
     DiagnosticData, DiagnosticEnvelope, DiagnosticEvent,
 };
@@ -18,15 +17,16 @@ use lingrep_cli_common::protocol::query::QuerySelection;
 use lingrep_core::spill::TempReservation;
 use lingrep_core::token_match::BoundTokenSentence;
 use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
+mod export;
 mod projection;
 mod run_update;
 
 use projection::{
-    OccurrenceOutput, ProjectionCatalog, decode_projected_sentences, document_field,
-    document_labels, document_metadata, project_occurrences, project_occurrences_with_provenance,
-    provenance,
+    DocumentMetadata, OccurrenceOutput, ProjectionCatalog, SentenceProjection, project_occurrences,
+    project_occurrences_with_provenance, provenance,
 };
 
 use run_update::RunUpdate;
@@ -85,7 +85,7 @@ pub(crate) fn routes() -> Router<RequestStore> {
         .route("/runs/{id}/occurrence", get(occurrence))
         .route(
             "/runs/{id}/export",
-            get(export).layer(tower_http::compression::CompressionLayer::new()),
+            get(export::download).layer(tower_http::compression::CompressionLayer::new()),
         )
 }
 
@@ -198,13 +198,28 @@ impl From<&AttemptPhase> for RunPhase {
     }
 }
 
-/// One preview row, serialized as `row`.
-#[derive(Clone, PartialEq, Serialize)]
+/// The cache, snapshot and outgoing event share the bytes charged to the preview.
+#[derive(Clone, Serialize)]
 #[serde(transparent)]
 struct PreviewRow {
     #[serde(skip)]
     sequence: u64,
-    row: Value,
+    json: Arc<RawValue>,
+}
+
+impl PreviewRow {
+    fn encode(sequence: u64, row: &Value) -> serde_json::Result<Self> {
+        Ok(Self {
+            sequence,
+            json: to_raw_value(row)?.into(),
+        })
+    }
+
+    fn array_bytes(rows: &[Self]) -> usize {
+        // Compact JSON includes both brackets and one comma between adjacent rows.
+        2 + rows.len().saturating_sub(1)
+            + rows.iter().map(|row| row.json.get().len()).sum::<usize>()
+    }
 }
 
 #[derive(Serialize)]
@@ -304,7 +319,7 @@ async fn completed(
     Ok((snapshot, ready, index))
 }
 
-type LivePreviewCache = HashMap<u64, (Value, usize)>;
+type LivePreviewCache = HashMap<u64, PreviewRow>;
 
 async fn project_run(
     store: &RequestStore,
@@ -366,6 +381,8 @@ async fn project_run_with_cache(
             counts.insert(pattern.name.clone(), pattern.exact_total);
         }
         if let (Some(index), Some(ready)) = (&snapshot.result_index, &current_ready) {
+            let mut decoder =
+                SentenceProjection::new(ready, index.publication_attributes(), INSPECTION_BYTES)?;
             for pattern in &snapshot.patterns {
                 let occurrences = index
                     .scan_after(pattern.key, None, -1, 30)
@@ -374,23 +391,19 @@ async fn project_run_with_cache(
                 let group: Vec<PreviewRow> = occurrences
                     .iter()
                     .zip(
-                        project_occurrences(
-                            ready,
+                        project_occurrences_with_provenance(
+                            &mut decoder,
                             &occurrences,
                             ProjectionCatalog::Completed(snapshot),
-                            index.publication_attributes(),
-                            INSPECTION_BYTES,
                             OccurrenceOutput::Matches,
                         )
-                        .await?,
+                        .await?
+                        .0,
                     )
-                    .map(|(occurrence, row)| PreviewRow {
-                        sequence: occurrence.sequence,
-                        row,
-                    })
-                    .collect();
-                preview_bytes = preview_bytes
-                    .saturating_add(serde_json::to_vec(&group).map_err(unavailable)?.len());
+                    .map(|(occurrence, row)| PreviewRow::encode(occurrence.sequence, &row))
+                    .collect::<serde_json::Result<_>>()
+                    .map_err(unavailable)?;
+                preview_bytes = preview_bytes.saturating_add(PreviewRow::array_bytes(&group));
                 if preview_bytes > PREVIEW_BYTES {
                     break;
                 }
@@ -437,35 +450,28 @@ async fn project_run_with_cache(
                     .get(occurrence.reference.pattern_key.index())
                     .cloned()
                     .unwrap_or_default();
-                let (row, entry_bytes) = if let Some((cached, bytes)) = live_cache
+                let cached = live_cache
                     .as_deref()
-                    .and_then(|cache| cache.get(&occurrence.sequence))
-                {
-                    (cached.clone(), *bytes)
+                    .and_then(|cache| cache.get(&occurrence.sequence));
+                let row = if let Some(cached) = cached {
+                    cached.clone()
                 } else {
-                    let row = projected
+                    let projected = projected
                         .next()
                         .expect("every uncached preview occurrence was projected");
-                    // Matches `serde_json::to_vec(&[row]).len()` (`row` plus `[` and `]`).
-                    let entry_bytes = serde_json::to_vec(&row)
-                        .map_err(unavailable)?
-                        .len()
-                        .saturating_add(2);
-                    if let Some(cache) = live_cache.as_deref_mut()
-                        && preview_bytes.saturating_add(entry_bytes) <= PREVIEW_BYTES
-                    {
-                        cache.insert(occurrence.sequence, (row.clone(), entry_bytes));
-                    }
-                    (row, entry_bytes)
+                    PreviewRow::encode(occurrence.sequence, &projected).map_err(unavailable)?
                 };
-                preview_bytes = preview_bytes.saturating_add(entry_bytes);
+                preview_bytes = preview_bytes
+                    .saturating_add(PreviewRow::array_bytes(std::slice::from_ref(&row)));
                 if preview_bytes > PREVIEW_BYTES {
                     break;
                 }
-                rows.entry(name).or_insert_with(Vec::new).push(PreviewRow {
-                    sequence: occurrence.sequence,
-                    row,
-                });
+                if cached.is_none()
+                    && let Some(cache) = live_cache.as_deref_mut()
+                {
+                    cache.insert(row.sequence, row.clone());
+                }
+                rows.entry(name).or_insert_with(Vec::new).push(row);
             }
         }
     }
@@ -789,6 +795,15 @@ struct Document {
     author: String,
     matches: u64,
 }
+
+impl Document {
+    fn matches_filter(&self, lowercase_query: &str) -> bool {
+        format!("{}\n{}", self.title, self.author)
+            .to_lowercase()
+            .contains(lowercase_query)
+    }
+}
+
 struct Inventory {
     documents: Vec<Document>,
     total: u64,
@@ -868,13 +883,8 @@ async fn document_inventory_unfiltered(
     let mut found = None;
     let mut documents = Vec::with_capacity(page.len());
     for (document, origin) in page.iter().zip(origins.iter()) {
-        let (title, author) = document_labels(origin.as_ref());
-        let item = Document {
-            ordinal: document.ordinal,
-            title,
-            author,
-            matches: document.matches,
-        };
+        let item =
+            DocumentMetadata::new(origin.as_ref()).document(document.ordinal, document.matches);
         if Some(document.ordinal) == selected {
             found = Some(item.clone());
         }
@@ -883,13 +893,10 @@ async fn document_inventory_unfiltered(
     if found.is_none()
         && let Some(sel) = extra_selected
     {
-        let (title, author) = document_labels(origins.last().and_then(Option::as_ref));
-        found = Some(Document {
-            ordinal: sel.ordinal,
-            title,
-            author,
-            matches: sel.matches,
-        });
+        found = Some(
+            DocumentMetadata::new(origins.last().and_then(Option::as_ref))
+                .document(sel.ordinal, sel.matches),
+        );
     }
     Ok(Inventory {
         documents,
@@ -944,16 +951,11 @@ async fn document_inventory_filtered(
         )
         .await?;
         for (document, origin) in batch.iter().zip(origins) {
-            let (title, author) = document_labels(origin.as_ref());
-            if !format!("{title}\n{author}").to_lowercase().contains(&query) {
+            let item =
+                DocumentMetadata::new(origin.as_ref()).document(document.ordinal, document.matches);
+            if !item.matches_filter(&query) {
                 continue;
             }
-            let item = Document {
-                ordinal: document.ordinal,
-                title,
-                author,
-                matches: document.matches,
-            };
             let is_selected = Some(document.ordinal) == selected;
             if is_selected {
                 found = Some(item.clone());
@@ -1061,9 +1063,11 @@ async fn documents(
                 .await?
             }
         };
-        return Ok(Json(
-            json!({"document":document, "previous_document":previous, "next_document":next, "rows":rows}),
-        ));
+        let mut response = json!({
+            "document":document, "previous_document":previous, "next_document":next
+        });
+        response["rows"] = Value::Array(rows);
+        return Ok(Json(response));
     }
     if continuous
         && let Some(selected_doc) = query.document
@@ -1077,10 +1081,9 @@ async fn documents(
             true
         } else {
             let origins = provenance(&ready, &[entry.first_sentence]).await?;
-            let (title, author) = document_labels(origins[0].as_ref());
-            format!("{title}\n{author}")
-                .to_lowercase()
-                .contains(&filter_q.to_lowercase())
+            DocumentMetadata::new(origins[0].as_ref())
+                .document(entry.ordinal, entry.matches)
+                .matches_filter(&filter_q.to_lowercase())
         };
         if admitted {
             after = entry.first_sequence as i64 - 1;
@@ -1105,11 +1108,9 @@ async fn documents(
     )
     .await?;
     let (rows, origins_by_sentence) = project_occurrences_with_provenance(
-        &ready,
+        &mut SentenceProjection::new(&ready, index.publication_attributes(), INSPECTION_BYTES)?,
         &page.rows,
         ProjectionCatalog::Completed(&snapshot),
-        index.publication_attributes(),
-        INSPECTION_BYTES,
         OccurrenceOutput::DocumentPage,
     )
     .await?;
@@ -1129,17 +1130,26 @@ async fn documents(
     for (doc, sentence) in landmark_rows {
         let count = landmark_counts.get(&doc).copied().unwrap_or(0);
         let origin = origins_by_sentence.get(&sentence).and_then(Option::as_ref);
-        let (title, author) = document_labels(origin);
-        landmarks.push(Document {
-            ordinal: doc,
-            title,
-            author,
-            matches: count,
-        });
+        landmarks.push(DocumentMetadata::new(origin).document(doc, count));
     }
-    Ok(Json(
-        json!({"rows":rows,"landmarks":landmarks,"after":after,"start":page.start,"matches_total":page.matches_total,"previous":page.previous,"next":page.next,"document":document,"documents":inventory.documents,"documents_total":inventory.total,"documents_offset":inventory.offset,"selected":inventory.selected,"position":inventory.position,"previous_document":inventory.previous,"next_document":inventory.next}),
-    ))
+    let mut response = json!({
+        "landmarks": landmarks,
+        "after": after,
+        "start": page.start,
+        "matches_total": page.matches_total,
+        "previous": page.previous,
+        "next": page.next,
+        "document": document,
+        "documents": inventory.documents,
+        "documents_total": inventory.total,
+        "documents_offset": inventory.offset,
+        "selected": inventory.selected,
+        "position": inventory.position,
+        "previous_document": inventory.previous,
+        "next_document": inventory.next,
+    });
+    response["rows"] = Value::Array(rows);
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -1176,12 +1186,13 @@ async fn build_sorted_index(
         .await
         .map_err(sort_error)?;
     let schema = ready.artifact.token_schema().map_err(unavailable)?;
-    let attributes: Arc<[_]> = schema
+    let attributes: Vec<_> = schema
         .keys()
         .iter()
         .filter(|key| matches!(key.as_str(), "text" | "surface"))
         .cloned()
         .collect();
+    let mut decoder = SentenceProjection::new(ready, &attributes, INSPECTION_BYTES)?;
     let mut after = -1;
     loop {
         let batch = index
@@ -1190,57 +1201,34 @@ async fn build_sorted_index(
             .map_err(sort_error)?;
         let Some(last) = batch.last() else { break };
         after = last.sequence as i64;
-        let reader = ready
-            .reader()
-            .map_err(unavailable)?
-            .bind(&ready.identity)
-            .ok_or_else(expired)?;
-        let artifact = Arc::clone(&ready.artifact);
-        let pool = Arc::clone(&ready.pool);
-        let schema = schema.clone();
-        let attributes = Arc::clone(&attributes);
         let permit = store.coordinators.acquire_reading_permit().await;
-        let keys = tokio::task::spawn_blocking(move || {
+        let (next_decoder, keys) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let mut sentences: Vec<u64> = batch
-                .iter()
-                .map(|row| row.reference.sentence_index)
-                .collect();
-            sentences.sort_unstable();
-            sentences.dedup();
-            let decoded = decode_projected_sentences(
-                &artifact,
-                &reader,
-                pool,
-                &schema,
-                &attributes,
-                sentences,
-                INSPECTION_BYTES,
-            )?;
+            let decoded =
+                decoder.decode(projection::sentence_ordinals(&batch), |words, _| words)?;
             let collator = icu_collator::Collator::try_new(
                 icu_locale::locale!("ja").into(),
                 Default::default(),
             )
             .map_err(|error| error.to_string())?;
-            batch
+            let keys = batch
                 .into_iter()
                 .map(|row| {
                     let mut key = Vec::new();
-                    if let Some((sentence, _)) = decoded
-                        .get(&row.reference.sentence_index)
-                        .and_then(Option::as_ref)
-                    {
+                    if let Some(sentence) = decoded.get(&row.reference.sentence_index) {
                         let sort_text =
                             concordance_sort_text(sentence, row.reference.span, scope.order)?;
                         let Ok(()) = collator.write_sort_key_to(&sort_text, &mut key);
                     }
                     Ok((row.sequence, key))
                 })
-                .collect::<std::result::Result<Vec<_>, String>>()
+                .collect::<std::result::Result<Vec<_>, String>>()?;
+            Ok::<_, String>((decoder, keys))
         })
         .await
         .map_err(unavailable)?
         .map_err(unavailable)?;
+        decoder = next_decoder;
         sorted.append(&keys).await.map_err(sort_error)?;
     }
     sorted.finish().await.map_err(sort_error)?;
@@ -1336,15 +1324,16 @@ async fn sorted_documents(
         OccurrenceOutput::DocumentPage,
     )
     .await?;
-    Ok(Json(json!({
-        "rows": rows,
+    let mut response = json!({
         "after": page.start,
         "start": page.start,
         "matches_total": page.matches_total,
         "previous": page.previous,
         "next": page.next,
         "document": query.document,
-    })))
+    });
+    response["rows"] = Value::Array(rows);
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -1356,12 +1345,14 @@ struct WorkSampleQuery {
     after: Option<i64>,
 }
 
-struct WorkGroupPage {
-    ordinal: u64,
+struct SamplePage {
     matches: u64,
     next: Option<u64>,
-    first_sentence: u64,
-    rows: usize,
+}
+
+enum WorkPages {
+    Samples(HashMap<u64, SamplePage>),
+    Results(HashMap<u64, u64>),
 }
 
 async fn work_samples(
@@ -1392,51 +1383,47 @@ async fn work_samples(
     let _permit = store.coordinators.acquire_reading_permit().await;
     let (snapshot, ready, index) = completed(&store, &id).await?;
     let pattern = run_pattern(&snapshot, &query.pattern)?.key;
-    let (documents, total, next) = if let Some(document) = query.document {
-        (vec![document], None, None)
-    } else {
+    let mut pages = HashMap::new();
+    let (occurrences, total, next) = if let Some(document) = query.document {
         let page = index
-            .documents(pattern, offset, WORKS_PER_PAGE)
+            .page(pattern, Some(document), after, per_work)
             .await
             .map_err(unavailable)?;
-        let end = offset + page.documents.len() as u64;
-        (
-            page.documents
-                .iter()
-                .map(|document| document.ordinal)
-                .collect(),
-            Some(page.total),
-            (end < page.total).then_some(end),
-        )
-    };
-    let mut pages = Vec::with_capacity(documents.len());
-    let mut occurrences = Vec::new();
-    for ordinal in documents {
-        let page = index
-            .page(pattern, Some(ordinal), after, per_work)
-            .await
-            .map_err(unavailable)?;
-        if let Some(first) = page.rows.first() {
-            pages.push(WorkGroupPage {
-                ordinal,
+        pages.insert(
+            document,
+            SamplePage {
                 matches: page.matches_total,
                 next: page.next,
-                first_sentence: first.reference.sentence_index,
-                rows: page.rows.len(),
-            });
-            occurrences.extend(page.rows);
+            },
+        );
+        (page.rows, None, None)
+    } else {
+        let total = index.document_count(pattern).await.map_err(unavailable)?;
+        let samples = index
+            .document_samples(pattern, offset, WORKS_PER_PAGE, per_work)
+            .await
+            .map_err(unavailable)?;
+        let mut rows = Vec::with_capacity(samples.len());
+        for (matches, row) in samples {
+            // The final sampled sequence is the cursor for the next page of this work.
+            let next = (matches > per_work as u64).then_some(row.sequence);
+            pages.insert(row.document_ordinal, SamplePage { matches, next });
+            rows.push(row);
         }
-    }
+        let end = offset + pages.len() as u64;
+        (rows, Some(total), (end < total).then_some(end))
+    };
     let groups = project_work_groups(
         &ready,
         &snapshot,
         &index,
         &occurrences,
-        pages,
-        OccurrenceOutput::WorkSamples,
+        WorkPages::Samples(pages),
     )
     .await?;
-    Ok(Json(json!({"groups":groups,"total":total,"next":next})))
+    let mut response = json!({"total":total,"next":next});
+    response["groups"] = Value::Array(groups);
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -1476,46 +1463,28 @@ async fn work_results(
     } else {
         index.document_count(pattern).await.map_err(unavailable)?
     };
-    let mut pages: Vec<_> = page
-        .rows
-        .chunk_by(|left, right| left.document_ordinal == right.document_ordinal)
-        .filter_map(|rows| {
-            rows.first().map(|first| WorkGroupPage {
-                ordinal: first.document_ordinal,
-                matches: 0,
-                next: None,
-                first_sentence: first.reference.sentence_index,
-                rows: rows.len(),
-            })
-        })
-        .collect();
-    let documents = pages.iter().map(|page| page.ordinal).collect::<Vec<_>>();
+    let mut documents: Vec<_> = page.rows.iter().map(|row| row.document_ordinal).collect();
+    documents.dedup();
     let counts = index
         .document_matches(pattern, &documents)
         .await
         .map_err(unavailable)?;
-    for group in &mut pages {
-        group.matches = counts
-            .get(&group.ordinal)
-            .copied()
-            .ok_or_else(|| unavailable("result index has no count for a represented work"))?;
-    }
     let groups = project_work_groups(
         &ready,
         &snapshot,
         &index,
         &page.rows,
-        pages,
-        OccurrenceOutput::WorkResults,
+        WorkPages::Results(counts),
     )
     .await?;
-    Ok(Json(json!({
-        "groups":groups,
+    let mut response = json!({
         "total":total,
         "start":page.start,
         "next":page.next,
         "previous":page.previous
-    })))
+    });
+    response["groups"] = Value::Array(groups);
+    Ok(Json(response))
 }
 
 async fn project_work_groups(
@@ -1523,191 +1492,46 @@ async fn project_work_groups(
     snapshot: &CompletedSnapshot,
     index: &ResultIndex,
     occurrences: &[ResultOccurrence],
-    pages: Vec<WorkGroupPage>,
-    projection: OccurrenceOutput,
+    pages: WorkPages,
 ) -> Result<Vec<Value>> {
-    let include_work_cursor = matches!(projection, OccurrenceOutput::WorkSamples);
+    let projection = match pages {
+        WorkPages::Samples(_) => OccurrenceOutput::WorkSamples,
+        WorkPages::Results(_) => OccurrenceOutput::WorkResults,
+    };
     let (projected, origins_by_sentence) = project_occurrences_with_provenance(
-        ready,
+        &mut SentenceProjection::new(ready, index.publication_attributes(), INSPECTION_BYTES)?,
         occurrences,
         ProjectionCatalog::Completed(snapshot),
-        index.publication_attributes(),
-        INSPECTION_BYTES,
         projection,
     )
     .await?;
     let mut rows = projected.into_iter();
-    Ok(pages
-        .into_iter()
-        .map(|page| {
-            let origin = origins_by_sentence
-                .get(&page.first_sentence)
-                .and_then(Option::as_ref);
-            let (title, author) = document_labels(origin);
-            let edition = document_field(document_metadata(origin).as_ref(), "orthographic_style");
-            let document = Document {
-                ordinal: page.ordinal,
-                title,
-                author,
-                matches: page.matches,
-            };
-            let rows: Vec<_> = rows.by_ref().take(page.rows).collect();
-            let mut group = json!({"document":document,"edition":edition,"rows":rows});
-            if include_work_cursor {
-                group["next"] = json!(page.next);
-            }
-            group
-        })
-        .collect())
-}
-
-/// One record of a `lingrep.question-results/v2` export.
-#[derive(Serialize)]
-struct QuestionResults {
-    schema: &'static str,
-    #[serde(flatten)]
-    event: QuestionResultsEvent,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-enum QuestionResultsEvent {
-    Run(Value),
-    Match(Value),
-    Complete(Value),
-}
-
-impl QuestionResults {
-    const fn new(event: QuestionResultsEvent) -> Self {
-        Self {
-            schema: "lingrep.question-results/v2",
-            event,
+    let mut groups = Vec::new();
+    for chunk in occurrences.chunk_by(|a, b| a.document_ordinal == b.document_ordinal) {
+        let first = &chunk[0];
+        let ordinal = first.document_ordinal;
+        let origin = origins_by_sentence
+            .get(&first.reference.sentence_index)
+            .and_then(Option::as_ref);
+        let metadata = DocumentMetadata::new(origin);
+        let (matches, cursor) = match &pages {
+            WorkPages::Samples(samples) => samples
+                .get(&ordinal)
+                .map(|page| (page.matches, Some(page.next))),
+            WorkPages::Results(counts) => counts.get(&ordinal).map(|&count| (count, None)),
         }
-    }
-}
-
-fn slim_exported_match(row: &mut Value) {
-    for side in ["left_context", "right_context"] {
-        for token in row[side].as_array_mut().into_iter().flatten() {
-            let Some(token) = token.as_object_mut() else {
-                continue;
-            };
-            token.remove("index");
-            if let Some(attributes) = token.get_mut("attributes").and_then(Value::as_object_mut)
-                && attributes.contains_key("surface")
-                && attributes.get("surface") == attributes.get("text")
-            {
-                attributes.remove("text");
-            }
+        .ok_or_else(|| unavailable("result index has no count for a represented work"))?;
+        let mut group = json!({
+            "document":metadata.document(ordinal, matches),
+            "edition":metadata.field("orthographic_style"),
+        });
+        if let Some(next) = cursor {
+            group["next"] = json!(next);
         }
+        group["rows"] = Value::Array(rows.by_ref().take(chunk.len()).collect());
+        groups.push(group);
     }
-}
-
-async fn export(State(store): State<RequestStore>, Path(id): Path<String>) -> Result<Response> {
-    let (snapshot, ready, index) = {
-        let _permit = store.coordinators.acquire_reading_permit().await;
-        completed(&store, &id).await?
-    };
-    let coordinators = store.coordinators.clone();
-    let mut data = json!({"analysis_identity":lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes()),"source":snapshot.source});
-    if let Some(vectors) = &snapshot.vectors_binding {
-        data["vectors_blake3"] = json!(vectors.digest.to_hex().as_str());
-    }
-    let prefix = vec![QuestionResults::new(QuestionResultsEvent::Run(data))];
-    let stream = futures::stream::try_unfold(
-        (
-            snapshot,
-            ready,
-            index,
-            -1_i64,
-            Some(prefix),
-            coordinators,
-        ),
-        |(snapshot, ready, index, cursor, prefix, coordinators)| async move {
-            if cursor == i64::MAX {
-                return Ok(None);
-            }
-            let (rows, next, finished) = if let Some(prefix) = prefix {
-                (prefix, cursor, false)
-            } else {
-                // Release the read permit before yielding each page to the HTTP stream.
-                let _permit = coordinators.acquire_reading_permit().await;
-                let page = index
-                    .export_page(cursor, 16)
-                    .await
-                    .map_err(std::io::Error::other)?;
-                if page.is_empty() {
-                    (
-                        vec![QuestionResults::new(QuestionResultsEvent::Complete(json!({
-                            "analysis_identity": lingrep_corpus::format_identity(ready.artifact.analysis_identity().as_bytes()),
-                            "counters": {
-                                "matches_found": snapshot.patterns.iter().map(|p| p.exact_total).sum::<u64>()
-                            }
-                        })))],
-                        cursor,
-                        true,
-                    )
-                } else {
-                    let next = page.last().expect("nonempty page").sequence as i64;
-                    let values = project_occurrences(
-                        &ready,
-                        &page,
-                        ProjectionCatalog::Completed(&snapshot),
-                        index.publication_attributes(),
-                        usize::MAX,
-                        OccurrenceOutput::Matches,
-                    )
-                    .await
-                    .map_err(|e| std::io::Error::other(e.message().to_owned()))?;
-                    (
-                        values
-                            .into_iter()
-                            .map(|mut row| {
-                                slim_exported_match(&mut row);
-                                QuestionResults::new(QuestionResultsEvent::Match(row))
-                            })
-                            .collect(),
-                        next,
-                        false,
-                    )
-                }
-            };
-            let mut bytes = Vec::new();
-            for row in rows {
-                serde_json::to_writer(&mut bytes, &row).map_err(std::io::Error::other)?;
-                bytes.push(b'\n');
-            }
-            Ok::<_, std::io::Error>(Some((
-                bytes,
-                (
-                    snapshot,
-                    ready,
-                    index,
-                    if finished { i64::MAX } else { next },
-                    None,
-                    coordinators,
-                ),
-            )))
-        },
-    )
-    .inspect(move |item| {
-        if let Err(error) = item {
-            tracing::error!(run = %id, %error, "question result export stream failed");
-        }
-    })
-    .take_while(|item| futures::future::ready(!matches!(item, Ok(bytes) if bytes.is_empty())));
-
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=matches.jsonl",
-            ),
-        ],
-        axum::body::Body::from_stream(stream),
-    )
-        .into_response())
+    Ok(groups)
 }
 
 /// The published definition names of `source` in catalog order, or none when
@@ -1724,32 +1548,6 @@ fn catalog_definitions(source: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn an_exported_match_keeps_only_what_its_span_and_surface_do_not_already_say() {
-        let mut row = serde_json::json!({
-            "span": {"start": 2, "end": 3},
-            "tokens": [{"index": 2, "attributes": {"surface": "猫", "text": "猫"}}],
-            "left_context": [
-                {"index": 0, "attributes": {"surface": "ＡＢ", "text": "ab", "upos": "NOUN"}},
-                {"index": 1, "space_before": true, "attributes": {"surface": "の", "text": "の"}},
-            ],
-            "right_context": [{"index": 3, "attributes": {"text": "。"}}],
-        });
-        super::slim_exported_match(&mut row);
-        assert_eq!(
-            row,
-            serde_json::json!({
-                "span": {"start": 2, "end": 3},
-                "tokens": [{"index": 2, "attributes": {"surface": "猫", "text": "猫"}}],
-                "left_context": [
-                    {"attributes": {"surface": "ＡＢ", "text": "ab", "upos": "NOUN"}},
-                    {"space_before": true, "attributes": {"surface": "の"}},
-                ],
-                "right_context": [{"attributes": {"text": "。"}}],
-            })
-        );
-    }
-
     #[test]
     fn compile_diagnostics_serialize_as_diagnostic_v1_records() {
         let lines = |source: &str| {
@@ -1901,7 +1699,7 @@ mod tests {
         use crate::server_context::ServerContext;
         use crate::snapshot::{MatchRef, PatternKey};
 
-        let docs = 250usize;
+        let docs = 300usize;
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("parity.lingcorpus");
         let mut builder = CorpusBuilder::begin(
@@ -2091,6 +1889,46 @@ mod tests {
             );
         }
         assert_eq!(batched, single);
+
+        let mut decoder =
+            super::SentenceProjection::new(&ready, &pub_attrs, super::INSPECTION_BYTES)
+                .ok()
+                .unwrap();
+        for (range, blocks) in [
+            (5..10, 1),
+            (0..6, 1),
+            (260..267, 2),
+            (256..260, 2),
+            (1..3, 3),
+        ] {
+            let input = &occurrences[range];
+            let catalog = || super::ProjectionCatalog::Live {
+                patterns: &patterns,
+                captures: &[],
+            };
+            let (shared, _) = super::project_occurrences_with_provenance(
+                &mut decoder,
+                input,
+                catalog(),
+                super::OccurrenceOutput::Matches,
+            )
+            .await
+            .ok()
+            .unwrap();
+            let fresh = super::project_occurrences(
+                &ready,
+                input,
+                catalog(),
+                &pub_attrs,
+                super::INSPECTION_BYTES,
+                super::OccurrenceOutput::Matches,
+            )
+            .await
+            .ok()
+            .unwrap();
+            assert_eq!(shared, fresh);
+            assert_eq!(decoder.decoded_blocks(), blocks);
+        }
 
         // 2. Unfiltered and filtered document_inventory cover auto-page jump, clamped offset, unaligned offset, and absent selection.
         for q in ["", "著者_1", "作品_é", "該当なし"] {

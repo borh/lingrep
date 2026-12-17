@@ -282,11 +282,7 @@ fn describe_is_derived_from_the_public_parser_surface() {
         .args(["describe", "matches", "--json"])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let record = &parse_jsonl(&output.stdout)[0];
     assert_eq!(record["schema"], "lingrep.capabilities/v1");
     assert_eq!(record["data"]["command"], "matches");
@@ -415,11 +411,7 @@ fn explain_reports_the_default_cache_without_traversing_the_root() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let record = &parse_jsonl(&output.stdout)[0];
     assert_eq!(record["schema"], "lingrep.invocation/v1");
     assert_eq!(record["data"]["input_kind"], "direct");
@@ -612,11 +604,7 @@ fn doctor_binding_probe_names_unavailable_attributes() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let catalog = temp.path().join("unidic.lx");
     std::fs::write(&catalog, "p := [unidic.pos1=名詞].\n").unwrap();
 
@@ -630,11 +618,7 @@ fn doctor_binding_probe_names_unavailable_attributes() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = parse_jsonl(&output.stdout);
     let probes = records[0]["data"]["probes"].as_array().unwrap();
     let binding = probes
@@ -697,11 +681,7 @@ fn explicit_dictionary_overrides_a_broken_environment_binding() {
         .arg(&dictionary)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let records = parse_jsonl(&output.stdout);
     let probe = &records[0]["data"]["probes"][0];
     assert_eq!(probe["ok"], true);
@@ -738,11 +718,7 @@ fn doctor_corpus_is_bounded_open_not_full_verification() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        doctor.status.success(),
-        "{}",
-        String::from_utf8_lossy(&doctor.stderr)
-    );
+    crate::support::assert_success(&doctor);
 
     let verify = lingrep_without_dictionary()
         .args(["corpus", "inspect", "--verify", "--json"])
@@ -771,11 +747,7 @@ fn conllu_artifact(directory: &std::path::Path) -> std::path::PathBuf {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     artifact
 }
 
@@ -1003,11 +975,7 @@ fn plans_validate_only_the_resources_of_the_selected_analyzer() {
         .env("LINGREP_DICTIONARY_PATH", temp.path().join("missing.dic"))
         .output()
         .unwrap();
-    assert!(
-        sudachi.status.success(),
-        "{}",
-        String::from_utf8_lossy(&sudachi.stderr)
-    );
+    crate::support::assert_success(&sudachi);
     assert_eq!(
         parse_jsonl(&sudachi.stdout)[0]["data"]["dictionary_path"],
         dictionary.display().to_string()
@@ -1031,11 +999,7 @@ fn plans_validate_only_the_resources_of_the_selected_analyzer() {
             .unwrap()
     };
     let cached = cached_plan(&directory);
-    assert!(
-        cached.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cached.stderr)
-    );
+    crate::support::assert_success(&cached);
     let data = &parse_jsonl(&cached.stdout)[0]["data"];
     assert_eq!(data["input_kind"], "cached");
     assert_eq!(data["dictionary_path"], dictionary.display().to_string());
@@ -1060,11 +1024,7 @@ fn plans_validate_only_the_resources_of_the_selected_analyzer() {
             .unwrap()
     };
     let build = build_plan(&dictionary);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
     let data = &parse_jsonl(&build.stdout)[0]["data"];
     assert_eq!(data["dictionary_path"], dictionary.display().to_string());
     assert_eq!(data["dictionary_source"], "argument");
@@ -1099,11 +1059,7 @@ fn plans_validate_only_the_resources_of_the_selected_analyzer() {
         .env("LINGREP_DICTIONARY_PATH", temp.path().join("missing.dic"))
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     assert!(parse_jsonl(&output.stdout)[0]["data"]["dictionary_path"].is_null());
 }
 

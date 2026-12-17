@@ -76,6 +76,7 @@ pub enum OrchestrateError {
         expected: String,
         found: String,
     },
+    CalibrationRequiresWall,
     CommandTemplateMissing,
     MalformedOutputDigest {
         value: String,
@@ -204,6 +205,9 @@ impl std::fmt::Display for OrchestrateError {
                  characters, which is what `lingrep-perf digest-stream` prints — an empty or \
                  truncated value means the hasher did not finish, and recording it would \
                  compare a run against nothing."
+            ),
+            Self::CalibrationRequiresWall => formatter.write_str(
+                "A/A calibration requires --primary-metric wall. Select CPU or memory on the comparison instead.",
             ),
             Self::CommandTemplateMissing => write!(
                 formatter,
@@ -777,6 +781,9 @@ pub fn declare_with_catalog_corpora(
     }
     let mut catalogs = campaign_catalogs();
     if declaration.calibration_wall_tolerance_pct.is_some() {
+        if declaration.primary_metric != Metric::Wall {
+            return Err(OrchestrateError::CalibrationRequiresWall);
+        }
         catalogs.retain(|catalog| catalog.path == declaration.primary_catalog);
         // A default corpus maps every tracked catalog; a calibration measures
         // only the primary, so the other entries have no run to resolve.
@@ -950,12 +957,15 @@ pub fn record(
     execution: &Execution<'_>,
     output: &OutputIdentity<'_>,
 ) -> Result<Observation, OrchestrateError> {
-    let text = String::from_utf8_lossy(&read(path)?).into_owned();
+    let invalid = |cause: String| OrchestrateError::NotACampaign {
+        path: path.to_path_buf(),
+        cause,
+    };
     let mut campaign: Campaign =
-        serde_json::from_str(&text).map_err(|cause| OrchestrateError::NotACampaign {
-            path: path.to_path_buf(),
-            cause: cause.to_string(),
-        })?;
+        serde_json::from_slice(&read(path)?).map_err(|error| invalid(error.to_string()))?;
+    campaign
+        .verify_seal()
+        .map_err(|error| invalid(error.to_string()))?;
 
     let declared_arm = campaign.manifest.arms.get(measurement.arm);
     let binary_digest = digest_file(execution.binary)?;

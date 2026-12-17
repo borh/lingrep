@@ -24,11 +24,7 @@ fn neighbors(table: &Path, word: &str, extra: &[&str]) -> Vec<Value> {
         .arg(word)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     assert!(
         events
@@ -109,11 +105,7 @@ fn the_printed_set_is_a_definition_whose_members_are_the_table_values() {
         .args(["--min-similarity", "0.9", "--name", "NEAR", "plain"])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let definition = String::from_utf8(output.stdout).unwrap();
     let catalog = write(
         directory.path(),

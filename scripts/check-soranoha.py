@@ -110,14 +110,24 @@ def check_web(binary, corpus, table, catalog, scratch):
                 "catalog": pair["catalog"],
                 "pattern": "particle",
             }
-            answer = json.loads(
-                get(
-                    "/api/frequency?"
-                    + urllib.parse.urlencode(params | {"where": SCOPE})
-                )
-            )
-            assert answer["status"] == "ok" and answer["occurrences"] > 0, answer
-            assert answer["documents_admitted"] > 0, answer
+
+            def frequency(**filters):
+                query = urllib.parse.urlencode(params | filters)
+                reply = json.loads(get("/api/frequency?" + query))
+                assert reply["status"] == "ok", reply
+                return reply
+
+            answer = frequency(where=SCOPE)
+            assert answer["occurrences"] > 0 and answer["documents_admitted"] > 0, answer
+            total = frequency()["documents_admitted"]
+            exclude = json.dumps({"ndc": {"m": "out", "v": ["914"]}})
+            start = time.perf_counter()
+            other = frequency(w=exclude)
+            elapsed = time.perf_counter() - start
+            missing = other["kept"]["ndc"]["excluded_missing_field_documents"]
+            admitted = answer["documents_admitted"] + other["documents_admitted"]
+            assert admitted + missing == total, (admitted, missing, total)
+            print(f"NDC exclusion across {total:,} documents took {elapsed * 1000:.2f} ms")
             for path in ["/", "/frequencies", "/compare"]:
                 assert get(path), path
             form = urllib.parse.urlencode(

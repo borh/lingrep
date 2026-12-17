@@ -389,6 +389,11 @@ permutation. An operand cannot reference a sibling's capture; captures
 established before the construct remain available. The permutation count is
 bounded by the expansion-work compile budget, not by a fixed token distance.
 
+At match time, broad operands can produce many placements for the same
+span. If candidate generation exhausts the sentence budget, the query
+fails with `candidate_search_limit`. Narrow the operand predicates to
+reduce the number of placements.
+
 ### Intersection (`&`)
 
 Between expressions, `&` is intersection: `E1 & E2` matches where every operand

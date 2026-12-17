@@ -225,7 +225,7 @@ fn parse(text: &str) -> Result<BTreeMap<String, KeyEntry>, String> {
     for (qualified, entry) in file.keys {
         let key = qualified
             .strip_prefix(DOCUMENT_SCOPE)
-            .filter(|key| crate::frequency::writable_key(key))
+            .filter(|key| lingrep_core::scope::document_selector(key).is_some())
             .ok_or_else(|| {
                 format!("{qualified:?} is not a document key such as {DOCUMENT_SCOPE}author")
             })?;

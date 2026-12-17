@@ -342,7 +342,6 @@ pub(crate) struct ResolvedCorpusSource {
     pub(crate) run: QueryRunFacts,
     pub(crate) scope: QueryScope,
     pub(crate) provenance: Option<Arc<BlockingProvenance>>,
-    pub(crate) is_prepared: bool,
     pub(crate) pretokenized_conllu: bool,
 }
 
@@ -354,7 +353,6 @@ pub(crate) struct BoundTokenStream {
     pub(crate) schema: TokenSchema,
     pub(crate) run: QueryRunFacts,
     pub(crate) scope: QueryScope,
-    pub(crate) is_prepared: bool,
 }
 
 impl ResolvedCorpusSource {
@@ -402,7 +400,6 @@ impl ResolvedCorpusSource {
             schema: self.schema,
             run: self.run,
             scope: self.scope,
-            is_prepared: self.is_prepared,
         })
     }
 }
@@ -635,7 +632,6 @@ impl OpenedPreparedCorpus {
             analysis: ResolvedAnalysis::Tokenized(schema.clone()),
             schema,
             run,
-            is_prepared: true,
             pretokenized_conllu,
         })
     }
@@ -819,7 +815,6 @@ impl OpenedDirectCorpus<'_> {
             ),
             schema,
             run,
-            is_prepared: false,
             pretokenized_conllu: format == CorpusFormat::Conllu,
         })
     }

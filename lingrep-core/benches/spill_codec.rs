@@ -23,9 +23,10 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+use std::hint::black_box;
 use std::sync::Arc;
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use lingrep_core::spill::{SortedRunCounts, SpillPolicy, TempBudget};
 
 /// Small pending caps force many level-0 runs and multi-level compaction.

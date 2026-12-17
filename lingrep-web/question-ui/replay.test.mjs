@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runningSnapshot } from './model.js';
-import { RunReplay, SearchHistory } from './state.mjs';
+import { RunReplay, SearchHistory, historyRun } from './state.mjs';
 
 const start = runningSnapshot('run', {dataset:'gsd', source:'p := [].', where:''});
 const word = sequence => ({pattern:'p', sequence, surface:'日本'});
@@ -43,13 +43,41 @@ test('session replay stores progress without duplicating the preview and reads o
   replay.record(final,false);
   const saved = replay.serialize();
   assert.ok(!saved.includes('日本'));
-  for (const value of [saved,JSON.stringify({...JSON.parse(saved),final})]) {
+  const legacy = [partial,final].map(({id,phase,received,counts,version,definitions}) =>
+    ({id,phase,received,counts,version,definitions}));
+  for (const value of [saved,JSON.stringify({frames:legacy,final})]) {
     const restored = RunReplay.restore(final,value);
     assert.deepEqual(restored.at(0),partial);
     assert.deepEqual(restored.at(1),final);
   }
   for (const value of [null,'{','{}',saved.replaceAll('run"', 'other"')]) {
     assert.equal(RunReplay.restore(final,value).length,0);
+  }
+});
+
+test('a restored replay never borrows future matches or rows from a different preview', () => {
+  const replay = new RunReplay();
+  const prior = frame(1,3,[word(90)]);
+  const partial = frame(2,4,[word(10)]);
+  const final = {...frame(3,7,[word(10),word(20)]),phase:'complete'};
+  replay.record(prior,false);
+  replay.record(partial,true);
+  replay.record(final,false);
+  const restored = RunReplay.restore(final,replay.serialize());
+  assert.deepEqual(restored.at(1),partial);
+  assert.deepEqual(restored.at(0),{...prior,rows:{}});
+  assert.deepEqual(restored.at(2),final);
+  assert.deepEqual(replay.at(0),prior);
+});
+
+test('invalid saved preview lengths cannot point outside the completed run', () => {
+  const replay = new RunReplay();
+  const final = {...frame(1,1,[word(1)]),phase:'complete'};
+  replay.record(final,false);
+  const saved = JSON.parse(replay.serialize());
+  for (const lengths of [null, [], {p:-1}, {p:0.5}, {other:1}, {constructor:1}]) {
+    saved.frames[0].lengths = lengths;
+    assert.equal(RunReplay.restore(final,JSON.stringify(saved)).length,0);
   }
 });
 
@@ -123,7 +151,8 @@ test('seeking, stopping and starting a search interrupt pending replay frames', 
     const playback = history.play(()=>rendered.push(history.current.phase));
     assert.equal(history.replaying,true);
     assert.deepEqual(history.current,partial);
-    if (change==='seek') history.seek(1);
+    assert.equal(historyRun(history,final.id),history.current);
+    if (change==='seek') history.seek(0);
     if (change==='stop') history.stopReplay();
     if (change==='search') history.start('replacement',start);
     const expected = history.current;
@@ -132,6 +161,7 @@ test('seeking, stopping and starting a search interrupt pending replay frames', 
     assert.deepEqual(rendered,['running']);
     assert.equal(history.current,expected);
     assert.equal(history.replaying,change==='seek');
+    assert.equal(history.replayIndex,change==='seek'?0:null);
     assert.equal(history.completed,final);
   }
 });
@@ -144,12 +174,13 @@ test('playback displays progress and leaves the completed result selected', asyn
   const final = {...first,phase:'complete',received:2};
   history.accept(final,false);
   const renders = [];
-  const done = history.play(()=>renders.push([history.current.phase,history.replaying]));
+  const done = history.play(()=>renders.push([history.current.phase,history.replayIndex]));
   t.mock.timers.tick(700);
   await Promise.resolve();
   t.mock.timers.tick(700);
   await done;
-  assert.deepEqual(renders,[['running',true],['complete',true],['complete',false]]);
-  assert.deepEqual(history.current,final);
+  assert.equal(history.completed,final);
+  assert.equal(history.current,final);
+  assert.deepEqual(renders,[['running',0],['complete',1],['complete',null]]);
   assert.equal(history.recorded.length,2);
 });

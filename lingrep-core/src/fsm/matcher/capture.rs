@@ -32,7 +32,7 @@ impl CapturePlan {
             matched.captures = self
                 .0
                 .extract(
-                    budget.output,
+                    budget,
                     predicates,
                     tokens,
                     matched.start,

@@ -930,12 +930,11 @@ fn export_documents(
         }
         let entry = u32::try_from(entry)
             .map_err(|_| CliError::Corpus("count table entry ID exceeds u32".into()))?;
-        let (documents, counts) = table.entry_documents(entry).map_err(table_error)?;
-        for (document, count) in documents.iter().zip(counts) {
+        for row in table.entry_document_counts(entry).map_err(table_error)? {
             if terminal.cancellation().is_cancelled() {
                 return Ok(CommandOutcome::Cancelled);
             }
-            let id = table.document_ids()[*document as usize];
+            let id = table.document_ids()[row.position.index()];
             if admits(id) {
                 emit_buffered(
                     &mut writer,
@@ -943,7 +942,7 @@ fn export_documents(
                     TableEvent::Cell(TableCell {
                         document_id: id,
                         entry,
-                        count: u64::from(*count),
+                        count: u64::from(row.occurrences),
                     }),
                 )?;
                 cells += 1;

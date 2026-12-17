@@ -9,15 +9,15 @@ use lingrep_core::execution::{
     ExecutionBatch, ExecutionLimits, SentenceBatchSource, TokenizedAdmission,
 };
 use lingrep_core::fsm::LexicalProjectedKeyValue;
-use lingrep_core::token_match::BoundTokenSentence;
-use lingrep_corpus::SentenceProvenance;
+use lingrep_core::token_match::{AttributeKey, BoundTokenSentence};
+use lingrep_corpus::{PreparedSentenceSource, SentenceProvenance};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Result, expired, invalid, unavailable};
+use super::{Result, invalid, unavailable};
 use crate::corpus_runtime::ReadyCorpus;
 use crate::graph_binding_view::GraphBindingView;
-use crate::question_corpus::{TokenRow, token_rows_for_keys};
+use crate::question_corpus::token_rows_for_keys;
 use crate::result_index::ResultOccurrence;
 use crate::snapshot::{CaptureDescriptor, CompletedSnapshot};
 
@@ -32,34 +32,45 @@ pub(super) async fn provenance(
         .await
         .map_err(unavailable)
 }
-pub(super) fn document_metadata(provenance: Option<&SentenceProvenance>) -> Option<Value> {
-    let text = provenance?.rich.metadata_json.as_deref()?;
-    serde_json::from_str(text).ok()
+
+pub(super) struct DocumentMetadata<'a> {
+    source: &'a str,
+    fields: Option<Value>,
 }
 
-pub(super) fn document_field(metadata: Option<&Value>, key: &str) -> String {
-    metadata
-        .and_then(|value| value.get(key))
-        .map_or_default(|value| {
-            value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned)
-        })
-}
+impl<'a> DocumentMetadata<'a> {
+    pub(super) fn new(origin: Option<&'a SentenceProvenance>) -> Self {
+        Self {
+            source: origin.map_or("", |p| &*p.location.source_name),
+            fields: origin
+                .and_then(|p| p.rich.metadata_json.as_deref())
+                .and_then(|text| serde_json::from_str(text).ok()),
+        }
+    }
 
-pub(super) fn document_labels(provenance: Option<&SentenceProvenance>) -> (String, String) {
-    let metadata = document_metadata(provenance);
-    let source_name = provenance.map_or("", |p| &*p.location.source_name);
-    let title = document_field(metadata.as_ref(), "title");
-    let title = if title.trim().is_empty() {
-        document_field(metadata.as_ref(), "newdoc_id")
-    } else {
-        title
-    };
-    (
-        crate::document_label::document_title(title, source_name),
-        document_field(metadata.as_ref(), "author"),
-    )
+    pub(super) fn field(&self, key: &str) -> String {
+        self.fields
+            .as_ref()
+            .and_then(|value| value.get(key))
+            .map_or_default(|value| {
+                value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned)
+            })
+    }
+
+    pub(super) fn document(&self, ordinal: u64, matches: u64) -> super::Document {
+        let mut title = self.field("title");
+        if title.trim().is_empty() {
+            title = self.field("newdoc_id");
+        }
+        super::Document {
+            ordinal,
+            matches,
+            title: crate::document_label::document_title(title, self.source),
+            author: self.field("author"),
+        }
+    }
 }
 
 pub(super) enum OccurrenceOutput {
@@ -123,82 +134,157 @@ fn work_location(
     }
 }
 
-type DecodedSentences = HashMap<u64, Option<(BoundTokenSentence, Vec<TokenRow>)>>;
+pub(super) fn sentence_ordinals(occurrences: &[ResultOccurrence]) -> Vec<u64> {
+    let mut ordinals: Vec<_> = occurrences
+        .iter()
+        .map(|row| row.reference.sentence_index)
+        .collect();
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    ordinals
+}
 
-pub(super) fn decode_projected_sentences(
-    artifact: &lingrep_corpus::CorpusArtifact,
-    reader: &crate::corpus_runtime::BoundCorpusReader,
-    pool: Arc<rayon::ThreadPool>,
-    schema: &lingrep_core::token_match::TokenSchema,
-    attributes: &[lingrep_core::token_match::AttributeKey],
-    unique_sentences: Vec<u64>,
+/// A single question response can read many pattern pages. The source keeps
+/// one partially decoded block and is bound to this corpus and column set.
+pub(super) struct SentenceProjection {
+    ready: ReadyCorpus,
+    attributes: Arc<[AttributeKey]>,
     max_sentence_bytes: usize,
-) -> std::result::Result<DecodedSentences, String> {
-    let mut decoded_map = HashMap::with_capacity(unique_sentences.len());
-    if unique_sentences.is_empty() {
-        return Ok(decoded_map);
+    source: Option<Box<PreparedSentenceSource>>,
+}
+
+impl SentenceProjection {
+    pub(super) fn new(
+        ready: &ReadyCorpus,
+        keys: &[AttributeKey],
+        max_sentence_bytes: usize,
+    ) -> Result<Self> {
+        let schema = ready.artifact.token_schema().map_err(unavailable)?;
+        let attributes = keys
+            .iter()
+            .filter(|key| schema.kind_for_key(key).is_some())
+            .cloned()
+            .collect();
+        Ok(Self {
+            ready: ready.clone(),
+            attributes,
+            max_sentence_bytes,
+            source: None,
+        })
     }
-    if unique_sentences
-        .last()
-        .is_some_and(|&ordinal| ordinal >= artifact.sentence_count())
-    {
-        return Err("sentence ordinal is outside the corpus".into());
+
+    #[cfg(test)]
+    pub(super) fn decoded_blocks(&self) -> usize {
+        self.source
+            .as_ref()
+            .map_or(0, |source| source.decoded_block_count())
     }
-    if unique_sentences.len() == 1 {
-        let ordinal = unique_sentences[0];
-        let sentence = reader
-            .sentence_projection_bounded(ordinal, attributes, max_sentence_bytes)
+
+    pub(super) fn decode<T>(
+        &mut self,
+        unique_sentences: Vec<u64>,
+        project: impl Fn(BoundTokenSentence, &[AttributeKey]) -> T,
+    ) -> std::result::Result<HashMap<u64, T>, String> {
+        let artifact = &self.ready.artifact;
+        let attributes = &self.attributes;
+        let max_sentence_bytes = self.max_sentence_bytes;
+        let mut decoded_map = HashMap::with_capacity(unique_sentences.len());
+        if unique_sentences.is_empty() {
+            return Ok(decoded_map);
+        }
+        if unique_sentences
+            .last()
+            .is_some_and(|&ordinal| ordinal >= artifact.sentence_count())
+        {
+            return Err("sentence ordinal is outside the corpus".into());
+        }
+        if unique_sentences.len() == 1 {
+            let ordinal = unique_sentences[0];
+            let reader = self
+                .ready
+                .reader()
+                .map_err(|error| error.to_string())?
+                .bind(&self.ready.identity)
+                .ok_or("The corpus is unavailable.")?;
+            let sentence = reader
+                .sentence_projection_bounded(ordinal, attributes, max_sentence_bytes)
+                .map_err(|error| error.to_string())?;
+            if let Some(words) = sentence {
+                decoded_map.insert(ordinal, project(words, attributes));
+            }
+            return Ok(decoded_map);
+        }
+        let mut source = if let Some(source) = self.source.take() {
+            *source
+        } else {
+            let schema = artifact.token_schema().map_err(|error| error.to_string())?;
+            let projection = schema
+                .bind_projection(attributes.iter().cloned())
+                .map_err(|error| error.to_string())?;
+            artifact
+                .bound_sentence_source(&projection)
+                .map_err(|error| error.to_string())?
+                .with_decode_pool(Arc::clone(&self.ready.pool))
+        };
+        let count = unique_sentences.len();
+        source = source
+            .with_ordinal_range(0..artifact.sentence_count())
+            .with_ordinals(unique_sentences)
             .map_err(|error| error.to_string())?;
-        let projected = sentence.map(|sentence| {
-            let rows = token_rows_for_keys(&sentence, attributes);
-            (sentence, rows)
-        });
-        decoded_map.insert(ordinal, projected);
-        return Ok(decoded_map);
-    }
-    let projection = schema
-        .bind_projection(attributes.iter().cloned())
-        .map_err(|error| error.to_string())?;
-    let mut source = artifact
-        .bound_sentence_source(&projection)
-        .map_err(|error| error.to_string())?
-        .with_decode_pool(pool)
-        .with_ordinals(unique_sentences.clone())
-        .map_err(|error| error.to_string())?;
-    let batch_limit = if max_sentence_bytes == usize::MAX {
-        usize::MAX
-    } else {
-        source = source.with_tokenized_admission(TokenizedAdmission::Omit);
-        max_sentence_bytes.max(64 * 1024 * 1024)
-    };
-    let limits = ExecutionLimits {
-        max_stage_sentences: unique_sentences.len().max(1),
-        max_tokenized_bytes: batch_limit,
-        ..ExecutionLimits::default()
-    };
-    while let Some(batch) = source
-        .next_batch(&limits)
-        .map_err(|error| error.to_string())?
-    {
-        if let ExecutionBatch::BoundTokenized { sentences, .. } = batch {
-            for sentence in sentences {
-                let ordinal = sentence.location.corpus_sentence_ordinal;
-                let words = sentence.value.into_words();
-                let within_limit = if max_sentence_bytes == usize::MAX {
-                    true
-                } else {
-                    words.resident_bytes().map_err(|error| error.to_string())? <= max_sentence_bytes
-                };
-                if within_limit {
-                    let rows = token_rows_for_keys(&words, attributes);
-                    decoded_map.insert(ordinal, Some((words, rows)));
-                } else {
-                    decoded_map.insert(ordinal, None);
+        let batch_limit = if max_sentence_bytes == usize::MAX {
+            usize::MAX
+        } else {
+            source = source.with_tokenized_admission(TokenizedAdmission::Omit);
+            max_sentence_bytes.max(64 * 1024 * 1024)
+        };
+        let limits = ExecutionLimits {
+            max_stage_sentences: count,
+            max_tokenized_bytes: batch_limit,
+            ..ExecutionLimits::default()
+        };
+        while let Some(batch) = source
+            .next_batch(&limits)
+            .map_err(|error| error.to_string())?
+        {
+            if let ExecutionBatch::BoundTokenized { sentences, .. } = batch {
+                for sentence in sentences {
+                    let ordinal = sentence.location.corpus_sentence_ordinal;
+                    let words = sentence.value.into_words();
+                    if max_sentence_bytes == usize::MAX
+                        || words.resident_bytes().map_err(|error| error.to_string())?
+                            <= max_sentence_bytes
+                    {
+                        decoded_map.insert(ordinal, project(words, attributes));
+                    }
                 }
             }
         }
+        self.source = Some(Box::new(source));
+        Ok(decoded_map)
     }
-    Ok(decoded_map)
+
+    async fn decode_rows(
+        &mut self,
+        ordinals: Vec<u64>,
+    ) -> Result<HashMap<u64, (BoundTokenSentence, Vec<crate::question_corpus::TokenRow>)>> {
+        let mut worker = Self {
+            ready: self.ready.clone(),
+            attributes: Arc::clone(&self.attributes),
+            max_sentence_bytes: self.max_sentence_bytes,
+            source: self.source.take(),
+        };
+        let (source, decoded) = tokio::task::spawn_blocking(move || {
+            let decoded = worker.decode(ordinals, |words, attributes| {
+                let rows = token_rows_for_keys(&words, attributes);
+                (words, rows)
+            });
+            (worker.source, decoded)
+        })
+        .await
+        .map_err(unavailable)?;
+        self.source = source;
+        decoded.map_err(unavailable)
+    }
 }
 
 fn omitted_preview(mut address: Value) -> Value {
@@ -224,24 +310,16 @@ pub(super) async fn project_occurrences(
     max_sentence_bytes: usize,
     projection: OccurrenceOutput,
 ) -> Result<Vec<Value>> {
-    let (rows, _) = project_occurrences_with_provenance(
-        ready,
-        occurrences,
-        catalog,
-        publication_attributes,
-        max_sentence_bytes,
-        projection,
-    )
-    .await?;
+    let mut decoder = SentenceProjection::new(ready, publication_attributes, max_sentence_bytes)?;
+    let (rows, _) =
+        project_occurrences_with_provenance(&mut decoder, occurrences, catalog, projection).await?;
     Ok(rows)
 }
 
 pub(super) async fn project_occurrences_with_provenance(
-    ready: &ReadyCorpus,
+    decoder: &mut SentenceProjection,
     occurrences: &[ResultOccurrence],
     catalog: ProjectionCatalog<'_>,
-    publication_attributes: &[lingrep_core::token_match::AttributeKey],
-    max_sentence_bytes: usize,
     projection: OccurrenceOutput,
 ) -> Result<(Vec<Value>, HashMap<u64, Option<SentenceProvenance>>)> {
     if occurrences.is_empty() {
@@ -253,46 +331,14 @@ pub(super) async fn project_occurrences_with_provenance(
         | OccurrenceOutput::WorkSamples
         | OccurrenceOutput::WorkResults => Some(32 * 1024 * 1024),
     };
-    let reader = ready
-        .reader()
-        .map_err(unavailable)?
-        .bind(&ready.identity)
-        .ok_or_else(expired)?;
-    let schema = ready.artifact.token_schema().map_err(unavailable)?;
-    let attributes: Arc<[_]> = publication_attributes
-        .iter()
-        .filter(|key| schema.kind_for_key(key).is_some())
-        .cloned()
-        .collect();
-    let mut unique_sentences: Vec<u64> = occurrences
-        .iter()
-        .map(|r| r.reference.sentence_index)
-        .collect();
-    unique_sentences.sort_unstable();
-    unique_sentences.dedup();
-
-    let decode_sentences = unique_sentences.clone();
-    let artifact = Arc::clone(&ready.artifact);
-    let pool = Arc::clone(&ready.pool);
-    let decode_schema = schema.clone();
-    let decode_attributes = Arc::clone(&attributes);
-    let decode_task = tokio::task::spawn_blocking(move || {
-        decode_projected_sentences(
-            &artifact,
-            &reader,
-            pool,
-            &decode_schema,
-            &decode_attributes,
-            decode_sentences,
-            max_sentence_bytes,
-        )
-    });
-    let provenance_task = provenance(ready, &unique_sentences);
-    let (decoded_res, provenance_res) = tokio::join!(decode_task, provenance_task);
-    let origins_vec = provenance_res?;
+    let unique_sentences = sentence_ordinals(occurrences);
+    let ready = decoder.ready.clone();
+    let decode = decoder.decode_rows(unique_sentences.clone());
+    let (decoded, origins) = tokio::join!(decode, provenance(&ready, &unique_sentences));
     let origins_by_sentence: HashMap<u64, Option<SentenceProvenance>> =
-        unique_sentences.into_iter().zip(origins_vec).collect();
-    let decoded_by_sentence = decoded_res.map_err(unavailable)?.map_err(unavailable)?;
+        unique_sentences.into_iter().zip(origins?).collect();
+    let decoded_by_sentence = decoded?;
+    let max_sentence_bytes = decoder.max_sentence_bytes;
     let include_work_location = matches!(
         projection,
         OccurrenceOutput::WorkSamples | OccurrenceOutput::WorkResults
@@ -355,8 +401,7 @@ pub(super) async fn project_occurrences_with_provenance(
             }
             row
         };
-        let Some((decoded, tokens)) = decoded_by_sentence.get(&sentence).and_then(Option::as_ref)
-        else {
+        let Some((decoded, tokens)) = decoded_by_sentence.get(&sentence) else {
             if max_sentence_bytes == usize::MAX {
                 return Err(unavailable(
                     "an indexed sentence could not be loaded for export",

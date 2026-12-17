@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 
 use lingrep_core::execution::CancellationFlag;
 
-use super::{CountTable, CountTableError, DocumentMask, FieldValue, Group, check_cancellation};
+use super::{
+    CountTable, CountTableError, DocumentMask, EntryId, FieldValue, Group, check_cancellation,
+};
 
 /// Exact equality on named scalar fields of a compound key: `$n.lemma = 坂`
 /// admits the key `{$n.lemma: 坂, …}` and not `{$n.lemma: 寺坂, …}`. Fields
@@ -88,7 +90,7 @@ impl CountTable {
     pub fn pattern_key_fields(&self, pattern: usize) -> Result<Vec<String>, CountTableError> {
         let mut schemas = BTreeSet::new();
         for entry in self.pattern_range(pattern)? {
-            schemas.insert(self.entry_key(entry as u32)?.0);
+            schemas.insert(self.entry_key(EntryId(entry as u32))?.0);
         }
         let mut fields = Vec::new();
         for schema in schemas {
@@ -183,10 +185,9 @@ impl CountTable {
             check_cancellation(cancellation)?;
             subset.occurrences += row.count;
             subset.entries += 1;
-            let (documents, counts) = self.entry_documents(row.entry)?;
-            for (document, count) in documents.iter().zip(counts) {
-                let index = *document as usize;
-                if *count > 0
+            for posting in self.document_counts(EntryId(row.entry))? {
+                let index = posting.position.index();
+                if posting.occurrences > 0
                     && mask.admits(index)
                     && let Some(held) = holds.get_mut(index)
                 {

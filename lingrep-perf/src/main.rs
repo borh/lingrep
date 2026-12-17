@@ -390,6 +390,10 @@ fn run_template(path: &std::path::Path, catalog: &str) -> std::process::ExitCode
         Ok(campaign) => campaign,
         Err(code) => return code,
     };
+    if let Err(error) = campaign.verify_seal() {
+        eprintln!("lingrep-perf: {error}");
+        return std::process::ExitCode::from(2);
+    }
     let argv = match campaign.manifest.expected_argv(catalog) {
         Ok(Some(argv)) => argv,
         Ok(None) => {
@@ -438,13 +442,20 @@ fn run_plan(path: &std::path::Path, outstanding_only: bool) -> std::process::Exi
         Ok(campaign) => campaign,
         Err(code) => return code,
     };
+    let rows = match lingrep_perf::plan::plan(&campaign) {
+        Ok(rows) => rows,
+        Err(error) => {
+            eprintln!("lingrep-perf: refused to plan: {error}");
+            return std::process::ExitCode::from(2);
+        }
+    };
     // On stderr, and never as a column: the TSV is a contract the runner
     // reads positionally, and it checks the field count precisely because a
     // widened row was once read as garbage positions.
     if let Some(estimate) = lingrep_perf::campaign::wall_planning_estimate(&campaign) {
         eprintln!("lingrep-perf: {estimate}");
     }
-    for row in lingrep_perf::plan::plan(&campaign) {
+    for row in rows {
         if outstanding_only && !row.outstanding() {
             continue;
         }

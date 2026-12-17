@@ -4,7 +4,7 @@ use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 
 use crate::export::names::SheetNames;
 use crate::export::sink::PatternScan;
-use crate::export::text::{split_cell, truncate_cell};
+use crate::export::text::{split_utf16, truncate_excel};
 
 const EXCEL_CELL_LIMIT: usize = 32_767;
 
@@ -117,7 +117,7 @@ fn write_cell<'a>(
     col: u16,
     text: impl Into<std::borrow::Cow<'a, str>>,
 ) -> Result<(), XlsxError> {
-    sheet.write_string(row, col, truncate_cell(text, EXCEL_CELL_LIMIT))?;
+    sheet.write_string(row, col, truncate_excel(text, EXCEL_CELL_LIMIT))?;
     Ok(())
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn build_workbook(
         let mut source = about.pattern_source.as_str();
         let mut label = "pattern";
         loop {
-            let (value, remaining) = split_cell(source, EXCEL_CELL_LIMIT);
+            let (value, remaining) = split_utf16(source, EXCEL_CELL_LIMIT);
             write_cell(sheet, r, 0, about.locale.text(label))?;
             write_cell(sheet, r, 1, value)?;
             r += 1;
@@ -206,7 +206,7 @@ pub(crate) fn build_workbook(
             sheet.write_string_with_format(
                 r,
                 i as u16,
-                truncate_cell(about.locale.text(h), EXCEL_CELL_LIMIT),
+                truncate_excel(about.locale.text(h), EXCEL_CELL_LIMIT),
                 &bold,
             )?;
         }
@@ -233,7 +233,7 @@ pub(crate) fn build_workbook(
             sheet.write_string_with_format(
                 0,
                 c as u16,
-                truncate_cell(h, EXCEL_CELL_LIMIT),
+                truncate_excel(h, EXCEL_CELL_LIMIT),
                 &bold,
             )?;
         }
@@ -366,9 +366,9 @@ mod tests {
                 for cell in row {
                     if let Data::String(s) = cell {
                         assert!(
-                            s.chars().count() <= 32_767,
+                            s.encode_utf16().count() <= 32_767,
                             "cell over Excel limit: {}",
-                            s.chars().count()
+                            s.encode_utf16().count()
                         );
                     }
                 }

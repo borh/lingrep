@@ -370,14 +370,10 @@ fn resource_error(error: lingrep_core::fsm::MatchResourceError) -> Response {
             ("interpretation_replay", error.to_string())
         }
         lingrep_core::fsm::MatchResourceError::Cancelled => ("cancelled", error.to_string()),
-        lingrep_core::fsm::MatchResourceError::Sentence { resource, .. }
-            if resource.starts_with("interpretation") =>
-        {
-            ("interpretation_limit", error.to_string())
-        }
-        lingrep_core::fsm::MatchResourceError::Sentence { .. } => {
-            ("graph_assignment_limit", error.to_string())
-        }
+        lingrep_core::fsm::MatchResourceError::Sentence { resource, .. } => (
+            lingrep_cli_common::protocol::diagnostic::sentence_limit_code(*resource),
+            error.to_string(),
+        ),
         lingrep_core::fsm::MatchResourceError::BatchOutput { .. } => (
             "match_batch_too_large",
             format!("{error} Narrow the pattern to produce fewer matches in one sentence."),
@@ -419,7 +415,7 @@ mod tests {
     async fn graph_resource_response_preserves_the_pattern_and_remedy() {
         let response = super::resource_error(lingrep_core::fsm::MatchResourceError::Sentence {
             pattern: "connected".into(),
-            resource: "graph assignments",
+            resource: lingrep_core::fsm::SentenceResource::GraphAssignments,
             limit: 65_536,
         });
         assert_eq!(

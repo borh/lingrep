@@ -53,11 +53,7 @@ fn build_fixture_artifact() -> (tempfile::TempDir, std::path::PathBuf) {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
     (directory, artifact)
 }
 
@@ -134,11 +130,7 @@ fn the_prepared_tokens_decode_to_the_pinned_records() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let mut lines = Vec::new();
     for record in String::from_utf8(output.stdout).unwrap().lines() {
         let record: serde_json::Value = serde_json::from_str(record).unwrap();
@@ -538,11 +530,7 @@ fn conllu_artifact_identity_is_pinned() {
         .arg(&source)
         .output()
         .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
     let manifest: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(artifact.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(

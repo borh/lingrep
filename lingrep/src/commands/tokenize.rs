@@ -255,7 +255,9 @@ pub fn run(
         output,
         ResultDelivery::Streaming,
     );
-    let limits = if stream.is_prepared {
+    let run_corpus = stream.lifecycle.run_corpus();
+    let prepared = matches!(run_corpus, RunCorpus::Prepared { .. });
+    let limits = if prepared {
         MatcherLimits {
             // Prepared tokenization publishes one sentence at a time, matching
             // the direct path's exact resident-token boundary.
@@ -272,7 +274,6 @@ pub fn run(
         max_stage_input_bytes: limits.max_stage_input_bytes as u64,
         max_tokenized_bytes: limits.max_tokenized_bytes as u64,
     };
-    let run_corpus = stream.lifecycle.run_corpus();
     let sentence_stream_id = match &run_corpus {
         RunCorpus::Stdin { stream_id } => Some(stream_id.clone()),
         RunCorpus::Prepared { .. } | RunCorpus::Direct { .. } => None,
@@ -300,12 +301,11 @@ pub fn run(
         worker_count: 1,
     })));
 
-    let invalid_batch_message = if stream.is_prepared {
+    let invalid_batch_message = if prepared {
         "prepared tokenization source returned raw text"
     } else {
         "native tokenization source returned non-bound data"
     };
-    let prepared = stream.is_prepared;
     with_run_id(run_id.clone(), || {
         let stdout = io::stdout();
         let mut writer = io::BufWriter::with_capacity(256 * 1024, stdout.lock());

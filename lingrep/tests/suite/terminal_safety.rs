@@ -85,11 +85,7 @@ fn prepared_jsonl_output_failure_after_a_committed_record_is_typed() {
             .arg(&corpus)
             .output()
             .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
+        crate::support::assert_success(&build);
 
         let mut child = lingrep_std()
             .args(["--json", "matches", "--patterns"])
@@ -556,11 +552,7 @@ fn command_output_closure_preserves_human_and_json_pipe_contracts() {
                     "broken_pipe"
                 );
             } else {
-                assert!(
-                    output.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                crate::support::assert_success(&output);
                 assert!(output.stderr.is_empty());
             }
         }

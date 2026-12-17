@@ -3,7 +3,7 @@
 use super::*;
 use crate::campaign::ArmId;
 use crate::campaign::tests::{
-    campaign_with, campaign_with_a_stuck_catalog_beside_a_blocking_one,
+    calibration, campaign_with, campaign_with_a_stuck_catalog_beside_a_blocking_one,
     campaign_with_escalating_screen, campaign_with_unresolved_guardrail,
 };
 
@@ -14,9 +14,26 @@ fn row<'a>(rows: &'a [Row], catalog: &str) -> &'a Row {
 }
 
 #[test]
+fn a_complete_plan_cannot_hide_broken_output_parity() {
+    for mut campaign in [campaign_with(0.80), calibration()] {
+        assert!(
+            plan(&campaign)
+                .expect("valid campaign")
+                .iter()
+                .all(|row| !row.outstanding())
+        );
+        campaign.observations[0].output_digest.push('x');
+        assert!(matches!(
+            plan(&campaign),
+            Err(Refusal::OutputParityBroken { .. })
+        ));
+    }
+}
+
+#[test]
 fn a_catalog_at_its_tier_minimum_owes_nothing_when_the_campaign_resolves() {
     let campaign = campaign_with(0.80);
-    let rows = plan(&campaign);
+    let rows = plan(&campaign).expect("valid campaign");
     assert!(
         rows.iter().all(|row| !row.outstanding()),
         "a resolved campaign at minimum coverage owes nothing: {rows:?}"
@@ -32,7 +49,11 @@ fn an_interrupted_block_is_reported_as_partial_rather_than_recorded() {
             || observation.order == 0
     });
 
-    let primary = row(&plan(&campaign), "patterns/primary.lx").clone();
+    let primary = row(
+        &plan(&campaign).expect("valid campaign"),
+        "patterns/primary.lx",
+    )
+    .clone();
     assert_eq!(primary.complete, 2, "two whole blocks, not three");
     assert_eq!(primary.partial_runs, 1, "block 2 has one run in it");
     assert!(primary.outstanding());
@@ -44,7 +65,7 @@ fn an_unresolved_guardrail_makes_that_catalog_owe_the_next_rung() {
     // three blocks nothing is ever outstanding again, even while the verdict
     // says in so many words that the catalog must escalate.
     let campaign = campaign_with_unresolved_guardrail();
-    let rows = plan(&campaign);
+    let rows = plan(&campaign).expect("valid campaign");
     let affected = row(&rows, "patterns/affected.lx");
 
     assert_eq!(affected.required, 8, "the rung above three in [3, 8, 20]");
@@ -58,7 +79,7 @@ fn an_unresolved_guardrail_makes_that_catalog_owe_the_next_rung() {
 #[test]
 fn a_screen_that_must_escalate_owes_blocks_at_the_ladders_first_rung() {
     let campaign = campaign_with_escalating_screen();
-    let rows = plan(&campaign);
+    let rows = plan(&campaign).expect("valid campaign");
     let escalating = row(&rows, "patterns/unaffected.lx");
 
     assert_eq!(escalating.kind, "blocks", "it stops being a screen");
@@ -82,7 +103,11 @@ fn a_promoted_screen_owes_three_whole_blocks_beside_the_screen_it_already_has() 
     // asks for. Counting it as one left the catalog measuring a screen plus
     // two blocks where the tier requires three blocks.
     let campaign = campaign_with_escalating_screen();
-    let escalating = row(&plan(&campaign), "patterns/unaffected.lx").clone();
+    let escalating = row(
+        &plan(&campaign).expect("valid campaign"),
+        "patterns/unaffected.lx",
+    )
+    .clone();
 
     assert_eq!(escalating.kind, "blocks");
     assert_eq!(escalating.required, 3, "three whole blocks");
@@ -104,7 +129,7 @@ fn a_promoted_catalog_can_be_driven_to_completion() {
     let catalog = "patterns/unaffected.lx";
 
     for _ in 0..64 {
-        let row = row(&plan(&campaign), catalog).clone();
+        let row = row(&plan(&campaign).expect("valid campaign"), catalog).clone();
         if !row.outstanding() {
             break;
         }
@@ -132,7 +157,7 @@ fn a_promoted_catalog_can_be_driven_to_completion() {
         }
     }
 
-    let final_row = row(&plan(&campaign), catalog).clone();
+    let final_row = row(&plan(&campaign).expect("valid campaign"), catalog).clone();
     assert!(
         !final_row.outstanding(),
         "promotion completes: {final_row:?}"
@@ -155,7 +180,7 @@ fn a_catalog_at_the_ladders_end_does_not_starve_the_others() {
     // outstanding" with nine blocking streams still at their tier minimum.
     // The real answer had to be driven by hand.
     let campaign = campaign_with_a_stuck_catalog_beside_a_blocking_one();
-    let rows = plan(&campaign);
+    let rows = plan(&campaign).expect("valid campaign");
 
     let stuck = row(&rows, "patterns/affected.lx");
     assert_eq!(stuck.complete, 20, "it reached the ladder's last rung");
@@ -177,7 +202,7 @@ fn escalation_is_owed_by_every_blocking_catalog_not_by_the_named_one() {
     // The same rule stated positively, so the fix is not satisfied by special
     // -casing an exhausted ladder: two catalogs blocking at once both owe.
     let campaign = campaign_with_a_stuck_catalog_beside_a_blocking_one();
-    let rows = plan(&campaign);
+    let rows = plan(&campaign).expect("valid campaign");
     let escalating: Vec<&str> = rows
         .iter()
         .filter(|row| row.reason.starts_with("escalation:"))

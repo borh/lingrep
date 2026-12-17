@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "noEmitOnError": true,
+    "rootDir": ".",
+    "outDir": ".."
+  },
+  "include": ["assets/**/*.ts", "question-ui/**/*.ts", "question-ui/**/*.mts"],
+  "exclude": []
+}

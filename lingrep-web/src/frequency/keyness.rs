@@ -10,9 +10,8 @@ use serde::Serialize;
 use crate::ling_invocation::LingInvocation;
 
 use super::{
-    Condition, Dimension, FrequencyPair, MAX_PAGE_ROWS, MAX_QUERY_ITEMS, PAGE_ROWS,
-    ProjectionBudget, QueryError, Unsupported, document_clause, group_text, group_value,
-    predicates,
+    Condition, Dimension, DocumentScope, FrequencyPair, MAX_PAGE_ROWS, MAX_QUERY_ITEMS, PAGE_ROWS,
+    ProjectionBudget, QueryError, Unsupported, group_text, group_value,
 };
 
 /// One scope as the page states it: conditions, or a clause written as text
@@ -147,26 +146,21 @@ impl FrequencyPair {
                 scope: SCOPE_NAMES[index],
                 unsupported,
             };
-            clauses[index] = match &scope.clause {
-                Some(clause) => clause.trim().to_owned(),
-                None => match predicates(dimensions, &scope.conditions) {
-                    Ok(written) => written
-                        .iter()
-                        .map(|(_, predicate)| predicate.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" & "),
-                    Err(error) => return Ok(Err(unsupported(error))),
-                },
-            };
-            resolved[index] = match document_clause(&clauses[index]) {
-                Ok(clause) => clause,
+            let scope = match DocumentScope::resolve(
+                dimensions,
+                &scope.conditions,
+                scope.clause.as_deref(),
+            ) {
+                Ok(scope) => scope,
                 Err(error) => return Ok(Err(unsupported(error))),
             };
+            clauses[index] = scope.source().to_owned();
+            resolved[index] = scope.parsed;
         }
         self.admit_query()?;
         let masks = [
-            self.mask(&self.admitted(resolved[0].as_ref(), cancellation)?),
-            self.mask(&self.admitted(resolved[1].as_ref(), cancellation)?),
+            self.admission_mask(resolved[0].as_ref(), cancellation)?,
+            self.admission_mask(resolved[1].as_ref(), cancellation)?,
         ];
         let scopes = self.table.scopes([&masks[0], &masks[1]])?;
         let limit = if query.limit == 0 {
@@ -215,7 +209,7 @@ impl FrequencyPair {
             .collect::<Result<Vec<_>, QueryError>>()?;
         let mut answers = Vec::with_capacity(2);
         for (index, mask) in masks.iter().enumerate() {
-            let total = self.table.pattern_totals(mask)?[pattern];
+            let total = self.table.pattern_total(pattern, mask, cancellation)?;
             answers.push(ScopeAnswer {
                 clause: clauses[index].clone(),
                 documents: scopes.admission()[index].documents_admitted,

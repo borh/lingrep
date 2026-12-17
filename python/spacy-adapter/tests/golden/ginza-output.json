@@ -1,7 +1,7 @@
 {
  "revision": "lingrep.spacy-adapter/v2",
  "model": "ja_ginza",
- "runtime": {"ginza":"5.3.1","ja-ginza":"5.3.0","spacy":"3.8.18","sudachipy":"0.6.11","sudachidict-core":"20260723","thinc":"8.3.14"},
+ "runtime": {"ginza":"5.3.1","ja-ginza":"5.3.0","spacy":"3.8.21","sudachipy":"0.6.11","sudachidict-core":"20260723","thinc":"10.0.0"},
  "texts": ["彼女は坂を一つ上った。","猫が走った。犬は庭で寝ている。","えたいの知れない不吉な塊が私の心を始終圧えつけていた。","開いている窓を一つ一つ見ていると、僕はそのことを憶い出す。","2026年11月17日、東京駅でＡＩの本を3冊買いました！　高かった？","「行こうか」と彼は言ったが、誰も答えなかった。"],
  "selections": {
   "morphology/analyzer": [

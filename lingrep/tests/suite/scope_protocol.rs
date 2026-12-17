@@ -212,11 +212,7 @@ fn bccwj_scope(
     }
     command.args(["--where", clause]);
     let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     parse_jsonl(&output.stdout)
         .into_iter()
         .find(|record| record["type"] == "complete")

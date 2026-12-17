@@ -2,6 +2,10 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use lingrep_cli_common::protocol::query::borrowed::{
+    Captures as BorrowedCaptures, GraphBindings as BorrowedGraphBindings,
+    LexicalMatch as BorrowedLexicalMatch,
+};
 use lingrep_core::fsm::RecordView;
 #[cfg(feature = "bench-instrumentation")]
 use lingrep_core::pipeline_work::{self, Counter};
@@ -9,26 +13,7 @@ use lingrep_core::token_match::{AttributeValueRef, SentenceSpan, TokenSequence};
 use serde::{Serialize, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
 
-use super::{
-    CharSpan as ProtocolCharSpan, GraphNodeId as ProtocolGraphNodeId, MatchEvidence,
-    PublishedProjection, SourceSpan,
-};
-
-/// `published` narrows a word node's scalars to the run's attributes before
-/// `--evidence` widened the projection, so that `--evidence` adds a field and
-/// alters none. An empty node's scalars come from the graph, not the
-/// projection, and are never narrowed.
-pub(crate) fn graph_node_attribute_published(
-    node: lingrep_core::corpus::conllu::EnhancedNodeId,
-    attribute: &lingrep_core::fsm::GraphNodeAttribute,
-    published: Option<&[lingrep_core::token_match::AttributeKey]>,
-) -> bool {
-    !matches!(
-        node,
-        lingrep_core::corpus::conllu::EnhancedNodeId::Word { .. }
-    ) || attribute.name.as_str().starts_with("node.")
-        || published.is_none_or(|keys| keys.contains(&attribute.name))
-}
+use super::{CharSpan as ProtocolCharSpan, MatchEvidence, PublishedProjection, SourceSpan};
 
 #[derive(Serialize)]
 struct BorrowedMatchEnvelope<'a> {
@@ -76,160 +61,6 @@ impl Serialize for BorrowedSpanIds<'_> {
             if span.start <= self.start && self.end <= span.end {
                 seq.serialize_element(&(id as u64))?;
             }
-        }
-        seq.end()
-    }
-}
-
-struct BorrowedCaptures<'a> {
-    captures: &'a [lingrep_core::fsm::Capture],
-    sentence: &'a dyn TokenSequence,
-}
-
-#[derive(Serialize)]
-struct BorrowedCapture<'a> {
-    name: &'a str,
-    hygienic_path: &'a str,
-    span: SourceSpan,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    char_span: Option<ProtocolCharSpan>,
-}
-
-impl Serialize for BorrowedCaptures<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(None)?;
-        for capture in self.captures {
-            seq.serialize_element(&BorrowedCapture {
-                name: capture.name.as_str(),
-                hygienic_path: capture.path.as_str(),
-                span: SourceSpan {
-                    start: capture.start as u64,
-                    end: capture.end as u64,
-                },
-                char_span: span_char_range(self.sentence, capture.start..capture.end),
-            })?;
-        }
-        seq.end()
-    }
-}
-
-struct BorrowedGraphBindings<'a> {
-    bindings: &'a [lingrep_core::fsm::GraphBinding],
-    published: Option<&'a [lingrep_core::token_match::AttributeKey]>,
-}
-
-impl BorrowedGraphBindings<'_> {
-    fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
-    }
-}
-
-struct BorrowedGraphNodeAttributes<'a> {
-    node: lingrep_core::corpus::conllu::EnhancedNodeId,
-    attributes: &'a [lingrep_core::fsm::GraphNodeAttribute],
-    published: Option<&'a [lingrep_core::token_match::AttributeKey]>,
-}
-
-#[derive(Serialize)]
-struct BorrowedGraphNodeAttribute<'a> {
-    name: &'a str,
-    value: &'a str,
-}
-
-impl Serialize for BorrowedGraphNodeAttributes<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(None)?;
-        for attribute in self.attributes {
-            if graph_node_attribute_published(self.node, attribute, self.published) {
-                seq.serialize_element(&BorrowedGraphNodeAttribute {
-                    name: attribute.name.pattern_key(),
-                    value: attribute.value.as_str(),
-                })?;
-            }
-        }
-        seq.end()
-    }
-}
-
-#[derive(Serialize)]
-#[serde(tag = "binding_kind", rename_all = "snake_case")]
-enum BorrowedGraphBinding<'a> {
-    Measure {
-        name: &'a str,
-        value: Option<serde_json::Number>,
-        status: &'static str,
-    },
-    Count {
-        name: &'a str,
-        value: Option<usize>,
-    },
-    Node {
-        name: &'a str,
-        node: ProtocolGraphNodeId,
-        attributes: BorrowedGraphNodeAttributes<'a>,
-    },
-    Edge {
-        name: &'a str,
-        head: ProtocolGraphNodeId,
-        dependent: ProtocolGraphNodeId,
-        relation: &'a str,
-    },
-    Document {
-        name: &'a str,
-        value: &'a lingrep_core::corpus::document_relations::DocumentBinding,
-    },
-}
-
-impl Serialize for BorrowedGraphBindings<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.bindings.len()))?;
-        for binding in self.bindings {
-            let borrowed = match binding {
-                lingrep_core::fsm::GraphBinding::Measure { name, value } => {
-                    BorrowedGraphBinding::Measure {
-                        name: name.as_str(),
-                        value: value.number().and_then(serde_json::Number::from_f64),
-                        status: value.status(),
-                    }
-                }
-                lingrep_core::fsm::GraphBinding::Count { name, value } => {
-                    BorrowedGraphBinding::Count {
-                        name: name.as_str(),
-                        value: *value,
-                    }
-                }
-                lingrep_core::fsm::GraphBinding::Node {
-                    name,
-                    node,
-                    attributes,
-                } => BorrowedGraphBinding::Node {
-                    name: name.as_str(),
-                    node: ProtocolGraphNodeId::from(*node),
-                    attributes: BorrowedGraphNodeAttributes {
-                        node: *node,
-                        attributes,
-                        published: self.published,
-                    },
-                },
-                lingrep_core::fsm::GraphBinding::Document { name, value } => {
-                    BorrowedGraphBinding::Document { name, value }
-                }
-                lingrep_core::fsm::GraphBinding::Edge {
-                    name,
-                    head,
-                    dependent,
-                    relation,
-                } => BorrowedGraphBinding::Edge {
-                    name: name.as_str(),
-                    head: ProtocolGraphNodeId::from(*head),
-                    dependent: ProtocolGraphNodeId::from(*dependent),
-                    relation: relation.as_str(),
-                },
-            };
-            seq.serialize_element(&borrowed)?;
         }
         seq.end()
     }
@@ -422,25 +253,6 @@ impl Serialize for BorrowedKeyFields<'_> {
     }
 }
 
-#[derive(Serialize)]
-struct BorrowedLexicalMatch<'a> {
-    term: &'a str,
-    matched_by: BorrowedMatchedBy<'a>,
-}
-
-struct BorrowedMatchedBy<'a>(&'a [lingrep_core::token_match::AttributeKey]);
-
-impl Serialize for BorrowedMatchedBy<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for attribute in self.0 {
-            seq.serialize_element(attribute.pattern_key())?;
-        }
-        seq.end()
-    }
-}
-
 struct BorrowedTags<'a>(&'a [(compact_str::CompactString, String)]);
 
 impl BorrowedTags<'_> {
@@ -542,6 +354,7 @@ pub(crate) fn borrowed_match_envelope<'a>(
             captures: BorrowedCaptures {
                 captures: record.captures,
                 sentence,
+                omit_absent_char_span: true,
             },
             graph_bindings: BorrowedGraphBindings {
                 bindings: record.graph_bindings,
@@ -562,33 +375,11 @@ pub(crate) fn borrowed_match_envelope<'a>(
                 .key
                 .map(BorrowedKeyFields::Scalar)
                 .or_else(|| record.lexical_key.map(BorrowedKeyFields::Lexical)),
-            lexical: record.lexical.map(|lexical| BorrowedLexicalMatch {
-                term: lexical.term.as_str(),
-                matched_by: BorrowedMatchedBy(&lexical.matched_by),
-            }),
+            lexical: record.lexical.map(Into::into),
             tags: BorrowedTags(record.tags),
             evidence,
         },
     }
-}
-
-/// A token span's code-point range, or `None` when the sentence cannot place
-/// either end.
-///
-/// All-or-nothing on purpose. A span whose first token has an offset and whose
-/// last does not would otherwise publish a range ending where the match does
-/// not, and a half-known position is the one answer worse than none — the same
-/// rule that drops a capture leaving a rewritten span rather than clamping it.
-pub(crate) fn span_char_range(
-    sentence: &dyn lingrep_core::token_match::TokenSequence,
-    span: std::ops::Range<usize>,
-) -> Option<ProtocolCharSpan> {
-    if span.start >= span.end {
-        return None;
-    }
-    let first = sentence.char_span(span.start)?;
-    let last = sentence.char_span(span.end.checked_sub(1)?)?;
-    Some(first.join(last).into())
 }
 
 #[cfg(test)]

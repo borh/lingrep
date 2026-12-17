@@ -18,7 +18,9 @@ mod pool;
 pub(crate) mod predicate;
 mod program;
 pub(crate) mod resource;
-pub use resource::{EnhancedMatchError, MatchPublicationError, MatchResourceError};
+pub use resource::{
+    EnhancedMatchError, MatchPublicationError, MatchResourceError, SentenceResource,
+};
 mod spawn;
 #[cfg(feature = "bench-instrumentation")]
 pub(crate) mod spawn_candidate_metrics;

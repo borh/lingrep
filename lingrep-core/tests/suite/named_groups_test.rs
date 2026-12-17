@@ -503,9 +503,14 @@ fn interpretation_limits_do_not_truncate_an_unambiguous_analysis() {
     let mut words = vec![token_with(&[(TokenAttributeIndex::Orth, "x")]); 1500];
     words[0] = token_with(&[(TokenAttributeIndex::Orth, "a")]);
     words[1499] = token_with(&[(TokenAttributeIndex::Orth, "z")]);
-    assert!(
-        matches!(matcher.try_find_matches(&words), Err(lingrep_core::fsm::MatchResourceError::Sentence {resource, ..}) if resource.starts_with("interpretation"))
-    );
+    assert!(matches!(
+        matcher.try_find_matches(&words),
+        Err(lingrep_core::fsm::MatchResourceError::Sentence {
+            resource: lingrep_core::fsm::SentenceResource::InterpretationSteps
+                | lingrep_core::fsm::SentenceResource::InterpretationBytes,
+            ..
+        })
+    ));
 }
 
 #[test]

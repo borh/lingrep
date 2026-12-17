@@ -93,11 +93,7 @@ printf '%s\n' "${COMPREPLY[@]}"
         .args(words)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -211,11 +207,7 @@ fn generated_scripts_complete_real_commands_in_supported_shells() {
             ])
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let output = String::from_utf8(output.stdout).unwrap();
         assert!(
             output.contains(expected),

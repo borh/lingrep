@@ -43,9 +43,11 @@ pub mod mining;
 pub use count_table::{
     Admission, COUNT_TABLE_FORMAT, COUNT_TABLE_VERSION, Contrast, ContrastRow, ContrastRows,
     CountTable, CountTableError, CountTableKey, CountTableStats, CountTableVocabulary,
-    CountTableWriter, Direction, DocumentMask, DocumentTotals, FieldValue, Group, GroupKind,
-    GroupSchema, KeyEquals, KeyFieldError, KeySubset, PatternTop, PatternTotal, RankedContrast,
-    ScopeCount, ScopeRelation, Scopes, StagedCountTable, TableRows, TopResult, TopRow, ValueCount,
+    CountTableWriter, Direction, DocumentCount, DocumentMask, DocumentOccurrences,
+    DocumentPosition, DocumentTotals, EntrySentences, FieldValue, Group, GroupKind, GroupSchema,
+    KeyEquals, KeyFieldError, KeySubset, PatternTop, PatternTotal, RankedContrast, ScopeCount,
+    ScopeRelation, Scopes, SentenceCount, StagedCountTable, TableRows, TopResult, TopRow,
+    ValueCount, VerifiedCountTable,
 };
 mod metadata_groups;
 mod value_slots;

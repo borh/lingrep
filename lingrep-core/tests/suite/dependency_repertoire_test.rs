@@ -1996,3 +1996,63 @@ fn graph_head_filters_only_read_basic_children_of_word_nodes() {
     assert_eq!(query(", $n -[case]-> []{0}"), words);
     assert!(query(", $n -[case]-> _").is_empty());
 }
+
+#[test]
+fn inspection_modes_keep_candidates_independent_of_witness_history() {
+    use lingrep_core::corpus::conllu::{Reader, token_schema};
+    use lingrep_core::fsm::{Inspection, compile_catalog_for_inspection};
+
+    let sentence = Reader::new(
+        &b"1\ta\ta\tNOUN\t_\t_\t0\troot\t_\t_\n2\tb\tb\tAUX\t_\t_\t1\tcop\t_\t_\n\n"[..],
+        "inspection",
+    )
+    .next()
+    .unwrap()
+    .unwrap();
+    let run = |candidates, witnesses, derivations| {
+        let bound = compile_catalog_for_inspection(
+            PatternSource::named(
+                "inspection",
+                "p := ([text=a] | [upos=NOUN] | [text=a] [text=b]).",
+            ),
+            CompileLimits::default(),
+            None,
+            None,
+            Inspection {
+                candidates,
+                witnesses,
+                derivations,
+            },
+        )
+        .unwrap()
+        .matcher
+        .bind(&token_schema())
+        .unwrap();
+        let input = BoundSentenceInput::new(
+            sentence.project(bound.projection()).unwrap(),
+            EnhancedGraphInput::Observation(sentence.enhanced_graph().clone()),
+        );
+        bound.find_matches_input(&input).unwrap()
+    };
+    for candidates in [false, true] {
+        let mut expected = vec![matched("p", 0, 2, &[])];
+        if candidates {
+            expected.insert(0, matched("p", 0, 1, &[]));
+        }
+        assert_eq!(run(candidates, false, false), expected);
+        let mut selected = run(candidates, true, false);
+        let histories = run(candidates, true, true);
+        assert_eq!(run(candidates, false, true), histories);
+        if candidates {
+            assert_ne!(histories[0].witnesses, histories[1].witnesses);
+            assert_eq!([&histories[0], &histories[2]], [&selected[0], &selected[1]]);
+        } else {
+            assert_eq!(histories, selected);
+        }
+        for hit in &mut selected {
+            assert!(!hit.witnesses.is_empty());
+            hit.witnesses = Box::default();
+        }
+        assert_eq!(selected, expected);
+    }
+}

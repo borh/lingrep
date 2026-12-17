@@ -118,6 +118,18 @@ test "$(block_arms 1)" = "b a a b"
 test "$(block_arms 2)" = "a b b a"
 test "$(block_arms 3)" = "b a a b"
 
+(
+    mkdir -p "$scratch/planning"
+    printf '{' > "$scratch/planning/campaign.json"
+    build_tool() { :; }
+    tool=failed_planner
+    failed_planner() { return 1; }
+    expect_refusal "planning failed" cmd_suite --dir "$scratch/planning"
+    tool=finished_planner
+    finished_planner() { return 0; }
+    cmd_suite --dir "$scratch/planning"
+)
+
 # A/A seals the same frozen executable for both arms after one release build.
 (
     repo_root="$scratch/calibration-repo"

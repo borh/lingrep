@@ -141,3 +141,14 @@ test('failure to open the stream publishes the same terminal result as a malform
   assert.equal(session.activeId,null);
   assert.deepEqual(cancelled,['api/questions/runs/unopened/cancel']);
 });
+
+test('stopping a replacement cancels the run even when its id arrives late', async () => {
+  const {session,follow,submissions,cancellations} = fixture();
+  const old = follow('old');
+  const next = session.submit(recipe);
+  await old;
+  await session.cancel();
+  submissions[0].resolve({id:'late'});
+  assert.equal(await next,null);
+  assert.deepEqual(cancellations,['old','late']);
+});

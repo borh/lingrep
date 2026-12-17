@@ -8,8 +8,9 @@
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::fs;
+use std::hint::black_box;
 
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use lingrep_core::corpus::{CorpusDiscovery, TraversalLimits};
 use tempfile::TempDir;
 

@@ -116,11 +116,7 @@ async fn search_scope_reruns_matching_and_keeps_comparison_selection_local() -> 
             axum::serve(listener, app).await.unwrap();
         }),
     };
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     let query =
         lingrep_web::permalink::encode_query_only("hit := HIT.", "default", None, None).unwrap();
@@ -855,11 +851,11 @@ async fn switching_dependency_views_keeps_the_evidence_table_and_the_active_diag
 async fn exploration_preserves_the_original_search_and_applies_one_editor_change()
 -> WebDriverResult<()> {
     let (_artifact, fixture) = dependency_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(crate::chromedriver_url().await, capabilities).await?;
+    let driver = crate::headless(
+        crate::chromedriver_url().await,
+        &["--disable-dev-shm-usage"],
+    )
+    .await?;
     driver.set_window_rect(0, 0, 1366, 900).await?;
     let source = "explore := s:[upos=VERB] where $s -[obj]-> h:[].";
     let query = lingrep_web::permalink::encode_query_only(source, "default", None, None).unwrap();
@@ -928,6 +924,37 @@ async fn exploration_preserves_the_original_search_and_applies_one_editor_change
             .click()
             .await?;
     }
+    wait_for_selector(
+        &driver,
+        "#de-tree:not(:has([data-bound='n2'])) [data-bound='n3']",
+    )
+    .await?;
+    wait_for_selector(&driver, "#de-pin:enabled").await?;
+    driver
+        .execute(
+            r#"document.querySelector('#de-pin').click();
+           window.beforeReset = document.querySelector('#de-lx').textContent;
+           document.querySelector('#de-reset').click();"#,
+            vec![],
+        )
+        .await?;
+    wait_for_selector(&driver, "#de-swap:enabled").await?;
+    let swapped: bool = driver
+        .execute(
+            r#"const lx = document.querySelector('#de-lx');
+           const reset = lx.textContent;
+           document.querySelector('#de-swap').click();
+           const restored = reset !== beforeReset && lx.textContent === beforeReset;
+           const undo = document.querySelector('#de-undo');
+           undo.click();
+           const reverted = lx.textContent === reset;
+           undo.click();
+           return restored && reverted && lx.textContent === beforeReset;"#,
+            vec![],
+        )
+        .await?
+        .convert()?;
+    assert!(swapped, "swap and undo must preserve both drafts");
     wait_for_selector(&driver, "#de-pin:enabled").await?;
     let draft = driver
         .find(By::Id("de-lx"))
@@ -1036,11 +1063,7 @@ async fn exploration_preserves_the_original_search_and_applies_one_editor_change
 async fn dependency_route_tracks_visits_instead_of_distinct_tokens() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let (_artifact, fixture) = reader_fixture().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     driver
         .goto(format!("{}/reader-fixture", fixture.address))
         .await?;
@@ -1110,11 +1133,7 @@ async fn dependency_route_tracks_visits_instead_of_distinct_tokens() -> WebDrive
 async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let (_artifact, fixture) = reader_fixture().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     driver
         .goto(format!("{}/reader-fixture", fixture.address))
         .await?;
@@ -1342,11 +1361,7 @@ async fn hit_context_opens_pages_and_closes_a_responsive_reading_dialog() -> Web
 async fn escape_closes_the_reader_while_a_hit_is_selected() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let (_artifact, fixture) = reader_fixture().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     let result: WebDriverResult<()> = async {
         driver
             .goto(format!("{}/reader-fixture", fixture.address))
@@ -1773,20 +1788,6 @@ fn navigation_fixture_html() -> &'static str {
 p := @F @F.</textarea><script type="module" src="/assets/editor/pattern-editor.js"></script></body></html>"#
 }
 
-async fn web_tree_sitter_wasm() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "application/wasm")],
-        include_bytes!("../../assets/editor/vendor/web-tree-sitter.wasm").as_slice(),
-    )
-}
-
-async fn tree_sitter_lingrep_wasm() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "application/wasm")],
-        include_bytes!("../../assets/editor/vendor/tree-sitter-lingrep.wasm").as_slice(),
-    )
-}
-
 /// How the fixture's `/api/pattern/format` route answers.
 ///
 /// Defaults to [`FormatMode::Echo`] because a reply that *changes* the document
@@ -1957,9 +1958,6 @@ async fn fixture_server_with(format_mode: FormatMode) -> FixtureServer {
         .route("/provenance", get(|| async { Html(provenance_fixture_html()) }))
         .route("/band", get(|| async { Html(band_fixture_html()) }))
         .route("/header-help", get(|| async { Html(header_help_fixture_html()) }))
-        .route("/assets/app.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../assets/app.js"))
-        }))
         .route("/dendrogram", get(|| async { Html(dendrogram_fixture_html()) }))
         .route("/tabs", get(|| async { Html(tabs_fixture_html()) }))
         .route("/explorer", get(|| async { Html(explorer_fixture_html()) }))
@@ -1970,7 +1968,6 @@ async fn fixture_server_with(format_mode: FormatMode) -> FixtureServer {
         )
         .route("/capture-key", get(|| async { Html(capture_key_fixture_html(CAPTURE_KEY_SOURCE)) }))
         .route("/capture-key-compound", get(|| async { Html(capture_key_fixture_html(COMPOUND_CAPTURE_KEY_SOURCE)) }))
-        .route("/assets/search-scope.js", get(|| async { ([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")], include_str!("../../assets/search-scope.js")) }))
         .route("/api/pattern/summary", post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
             let scope: serde_json::Value = serde_json::from_str(body["search_scope"].as_str().unwrap_or("null")).unwrap();
             let count = if scope["included_sections"].is_array() { 1 } else { 2 };
@@ -2033,112 +2030,11 @@ async fn fixture_server_with(format_mode: FormatMode) -> FixtureServer {
                 )
             }),
         )
-        .route(
-            "/assets/reader.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/reader.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/results-explorer.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/results-explorer.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/numbers.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/numbers.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/i18n.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/i18n.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/i18n/en.json",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                    include_str!("../../assets/i18n/en.json"),
-                )
-            }),
-        )
-        .route(
-            "/assets/i18n/ja.json",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                    include_str!("../../assets/i18n/ja.json"),
-                )
-            }),
-        )
-        .route(
-            "/assets/editor/pattern-editor.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../assets/editor/pattern-editor.css"),
-                )
-            }),
-        )
-        .route(
-            "/assets/editor/pattern-editor.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/editor/pattern-editor.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/editor/vendor/web-tree-sitter.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/editor/vendor/web-tree-sitter.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/editor/vendor/web-tree-sitter.wasm",
-            get(web_tree_sitter_wasm),
-        )
-        .route(
-            "/assets/editor/vendor/tree-sitter-lingrep.wasm",
-            get(tree_sitter_lingrep_wasm),
-        )
-        .route(
-            "/assets/editor/vendor/codemirror.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../assets/editor/vendor/codemirror.js"),
-                )
-            }),
-        )
-        .route(
-            "/assets/editor/vendor/highlights.scm",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    include_str!("../../assets/editor/vendor/highlights.scm"),
-                )
-            }),
+        .fallback_service(
+            Router::new()
+                .nest("/assets/editor", lingrep_web::handlers::editor_assets::routes())
+                .nest("/assets", lingrep_web::handlers::results_assets::routes())
+                .with_state(lingrep_web::RequestStore::default()),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -3093,12 +2989,8 @@ async fn editor_chrome_follows_light_and_dark_palette() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
 
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     let tools = driver.cdp();
 
     for scheme in ["dark", "light"] {
@@ -3469,12 +3361,8 @@ async fn row_hidden(driver: &WebDriver, ordinal: u32) -> WebDriverResult<bool> {
 async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.goto(format!("{}/filter", fixture.address)).await?;
     for _ in 0..100 {
         if driver
@@ -3669,12 +3557,8 @@ async fn section_and_surface_filters_compose_and_persist() -> WebDriverResult<()
 async fn results_explorer_is_master_detail_and_discloses_honestly() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.goto(format!("{}/explorer", fixture.address)).await?;
 
     // --- Desktop (>= 64rem): two-column, sticky rail, heading shown, toggle hidden ---
@@ -3813,12 +3697,8 @@ async fn a_warning_on_a_valid_pattern_reaches_the_lint_gutter() -> WebDriverResu
     let driver_url = crate::chromedriver_url().await;
 
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
 
     driver.goto(format!("{}/editor", fixture.address)).await?;
     wait_for_enhanced_editor(&driver).await?;
@@ -3867,12 +3747,8 @@ async fn editor_navigates_from_a_reference_to_its_definition_and_between_referen
     let driver_url = crate::chromedriver_url().await;
 
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
 
     driver
         .goto(format!("{}/navigation", fixture.address))
@@ -3976,12 +3852,8 @@ async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverR
     // echoes, so that reformatting cannot shift the cursor offsets the other
     // editor fixtures pin.
     let fixture = fixture_server_with(FormatMode::Real).await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
 
     driver.goto(format!("{}/editor", fixture.address)).await?;
     wait_for_enhanced_editor(&driver).await?;
@@ -4051,12 +3923,8 @@ async fn editor_formats_on_blur_and_keeps_large_sources_readable() -> WebDriverR
 async fn the_query_band_stays_in_view_while_the_results_scroll() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     driver.goto(format!("{}/band", fixture.address)).await?;
     wait_for_selector(&driver, "[data-query-band]").await?;
@@ -4164,12 +4032,8 @@ async fn the_concordance_controls_stick_to_the_concordance_and_nothing_above_it(
 -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     driver.goto(fixture.address.clone()).await?;
     wait_for_selector(&driver, ".kwic-pane-header").await?;
@@ -4238,12 +4102,8 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
 -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     driver.goto(format!("{}/tabs", fixture.address)).await?;
     wait_for_selector(&driver, ".definition-band [data-ranked-search=surface]").await?;
@@ -4520,12 +4380,8 @@ async fn detail_views_are_exclusive_and_surface_search_lives_with_the_definition
 async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.set_window_rect(0, 0, 1_440, 900).await?;
     driver.goto(format!("{}/filter", fixture.address)).await?;
     wait_for_selector(&driver, ".section-overview .surface-bar").await?;
@@ -4566,12 +4422,8 @@ async fn every_bar_in_a_ranked_list_shares_one_track() -> WebDriverResult<()> {
 async fn a_selected_surface_narrows_the_section_distribution() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver.goto(format!("{}/filter", fixture.address)).await?;
     for _ in 0..100 {
         if driver
@@ -4703,11 +4555,7 @@ fn provenance_fixture_html() -> String {
 async fn provenance_grains_render_separately_and_escape_metadata() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     driver
         .goto(format!("{}/provenance", fixture.address))
         .await?;
@@ -4752,11 +4600,7 @@ async fn provenance_grains_render_separately_and_escape_metadata() -> WebDriverR
 async fn dendrogram_rotates_and_enters_and_leaves_fullscreen() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     driver.set_window_rect(0, 0, 1100, 800).await?;
     driver
         .goto(format!("{}/dendrogram", fixture.address))
@@ -4832,11 +4676,7 @@ async fn header_help_preserves_navigation_and_dialog_access_at_narrow_widths() -
 {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     driver
         .goto(format!("{}/header-help", fixture.address))
         .await?;
@@ -4966,10 +4806,7 @@ async fn kwic_sort_orders_all_retained_pages_and_keeps_filtered_hit_identity() -
 {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &[]).await?;
     driver.set_window_rect(0, 0, 1440, 900).await?;
     driver.goto(&fixture.address).await?;
     wait_for_selector(&driver, ".results-enhanced").await?;
@@ -5019,10 +4856,7 @@ async fn kwic_pending_requests_preserve_rollback_paging_and_pattern_restore() ->
 {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &[]).await?;
     driver.set_window_rect(0, 0, 1440, 900).await?;
     driver.goto(&fixture.address).await?;
     wait_for_selector(&driver, ".results-enhanced").await?;
@@ -5125,11 +4959,7 @@ direction.value = 'descending'; direction.dispatchEvent(new Event('change', {bub
 async fn controls_display_focus_pressed_disabled_and_match_styles() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     let outcome = std::panic::AssertUnwindSafe(async {
     driver.goto(format!("{}/feedback", fixture.address)).await?;
     driver.action_chain().send_keys(Key::Tab).perform().await?;
@@ -5238,11 +5068,7 @@ async fn request_feedback_clears_after_swaps_and_errors_and_respects_reduced_mot
 -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver = crate::headless(&driver_url, &["--disable-dev-shm-usage"]).await?;
     let outcome = std::panic::AssertUnwindSafe(async {
     driver.goto(format!("{}/feedback", fixture.address)).await?;
     let cases = [
@@ -5339,10 +5165,7 @@ return ['#results','#detail-body','#sample-results','#inspector-body'].map(selec
 async fn compound_key_picker_switches_one_field_and_keeps_the_others() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    let driver = crate::session(driver_url, capabilities).await?;
+    let driver = crate::headless(driver_url, &[]).await?;
     driver
         .goto(format!("{}/capture-key-compound", fixture.address))
         .await?;
@@ -5398,10 +5221,7 @@ async fn compound_key_picker_switches_one_field_and_keeps_the_others() -> WebDri
 async fn capture_key_picker_preserves_source_and_disables_invalid_drafts() -> WebDriverResult<()> {
     let driver_url = crate::chromedriver_url().await;
     let fixture = fixture_server().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    let driver = crate::session(driver_url, capabilities).await?;
+    let driver = crate::headless(driver_url, &[]).await?;
     driver
         .goto(format!("{}/capture-key", fixture.address))
         .await?;

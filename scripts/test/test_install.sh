@@ -222,6 +222,16 @@ for shell in "${shells[@]}"; do
     printf 'bad' >>"$release/ling-$version-x86_64-unknown-linux-gnu.tar.gz"
     if upgrade 9.8.6 apply >/dev/null; then fail "accepted corrupt archive"; fi
     make_archive x86_64-unknown-linux-gnu
+    printf '#!/bin/sh\necho "ling 9.8.6"\n' > "$home/custom/ling"
+    { sha256 "$home/custom/ling" | awk '{print $1}'; echo "$home/data"; } > "$home/custom/.ling-install"
+    printf '#!/bin/sh\ncase "$*" in */.ling-install) exit 92;; esac\nexec "%s" "$@"\n' "$(command -v mv)" > "$stubs/mv"
+    chmod +x "$stubs/mv"
+    mkdir "$home/custom/.ling-upgrade.lock"
+    if upgrade 9.8.6 apply >/dev/null; then fail "ignored installation lock"; fi
+    rmdir "$home/custom/.ling-upgrade.lock"
+    if upgrade 9.8.6 apply >/dev/null; then fail "receipt failure ignored"; fi
+    rm "$stubs/mv"
+    [[ $("$home/custom/ling" --version) == "ling 9.8.6" ]] || fail "receipt failure left new binary installed"
     rm "$home/data/man/man1/ling.1"
     out=$(upgrade 9.8.6 apply) && [[ -f "$home/data/man/man1/ling.1" && ! -e "$home/.bashrc" ]] || fail "custom upgrade: $out"
     echo '# changed' >>"$home/custom/ling"

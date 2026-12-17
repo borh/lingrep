@@ -44,6 +44,17 @@ pub(crate) fn static_asset(
     response
 }
 
+macro_rules! javascript {
+    ($dir:literal, $path:literal) => {
+        (
+            $path,
+            include_bytes!(concat!(env!("OUT_DIR"), "/browser", $dir, $path)),
+            "text/javascript; charset=utf-8",
+        )
+    };
+}
+pub(crate) use javascript;
+
 /// One embedded asset: request path, compile-time bytes, and content type.
 pub(crate) type AssetEntry = (&'static str, &'static [u8], &'static str);
 

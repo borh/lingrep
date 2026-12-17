@@ -386,11 +386,7 @@ fn analyzer_directories_survive_cache_removal() {
             command
         };
         let initial = prepare(&output).output().unwrap();
-        assert!(
-            initial.status.success(),
-            "{}",
-            String::from_utf8_lossy(&initial.stderr)
-        );
+        crate::support::assert_success(&initial);
         for name in ["shared-hf", "shared-hub", "shared-xet"] {
             assert!(
                 !root.join(name).exists(),
@@ -407,11 +403,7 @@ fn analyzer_directories_survive_cache_removal() {
         let receipt = std::fs::read(output.join("prepare.json")).unwrap();
         let second = root.join("second analyzer");
         let repeated = prepare(&second).output().unwrap();
-        assert!(
-            repeated.status.success(),
-            "{}",
-            String::from_utf8_lossy(&repeated.stderr)
-        );
+        crate::support::assert_success(&repeated);
         let first_receipt: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
         let second_receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(second.join("prepare.json")).unwrap()).unwrap();
@@ -431,11 +423,7 @@ fn analyzer_directories_survive_cache_removal() {
                 .env("PATH", "")
                 .output()
                 .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            crate::support::assert_success(&result);
             let records = result
                 .stdout
                 .split(|byte| *byte == b'\n')
@@ -456,11 +444,7 @@ fn analyzer_directories_survive_cache_removal() {
             .env("UV_OFFLINE", "1")
             .output()
             .unwrap();
-        assert!(
-            reused.status.success(),
-            "{}",
-            String::from_utf8_lossy(&reused.stderr)
-        );
+        crate::support::assert_success(&reused);
         assert_eq!(reused.stdout, initial.stdout);
         assert_eq!(std::fs::read(output.join("prepare.json")).unwrap(), receipt);
         assert_eq!(query(), before);

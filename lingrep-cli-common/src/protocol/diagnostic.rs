@@ -4,6 +4,16 @@ use super::query::SourceSpan;
 
 pub const SCHEMA: &str = "lingrep.diagnostic/v1";
 
+/// Diagnostic code for the sentence resource exhausted during matching.
+pub fn sentence_limit_code(resource: lingrep_core::fsm::SentenceResource) -> &'static str {
+    use lingrep_core::fsm::SentenceResource::*;
+    match resource {
+        CandidateSteps | CandidateBytes | ValueSteps | ValueBytes => "candidate_search_limit",
+        InterpretationSteps | InterpretationBytes => "interpretation_limit",
+        GraphSteps | GraphBytes | GraphDepth | GraphAssignments => "graph_assignment_limit",
+    }
+}
+
 crate::define_protocol_envelope!(
     pub struct DiagnosticEnvelope(DiagnosticEvent),
     schema = SCHEMA,

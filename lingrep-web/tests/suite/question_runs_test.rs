@@ -290,11 +290,15 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently() {
         "complete"
     );
     let endpoint = format!("/api/questions/runs/{id}/work-samples?pattern=phrase");
-    let page = json_response(
-        request(&app, Method::GET, &endpoint, None).await,
-        StatusCode::OK,
-    )
-    .await;
+    let get = async |suffix: &str| {
+        let address = format!("{endpoint}{suffix}");
+        json_response(
+            request(&app, Method::GET, &address, None).await,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let page = get("").await;
     assert_eq!(page["total"], 2);
     assert!(page["next"].is_null());
     for (at, (document, matches, first_sequence)) in
@@ -312,37 +316,33 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently() {
         }
         assert_eq!(group["next"], first_sequence + 4);
     }
-    let capped = json_response(
-        request(&app, Method::GET, &format!("{endpoint}&per_work=4"), None).await,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(capped, page);
-    let overview = json_response(
-        request(&app, Method::GET, &format!("{endpoint}&per_work=1"), None).await,
-        StatusCode::OK,
-    )
-    .await;
+    assert_eq!(get("&per_work=4").await, page);
+    let overview = get("&per_work=1").await;
     let mut expected = page.clone();
     for group in expected["groups"].as_array_mut().unwrap() {
         group["rows"].as_array_mut().unwrap().truncate(1);
         group["next"] = group["rows"][0]["sequence"].clone();
     }
     assert_eq!(overview, expected);
-    let more = json_response(
-        request(
-            &app,
-            Method::GET,
-            &format!("{endpoint}&document=1&after=74"),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    for offset in [1, 2] {
+        let suffix = get(&format!("&offset={offset}")).await;
+        assert_eq!(
+            suffix,
+            json!({
+                "groups": &page["groups"].as_array().unwrap()[offset..],
+                "total": 2,
+                "next": null
+            })
+        );
+    }
+    let more = get("&document=1&after=74").await;
     assert_eq!(more["groups"].as_array().unwrap().len(), 1);
     assert_eq!(more["groups"][0]["rows"][0]["sequence"], 76);
     assert_eq!(more["groups"][0]["next"], 80);
+    let last = get("&document=1&after=80").await;
+    assert_eq!(last["groups"][0]["rows"][0]["sequence"], 82);
+    assert_eq!(last["groups"][0].get("next"), Some(&Value::Null));
+    assert_eq!(last["groups"][0]["edition"], "");
 }
 
 #[tokio::test]
@@ -433,6 +433,8 @@ async fn work_results_page_complete_hits_across_work_boundaries() {
             .enumerate()
     {
         let group = &second["groups"][at];
+        assert!(group.get("next").is_none());
+        assert_eq!(group["edition"], "");
         assert_eq!(
             group["document"],
             json!({"ordinal":at,"title":title,"author":author,"matches":matches})
@@ -555,24 +557,8 @@ async fn submitted_runs_stream_bounded_previews_and_page_export_every_complete_m
         scoped["rows"],
         json!((35..42).map(|i| expected_match(i * 2)).collect::<Vec<_>>())
     );
-    let response = request(
-        &app,
-        Method::GET,
-        &format!("/api/questions/runs/{id}/export"),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
-        .await
-        .unwrap()
-        .unwrap()
-        .to_bytes();
-    let records = String::from_utf8(bytes.to_vec())
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect::<Vec<_>>();
+    let bytes = export_bytes(&app, &id).await;
+    let records = parse_export(&bytes);
     assert_eq!(records.len(), 86);
     assert!(
         records
@@ -972,24 +958,7 @@ async fn aggregate_preview_budget_keeps_search_complete_with_paging_and_export()
     let group_bytes = serde_json::to_vec(&page["rows"]).unwrap().len();
     assert!(group_bytes < 4 * 1024 * 1024);
     assert!(group_bytes * 2 > 4 * 1024 * 1024);
-    let response = request(
-        &app,
-        Method::GET,
-        &format!("/api/questions/runs/{id}/export"),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
-        .await
-        .unwrap()
-        .unwrap()
-        .to_bytes();
-    let records: Vec<Value> = std::str::from_utf8(&bytes)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let records = export_records(&app, &id).await;
     assert_eq!(
         records
             .iter()
@@ -1046,20 +1015,7 @@ async fn unreferenced_large_attributes_do_not_block_projected_pages_or_complete_
     )
     .await;
     assert_eq!(inspection.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    let response = request(
-        &app,
-        Method::GET,
-        &format!("/api/questions/runs/{id}/export"),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let records: Vec<Value> = std::str::from_utf8(&bytes)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let records = export_records(&app, &id).await;
     assert_eq!(
         records
             .iter()
@@ -1104,6 +1060,10 @@ async fn unreferenced_large_attributes_do_not_block_projected_pages_or_complete_
 }
 
 async fn export_records(app: &Router, id: &str) -> Vec<Value> {
+    parse_export(&export_bytes(app, id).await)
+}
+
+async fn export_bytes(app: &Router, id: &str) -> axum::body::Bytes {
     let response = request(
         app,
         Method::GET,
@@ -1112,8 +1072,15 @@ async fn export_records(app: &Router, id: &str) -> Vec<Value> {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    std::str::from_utf8(&bytes)
+    tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes()
+}
+
+fn parse_export(bytes: &[u8]) -> Vec<Value> {
+    std::str::from_utf8(bytes)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -1371,6 +1338,28 @@ async fn a_run_that_names_a_count_only_definition_searches_it() {
     assert_eq!(snapshot["counts"], json!({"every": 126}));
 }
 
+#[tokio::test]
+async fn empty_and_exact_page_exports_end_in_one_completion_record() {
+    let sentence = vec![TokenInfo::default().with_orth("cat")];
+    let (fixture, runtime) =
+        crate::v6_support::runtime_fixture("export-boundaries", vec![sentence; 64]);
+    let store = RequestStore::with_runtime(config(fixture.path.clone()), runtime);
+    let app = lingrep_web::app_router(store);
+    for (source, count) in [("p := [text=dog].", 0), ("p := [].", 64)] {
+        let id = submit(&app, source, "", None).await;
+        updates(&app, &id).await;
+        let records = export_records(&app, &id).await;
+        assert_eq!(records.len(), count + 2);
+        assert_eq!(records[0]["type"], "run");
+        assert!(records[1..=count].iter().all(|row| row["type"] == "match"));
+        assert_eq!(records[count + 1]["type"], "complete");
+        assert_eq!(
+            records[count + 1]["data"]["counters"]["matches_found"],
+            count
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_endpoints_complete_while_export_streams_are_paused() {
     let (_fixture, store, identity) = fixture(8);
@@ -1380,7 +1369,7 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
     assert_eq!(frames.last().unwrap()["patch"]["phase"], "complete");
 
     // Open two export streams (equal to READING_CONCURRENCY) and pause them mid-stream
-    // after reading the first chunk to simulate slow HTTP clients.
+    // after the first matches, once both have needed a read permit.
     let mut paused_exports = Vec::new();
     for _ in 0..2 {
         let response = request(
@@ -1393,8 +1382,15 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
         assert_eq!(response.status(), StatusCode::OK);
         let mut body = response.into_body();
         let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        assert!(!first.is_empty());
-        paused_exports.push((first, body));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&first).unwrap()["type"],
+            "run"
+        );
+        let page = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(parse_export(&page)[0]["type"], "match");
+        let mut bytes = first.to_vec();
+        bytes.extend_from_slice(&page);
+        paused_exports.push((bytes, body));
     }
 
     // While both export streams are paused between chunks, read endpoints must
@@ -1414,16 +1410,21 @@ async fn read_endpoints_complete_while_export_streams_are_paused() {
     assert_eq!(snapshot["counts"], json!({"phrase": 42, "copula": 42}));
 
     // Draining the paused exports afterward still yields the complete NDJSON stream.
-    for (first, body) in paused_exports {
-        let mut bytes = first.to_vec();
+    for (mut bytes, body) in paused_exports {
         let rest = tokio::time::timeout(Duration::from_secs(5), body.collect())
             .await
             .unwrap()
             .unwrap()
             .to_bytes();
+        assert!(!rest.is_empty());
         bytes.extend_from_slice(&rest);
-        let lines: Vec<&str> = std::str::from_utf8(&bytes).unwrap().lines().collect();
-        assert_eq!(lines.len(), 86);
+        let records = parse_export(&bytes);
+        assert_eq!(records.len(), 86);
+        for (sequence, record) in records[1..85].iter().enumerate() {
+            assert_eq!(record["type"], "match");
+            assert_eq!(record["data"]["sequence"], sequence);
+        }
+        assert_eq!(records[85]["type"], "complete");
     }
 }
 

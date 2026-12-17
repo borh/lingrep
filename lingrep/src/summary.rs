@@ -1658,6 +1658,26 @@ impl SummaryRows for FinalizedSummary {
     }
 }
 
+fn merge_shards<D, T, K: Ord>(
+    mut drains: Vec<D>,
+    mut read: impl FnMut(&mut D) -> io::Result<Option<T>>,
+    key: impl Fn(&T) -> &K,
+) -> io::Result<impl FnMut() -> io::Result<Option<T>>> {
+    let mut heads = drains
+        .iter_mut()
+        .map(&mut read)
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(move || {
+        let next = heads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, head)| Some((i, key(head.as_ref()?))))
+            .min_by_key(|(_, k)| *k);
+        let Some((i, _)) = next else { return Ok(None) };
+        Ok(std::mem::replace(&mut heads[i], read(&mut drains[i])?))
+    })
+}
+
 impl FinalizedSummary {
     pub(crate) fn ranked(self, top: Option<u64>) -> RankedRows<Self> {
         RankedRows { rows: self, top }
@@ -1674,26 +1694,15 @@ impl FinalizedSummary {
         top: Option<u64>,
         mut visitor: impl FnMut(SummaryRow) -> Result<(), E>,
     ) -> Result<u64, VisitError<E>> {
-        let mut drains = std::mem::take(&mut self.shards);
-        let mut heads = Vec::with_capacity(drains.len());
-        for drain in &mut drains {
-            heads.push(drain.next()?);
-        }
+        let mut next = merge_shards(
+            std::mem::take(&mut self.shards),
+            CountStream::next,
+            |entry| entry,
+        )?;
         let mut current_partition = None;
         let mut rank = 0_u64;
         let mut emitted = 0_u64;
-        // The selection is a scan over at most `shards` heads. Two heads never
-        // tie: a tie would need one (partition, count, group) on two shards,
-        // and a group lives on exactly one.
-        while let Some(next) = heads
-            .iter()
-            .enumerate()
-            .filter_map(|(index, head)| head.as_ref().map(|entry| (index, entry)))
-            .min_by(|(_, left), (_, right)| left.cmp(right))
-            .map(|(index, _)| index)
-        {
-            let entry = heads[next].take().expect("selected head exists");
-            heads[next] = drains[next].next()?;
+        while let Some(entry) = next()? {
             if current_partition != Some(entry.partition) {
                 current_partition = Some(entry.partition);
                 rank = 0;
@@ -1920,21 +1929,10 @@ impl GroupRows {
         for counts in self.shards.drain(..) {
             drains.push(counts.into_sorted_drain()?);
         }
-        let mut heads = Vec::with_capacity(drains.len());
-        for drain in &mut drains {
-            heads.push(drain.next_entry()?);
-        }
+        let mut next = merge_shards(drains, SortedDrain::next_entry, |(entry, _)| entry)?;
         let mut current: Option<(u64, StoredGroup)> = None;
         let mut words = Vec::new();
-        while let Some(next) = heads
-            .iter()
-            .enumerate()
-            .filter_map(|(index, head)| head.as_ref().map(|(entry, _)| (index, entry)))
-            .min_by(|(_, left), (_, right)| left.cmp(right))
-            .map(|(index, _)| index)
-        {
-            let (entry, count) = heads[next].take().expect("selected head exists");
-            heads[next] = drains[next].next_entry()?;
+        while let Some((entry, count)) = next()? {
             let same = current.as_ref().is_some_and(|(pattern, group)| {
                 *pattern == entry.pattern_ordinal && *group == entry.group
             });

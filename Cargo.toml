@@ -32,8 +32,8 @@ anstyle = "1"
 blake3 = { version = "1.8.5", features = ["mmap", "rayon"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
-colorgrad = "0.8"
-compact_str = { version = "0.9.0", features = ["serde"] }
+colorgrad = "0.9"
+compact_str = { version = "0.10", features = ["serde"] }
 indexmap = "2.7"
 log = "0.4"
 lru = "0.19"
@@ -58,10 +58,10 @@ tree-sitter-lingrep = { git = "https://github.com/borh/tree-sitter-lingrep.git",
 sudachi = { git = "https://github.com/WorksApplications/sudachi.rs.git", rev = "5de0410b6edfd428fc510cc9763440772e9619d5" }
 
 # Multi-crate dev deps
-hegeltest = "0.50.3"
+hegeltest = "0.54"
 proptest = "1.5"
-proptest-derive = "0.4"
-trycmd = "0.15"
+proptest-derive = "0.9"
+trycmd = "1.2"
 
 [profile.release]
 lto = "fat"

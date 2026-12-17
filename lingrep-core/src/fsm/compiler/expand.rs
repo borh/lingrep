@@ -106,7 +106,7 @@ pub fn normalize_expanded_pattern(
         &limits,
         lowered.stats,
         lowered.warnings,
-        super::Inspection::default(),
+        super::InspectionPlan::default(),
         None,
     )?;
 

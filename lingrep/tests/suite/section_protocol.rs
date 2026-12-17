@@ -214,11 +214,7 @@ impl AgreementFixture {
             .arg(&root)
             .output()
             .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
+        crate::support::assert_success(&build);
         Self {
             _directory: directory,
             root,
@@ -440,11 +436,7 @@ fn bccwj_section_scope(
     }
     command.args(["--where", clause]);
     let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     parse_jsonl(&output.stdout)
         .into_iter()
         .find(|record| record["type"] == "complete")
@@ -676,11 +668,7 @@ fn prepared_artifact(
         .arg(root.join(input))
         .output()
         .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
     artifact
 }
 

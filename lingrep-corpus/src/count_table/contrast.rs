@@ -13,8 +13,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Admission, CANCELLATION_INTERVAL, CountTable, CountTableError, DocumentMask, cancelled_or,
-    check_cancellation, corrupt,
+    Admission, CANCELLATION_INTERVAL, CountTable, CountTableError, DocumentMask, DocumentPosition,
+    EntryId, cancelled_or, check_cancellation, corrupt,
 };
 
 /// Occurrences in one scope and the admitted documents holding at least one.
@@ -277,17 +277,17 @@ impl CountTable {
 
     fn contrasted(
         &self,
-        entry: u32,
+        entry: EntryId,
         bits: &[u8],
-    ) -> Result<([ScopeCount; 2], ScopeCount), CountTableError> {
-        let (documents, counts) = self.entry_documents(entry)?;
+        tokens: [u64; 2],
+    ) -> Result<Option<ContrastOrder>, CountTableError> {
         let mut scopes = [ScopeCount::default(); 2];
         let mut shared = ScopeCount::default();
-        for (document, count) in documents.iter().zip(counts) {
+        for posting in self.document_counts(entry)? {
             let admitted = *bits
-                .get(*document as usize)
+                .get(posting.position.index())
                 .ok_or_else(|| corrupt("pair document out of range"))?;
-            let count = u64::from(*count);
+            let count = u64::from(posting.occurrences);
             for (scope, counted) in scopes.iter_mut().enumerate() {
                 if admitted & (1 << scope) != 0 {
                     counted.count = counted.count.saturating_add(count);
@@ -299,7 +299,10 @@ impl CountTable {
                 shared.works = shared.works.saturating_add(1);
             }
         }
-        Ok((scopes, shared))
+        Ok(scopes
+            .iter()
+            .any(|scope| scope.count != 0)
+            .then(|| ContrastOrder::of(&row(entry.0, scopes, shared, tokens))))
     }
 
     /// Visits, block by block, the ranking keys of every entry of `pattern`
@@ -326,16 +329,8 @@ impl CountTable {
                     .into_par_iter()
                     .with_min_len(4096)
                     .filter_map(|entry| {
-                        let entry = entry as u32;
-                        match self.contrasted(entry, &scopes.bits) {
-                            Ok((counts, _)) if counts.iter().all(|counted| counted.count == 0) => {
-                                None
-                            }
-                            Ok((counts, shared)) => {
-                                Some(Ok(ContrastOrder::of(&row(entry, counts, shared, tokens))))
-                            }
-                            Err(error) => Some(Err(error)),
-                        }
+                        self.contrasted(EntryId(entry as u32), &scopes.bits, tokens)
+                            .transpose()
                     })
                     .collect::<Result<Vec<_>, _>>()
             })?;
@@ -393,12 +388,9 @@ impl CountTable {
                 order[at..stop]
                     .par_iter()
                     .with_min_len(1024)
-                    .filter_map(|entry| match self.contrasted(*entry, &scopes.bits) {
-                        Ok((counts, _)) if counts.iter().all(|counted| counted.count == 0) => None,
-                        Ok((counts, shared)) => {
-                            Some(Ok(ContrastOrder::of(&row(*entry, counts, shared, tokens))))
-                        }
-                        Err(error) => Some(Err(error)),
+                    .filter_map(|entry| {
+                        self.contrasted(EntryId(*entry), &scopes.bits, tokens)
+                            .transpose()
                     })
                     .collect::<Result<Vec<_>, _>>()
             })?;
@@ -469,9 +461,9 @@ impl CountTable {
                             .and_then(|pair| documents.get(pair[0] as usize..pair[1] as usize))
                             .ok_or_else(|| corrupt("entry pair offsets out of range"))?;
                         let mut occurs = false;
-                        for document in holding {
+                        for document in holding.iter().copied().map(DocumentPosition) {
                             let admitted = bits
-                                .get(*document as usize)
+                                .get(document.index())
                                 .ok_or_else(|| corrupt("pair document out of range"))?;
                             if *admitted != 0 {
                                 occurs = true;

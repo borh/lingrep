@@ -1217,9 +1217,18 @@ dictionary, or segmentation selects a different prepared artifact.
 ### Use Vibrato with UniDic
 
 Run `ling dictionary list` to see the available editions and their licenses.
-Install the default CWJ edition with `ling dictionary install`. To use
-another edition, install it by name and pass the resulting path with
-`--dict-path`.
+Install the default CWJ edition with `ling dictionary install`. To compare
+the same text across editions, install each one and select it by name.
+
+```bash
+ling dictionary install novel
+ling matches --dictionary cwj --pattern '[lemma=引き返す].' book.txt
+ling matches --dictionary novel --pattern '[lemma=引き返す].' book.txt
+```
+
+An explicit edition overrides `LINGREP_DICTIONARY_PATH`. Use `--dict-path`
+for a custom file. Prepared corpora already contain analyzed tokens.
+
 [Dictionary editions and lookup order](../DICTIONARIES.md)
 
 ### Use native Sudachi

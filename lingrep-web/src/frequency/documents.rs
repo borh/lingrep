@@ -209,7 +209,7 @@ pub(super) struct TableDocuments {
 /// The slot stored after a list value's slots; a scalar value has none.
 const LIST: u32 = u32::MAX;
 
-/// One key's value slots over every table document, by position.
+/// One key's value slots for a contiguous range of table documents, indexed from zero.
 pub(super) struct SlotColumn {
     offsets: Vec<u64>,
     slots: Vec<u32>,
@@ -231,6 +231,10 @@ impl SlotColumn {
         }
     }
 
+    pub(super) fn rows(&self) -> impl Iterator<Item = &[u32]> {
+        (0..self.offsets.len() - 1).map(|position| self.slots(position))
+    }
+
     /// The value of the document at `position` as `--where` compares it:
     /// absent, or whether it is a list and the slots of its distinct values,
     /// ascending.
@@ -240,30 +244,6 @@ impl SlotColumn {
             [values @ .., LIST] => Some((true, values)),
             [value] => Some((false, std::slice::from_ref(value))),
             _ => None,
-        }
-    }
-}
-
-/// A key's slot column with the documents without a value in the slot after
-/// every value's, as lingrep-corpus sums value slots.
-pub(super) struct NumberedColumn {
-    column: SlotColumn,
-    none: [u32; 1],
-}
-
-impl lingrep_corpus::DocumentSlots for NumberedColumn {
-    fn document_count(&self) -> usize {
-        self.column.offsets.len().saturating_sub(1)
-    }
-
-    fn slot_count(&self) -> usize {
-        self.none[0] as usize + 1
-    }
-
-    fn slots(&self, document: usize) -> &[u32] {
-        match self.column.slots(document) {
-            [] => &self.none,
-            slots => slots,
         }
     }
 }
@@ -428,22 +408,49 @@ impl TableDocuments {
         self.keys[key].values
     }
 
-    /// Every document's value slots of key `key`, read in two positioned
-    /// reads.
-    pub(super) fn slot_column(&self, key: usize) -> io::Result<SlotColumn> {
+    /// Keep at most 1,024 document fields in a batch, or one row for wider queries.
+    pub(super) fn slot_ranges(&self, fields: usize) -> impl Iterator<Item = Range<usize>> {
+        let rows = (1024 / fields.max(1)).max(1);
+        (0..self.documents)
+            .step_by(rows)
+            .map(move |start| start..(start + rows).min(self.documents))
+    }
+
+    fn slot_offsets(&self, key: usize, positions: &Range<usize>) -> io::Result<Vec<u64>> {
         let per_key = self.documents as u64 + 1;
-        let mut bytes = vec![0u8; self.documents * 8 + 8];
+        let start = key as u64 * per_key + positions.start as u64;
+        let mut bytes = vec![0u8; positions.len() * 8 + 8];
         self.offsets
             .as_file()
-            .read_exact_at(&mut bytes, key as u64 * per_key * 8)?;
-        let offsets = bytes
+            .read_exact_at(&mut bytes, start * 8)?;
+        Ok(bytes
             .as_chunks::<8>()
             .0
             .iter()
             .map(|offset| u64::from_le_bytes(*offset))
-            .collect::<Vec<_>>();
+            .collect())
+    }
+
+    /// An empty list stores the LIST marker. Only an absent field has no slots.
+    pub(super) fn missing_positions(
+        &self,
+        key: usize,
+        positions: Range<usize>,
+    ) -> io::Result<impl Iterator<Item = usize>> {
+        let offsets = self.slot_offsets(key, &positions)?;
+        Ok(positions
+            .enumerate()
+            .filter_map(move |(i, position)| (offsets[i] == offsets[i + 1]).then_some(position)))
+    }
+
+    pub(super) fn slot_window(
+        &self,
+        key: usize,
+        positions: Range<usize>,
+    ) -> io::Result<SlotColumn> {
+        let offsets = self.slot_offsets(key, &positions)?;
         let first = offsets[0];
-        let length = usize::try_from(offsets[self.documents] - first).map_err(io::Error::other)?;
+        let length = usize::try_from(offsets[positions.len()] - first).map_err(io::Error::other)?;
         let mut bytes = vec![0u8; length * 4];
         self.slots.as_file().read_exact_at(&mut bytes, first * 4)?;
         let slots = bytes
@@ -455,14 +462,6 @@ impl TableDocuments {
         Ok(SlotColumn {
             offsets: offsets.into_iter().map(|offset| offset - first).collect(),
             slots,
-        })
-    }
-
-    /// Key `key`'s slot column, numbered for [`lingrep_corpus::CountTable::value_counts`].
-    pub(super) fn numbered_column(&self, key: usize) -> io::Result<NumberedColumn> {
-        Ok(NumberedColumn {
-            column: self.slot_column(key)?,
-            none: [self.keys[key].values],
         })
     }
 
@@ -626,7 +625,17 @@ mod tests {
                     Err(_) => assert!(number.is_nan()),
                 }
             }
-            let slots = table.slot_column(key).expect("slot column");
+            let start = tc.draw(generators::integers::<usize>().max_value(documents));
+            assert_eq!(
+                table
+                    .missing_positions(key, start..documents)
+                    .expect("presence")
+                    .collect::<Vec<_>>(),
+                (start..documents)
+                    .filter(|&position| drawn[position][key].is_none())
+                    .collect::<Vec<_>>()
+            );
+            let slots = table.slot_window(key, 0..documents).expect("slot column");
             for (position, values) in drawn.iter().enumerate() {
                 let texts = values[key].as_ref().map_or(&[][..], |(_, texts)| texts);
                 let mut expected = texts
@@ -636,6 +645,10 @@ mod tests {
                 expected.sort_unstable();
                 expected.dedup();
                 assert_eq!(slots.slots(position), expected);
+                let single = table
+                    .slot_window(key, position..position + 1)
+                    .expect("one document");
+                assert_eq!(single.rows().collect::<Vec<_>>(), [expected.as_slice()]);
                 assert_eq!(
                     slots.value(position),
                     values[key]

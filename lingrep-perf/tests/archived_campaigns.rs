@@ -178,3 +178,47 @@ fn comparison_cli_reports_missing_matching_and_changed_calibration() {
             .contains("Calibration: unqualified: calibration evidence changed")
     );
 }
+
+#[test]
+fn altered_campaign_cannot_supply_a_command_plan_or_new_selection() {
+    use lingrep_perf::campaign::TemplateArg;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("campaign.json");
+    let mut campaign = read(&archived()[0].1);
+    campaign.observations.clear();
+    campaign.manifest.command_template =
+        vec![TemplateArg::Literal("matches".into()), TemplateArg::Catalog];
+    campaign.manifest_digest = campaign.manifest.digest().unwrap();
+    let catalog = campaign.manifest.primary_catalog.as_str();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_lingrep-perf"))
+            .args(args)
+            .arg("--campaign")
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let template = ["template", "--catalog", catalog];
+    let plan = ["plan", "--outstanding"];
+    std::fs::write(&path, serde_json::to_vec(&campaign).unwrap()).unwrap();
+    assert!(run(&template).status.success());
+    assert!(run(&plan).status.success());
+
+    campaign.manifest.campaign.push_str("-changed");
+    let altered = serde_json::to_vec(&campaign).unwrap();
+    std::fs::write(&path, &altered).unwrap();
+    for args in [
+        template.as_slice(),
+        &plan,
+        &["reselect", "--primary-metric", "user", "--reason", "test"],
+    ] {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("manifest digests"),
+            "{args:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), altered);
+    }
+}

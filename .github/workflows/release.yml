@@ -83,6 +83,8 @@ jobs:
 
       # A tag reads the cache that release-cache.yml saves for main. A cache
       # saved for a tag is readable only by that tag.
+      - run: npm install --global typescript@7.0.2
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}

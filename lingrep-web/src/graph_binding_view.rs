@@ -77,7 +77,7 @@ pub struct GraphBindingView<'a>(pub &'a GraphBinding);
 
 impl Serialize for GraphBindingView<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        lingrep_cli_common::protocol::query::GraphBinding::new(self.0, |_, _| true)
+        lingrep_cli_common::protocol::query::borrowed::graph_binding(self.0, None)
             .serialize(serializer)
     }
 }

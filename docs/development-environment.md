@@ -221,15 +221,17 @@ assets only when the pinned grammar changes:
 scripts/refresh-pattern-web-assets.sh
 ```
 
-The question document at `/` uses TypeScript modules with committed JavaScript.
-Cargo and Nix package those assets directly; neither build runs a JavaScript
-package manager. After editing `lingrep-web/question-ui/src/`, regenerate with
-`python3 lingrep-web/question-ui/build.py`. The Nix shell supplies `tsc`.
+Write browser modules in strict TypeScript under `lingrep-web/browser/`.
+The default `ling` build includes the web server and requires `tsc` on PATH.
+The Nix shell supplies TypeScript. Cargo compiles the modules into its build
+directory and embeds them in the binary. The vendored CodeMirror bundle has
+its own [build procedure](../lingrep-web/editor/README.md).
 
-Run asset freshness, JavaScript tests, and the browser layout check in that shell:
+For standalone Node tests, compile into the ignored asset directories first.
+Use `--watch` during development.
 
 ```bash
-python3 lingrep-web/question-ui/build.py --check
+tsc --project lingrep-web/browser
 node --test lingrep-web/js-tests/*.test.mjs lingrep-web/question-ui/*.test.mjs
 scripts/run_lingrep_web_layout_e2e.sh
 ```

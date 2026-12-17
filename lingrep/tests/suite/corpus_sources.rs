@@ -88,11 +88,7 @@ fn sources_streams_documents_and_publishes_final_alias_statistics() {
         ],
     );
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     validate_sources_jsonl(&output.stdout).unwrap();
     let events = parse_jsonl(&output.stdout);
     assert_eq!(
@@ -226,11 +222,7 @@ fn sources_reports_external_targets_without_exposing_resolved_paths() {
 
     let output = run_sources(directory.path(), &[]);
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     assert_eq!(event_types(&events), ["run", "source", "complete"]);
     assert_eq!(events[1]["data"]["logical_name"], "linked.md");
@@ -333,11 +325,7 @@ fn bccwj_sources_are_the_zips_and_carry_no_aliases() {
     }
 
     let output = run_sources(&root, &["--input-format", "bccwj"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     validate_sources_jsonl(&output.stdout).unwrap();
     let events = parse_jsonl(&output.stdout);
 

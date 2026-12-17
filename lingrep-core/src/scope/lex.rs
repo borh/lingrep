@@ -48,6 +48,23 @@ pub(crate) struct Lexed {
 /// A bare value or identifier ends at whitespace or at one of these.
 const DELIMITERS: &[char] = &['&', '|', '(', ')', '{', '}', ',', '=', '!', '<', '>', '"'];
 
+fn word_boundary(c: char) -> bool {
+    c.is_whitespace() || DELIMITERS.contains(&c)
+}
+
+/// Writes a document field as one selector in a single-line scope clause.
+/// Empty names, quotes, line breaks and NUL cannot round-trip through the form.
+pub fn document_selector(key: &str) -> Option<String> {
+    if key.is_empty() || key.contains(['"', '\r', '\n', '\0']) {
+        return None;
+    }
+    Some(if key.chars().any(word_boundary) {
+        format!("\"@document.{key}\"")
+    } else {
+        format!("@document.{key}")
+    })
+}
+
 type LexError = (String, Range<usize>);
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Lexed>, LexError> {
@@ -89,11 +106,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Lexed>, LexError> {
                 continue;
             }
             _ => {
-                let width = rest
-                    .find(|character: char| {
-                        character.is_whitespace() || DELIMITERS.contains(&character)
-                    })
-                    .unwrap_or(rest.len());
+                let width = rest.find(word_boundary).unwrap_or(rest.len());
                 let word = rest.get(..width).unwrap_or(rest);
                 match word {
                     "within" => (Token::Within, width),
@@ -158,10 +171,7 @@ fn not_form(rest: &str, width: usize, start: usize) -> Result<(Token, usize), Le
 }
 
 fn ends_word(remainder: &str) -> bool {
-    remainder
-        .chars()
-        .next()
-        .is_none_or(|character| character.is_whitespace() || DELIMITERS.contains(&character))
+    remainder.chars().next().is_none_or(word_boundary)
 }
 
 fn quoted(rest: &str, start: usize) -> Result<(String, usize), LexError> {

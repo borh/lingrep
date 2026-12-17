@@ -4,6 +4,7 @@ mod interpret;
 mod measure;
 mod output;
 mod regular;
+mod selection;
 
 use super::assertion::AssertionLookup;
 use super::emit::EarlierStarts;
@@ -44,13 +45,22 @@ pub(crate) struct Program {
     requires_empty_node: bool,
     /// Positive enhanced relations in ascending order of label count.
     required_enhanced_labels: Box<[usize]>,
-    single_capture: Option<SingleCapture>,
-    directed: Option<directed::Plan>,
+    search: SearchPlan,
+    span_steps: usize,
+    alternate_projection: Option<AttributeKey>,
     basic_binder_names: Box<[compact_str::CompactString]>,
     basic_surface_captures: Box<[CaptureId]>,
     node_constraints: Box<[NodeConstraint<RuntimeEnhancedEndpoint>]>,
     /// The negation of [`ExecutionDefinition::publishes_nested_matches`].
     drops_nested: bool,
+}
+
+#[derive(Clone)]
+enum SearchPlan {
+    General,
+    Single(SingleCapture),
+    Directed(directed::Plan),
+    Spans(SpanPlan),
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +144,37 @@ impl<H> RuntimeRelation<H> {
                     .expect("schema binding projected every predicate-target key");
                 attribute.bind(ordinal);
             }
+        }
+    }
+}
+
+impl RuntimeRelation {
+    fn positive_dependent(&self) -> Option<CaptureId> {
+        match self.target {
+            RuntimeRelationTarget::Captured {
+                capture,
+                polarity: RelationPolarity::Positive,
+            } => Some(capture),
+            _ => None,
+        }
+    }
+
+    fn allows_placement(
+        &self,
+        capture: CaptureId,
+        position: usize,
+        placed: impl Fn(CaptureId) -> Option<usize>,
+        edge_matches: impl Fn(usize, usize) -> bool,
+    ) -> bool {
+        let Some(dependent) = self.positive_dependent() else {
+            return true;
+        };
+        if capture == self.head {
+            placed(dependent).is_none_or(|child| edge_matches(child, position))
+        } else if capture == dependent {
+            placed(self.head).is_none_or(|parent| edge_matches(position, parent))
+        } else {
+            true
         }
     }
 }
@@ -370,6 +411,28 @@ impl Clone for Candidate {
 }
 
 impl Candidate {
+    fn estimated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + std::mem::size_of_val(self.slots.as_slice())
+            + std::mem::size_of_val(self.history.as_slice())
+            + self
+                .any_order_branches
+                .iter()
+                .map(|order| size_of::<Box<[usize]>>() + std::mem::size_of_val(order.as_ref()))
+                .sum::<usize>()
+    }
+
+    fn batch_bytes(batch: &[Self]) -> usize {
+        batch
+            .iter()
+            .map(Self::estimated_bytes)
+            .fold(0, usize::saturating_add)
+    }
+
+    fn capture_start(&self, id: CaptureId) -> Option<usize> {
+        self.slots[id.index()].map(|(start, _)| start)
+    }
+
     #[cfg(feature = "bench-instrumentation")]
     fn record_state_copy(&self) {
         pipeline_work::add(Counter::CandidateSlotsCopied, self.slots.len());
@@ -391,22 +454,12 @@ impl Candidate {
             self.history.push((id, start, self.position));
         }
         relations.iter().all(|relation| {
-            let RuntimeRelationTarget::Captured {
-                capture: dependent,
-                polarity: RelationPolarity::Positive,
-            } = &relation.target
-            else {
-                return true;
-            };
-            match (
-                self.slots[relation.head.index()],
-                self.slots[dependent.index()],
-            ) {
-                (Some((head, _)), Some((dependent, _))) => {
-                    relation_matches_token(relation, tokens, dependent, head)
-                }
-                _ => true,
-            }
+            relation.allows_placement(
+                id,
+                start,
+                |capture| self.capture_start(capture),
+                |dependent, head| relation_matches_token(relation, tokens, dependent, head),
+            )
         })
     }
 }
@@ -424,7 +477,7 @@ pub(crate) struct ProgramMatch {
 enum CandidateSearch<'a, S: ?Sized> {
     General,
     Directed(directed::Search<'a, S>),
-    Spans { search: SpanSearch, cursor: usize },
+    Spans(SpanSearch<'a>),
 }
 
 struct CandidateChecks<'a, S: ?Sized> {
@@ -434,7 +487,6 @@ struct CandidateChecks<'a, S: ?Sized> {
     graph_index: Option<&'a SentenceGraphIndex<'a>>,
     spans: &'a [crate::token_match::SentenceSpan],
     links: Option<&'a crate::corpus::document_relations::SentenceRelationLinks>,
-    alternate_projection: Option<AttributeKey>,
     span_probes: usize,
     relations_checked: bool,
     basic_observation_usable: Option<bool>,
@@ -448,7 +500,7 @@ impl<S: TokenSequence + ?Sized> CandidateChecks<'_, S> {
         candidate: &Candidate,
         start: usize,
         counts: &mut Vec<GraphBinding>,
-    ) -> Result<Vec<GraphAssignment>, MatchResourceError> {
+    ) -> Result<Assignments, MatchResourceError> {
         let program = self.program;
         // Directed search checks each edge when its second capture is placed.
         if !self.relations_checked
@@ -461,18 +513,18 @@ impl<S: TokenSequence + ?Sized> CandidateChecks<'_, S> {
                 counts,
             )
         {
-            return Ok(Vec::new());
+            return Ok(Assignments::default());
         }
         if self.span_probes > 0 {
             budget.work(&program.definition.name, self.span_probes)?;
             if !program.span_constraints_hold(candidate, start, self.spans) {
-                return Ok(Vec::new());
+                return Ok(Assignments::default());
             }
         }
-        if let Some(misc) = &self.alternate_projection
+        if let Some(misc) = &program.alternate_projection
             && !program.alternate_constraints_hold(candidate, self.tokens, misc, budget)?
         {
-            return Ok(Vec::new());
+            return Ok(Assignments::default());
         }
         let assignments = program.enhanced_assignments(
             predicates,
@@ -503,11 +555,14 @@ impl<S: TokenSequence + ?Sized> CandidateChecks<'_, S> {
     }
 }
 
-struct AcceptedCandidate {
-    candidate: Candidate,
-    assignments: Vec<GraphAssignment>,
-    counts: Vec<GraphBinding>,
-}
+type Assignments = std::borrow::Cow<'static, [GraphAssignment]>;
+
+// A passing span with no graph bindings still yields exactly one reading.
+static UNBOUND: [GraphAssignment; 1] = [GraphAssignment {
+    nodes: BTreeMap::new(),
+    edges: BTreeMap::new(),
+    extra: Vec::new(),
+}];
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct GraphAssignment {
@@ -741,7 +796,32 @@ impl Program {
                 .collect(),
             drops_nested: !definition.inspection.candidates
                 && !definition.publishes_nested_matches(),
-            directed: directed::Plan::compile(&definition, &runtime, &relations, captures.len()),
+            search: if let Some(single) = single_capture {
+                SearchPlan::Single(single)
+            } else if let Some(plan) =
+                directed::Plan::compile(&definition, &runtime, &relations, captures.len())
+            {
+                SearchPlan::Directed(plan)
+            } else if let Some(plan) = SpanPlan::compile(&definition, &runtime, captures.len()) {
+                SearchPlan::Spans(plan)
+            } else {
+                SearchPlan::General
+            },
+            span_steps: definition
+                .annotation_constraints
+                .iter()
+                .filter_map(|constraint| match constraint {
+                    BoundAnnotationConstraint::SpanPath { nodes, .. } => {
+                        Some(nodes.len().saturating_sub(1).max(1))
+                    }
+                    _ => None,
+                })
+                .sum(),
+            alternate_projection: definition
+                .annotation_constraints
+                .iter()
+                .any(BoundAnnotationConstraint::is_alternate)
+                .then(|| AttributeKey::new("conllu.misc").expect("canonical MISC key")),
             definition,
             runtime,
             captures: captures.into_boxed_slice(),
@@ -756,7 +836,6 @@ impl Program {
             enhanced_relations,
             requires_empty_node,
             required_enhanced_labels,
-            single_capture,
             basic_binder_names: basic_binders.into_iter().collect(),
             basic_surface_captures: basic_surface.into_iter().collect(),
             node_constraints,
@@ -827,23 +906,19 @@ impl Program {
 
     pub(crate) fn extract<S: TokenSequence + ?Sized, A: AssertionLookup>(
         &self,
-        output: &OutputBudget<'_>,
+        budget: &mut MatchBudget<'_>,
         predicates: &PredicateSession<'_>,
         tokens: &S,
         start: usize,
         end: usize,
         assertions: &mut A,
     ) -> Result<Option<Box<[Capture]>>, MatchResourceError> {
-        self.candidates::<
-            PREDICATE_SITE_CAPTURE_TOKEN,
-            PREDICATE_SITE_CAPTURE_PREVIOUS_TOKEN,
-            _,
-            _,
-            _,
-        >(predicates, tokens, start, assertions, ())
+        self.candidates::<PREDICATE_SITE_CAPTURE_TOKEN, PREDICATE_SITE_CAPTURE_PREVIOUS_TOKEN, false, _, _>(
+            predicates, tokens, start, assertions, budget,
+        )?
             .into_iter()
             .find(|candidate| candidate.position == end)
-            .map(|candidate| self.public_captures(&candidate, output)).transpose()
+            .map(|candidate| self.public_captures(&candidate, budget.output)).transpose()
     }
 
     fn has_node_or_span_filters(&self) -> bool {
@@ -929,7 +1004,7 @@ impl Program {
     ) -> Result<Vec<ProgramMatch>, MatchResourceError> {
         if self.variable_attributes.is_empty()
             && !self.definition.inspection.candidates
-            && !self.definition.inspection.witnesses
+            && !self.definition.inspection.witnesses.records()
         {
             self.matches_in_mode::<false, _, _>(budget, predicates, sentence, assertions)
         } else {
@@ -988,43 +1063,30 @@ impl Program {
             }
         }
         let spans = tokens.spans();
-        let constraint_count = self
-            .definition
-            .annotation_constraints
-            .iter()
-            .filter_map(|constraint| match constraint {
-                BoundAnnotationConstraint::SpanPath { nodes, .. } => {
-                    Some(nodes.len().saturating_sub(1).max(1))
-                }
-                _ => None,
-            })
-            .sum::<usize>();
-        if constraint_count > 0 && spans.is_empty() {
+        if self.span_steps > 0 && spans.is_empty() {
             return Ok(Vec::new());
         }
         let links = tokens.document_links();
-        let alternate_projection = self
-            .definition
-            .annotation_constraints
-            .iter()
-            .any(BoundAnnotationConstraint::is_alternate)
-            .then(|| AttributeKey::new("conllu.misc").expect("canonical MISC key"));
+        let plan = if HAS_VALUES || use_oracle {
+            &SearchPlan::General
+        } else {
+            &self.search
+        };
         let local;
-        let (mut search, graph_index) = if !HAS_VALUES
-            && !use_oracle
-            && let Some(plan) = &self.directed
-        {
+        let (mut search, graph_index) = if let SearchPlan::Directed(plan) = plan {
             let index = sentence.basic_index(self, budget)?;
             (
-                CandidateSearch::Directed(plan.search(&self.relations, tokens, index)),
+                CandidateSearch::Directed(plan.search(
+                    &self.definition.name,
+                    &self.relations,
+                    tokens,
+                    index,
+                )),
                 None,
             )
         } else {
-            let search = if !HAS_VALUES
-                && constraint_count > 0
-                && let Some(search) = SpanSearch::for_sentence(self, tokens, spans, budget)?
-            {
-                CandidateSearch::Spans { search, cursor: 0 }
+            let search = if let SearchPlan::Spans(plan) = plan {
+                CandidateSearch::Spans(plan.for_sentence(self, tokens.len(), spans, budget)?)
             } else {
                 CandidateSearch::General
             };
@@ -1051,126 +1113,47 @@ impl Program {
             graph_index,
             spans,
             links,
-            alternate_projection,
-            span_probes: match &search {
-                CandidateSearch::Spans { search, .. } if search.covers_all_spans() => 0,
-                _ => spans.len().saturating_mul(constraint_count),
+            span_probes: match search {
+                CandidateSearch::Spans(_) if self.span_steps == 1 => 0,
+                _ => spans.len().saturating_mul(self.span_steps),
             },
             relations_checked: matches!(search, CandidateSearch::Directed(_)),
             basic_observation_usable: None,
         };
-        if !HAS_VALUES
-            && !use_oracle
-            && matches!(search, CandidateSearch::General)
-            && let Some(sc) = self.single_capture
-        {
-            return self.matches_single_capture(sc, budget, predicates, checks);
+        if let SearchPlan::Single(sc) = plan {
+            return self.matches_single_capture(*sc, budget, predicates, checks);
         }
         let mut matches = Vec::new();
         let mut observations = measure::Observations::default();
         let mut earlier = EarlierStarts::default();
         for start in 0..tokens.len() {
             let candidates = match &mut search {
-                CandidateSearch::Spans { search, cursor } => {
-                    let candidates = search.candidates_for_start(predicates, tokens, start, cursor);
-                    if candidates.is_empty() {
-                        continue;
-                    }
-                    candidates
-                }
-                CandidateSearch::Directed(search) => search.candidates(predicates, start),
-                CandidateSearch::General => self.evaluated_candidates::<HAS_VALUES, _, _>(
+                CandidateSearch::Spans(search) => search.candidates_for_start(
+                    predicates, tokens, start, &self.definition.name, budget,
+                )?,
+                CandidateSearch::Directed(search) => search.candidates(predicates, start, budget)?,
+                CandidateSearch::General => self.candidates::<PREDICATE_SITE_EVALUATED_TOKEN, PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, HAS_VALUES, _, _>(
                     predicates, tokens, start, assertions, budget,
                 )?,
             };
-            let mut accepted = Vec::new();
-            for candidate in candidates {
-                // A definition that drops nested matches drops a candidate
-                // that a span published from an earlier start extends past,
-                // whichever branch selection it belongs to.
-                if candidate.position <= start
-                    || (self.drops_nested && earlier.extends_past(candidate.position))
-                {
-                    continue;
-                }
-                let mut counts = Vec::new();
-                let assignments =
-                    checks.assignments(predicates, budget, &candidate, start, &mut counts)?;
-                if !assignments.is_empty() {
-                    accepted.push(AcceptedCandidate {
-                        candidate,
-                        assignments,
-                        counts,
-                    });
-                }
+            if candidates.is_empty() {
+                continue;
             }
-            accepted.sort_by_key(|hit| std::cmp::Reverse(hit.candidate.position));
-            if let Some(longest) = accepted.first() {
-                earlier.publish(longest.candidate.position);
-            }
-            // The longest candidate of each branch selection is published. In
-            // an interpreted pattern its other readings of that span join it
-            // when they have the same measures, and are separate records of
-            // the span when they differ.
-            let selection_key = |candidate: &Candidate| {
-                self.definition
-                    .inspection
-                    .candidates
-                    .then_some(candidate.position)
-            };
-            let mut longest = BTreeMap::new();
-            let mut measured: Vec<Option<Vec<GraphBinding>>> = Vec::new();
-            if !self.measures.is_empty() {
-                budget.work(&self.definition.name, accepted.len())?;
-                for (index, hit) in accepted.iter().enumerate() {
-                    let candidate = &hit.candidate;
-                    let (position, first) = *longest
-                        .entry((&candidate.any_order_branches, selection_key(candidate)))
-                        .or_insert((candidate.position, index));
-                    let reading = (self.definition.interpretation.is_some()
-                        || self.definition.inspection.derivations)
-                        && position == candidate.position;
-                    measured.push(if reading || first == index {
-                        Some(self.measure(
-                            candidate,
-                            start,
-                            &mut observations,
-                            predicates,
-                            tokens,
-                            budget,
-                        )?)
-                    } else {
-                        None
-                    });
-                }
-            }
-            let mut selected = BTreeMap::new();
-            let mut seen = BTreeSet::new();
-            for (index, hit) in accepted.iter().enumerate() {
-                let AcceptedCandidate {
+            let selection = checks.select(
+                start,
+                candidates,
+                &mut earlier,
+                &mut observations,
+                predicates,
+                budget,
+            )?;
+            for (hit, measures) in selection.records() {
+                let selection::AcceptedCandidate {
                     candidate,
                     assignments,
                     counts,
                 } = hit;
-                let measures = measured.get(index).and_then(Option::as_ref);
-                let key = (&candidate.any_order_branches, selection_key(candidate));
-                // With measures, the earlier pass marks discarded spans with None.
-                let history = self
-                    .definition
-                    .inspection
-                    .derivations
-                    .then_some(&candidate.history);
-                if history.is_some()
-                    && *selected.entry(key).or_insert(candidate.position) != candidate.position
-                {
-                    continue;
-                }
-                if (!measured.is_empty() && measures.is_none())
-                    || !seen.insert((key, measures, history))
-                {
-                    continue;
-                }
-                for assignment in assignments {
+                for assignment in assignments.iter() {
                     self.reserve_assignment(
                         budget,
                         &mut matches,
@@ -1178,51 +1161,32 @@ impl Program {
                         tokens,
                         enhanced_graph,
                     )?;
-                    let (captures, interpretations) = if let Some(recipe) =
-                        &self.definition.interpretation
-                    {
-                        self.interpreted_candidates(
-                            recipe,
-                            budget,
-                            predicates,
-                            tokens,
-                            start..candidate.position,
-                            |reading, budget| {
-                                for (other_index, other) in accepted.iter().enumerate() {
-                                    budget.interpretation(
+                    let (captures, interpretations) =
+                        if let Some(recipe) = &self.definition.interpretation {
+                            self.interpreted_candidates(
+                                recipe,
+                                budget,
+                                predicates,
+                                tokens,
+                                start..candidate.position,
+                                |reading, budget| {
+                                    selection.accepts_reading(
+                                        reading,
+                                        counts,
+                                        measures,
+                                        assignment,
                                         &self.definition.name,
-                                        1 + reading.slots.len(),
-                                        0,
-                                    )?;
-                                    if other.candidate.position == reading.position
-                                        && other.candidate.slots == reading.slots
-                                        && other.counts == *counts
-                                        && measured.get(other_index).and_then(Option::as_ref)
-                                            == measures
-                                    {
-                                        let comparisons = other.assignments.len().saturating_mul(
-                                            1 + assignment.nodes.len()
-                                                + assignment.edges.len()
-                                                + assignment.extra.len(),
-                                        );
-                                        budget.interpretation(
-                                            &self.definition.name,
-                                            comparisons,
-                                            0,
-                                        )?;
-                                        return Ok(other.assignments.contains(assignment));
-                                    }
-                                }
-                                Ok(false)
-                            },
-                        )?
-                    } else {
-                        (
-                            self.public_captures(candidate, budget.output)?,
-                            Box::default(),
-                        )
-                    };
-                    let witnesses = if self.definition.inspection.witnesses {
+                                        budget,
+                                    )
+                                },
+                            )?
+                        } else {
+                            (
+                                self.public_captures(candidate, budget.output)?,
+                                Box::default(),
+                            )
+                        };
+                    let witnesses = if self.definition.inspection.witnesses.records() {
                         self.public_witnesses(
                             assertions,
                             candidate,
@@ -1241,7 +1205,7 @@ impl Program {
                         tokens,
                         enhanced_graph,
                         counts,
-                        measures.map(Vec::as_slice),
+                        measures,
                     )?;
                     matches.push(ProgramMatch {
                         witnesses,
@@ -1254,40 +1218,8 @@ impl Program {
                 }
             }
         }
+        budget.output.check()?;
         Ok(matches)
-    }
-
-    fn evaluated_candidates<
-        const HAS_VALUES: bool,
-        S: TokenSequence + ?Sized,
-        A: AssertionLookup,
-    >(
-        &self,
-        predicates: &PredicateSession<'_>,
-        tokens: &S,
-        start: usize,
-        assertions: &mut A,
-        budget: &mut MatchBudget<'_>,
-    ) -> Result<Vec<Candidate>, MatchResourceError> {
-        if !HAS_VALUES {
-            return Ok(self.candidates::<
-                PREDICATE_SITE_EVALUATED_TOKEN, PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _, _,
-            >(predicates, tokens, start, assertions, ()));
-        }
-        let mut variable = ValueEvaluation {
-            trace: self.definition.inspection.witnesses,
-            attributes: &self.variable_attributes,
-            pattern: &self.definition.name,
-            budget,
-            error: None,
-        };
-        let candidates = self.candidates::<
-            PREDICATE_SITE_EVALUATED_TOKEN, PREDICATE_SITE_EVALUATED_PREVIOUS_TOKEN, _, _, _,
-        >(predicates, tokens, start, assertions, &mut variable);
-        if let Some(error) = variable.error {
-            return Err(error);
-        }
-        Ok(candidates)
     }
 
     fn matches_single_capture<S: TokenSequence + ?Sized>(
@@ -1302,7 +1234,6 @@ impl Program {
         let graph_index = checks.graph_index;
         let mut matches = Vec::new();
         let mut observations = measure::Observations::default();
-        let mut earlier = EarlierStarts::default();
         let mut candidate = Candidate {
             position: 0,
             slots: vec![None; 1],
@@ -1311,10 +1242,14 @@ impl Program {
         };
         let mut counts = Vec::new();
         for start in 0..tokens.len() {
-            let end = start + 1;
-            if self.drops_nested && earlier.extends_past(end) {
-                continue;
+            if start % 256 == 0 {
+                budget.candidate_search(
+                    &self.definition.name,
+                    (tokens.len() - start).min(256),
+                    0,
+                )?;
             }
+            let end = start + 1;
             if let Some((rel_idx, role)) = sc.anchor_relation {
                 let gi = graph_index.expect("graph index built when enhanced relations exist");
                 let node = EnhancedNodeId::Word { token_index: start };
@@ -1343,7 +1278,6 @@ impl Program {
             if assignments.is_empty() {
                 continue;
             }
-            earlier.publish(end);
             let measures = if self.measures.is_empty() {
                 None
             } else {
@@ -1357,7 +1291,7 @@ impl Program {
                     budget,
                 )?)
             };
-            for assignment in &assignments {
+            for assignment in assignments.iter() {
                 self.reserve_assignment(budget, &mut matches, assignment, tokens, enhanced_graph)?;
                 let captures = self.public_captures(&candidate, budget.output)?;
                 let graph_bindings = self.materialize_bindings(
@@ -1512,7 +1446,7 @@ impl Program {
         #[cfg(test)]
         let graph_index = graph_index.filter(|_| !tests::UNPRUNED_ORACLE.get());
         self.relations.iter().all(|relation| {
-            let Some((head_start, _)) = candidate.slots[relation.head.index()] else {
+            let Some(head_start) = candidate.capture_start(relation.head) else {
                 return false;
             };
             let basic = graph_index.filter(|index| head_start < index.basic_parent.len());
@@ -1524,7 +1458,7 @@ impl Program {
                     },
                     _,
                 ) => {
-                    let Some((dependent_start, _)) = candidate.slots[dependent.index()] else {
+                    let Some(dependent_start) = candidate.capture_start(*dependent) else {
                         return false;
                     };
                     if *polarity == RelationPolarity::Negative
@@ -1591,7 +1525,7 @@ impl Program {
                 .observations(
                     m,
                     start..candidate.position,
-                    |id| candidate.slots[id.index()].map(|slot| slot.0),
+                    |id| candidate.capture_start(id),
                     predicates,
                     tokens,
                 )
@@ -1654,17 +1588,18 @@ impl Program {
         tokens: &S,
         graph: Option<&EnhancedGraph>,
         graph_index: Option<&SentenceGraphIndex<'_>>,
-    ) -> Result<Vec<GraphAssignment>, MatchResourceError> {
+    ) -> Result<Assignments, MatchResourceError> {
         if self.enhanced_relations.is_empty() {
-            let assignment = GraphAssignment::default();
-            return Ok(self
-                .node_constraints_hold(candidate, tokens, &assignment)
-                .then_some(assignment)
-                .into_iter()
-                .collect());
+            return Ok(
+                if self.node_constraints_hold(candidate, tokens, &UNBOUND[0]) {
+                    Assignments::Borrowed(&UNBOUND)
+                } else {
+                    Assignments::default()
+                },
+            );
         }
         if graph.is_none() && self.has_enhanced_relations() {
-            return Ok(Vec::new());
+            return Ok(Assignments::default());
         }
         let graph_index = graph_index.expect("graph index built when enhanced relations exist");
         let mut scratch = GraphAssignment::default();
@@ -1710,7 +1645,7 @@ impl Program {
             }
         }
         if assignments.len() <= 1 {
-            return Ok(assignments);
+            return Ok(Assignments::Owned(assignments));
         }
         let mut keyed = assignments
             .into_iter()
@@ -1864,14 +1799,7 @@ impl Program {
     pub(crate) fn required_attributes(&self) -> impl Iterator<Item = AttributeKey> + '_ {
         let mut attributes = Vec::new();
         collect_attributes(&self.definition.expr, &mut attributes);
-        if self
-            .definition
-            .annotation_constraints
-            .iter()
-            .any(BoundAnnotationConstraint::is_alternate)
-        {
-            attributes.push(AttributeKey::new("conllu.misc").expect("canonical MISC key"));
-        }
+        attributes.extend(self.alternate_projection.iter().cloned());
         for m in &self.definition.measures {
             use crate::fsm::compiler::model::{MeasureSource, TreeLayer};
             if matches!(
@@ -1949,30 +1877,36 @@ impl Program {
     fn candidates<
         const TOKEN_SITE: usize,
         const PREVIOUS_SITE: usize,
+        const HAS_VALUES: bool,
         S: TokenSequence + ?Sized,
         A: AssertionLookup,
-        V: ValueSearch,
     >(
         &self,
         predicates: &PredicateSession<'_>,
         tokens: &S,
         start: usize,
         assertions: &mut A,
-        variable: V,
-    ) -> Vec<Candidate> {
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<Vec<Candidate>, MatchResourceError> {
+        let mut evaluation = Evaluation::<HAS_VALUES> {
+            trace: self.definition.inspection.witnesses.records(),
+            attributes: &self.variable_attributes,
+            pattern: &self.definition.name,
+            budget,
+        };
         let initial = Candidate {
             position: start,
             slots: vec![None; self.captures.len() + self.value_slots],
             history: Vec::new(),
             any_order_branches: Vec::new(),
         };
-        evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+        evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
             &self.runtime,
             predicates,
             tokens,
             initial,
             assertions,
-            variable,
+            &mut evaluation,
         )
     }
 
@@ -2254,51 +2188,41 @@ fn span_matches(
         && operand.metadata_matches(span)
 }
 
-enum SpanSearch {
+#[derive(Clone)]
+enum SpanPlan {
     WholeRepeat {
-        /// Deduplicated `(start, end)` span boundaries in ascending order.
-        pairs: Vec<(usize, usize)>,
+        constraint: usize,
+        min: usize,
+        max: Option<usize>,
         predicate: Option<PredicateId>,
-        single_span_constraint: bool,
     },
     HeadPair {
-        /// Deduplicated `(first_pos, second_pos)` head pairs in ascending order.
-        pairs: Vec<(usize, usize)>,
+        constraint: usize,
+        leaf_is_first: bool,
         first_capture: CaptureId,
         first_predicate: Option<PredicateId>,
         second_capture: CaptureId,
         second_predicate: Option<PredicateId>,
-        single_span_constraint: bool,
     },
 }
 
-impl SpanSearch {
-    fn for_sentence<S: TokenSequence + ?Sized>(
-        program: &Program,
-        tokens: &S,
-        spans: &[crate::token_match::SentenceSpan],
-        budget: &mut MatchBudget<'_>,
-    ) -> Result<Option<Self>, MatchResourceError> {
-        use crate::fsm::compiler::model::SpanPosition;
-        #[cfg(test)]
-        if tests::UNPRUNED_ORACLE.get() {
-            return Ok(None);
-        }
-        if program.definition.interpretation.is_some() {
-            return Ok(None);
-        }
-        let span_path_count = program
-            .definition
-            .annotation_constraints
-            .iter()
-            .filter(|constraint| matches!(constraint, BoundAnnotationConstraint::SpanPath { .. }))
-            .count();
-        if span_path_count == 0 {
-            return Ok(None);
-        }
-        let single_span_constraint = span_path_count == 1;
+struct SpanSearch<'a> {
+    plan: &'a SpanPlan,
+    pairs: Vec<(usize, usize)>,
+    cursor: usize,
+}
 
-        if program.captures.is_empty()
+impl SpanPlan {
+    fn compile(
+        definition: &ExecutionDefinition,
+        runtime: &RuntimeExpr,
+        capture_count: usize,
+    ) -> Option<Self> {
+        use crate::fsm::compiler::model::SpanPosition;
+        if definition.annotation_constraints.is_empty() || definition.interpretation.is_some() {
+            return None;
+        }
+        if capture_count == 0
             && let (
                 ExecutionExpr::Repeat {
                     expr: raw_inner, ..
@@ -2308,12 +2232,12 @@ impl SpanSearch {
                     min,
                     max,
                 },
-            ) = (&program.definition.expr, &program.runtime)
+            ) = (&definition.expr, runtime)
             && let (ExecutionExpr::Token(raw_pred), RuntimeExpr::Token(predicate)) =
                 (&**raw_inner, &**rt_inner)
         {
-            for constraint in &program.definition.annotation_constraints {
-                let BoundAnnotationConstraint::SpanPath { kind, nodes } = constraint else {
+            for (constraint, clause) in definition.annotation_constraints.iter().enumerate() {
+                let BoundAnnotationConstraint::SpanPath { nodes, .. } = clause else {
                     continue;
                 };
                 if nodes.len() != 1
@@ -2322,33 +2246,17 @@ impl SpanSearch {
                 {
                     continue;
                 }
-                budget.work(&program.definition.name, spans.len())?;
-                let mut pairs = Vec::new();
-                for span in spans {
-                    if span.start < span.end
-                        && span.end <= tokens.len()
-                        && span.kind.as_str() == kind.as_str()
-                        && nodes[0].metadata_matches(span)
-                    {
-                        let len = span.end - span.start;
-                        if len >= *min && max.is_none_or(|upper| len <= upper) {
-                            pairs.push((span.start, span.end));
-                        }
-                    }
-                }
-                pairs.sort_unstable();
-                pairs.dedup();
-                return Ok(Some(Self::WholeRepeat {
-                    pairs,
+                return Some(Self::WholeRepeat {
+                    constraint,
+                    min: *min,
+                    max: *max,
                     predicate: (!raw_pred.is_empty()).then_some(*predicate),
-                    single_span_constraint,
-                }));
+                });
             }
         }
-
-        if program.captures.len() == 2
+        if capture_count == 2
             && let (ExecutionExpr::Sequence(src_seq), RuntimeExpr::Sequence(rt_seq)) =
-                (&program.definition.expr, &program.runtime)
+                (&definition.expr, runtime)
             && src_seq.len() == 3
             && rt_seq.len() == 3
             && matches!(
@@ -2386,8 +2294,8 @@ impl SpanSearch {
                 RuntimeExpr::Token(second_pred),
             ) = (&**src_first, &**src_second, &**rt_first, &**rt_second)
         {
-            for constraint in &program.definition.annotation_constraints {
-                let BoundAnnotationConstraint::SpanPath { kind, nodes } = constraint else {
+            for (constraint, clause) in definition.annotation_constraints.iter().enumerate() {
+                let BoundAnnotationConstraint::SpanPath { nodes, .. } = clause else {
                     continue;
                 };
                 if nodes.len() != 2
@@ -2406,8 +2314,50 @@ impl SpanSearch {
                 } else {
                     continue;
                 };
-                budget.work(&program.definition.name, spans.len())?;
-                let mut pairs = Vec::new();
+                return Some(Self::HeadPair {
+                    constraint,
+                    leaf_is_first,
+                    first_capture: *first_capture,
+                    first_predicate: (!raw_first.is_empty()).then_some(*first_pred),
+                    second_capture: *second_capture,
+                    second_predicate: (!raw_second.is_empty()).then_some(*second_pred),
+                });
+            }
+        }
+        None
+    }
+
+    fn for_sentence(
+        &self,
+        program: &Program,
+        token_count: usize,
+        spans: &[crate::token_match::SentenceSpan],
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<SpanSearch<'_>, MatchResourceError> {
+        let &constraint = match self {
+            Self::WholeRepeat { constraint, .. } | Self::HeadPair { constraint, .. } => constraint,
+        };
+        let path = &program.definition.annotation_constraints[constraint];
+        let kind = path.span_kind().expect("span plans select a span path");
+        let nodes = path.span_operands();
+        budget.work(&program.definition.name, spans.len())?;
+        let mut pairs = Vec::new();
+        match self {
+            Self::WholeRepeat { min, max, .. } => {
+                for span in spans {
+                    if span.start < span.end
+                        && span.end <= token_count
+                        && span.kind.as_str() == kind
+                        && nodes[0].metadata_matches(span)
+                    {
+                        let len = span.end - span.start;
+                        if len >= *min && max.is_none_or(|upper| len <= upper) {
+                            pairs.push((span.start, span.end));
+                        }
+                    }
+                }
+            }
+            Self::HeadPair { leaf_is_first, .. } => {
                 for leaf in spans {
                     let Some(leaf_head) = leaf.head else {
                         continue;
@@ -2421,72 +2371,78 @@ impl SpanSearch {
                     let Some(gov_head) = gov.head else {
                         continue;
                     };
-                    let (first, second) = if leaf_is_first {
+                    let (first, second) = if *leaf_is_first {
                         (leaf_head, gov_head)
                     } else {
                         (gov_head, leaf_head)
                     };
                     if first < second
-                        && second < tokens.len()
-                        && leaf.kind.as_str() == kind.as_str()
-                        && gov.kind.as_str() == kind.as_str()
+                        && second < token_count
+                        && leaf.kind.as_str() == kind
+                        && gov.kind.as_str() == kind
                         && nodes[0].metadata_matches(leaf)
                         && nodes[1].metadata_matches(gov)
                     {
                         pairs.push((first, second));
                     }
                 }
-                pairs.sort_unstable();
-                pairs.dedup();
-                return Ok(Some(Self::HeadPair {
-                    pairs,
-                    first_capture: *first_capture,
-                    first_predicate: (!raw_first.is_empty()).then_some(*first_pred),
-                    second_capture: *second_capture,
-                    second_predicate: (!raw_second.is_empty()).then_some(*second_pred),
-                    single_span_constraint,
-                }));
             }
         }
-
-        Ok(None)
+        budget.candidate_search(
+            &program.definition.name,
+            0,
+            std::mem::size_of_val(pairs.as_slice()),
+        )?;
+        pairs.sort_unstable();
+        pairs.dedup();
+        let slots = if matches!(self, Self::HeadPair { .. }) {
+            2
+        } else {
+            0
+        };
+        let bytes = size_of::<Candidate>() + slots * size_of::<Option<(usize, usize)>>();
+        budget.candidate_search(
+            &program.definition.name,
+            pairs.len(),
+            bytes.saturating_mul(pairs.len()),
+        )?;
+        Ok(SpanSearch {
+            plan: self,
+            pairs,
+            cursor: 0,
+        })
     }
+}
 
-    fn covers_all_spans(&self) -> bool {
-        match self {
-            Self::WholeRepeat {
-                single_span_constraint,
-                ..
-            }
-            | Self::HeadPair {
-                single_span_constraint,
-                ..
-            } => *single_span_constraint,
-        }
-    }
-
+impl SpanSearch<'_> {
     fn candidates_for_start<S: TokenSequence + ?Sized>(
-        &self,
+        &mut self,
         predicates: &PredicateSession<'_>,
         tokens: &S,
         start: usize,
-        cursor: &mut usize,
-    ) -> Vec<Candidate> {
-        let pairs = match self {
-            Self::WholeRepeat { pairs, .. } | Self::HeadPair { pairs, .. } => pairs,
-        };
+        pattern: &str,
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<Vec<Candidate>, MatchResourceError> {
+        let Self {
+            plan,
+            pairs,
+            cursor,
+        } = self;
         while *cursor < pairs.len() && pairs[*cursor].0 < start {
             *cursor += 1;
         }
         if *cursor >= pairs.len() || pairs[*cursor].0 != start {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut found = Vec::new();
-        match self {
-            Self::WholeRepeat { predicate, .. } => {
+        match *plan {
+            SpanPlan::WholeRepeat { predicate, .. } => {
                 while *cursor < pairs.len() && pairs[*cursor].0 == start {
                     let end = pairs[*cursor].1;
                     *cursor += 1;
+                    if predicate.is_some() {
+                        budget.candidate_search(pattern, end - start, 0)?;
+                    }
                     let ok = predicate.is_none_or(|pred| {
                         (start..end).all(|pos| {
                             predicates.matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(
@@ -2504,7 +2460,7 @@ impl SpanSearch {
                     }
                 }
             }
-            Self::HeadPair {
+            SpanPlan::HeadPair {
                 first_capture,
                 first_predicate,
                 second_capture,
@@ -2540,7 +2496,7 @@ impl SpanSearch {
                 }
             }
         }
-        found
+        Ok(found)
     }
 }
 
@@ -2580,11 +2536,7 @@ fn relation_matches_token<S: TokenSequence + ?Sized>(
     else {
         return false;
     };
-    let label_matches = match &relation.labels {
-        RelationLabels::Any => true,
-        RelationLabels::Listed(labels) => labels.iter().any(|candidate| candidate.matches(label)),
-    };
-    if !label_matches {
+    if !relation_label_matches(&relation.labels, label) {
         return false;
     }
     let Some(AttributeValueRef::Scalar(head)) =
@@ -2759,7 +2711,9 @@ impl<'a> SentenceGraphIndex<'a> {
                     .map(|filter| (&filter.head_attribute, &filter.relation_attribute))
             })
             .or_else(|| {
-                program.directed.as_ref()?;
+                let SearchPlan::Directed(_) = program.search else {
+                    return None;
+                };
                 let edge = program.relations.first()?;
                 Some((&edge.head_attribute, &edge.relation_attribute))
             });
@@ -2988,7 +2942,7 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
     if index > MAX_RELATION_DEPTH {
         return Err(MatchResourceError::Sentence {
             pattern: pattern.into(),
-            resource: "graph relation depth",
+            resource: crate::fsm::SentenceResource::GraphDepth,
             limit: MAX_RELATION_DEPTH,
         });
     }
@@ -3025,24 +2979,21 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn visit_edge<S: TokenSequence + ?Sized>(
-        budget: &mut MatchBudget<'_>,
-        pattern: &str,
-        relations: &[RuntimeEnhancedRelation],
-        index: usize,
-        relation: &RuntimeEnhancedRelation,
-        candidate: &Candidate,
-        tokens: &S,
-        graph: Option<&EnhancedGraph>,
-        graph_index: &SentenceGraphIndex<'_>,
-        assignment: &mut GraphAssignment,
-        out: &mut Vec<GraphAssignment>,
-        admissible: &dyn Fn(&GraphAssignment) -> bool,
-        head: EnhancedNodeId,
-        dependent: EnhancedNodeId,
-        label: Option<&str>,
-    ) -> Result<(), MatchResourceError> {
+    let bound_head = enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
+    let bound_dependent =
+        enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
+    if (bound_head.is_none() && !matches!(relation.head, RuntimeEnhancedEndpoint::Graph { .. }))
+        || (bound_dependent.is_none()
+            && !matches!(relation.dependent, RuntimeEnhancedEndpoint::Graph { .. }))
+    {
+        return Ok(());
+    }
+
+    let mut visit_edge = |budget: &mut MatchBudget<'_>,
+                          head,
+                          dependent,
+                          label: Option<&str>|
+     -> Result<(), MatchResourceError> {
         let Some(inserted_head) = try_bind_enhanced_endpoint(
             budget,
             pattern,
@@ -3141,248 +3092,80 @@ fn enhanced_assignments_from<S: TokenSequence + ?Sized>(
             assignment.nodes.remove(name);
         }
         result
-    }
+    };
 
-    let bound_head = enhanced_endpoint_assignment(&relation.head, candidate, tokens, assignment);
-    let bound_dependent =
-        enhanced_endpoint_assignment(&relation.dependent, candidate, tokens, assignment);
-    if (bound_head.is_none() && !matches!(relation.head, RuntimeEnhancedEndpoint::Graph { .. }))
-        || (bound_dependent.is_none()
-            && !matches!(relation.dependent, RuntimeEnhancedEndpoint::Graph { .. }))
-    {
-        return Ok(());
-    }
     if relation.extent == RelationExtent::Edge {
         match &relation.layer {
             RuntimeLayer::Enhanced => {
                 budget.work(pattern, graph_index.enhanced_edges.len())?;
-                match (bound_head, bound_dependent) {
+                let candidates = match (bound_head, bound_dependent) {
                     (Some(h), Some(d)) => {
                         let by_h = graph_index.enh_edges_for_head(h);
                         let by_d = graph_index.enh_edges_for_dep(d);
-                        let candidates = if by_h.len() <= by_d.len() { by_h } else { by_d };
-                        for &edge_idx in candidates {
-                            let edge = &graph_index.enhanced_edges[edge_idx as usize];
-                            if edge.head() == EnhancedHead::Node(h)
-                                && edge.dependent() == d
-                                && relation_label_matches(&relation.labels, edge.relation())
-                            {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    h,
-                                    d,
-                                    Some(edge.relation()),
-                                )?;
-                            }
-                        }
+                        Some(if by_h.len() <= by_d.len() { by_h } else { by_d })
                     }
-                    (Some(h), None) => {
-                        for &edge_idx in graph_index.enh_edges_for_head(h) {
-                            let edge = &graph_index.enhanced_edges[edge_idx as usize];
-                            if edge.head() == EnhancedHead::Node(h)
-                                && relation_label_matches(&relation.labels, edge.relation())
-                            {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    h,
-                                    edge.dependent(),
-                                    Some(edge.relation()),
-                                )?;
-                            }
-                        }
+                    (Some(h), None) => Some(graph_index.enh_edges_for_head(h)),
+                    (None, Some(d)) => Some(graph_index.enh_edges_for_dep(d)),
+                    (None, None) => None,
+                };
+                let mut visit = |edge: &EnhancedEdge| -> Result<(), MatchResourceError> {
+                    if let EnhancedHead::Node(head) = edge.head()
+                        && bound_head.is_none_or(|h| h == head)
+                        && bound_dependent.is_none_or(|d| d == edge.dependent())
+                        && relation_label_matches(&relation.labels, edge.relation())
+                    {
+                        visit_edge(budget, head, edge.dependent(), Some(edge.relation()))?;
                     }
-                    (None, Some(d)) => {
-                        for &edge_idx in graph_index.enh_edges_for_dep(d) {
-                            let edge = &graph_index.enhanced_edges[edge_idx as usize];
-                            let EnhancedHead::Node(h) = edge.head() else {
-                                continue;
-                            };
-                            if edge.dependent() == d
-                                && relation_label_matches(&relation.labels, edge.relation())
-                            {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    h,
-                                    d,
-                                    Some(edge.relation()),
-                                )?;
-                            }
-                        }
+                    Ok(())
+                };
+                if let Some(indices) = candidates {
+                    for &i in indices {
+                        visit(&graph_index.enhanced_edges[i as usize])?;
                     }
-                    (None, None) => {
-                        for edge in graph_index.enhanced_edges {
-                            let EnhancedHead::Node(h) = edge.head() else {
-                                continue;
-                            };
-                            if relation_label_matches(&relation.labels, edge.relation()) {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    h,
-                                    edge.dependent(),
-                                    Some(edge.relation()),
-                                )?;
-                            }
-                        }
+                } else {
+                    for edge in graph_index.enhanced_edges {
+                        visit(edge)?;
                     }
                 }
             }
             RuntimeLayer::Basic { .. } => {
                 budget.work(pattern, tokens.len())?;
-                if matches!(bound_head, Some(EnhancedNodeId::Empty { .. }))
-                    || matches!(bound_dependent, Some(EnhancedNodeId::Empty { .. }))
-                {
-                    return Ok(());
-                }
-                match (bound_head, bound_dependent) {
-                    (expected_head, Some(EnhancedNodeId::Word { token_index: dep })) => {
-                        if let Some((head, label)) =
-                            graph_index.basic_parent.get(dep).copied().flatten()
-                        {
-                            let head_node = EnhancedNodeId::Word { token_index: head };
-                            if expected_head.is_none_or(|h| h == head_node)
-                                && relation_label_matches(&relation.labels, label)
-                            {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    head_node,
-                                    EnhancedNodeId::Word { token_index: dep },
-                                    Some(label),
-                                )?;
-                            }
-                        }
+                let mut visit = |dep: usize| -> Result<(), MatchResourceError> {
+                    if let Some((head, label)) =
+                        graph_index.basic_parent.get(dep).copied().flatten()
+                        && bound_head
+                            .is_none_or(|h| h == EnhancedNodeId::Word { token_index: head })
+                        && relation_label_matches(&relation.labels, label)
+                    {
+                        visit_edge(
+                            budget,
+                            EnhancedNodeId::Word { token_index: head },
+                            EnhancedNodeId::Word { token_index: dep },
+                            Some(label),
+                        )?;
                     }
-                    (Some(EnhancedNodeId::Word { token_index: head }), None) => {
-                        let head_node = EnhancedNodeId::Word { token_index: head };
-                        for &dep_u32 in graph_index.basic_children(head) {
-                            let dep = dep_u32 as usize;
-                            let Some((_, label)) = graph_index.basic_parent[dep] else {
-                                continue;
-                            };
-                            if relation_label_matches(&relation.labels, label) {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    head_node,
-                                    EnhancedNodeId::Word { token_index: dep },
-                                    Some(label),
-                                )?;
-                            }
+                    Ok(())
+                };
+                match (bound_head, bound_dependent) {
+                    (Some(EnhancedNodeId::Empty { .. }), _)
+                    | (_, Some(EnhancedNodeId::Empty { .. })) => {}
+                    (_, Some(EnhancedNodeId::Word { token_index })) => visit(token_index)?,
+                    (Some(EnhancedNodeId::Word { token_index }), None) => {
+                        for &dep in graph_index.basic_children(token_index) {
+                            visit(dep as usize)?;
                         }
                     }
                     (None, None) => {
-                        for (dep, edge) in graph_index.basic_parent.iter().enumerate() {
-                            let Some((head, label)) = *edge else {
-                                continue;
-                            };
-                            if relation_label_matches(&relation.labels, label) {
-                                visit_edge(
-                                    budget,
-                                    pattern,
-                                    relations,
-                                    index,
-                                    relation,
-                                    candidate,
-                                    tokens,
-                                    graph,
-                                    graph_index,
-                                    assignment,
-                                    out,
-                                    admissible,
-                                    EnhancedNodeId::Word { token_index: head },
-                                    EnhancedNodeId::Word { token_index: dep },
-                                    Some(label),
-                                )?;
-                            }
+                        for dep in 0..graph_index.basic_parent.len() {
+                            visit(dep)?;
                         }
                     }
-                    _ => {}
                 }
             }
         }
     } else {
         let mut visit = |budget: &mut MatchBudget<'_>, head, dependent| {
-            visit_edge(
-                budget,
-                pattern,
-                relations,
-                index,
-                relation,
-                candidate,
-                tokens,
-                graph,
-                graph_index,
-                assignment,
-                out,
-                admissible,
-                head,
-                dependent,
-                None,
-            )
+            visit_edge(budget, head, dependent, None)
         };
         if let Some(ops) = &relation.regular {
             graph_index.regular_pairs(
@@ -4155,16 +3938,11 @@ fn compile_runtime(
             relations: relations
                 .iter()
                 .filter(|relation| {
-                    let RuntimeRelationTarget::Captured {
-                        capture: dependent,
-                        polarity: RelationPolarity::Positive,
-                    } = &relation.target
-                    else {
-                        return false;
-                    };
-                    (relation.head == *id || *dependent == *id)
-                        && assignments.get(&relation.head) == Some(&1)
-                        && assignments.get(dependent) == Some(&1)
+                    relation.positive_dependent().is_some_and(|dependent| {
+                        (relation.head == *id || dependent == *id)
+                            && assignments.get(&relation.head) == Some(&1)
+                            && assignments.get(&dependent) == Some(&1)
+                    })
                 })
                 .cloned()
                 .collect(),
@@ -4180,12 +3958,11 @@ fn compile_runtime(
     }
 }
 
-struct ValueEvaluation<'a, 'output> {
+struct Evaluation<'a, 'output, const HAS_VALUES: bool> {
     trace: bool,
     attributes: &'a [(AttributeLocator, usize)],
     pattern: &'a str,
     budget: &'a mut MatchBudget<'output>,
-    error: Option<MatchResourceError>,
 }
 
 fn match_value_test<S: TokenSequence + ?Sized>(
@@ -4211,102 +3988,33 @@ fn match_value_test<S: TokenSequence + ?Sized>(
     }
 }
 
-trait ValueSearch {
-    fn trace(&self) -> bool {
-        false
-    }
-    const HAS_VALUES: bool;
-    type Reborrow<'a>: ValueSearch
-    where
-        Self: 'a;
-
-    fn reborrow(&mut self) -> Self::Reborrow<'_>;
-    fn charge(&mut self, candidate: &Candidate, count: usize) -> bool;
-    fn matches<S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &S,
-        slots: &mut [Option<(usize, usize)>],
-        position: usize,
-        attribute: usize,
-    ) -> bool;
-}
-
-impl ValueSearch for () {
-    const HAS_VALUES: bool = false;
-    type Reborrow<'a> = Self;
-
-    fn reborrow(&mut self) -> Self {}
-
-    fn charge(&mut self, _candidate: &Candidate, _count: usize) -> bool {
-        true
-    }
-
-    fn matches<S: TokenSequence + ?Sized>(
-        &self,
-        _tokens: &S,
-        _slots: &mut [Option<(usize, usize)>],
-        _position: usize,
-        _attribute: usize,
-    ) -> bool {
-        false
-    }
-}
-
-impl<'context, 'output> ValueSearch for &mut ValueEvaluation<'context, 'output> {
-    const HAS_VALUES: bool = true;
-    fn trace(&self) -> bool {
-        self.trace
-    }
-    type Reborrow<'a>
-        = &'a mut ValueEvaluation<'context, 'output>
-    where
-        Self: 'a;
-
-    fn reborrow(&mut self) -> Self::Reborrow<'_> {
-        self
-    }
-
-    fn charge(&mut self, candidate: &Candidate, count: usize) -> bool {
-        if self.error.is_some() {
-            return false;
+impl<const HAS_VALUES: bool> Evaluation<'_, '_, HAS_VALUES> {
+    fn charge(&mut self, batch: &[Candidate]) -> Result<(), MatchResourceError> {
+        let bytes = Candidate::batch_bytes(batch);
+        let count = batch.len();
+        if HAS_VALUES {
+            self.budget.value_search(self.pattern, count, bytes)
+        } else {
+            self.budget.candidate_search(self.pattern, count, bytes)
         }
-        let bytes = size_of::<Candidate>()
-            .saturating_add(std::mem::size_of_val(candidate.slots.as_slice()))
-            .saturating_add(std::mem::size_of_val(candidate.history.as_slice()))
-            .saturating_mul(count);
-        let outcome = self.budget.value_search(self.pattern, count, bytes);
-        self.error = outcome.err();
-        self.error.is_none()
-    }
-
-    fn matches<S: TokenSequence + ?Sized>(
-        &self,
-        tokens: &S,
-        slots: &mut [Option<(usize, usize)>],
-        position: usize,
-        attribute: usize,
-    ) -> bool {
-        match_value_test(tokens, slots, self.attributes, position, attribute)
     }
 }
 
 fn evaluate<
     const TOKEN_SITE: usize,
     const PREVIOUS_SITE: usize,
+    const HAS_VALUES: bool,
     S: TokenSequence + ?Sized,
     A: AssertionLookup,
-    V: ValueSearch,
 >(
     expr: &RuntimeExpr,
     predicates: &PredicateSession<'_>,
     tokens: &S,
     candidate: Candidate,
     assertions: &mut A,
-    mut variable: V,
-) -> Vec<Candidate> {
-    if !variable.charge(&candidate, 1) {
-        return Vec::new();
-    }
+    evaluation: &mut Evaluation<'_, '_, HAS_VALUES>,
+) -> Result<Vec<Candidate>, MatchResourceError> {
+    evaluation.charge(std::slice::from_ref(&candidate))?;
     let result = match expr {
         RuntimeExpr::Token(predicate) => (candidate.position < tokens.len()
             && predicates.matches_at_site::<TOKEN_SITE, _>(*predicate, tokens, candidate.position))
@@ -4320,14 +4028,20 @@ fn evaluate<
             predicate,
             attribute,
         } => {
-            if !V::HAS_VALUES {
-                return Vec::new();
+            if !HAS_VALUES {
+                return Ok(Vec::new());
             }
             let mut candidate = candidate;
             let position = candidate.position;
             if position < tokens.len()
                 && predicates.matches_at_site::<TOKEN_SITE, _>(*predicate, tokens, position)
-                && variable.matches(tokens, &mut candidate.slots, position, *attribute)
+                && match_value_test(
+                    tokens,
+                    &mut candidate.slots,
+                    evaluation.attributes,
+                    position,
+                    *attribute,
+                )
             {
                 candidate.position += 1;
                 vec![candidate]
@@ -4346,7 +4060,9 @@ fn evaluate<
         .into_iter()
         .collect(),
         RuntimeExpr::Sequence(expressions) => {
-            let mut candidates = vec![candidate];
+            // Keep the initial placement on the stack until the first step succeeds.
+            let mut initial = Some(candidate);
+            let mut candidates = Vec::new();
             for expression in expressions {
                 // A single token produces at most one successor. Value searches
                 // still need the separate charges for a capture and its child.
@@ -4355,7 +4071,7 @@ fn evaluate<
                         id,
                         expr,
                         relations,
-                    } if !V::HAS_VALUES => (expr.as_ref(), Some((*id, relations.as_ref()))),
+                    } if !HAS_VALUES => (expr.as_ref(), Some((*id, relations.as_ref()))),
                     _ => (expression, None),
                 };
                 #[cfg(test)]
@@ -4365,14 +4081,8 @@ fn evaluate<
                     step
                 };
                 if let RuntimeExpr::Token(predicate) = step {
-                    if V::HAS_VALUES
-                        && candidates
-                            .first()
-                            .is_some_and(|candidate| !variable.charge(candidate, candidates.len()))
-                    {
-                        return Vec::new();
-                    }
-                    candidates.retain_mut(|candidate| {
+                    let trace = evaluation.trace;
+                    let advance = |candidate: &mut Candidate| {
                         let matched = candidate.position < tokens.len()
                             && predicates.matches_at_site::<TOKEN_SITE, _>(
                                 *predicate,
@@ -4386,93 +4096,93 @@ fn evaluate<
                         let Some((id, relations)) = capture else {
                             return matched;
                         };
-                        let retained = matched
-                            && candidate.bind_capture(
-                                id,
-                                start,
-                                relations,
-                                tokens,
-                                variable.trace(),
-                            );
+                        let retained =
+                            matched && candidate.bind_capture(id, start, relations, tokens, trace);
                         #[cfg(feature = "bench-instrumentation")]
                         predicates.record_candidates(usize::from(retained), usize::from(retained));
                         retained
-                    });
+                    };
+                    if let Some(mut first) = initial.take() {
+                        evaluation.charge(std::slice::from_ref(&first))?;
+                        if advance(&mut first) {
+                            candidates = vec![first];
+                        }
+                    } else if !candidates.is_empty() {
+                        evaluation.charge(&candidates)?;
+                        candidates.retain_mut(advance);
+                    }
+                } else if let Some(first) = initial.take() {
+                    candidates = evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                        expression, predicates, tokens, first, assertions, evaluation,
+                    )?;
                 } else {
                     candidates = match <[Candidate; 1]>::try_from(candidates) {
-                        Ok([candidate]) => evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                            expression,
-                            predicates,
-                            tokens,
-                            candidate,
-                            assertions,
-                            variable.reborrow(),
-                        ),
-                        Err(candidates) => candidates
-                            .into_iter()
-                            .flat_map(|candidate| {
-                                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                                    expression,
-                                    predicates,
-                                    tokens,
-                                    candidate,
-                                    assertions,
-                                    variable.reborrow(),
-                                )
-                            })
-                            .collect(),
+                        Ok([candidate]) => evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                            expression, predicates, tokens, candidate, assertions, evaluation,
+                        )?,
+                        Err(candidates) => {
+                            let mut next = Vec::new();
+                            for candidate in candidates {
+                                next.extend(
+                                    evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                                        expression, predicates, tokens, candidate, assertions,
+                                        evaluation,
+                                    )?,
+                                );
+                            }
+                            next
+                        }
                     };
                 }
                 if candidates.is_empty() {
                     break;
                 }
             }
-            candidates
+            initial.map_or(candidates, |first| vec![first])
         }
-        RuntimeExpr::Alternation(expressions) => expressions
-            .iter()
-            .flat_map(|expression| {
-                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+        RuntimeExpr::Alternation(expressions) => {
+            let mut out = Vec::new();
+            for expression in expressions {
+                out.extend(evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
                     expression,
                     predicates,
                     tokens,
                     candidate.clone(),
                     assertions,
-                    variable.reborrow(),
-                )
-            })
-            .collect(),
+                    evaluation,
+                )?);
+            }
+            out
+        }
         RuntimeExpr::Intersection(operands) => {
             let (first, rest) = operands
                 .split_first()
                 .expect("the grammar gives an intersection at least two operands");
-            let mut held = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+            let mut held = evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
                 first,
                 predicates,
                 tokens,
                 candidate.clone(),
                 assertions,
-                variable.reborrow(),
-            );
+                evaluation,
+            )?;
             for operand in rest {
                 if held.is_empty() {
                     break;
                 }
-                let reachable = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+                let reachable = evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
                     operand,
                     predicates,
                     tokens,
                     candidate.clone(),
                     assertions,
-                    variable.reborrow(),
-                );
-                if variable.trace() {
+                    evaluation,
+                )?;
+                if evaluation.trace {
                     let mut joined = Vec::new();
                     for next in held {
                         for other in &reachable {
-                            if !variable.charge(&next, 1) {
-                                return Vec::new();
-                            }
+                            evaluation.charge(std::slice::from_ref(&next))?;
                             if next.position == other.position {
                                 let mut path = next.clone();
                                 path.history
@@ -4494,7 +4204,7 @@ fn evaluate<
         }
         RuntimeExpr::AnyOrder(operands) => {
             let mut found = Vec::new();
-            evaluate_any_order::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
+            evaluate_any_order::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
                 operands,
                 &mut Vec::new(),
                 &mut found,
@@ -4502,36 +4212,26 @@ fn evaluate<
                 tokens,
                 &candidate,
                 assertions,
-                variable.reborrow(),
-            );
+                evaluation,
+            )?;
             found
         }
-        RuntimeExpr::Repeat { expr, min, max } => repeat::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-            expr,
-            *min,
-            *max,
-            predicates,
-            tokens,
-            candidate,
-            assertions,
-            variable.reborrow(),
-        ),
+        RuntimeExpr::Repeat { expr, min, max } => {
+            repeat::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                expr, *min, *max, predicates, tokens, candidate, assertions, evaluation,
+            )?
+        }
         RuntimeExpr::Capture {
             id,
             expr,
             relations,
         } => {
             let start = candidate.position;
-            let mut captured = evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                expr,
-                predicates,
-                tokens,
-                candidate,
-                assertions,
-                variable.reborrow(),
-            );
+            let mut captured = evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                expr, predicates, tokens, candidate, assertions, evaluation,
+            )?;
             captured.retain_mut(|candidate| {
-                candidate.bind_capture(*id, start, relations, tokens, variable.trace())
+                candidate.bind_capture(*id, start, relations, tokens, evaluation.trace)
             });
             captured
         }
@@ -4541,11 +4241,11 @@ fn evaluate<
             ..
         } => {
             let Some((captured_start, captured_end)) = candidate.slots[capture.index()] else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             let width = captured_end - captured_start;
             let Some(end) = candidate.position.checked_add(width) else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             if end > tokens.len()
                 || !spans_equal(
@@ -4570,15 +4270,15 @@ fn evaluate<
     let result = deduplicate(result);
     #[cfg(feature = "bench-instrumentation")]
     predicates.record_candidates(produced, result.len());
-    result
+    Ok(result)
 }
 
 fn evaluate_any_order<
     const TOKEN_SITE: usize,
     const PREVIOUS_SITE: usize,
+    const HAS_VALUES: bool,
     S: TokenSequence + ?Sized,
     A: AssertionLookup,
-    V: ValueSearch,
 >(
     operands: &[RuntimeExpr],
     order: &mut Vec<usize>,
@@ -4587,8 +4287,8 @@ fn evaluate_any_order<
     tokens: &S,
     candidate: &Candidate,
     assertions: &mut A,
-    mut variable: V,
-) {
+    evaluation: &mut Evaluation<'_, '_, HAS_VALUES>,
+) -> Result<(), MatchResourceError> {
     let end = if order.is_empty() {
         candidate.position + 1
     } else {
@@ -4598,30 +4298,32 @@ fn evaluate_any_order<
         if order.contains(&index) {
             continue;
         }
-        let mut accept = |mut next: Candidate, assertions: &mut A, variable: &mut V| {
+        let mut accept = |mut next: Candidate,
+                          assertions: &mut A,
+                          evaluation: &mut Evaluation<'_, '_, HAS_VALUES>|
+         -> Result<(), MatchResourceError> {
             order.push(index);
             if order.len() == operands.len() {
+                evaluation.budget.candidate_search(
+                    evaluation.pattern,
+                    0,
+                    size_of::<Box<[usize]>>() + std::mem::size_of_val(order.as_slice()),
+                )?;
                 next.any_order_branches.push(order.as_slice().into());
                 found.push(next);
             } else {
-                evaluate_any_order::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                    operands,
-                    order,
-                    found,
-                    predicates,
-                    tokens,
-                    &next,
-                    assertions,
-                    variable.reborrow(),
-                );
+                evaluate_any_order::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                    operands, order, found, predicates, tokens, &next, assertions, evaluation,
+                )?;
             }
             order.pop();
+            Ok(())
         };
         #[cfg(test)]
         let use_oracle = tests::UNPRUNED_ORACLE.get();
         #[cfg(not(test))]
         let use_oracle = false;
-        if !V::HAS_VALUES
+        if !HAS_VALUES
             && !use_oracle
             && let RuntimeExpr::Capture {
                 id,
@@ -4631,6 +4333,9 @@ fn evaluate_any_order<
             && let RuntimeExpr::Token(predicate) = expr.as_ref()
         {
             for position in (candidate.position..end).rev() {
+                evaluation
+                    .budget
+                    .candidate_search(evaluation.pattern, 1, 0)?;
                 if position >= tokens.len()
                     || !predicates.matches_at_site::<TOKEN_SITE, _>(*predicate, tokens, position)
                 {
@@ -4638,12 +4343,17 @@ fn evaluate_any_order<
                 }
                 #[cfg(feature = "bench-instrumentation")]
                 predicates.record_candidates(1, 1);
+                evaluation.budget.candidate_search(
+                    evaluation.pattern,
+                    0,
+                    candidate.estimated_bytes(),
+                )?;
                 let mut next = candidate.clone();
                 next.position = position + 1;
-                if next.bind_capture(*id, position, relations, tokens, variable.trace()) {
+                if next.bind_capture(*id, position, relations, tokens, evaluation.trace) {
                     #[cfg(feature = "bench-instrumentation")]
                     predicates.record_candidates(1, 1);
-                    accept(next, assertions, &mut variable);
+                    accept(next, assertions, evaluation)?;
                 }
             }
         } else {
@@ -4652,27 +4362,23 @@ fn evaluate_any_order<
                     position,
                     ..candidate.clone()
                 };
-                for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                    operand,
-                    predicates,
-                    tokens,
-                    placed,
-                    assertions,
-                    variable.reborrow(),
-                ) {
-                    accept(next, assertions, &mut variable);
+                for next in evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                    operand, predicates, tokens, placed, assertions, evaluation,
+                )? {
+                    accept(next, assertions, evaluation)?;
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn repeat<
     const TOKEN_SITE: usize,
     const PREVIOUS_SITE: usize,
+    const HAS_VALUES: bool,
     S: TokenSequence + ?Sized,
     A: AssertionLookup,
-    V: ValueSearch,
 >(
     expr: &RuntimeExpr,
     min: usize,
@@ -4681,8 +4387,8 @@ fn repeat<
     tokens: &S,
     initial: Candidate,
     assertions: &mut A,
-    mut variable: V,
-) -> Vec<Candidate> {
+    evaluation: &mut Evaluation<'_, '_, HAS_VALUES>,
+) -> Result<Vec<Candidate>, MatchResourceError> {
     let ceiling = max.unwrap_or(tokens.len().saturating_add(1));
     if let RuntimeExpr::Token(predicate) = expr {
         let mut count = 0;
@@ -4694,54 +4400,46 @@ fn repeat<
                 initial.position + count,
             )
         {
-            if !variable.charge(&initial, 1) {
-                return Vec::new();
-            }
+            evaluation.charge(std::slice::from_ref(&initial))?;
             count += 1;
         }
         #[cfg(feature = "bench-instrumentation")]
         predicates.record_candidates(count, count);
-        return (min..=count)
+        return Ok((min..=count)
             .rev()
             .map(|count| Candidate {
                 position: initial.position + count,
                 ..initial.clone()
             })
-            .collect();
+            .collect());
     }
     let mut levels = vec![vec![initial]];
     for _ in 0..ceiling {
-        let next = levels
-            .last()
-            .expect("initial level exists")
-            .iter()
-            .cloned()
-            .flat_map(|candidate| {
-                let before = candidate.position;
-                evaluate::<TOKEN_SITE, PREVIOUS_SITE, _, _, _>(
-                    expr,
-                    predicates,
-                    tokens,
-                    candidate,
-                    assertions,
-                    variable.reborrow(),
-                )
-                .into_iter()
-                .filter(move |next| next.position > before)
-            })
-            .collect::<Vec<_>>();
+        let mut next = Vec::new();
+        for candidate in levels.last().expect("initial level exists") {
+            let before = candidate.position;
+            let results = evaluate::<TOKEN_SITE, PREVIOUS_SITE, HAS_VALUES, _, _>(
+                expr,
+                predicates,
+                tokens,
+                candidate.clone(),
+                assertions,
+                evaluation,
+            )?;
+            next.extend(results.into_iter().filter(|next| next.position > before));
+        }
         if next.is_empty() {
             break;
         }
         levels.push(next);
     }
-    levels
+    Ok(levels
         .into_iter()
         .enumerate()
         .rev()
         .filter(|(count, _)| *count >= min)
         .flat_map(|(_, candidates)| candidates)
-        .collect()
+        .collect())
 }
 
 // Keep the first candidate for each position and capture assignment, in
@@ -4826,16 +4524,7 @@ fn bind_runtime_attributes(expr: &mut RuntimeExpr, projection: &BoundProjection)
         } => {
             bind_runtime_attributes(expr, projection);
             for relation in relations {
-                for attribute in [
-                    &mut relation.head_attribute,
-                    &mut relation.relation_attribute,
-                ] {
-                    attribute.bind(
-                        projection
-                            .ordinal_for_key(attribute.key())
-                            .expect("schema binding projected every relation key"),
-                    );
-                }
+                relation.bind_attributes(projection);
             }
         }
         RuntimeExpr::SameAs {
@@ -4934,6 +4623,105 @@ mod tests {
             .map(|c| c.any_order_branches[0][0])
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
+    }
+
+    #[hegel::test(test_cases = 80, derandomize = true)]
+    fn batch_budget_counts_each_placement_history(tc: hegel::TestCase) {
+        use super::{Candidate, CaptureId};
+        let n = tc.draw(generators::integers::<usize>().max_value(24));
+        let mut batch = Vec::new();
+        for position in 0..n {
+            let captures = tc.draw(generators::integers::<usize>().max_value(8));
+            let width = tc.draw(generators::integers::<usize>().max_value(5));
+            batch.push(Candidate {
+                position,
+                history: vec![(CaptureId::new(0), 0, position); captures],
+                slots: vec![None],
+                any_order_branches: if width == 0 {
+                    vec![]
+                } else {
+                    vec![vec![0; width].into()]
+                },
+            });
+        }
+        let expected = batch.iter().map(Candidate::estimated_bytes).sum::<usize>();
+        assert_eq!(Candidate::batch_bytes(&batch), expected);
+        batch.reverse();
+        assert_eq!(Candidate::batch_bytes(&batch), expected);
+    }
+
+    #[test]
+    fn candidate_search_bounds_uninspected_placements_before_publication() {
+        let matcher = compile_catalog(
+            PatternSource::named("placements.lx", "p := any_order(a:[], b:[], c:[], d:[])."),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher;
+        let words = vec![crate::token_match::TokenInfo::default(); 28];
+        assert!(matches!(
+            matcher.try_find_matches(&words),
+            Err(MatchResourceError::Sentence {
+                resource: crate::fsm::SentenceResource::CandidateBytes,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn candidate_search_observes_cancellation_during_directed_placement() {
+        use crate::execution::CancellationFlag;
+        use crate::token_match::{
+            AttributeKey, AttributeValueRef, TokenAttributeIndex, TokenSequence,
+        };
+
+        struct Sentence(CancellationFlag);
+        impl TokenSequence for Sentence {
+            fn len(&self) -> usize {
+                1024
+            }
+            fn get(&self, _: usize, _: TokenAttributeIndex) -> Option<&compact_str::CompactString> {
+                None
+            }
+            fn value_key(&self, word: usize, key: &AttributeKey) -> Option<AttributeValueRef<'_>> {
+                Some(AttributeValueRef::Scalar(match key.as_str() {
+                    "dep.head" => {
+                        if word == 0 {
+                            "0"
+                        } else {
+                            "1"
+                        }
+                    }
+                    "lemma" => {
+                        self.0.cancel();
+                        "miss"
+                    }
+                    "dep.rel" => {
+                        if word == 0 {
+                            "root"
+                        } else {
+                            "obj"
+                        }
+                    }
+                    _ => return None,
+                }))
+            }
+        }
+        let matcher = compile_catalog(
+            PatternSource::named(
+                "directed.lx",
+                "p := h:[lemma=hit] []* d:[] where $h -[obj]-> $d.",
+            ),
+            CompileLimits::default(),
+        )
+        .unwrap()
+        .matcher;
+        let sentence = Sentence(CancellationFlag::new());
+        let output = super::OutputBudget::default().with_cancellation(Some(&sentence.0));
+        assert_eq!(
+            matcher.try_find_matches_with(&sentence, None, None, &output),
+            Err(MatchResourceError::Cancelled)
+        );
     }
 
     #[test]
@@ -5818,7 +5606,7 @@ mod tests {
             else {
                 panic!("sentence graph error expected");
             };
-            assert_eq!(resource, "graph work steps");
+            assert_eq!(resource, crate::fsm::SentenceResource::GraphSteps);
             assert_eq!(limit, 1_000_000);
         }
     }
@@ -5831,7 +5619,7 @@ mod tests {
             bound.find_matches_input(&input),
             Err(crate::fsm::BoundExecutionError::Resource(
                 MatchResourceError::Sentence {
-                    resource: "graph work steps",
+                    resource: crate::fsm::SentenceResource::GraphSteps,
                     ..
                 }
             ))
@@ -5923,6 +5711,11 @@ mod tests {
                 (?<dependent> []) []* (?<governor> [])
                 where span(bunsetsu, $governor.head -> $dependent.head).
 
+            pattern two_constraints :=
+                (?<dependent> []) []* (?<governor> [])
+                where span(bunsetsu, $governor.head -> $dependent.head),
+                      span(other, $dependent.head).
+
             pattern later_dep :=
                 (?<governor> [text=x]) []* (?<dependent> [text=y])
                 where span(bunsetsu, $governor.head -> $dependent.head).
@@ -6004,6 +5797,14 @@ mod tests {
         let unpruned = bound.find_matches_input(&input);
         UNPRUNED_ORACLE.set(false);
         assert_eq!(directed, unpruned.unwrap());
+        assert_eq!(
+            directed
+                .iter()
+                .filter(|m| m.pattern == "two_constraints")
+                .map(|m| (m.start, m.end))
+                .collect::<Vec<_>>(),
+            [(1, 4)]
+        );
         assert!(
             directed.iter().any(|m| m.pattern == "whole_any")
                 && directed.iter().any(|m| m.pattern == "whole_np")

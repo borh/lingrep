@@ -1149,9 +1149,16 @@ unit := [] [].
         events.last().unwrap()["data"]["opportunities"],
         serde_json::json!({"hit":"a","unit":"unit","hits":2,"eligible":2})
     );
-    let invalid = fixture.run(&["matches", "--opportunities", "same/unit"]);
-    assert_eq!(invalid.status.code(), Some(2));
-    assert!(invalid.stdout.is_empty());
+    for pair in ["same/unit", "a/missing", "a", "a/unit/extra", "/unit", "a/"] {
+        let invalid = fixture.run(&["matches", "--opportunities", pair]);
+        assert_eq!(invalid.status.code(), Some(2), "{pair}");
+        assert!(invalid.stdout.is_empty(), "{pair}");
+        assert!(
+            String::from_utf8_lossy(&invalid.stderr)
+                .contains("--opportunities needs two emitting definition names HIT/UNIT"),
+            "{pair}"
+        );
+    }
 }
 
 #[test]
@@ -1250,4 +1257,53 @@ fn regular_path_witness_includes_revisited_nodes() {
         .map(|w| w["span"]["start"].as_u64().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(starts, [1, 0, 1, 0]);
+}
+
+#[test]
+fn raw_inspection_flags_preserve_the_cli_witness_requirement() {
+    let fixture = PreparedPolicyFixture::new();
+    std::fs::write(&fixture.patterns, "p := (研究 | [upos=NOUN] | 研究 だ).").unwrap();
+    for candidates in [false, true] {
+        for witnesses in [false, true] {
+            for derivations in [false, true] {
+                let mut args = vec!["matches", "--raw-matches"];
+                if candidates {
+                    args.push("--candidates");
+                }
+                if witnesses {
+                    args.push("--witnesses");
+                }
+                if derivations {
+                    args.push("--derivations");
+                }
+                let output = fixture.run(&args);
+                if derivations && !witnesses {
+                    assert_eq!(output.status.code(), Some(2));
+                    assert!(String::from_utf8_lossy(&output.stderr).contains("--witnesses"));
+                    continue;
+                }
+                assert_success(&output, "raw inspection");
+                let mut expected = vec![("p".into(), 0, 2)];
+                if candidates {
+                    expected.insert(0, ("p".into(), 0, 1));
+                    if derivations {
+                        expected.insert(0, ("p".into(), 0, 1));
+                    }
+                }
+                assert_eq!(match_records(&output), expected, "{args:?}");
+                for event in parse_jsonl(&output.stdout)
+                    .iter()
+                    .filter(|event| event["type"] == "match")
+                {
+                    assert_eq!(
+                        event["data"]["witnesses"]
+                            .as_array()
+                            .is_some_and(|w| !w.is_empty()),
+                        witnesses,
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
 }

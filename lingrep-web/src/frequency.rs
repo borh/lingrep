@@ -1,13 +1,15 @@
 //! Binds count tables to served corpora and catalogs, then answers document-metadata queries from those tables.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lingrep_core::corpus::{Metadata, MetadataScalar, MetadataValue, metadata_from_json};
-use lingrep_core::scope::{DocumentOutcome, ExclusionReason, ScopeClause, Verdict};
+use lingrep_core::scope::{DocumentOutcome, ScopeClause, Verdict, document_selector};
 use lingrep_corpus::{
     CountTable, CountTableError, CountTableKey, DocumentMask, FieldValue, Group, KeyEquals, TopRow,
+    VerifiedCountTable,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +59,7 @@ pub struct FrequencyPair {
     pub catalog: String,
     /// The catalog source whose fingerprint the table records.
     pub source: String,
-    pub(crate) table: CountTable,
+    pub(crate) table: VerifiedCountTable,
     command_inputs: Option<[String; 3]>,
     /// Whether the catalog has `near` tests, which the server's word vectors resolve.
     binds_vectors: bool,
@@ -324,12 +326,6 @@ pub struct ValuePage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-struct ValueOrder {
-    inverted_count: u64,
-    value: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum ViewOrder {
     Count,
     Works(u64),
@@ -524,7 +520,9 @@ impl FrequencyViews {
             let table = CountTable::open(&path, &key)
                 .map_err(|error| named(error.to_string()))?
                 .with_pool(Arc::clone(&documents.ready.pool));
-            table.verify().map_err(|error| named(error.to_string()))?;
+            let table = table
+                .into_verified()
+                .map_err(|error| named(error.to_string()))?;
             let source = catalogs.get(&catalog).map_or("", |source| source);
             let vectors = {
                 let compiled = crate::patterns::compile_web_pattern(source)
@@ -794,7 +792,7 @@ fn derive_dimensions(
         .into_iter()
         .filter(|(key, seen)| {
             !seen.summary.other
-                && writable_key(key)
+                && document_selector(key).is_some()
                 && !(seen.summary.scalars && seen.summary.lists)
         })
         .filter_map(|(key, seen)| {
@@ -822,11 +820,6 @@ fn derive_dimensions(
         .collect())
 }
 
-pub(crate) fn writable_key(key: &str) -> bool {
-    ScopeClause::parse(&format!("@document.{key} = \"x\""))
-        .is_ok_and(|clause| clause.metadata_keys().len() == 1)
-}
-
 fn quoted(key: &str, value: &str) -> Result<String, Unsupported> {
     if value.contains('"') {
         return Err(Unsupported::Unwritable {
@@ -839,6 +832,8 @@ fn quoted(key: &str, value: &str) -> Result<String, Unsupported> {
 
 fn predicate(dimension: &Dimension, condition: &Condition) -> Result<Option<String>, Unsupported> {
     let key = &dimension.key;
+    let selector =
+        document_selector(key).ok_or_else(|| Unsupported::UnknownKey { key: key.clone() })?;
     let shape = || Unsupported::Shape { key: key.clone() };
     match (&dimension.kind, condition) {
         (DimensionKind::Categorical { list, .. }, Condition::In { v } | Condition::Out { v }) => {
@@ -851,22 +846,22 @@ fn predicate(dimension: &Dimension, condition: &Condition) -> Result<Option<Stri
                 .collect::<Result<Vec<_>, _>>()?;
             let out = matches!(condition, Condition::Out { .. });
             Ok(Some(match (list, out, values.as_slice()) {
-                (false, false, [one]) => format!("@document.{key} = {one}"),
-                (false, true, [one]) => format!("@document.{key} != {one}"),
-                (false, false, _) => format!("@document.{key} in {{{}}}", values.join(", ")),
-                (false, true, _) => format!("@document.{key} not in {{{}}}", values.join(", ")),
-                (true, false, [one]) => format!("@document.{key} contains {one}"),
+                (false, false, [one]) => format!("{selector} = {one}"),
+                (false, true, [one]) => format!("{selector} != {one}"),
+                (false, false, _) => format!("{selector} in {{{}}}", values.join(", ")),
+                (false, true, _) => format!("{selector} not in {{{}}}", values.join(", ")),
+                (true, false, [one]) => format!("{selector} contains {one}"),
                 (true, false, _) => format!(
                     "({})",
                     values
                         .iter()
-                        .map(|value| format!("@document.{key} contains {value}"))
+                        .map(|value| format!("{selector} contains {value}"))
                         .collect::<Vec<_>>()
                         .join(" | ")
                 ),
                 (true, true, _) => values
                     .iter()
-                    .map(|value| format!("@document.{key} not contains {value}"))
+                    .map(|value| format!("{selector} not contains {value}"))
                     .collect::<Vec<_>>()
                     .join(" & "),
             }))
@@ -875,7 +870,7 @@ fn predicate(dimension: &Dimension, condition: &Condition) -> Result<Option<Stri
             let bound = |op: &str, value: &serde_json::Number| {
                 let text = value.to_string();
                 if text.parse::<f64>().is_ok_and(f64::is_finite) {
-                    Ok(format!("@document.{key} {op} {text}"))
+                    Ok(format!("{selector} {op} {text}"))
                 } else {
                     Err(shape())
                 }
@@ -893,25 +888,73 @@ fn predicate(dimension: &Dimension, condition: &Condition) -> Result<Option<Stri
     }
 }
 
-fn predicates(
-    dimensions: &[Dimension],
-    conditions: &BTreeMap<String, Condition>,
-) -> Result<Vec<(String, String)>, Unsupported> {
-    if let Some(key) = conditions
-        .keys()
-        .find(|key| !dimensions.iter().any(|dimension| &dimension.key == *key))
-    {
-        return Err(Unsupported::UnknownKey { key: key.clone() });
-    }
-    let mut written = Vec::new();
-    for dimension in dimensions {
-        if let Some(condition) = conditions.get(&dimension.key)
-            && let Some(predicate) = predicate(dimension, condition)?
-        {
-            written.push((dimension.key.clone(), predicate));
+struct DocumentScope<'a> {
+    parsed: Option<ScopeClause>,
+    written: Vec<(&'a str, String)>,
+}
+
+impl<'a> DocumentScope<'a> {
+    fn resolve(
+        dimensions: &'a [Dimension],
+        conditions: &BTreeMap<String, Condition>,
+        raw: Option<&str>,
+    ) -> Result<Self, Unsupported> {
+        if let Some(raw) = raw {
+            return Ok(Self {
+                parsed: document_clause(raw.trim())?,
+                written: Vec::new(),
+            });
         }
+        Self::from_conditions(dimensions, conditions, None)
     }
-    Ok(written)
+
+    fn from_conditions(
+        dimensions: &'a [Dimension],
+        conditions: &BTreeMap<String, Condition>,
+        omit: Option<&str>,
+    ) -> Result<Self, Unsupported> {
+        if let Some(key) = conditions
+            .keys()
+            .find(|key| !dimensions.iter().any(|dimension| &dimension.key == *key))
+        {
+            return Err(Unsupported::UnknownKey { key: key.clone() });
+        }
+        let mut written = Vec::new();
+        for dimension in dimensions {
+            let key = dimension.key.as_str();
+            if Some(key) != omit
+                && let Some(condition) = conditions.get(key)
+                && let Some(predicate) = predicate(dimension, condition)?
+            {
+                written.push((key, predicate));
+            }
+        }
+        Ok(Self {
+            parsed: Self::combine(&written, None)?,
+            written,
+        })
+    }
+
+    fn combine(
+        written: &[(&str, String)],
+        omit: Option<&str>,
+    ) -> Result<Option<ScopeClause>, Unsupported> {
+        let source = written
+            .iter()
+            .filter(|(key, _)| Some(*key) != omit)
+            .map(|(_, predicate)| predicate.as_str())
+            .collect::<Vec<_>>()
+            .join(" & ");
+        document_clause(&source)
+    }
+
+    fn without(&self, key: &str) -> Result<Option<ScopeClause>, Unsupported> {
+        Self::combine(&self.written, Some(key))
+    }
+
+    fn source(&self) -> &str {
+        self.parsed.as_ref().map_or("", ScopeClause::source)
+    }
 }
 
 fn document_clause(source: &str) -> Result<Option<ScopeClause>, Unsupported> {
@@ -1061,14 +1104,21 @@ impl FrequencyPair {
             .ok_or_else(|| QueryError::UnknownPattern(name.to_owned()))
     }
 
-    fn admitted(
+    fn key_index(&self, key: &str) -> Result<usize, QueryError> {
+        Ok(self
+            .table_documents
+            .key(key)
+            .ok_or_else(|| std::io::Error::other(format!("{key} is not a dimension")))?)
+    }
+
+    fn admission_mask(
         &self,
         clause: Option<&ScopeClause>,
         cancellation: &CancellationFlag,
-    ) -> Result<Vec<bool>, QueryError> {
+    ) -> Result<DocumentMask, QueryError> {
         check_cancellation(cancellation)?;
         let Some(clause) = clause else {
-            return Ok(vec![true; self.table.document_ids().len()]);
+            return Ok(self.table.mask(|_| true));
         };
         let numbered = clause
             .metadata_keys()
@@ -1079,32 +1129,45 @@ impl FrequencyPair {
             })
             .collect::<Option<Vec<_>>>();
         let Some(numbered) = numbered.filter(|_| !clause.requires_sentence_values()) else {
-            return self.admitted_from_metadata(clause, cancellation);
+            return self.mask_from_metadata(clause, cancellation);
         };
-        let columns = numbered
-            .iter()
-            .map(|(_, key)| self.table_documents.slot_column(*key))
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let mut verdicts = HashMap::<Vec<u32>, bool>::new();
+        let mut batches = self.table_documents.slot_ranges(numbered.len());
+        let mut batch = 0..0;
+        let mut columns = Vec::with_capacity(numbered.len());
+        // Slots identify values across windows. Keep at most 1 MiB of key data per filter.
+        const MAX_VERDICTS: usize = 4096;
+        const MAX_KEY_WORDS: usize = 64;
+        let mut verdicts = HashMap::<Box<[u32]>, bool>::new();
         let mut texts = HashMap::<(usize, u32), String>::new();
         let mut budget = ProjectionBudget::default();
         let mut stored = Vec::new();
-        let mut admitted = Vec::with_capacity(self.table.document_ids().len());
-        for position in 0..self.table.document_ids().len() {
+        self.table.try_mask(|position, _| {
             check_cancellation(cancellation)?;
+            if position == batch.end {
+                batch = batches
+                    .next()
+                    .expect("slot ranges cover all table documents");
+                columns.clear();
+                for (_, key) in &numbered {
+                    check_cancellation(cancellation)?;
+                    columns.push(self.table_documents.slot_window(*key, batch.clone())?);
+                }
+            }
+            let local = position - batch.start;
             stored.clear();
             for column in &columns {
-                let slots = column.stored(position);
+                let slots = column.stored(local);
                 stored.push(slots.len() as u32);
                 stored.extend_from_slice(slots);
             }
-            if let Some(verdict) = verdicts.get(&stored) {
-                admitted.push(*verdict);
-                continue;
+            if stored.len() <= MAX_KEY_WORDS
+                && let Some(verdict) = verdicts.get(stored.as_slice())
+            {
+                return Ok(*verdict);
             }
             let mut metadata = Vec::with_capacity(numbered.len());
             for ((name, key), column) in numbered.iter().zip(&columns) {
-                let Some((list, slots)) = column.value(position) else {
+                let Some((list, slots)) = column.value(local) else {
                     continue;
                 };
                 let mut scalars = Vec::with_capacity(slots.len());
@@ -1128,35 +1191,54 @@ impl FrequencyPair {
             }
             let verdict = clause.evaluate_document(&metadata.into_iter().collect::<Metadata>())
                 == DocumentOutcome::Decided(Verdict::Admitted);
-            verdicts.insert(stored.clone(), verdict);
-            admitted.push(verdict);
-        }
-        Ok(admitted)
+            if stored.len() <= MAX_KEY_WORDS {
+                if verdicts.len() == MAX_VERDICTS {
+                    verdicts.clear();
+                }
+                verdicts.insert(stored.as_slice().into(), verdict);
+            }
+            Ok(verdict)
+        })
     }
 
-    fn admitted_from_metadata(
+    fn missing_documents(
+        &self,
+        key: &str,
+        others: &DocumentMask,
+        cancellation: &CancellationFlag,
+    ) -> Result<u64, QueryError> {
+        let mut missing = 0;
+        if let Some(index) = self.table_documents.key(key) {
+            for range in self.table_documents.slot_ranges(1) {
+                check_cancellation(cancellation)?;
+                missing += self
+                    .table_documents
+                    .missing_positions(index, range)?
+                    .filter(|&position| others.admits(position))
+                    .count() as u64;
+            }
+        } else {
+            let mut reader = self.documents.reader()?;
+            for (position, &id) in self.table.document_ids().iter().enumerate() {
+                check_cancellation(cancellation)?;
+                if others.admits(position) && lookup(&reader.document(id)?, key).is_none() {
+                    missing += 1;
+                }
+            }
+        }
+        Ok(missing)
+    }
+
+    fn mask_from_metadata(
         &self,
         clause: &ScopeClause,
         cancellation: &CancellationFlag,
-    ) -> Result<Vec<bool>, QueryError> {
+    ) -> Result<DocumentMask, QueryError> {
         let mut reader = self.documents.reader()?;
-        self.table
-            .document_ids()
-            .iter()
-            .map(|id| {
-                check_cancellation(cancellation)?;
-                let metadata = reader.document(*id)?;
-                Ok(clause.evaluate_document(&metadata)
-                    == DocumentOutcome::Decided(Verdict::Admitted))
-            })
-            .collect()
-    }
-
-    fn mask(&self, admitted: &[bool]) -> DocumentMask {
-        let ids = self.table.document_ids();
-        self.table.mask(|id| {
-            ids.binary_search(&id)
-                .is_ok_and(|index| admitted.get(index).copied() == Some(true))
+        self.table.try_mask(|_, id| {
+            check_cancellation(cancellation)?;
+            let metadata = reader.document(id)?;
+            Ok(clause.evaluate_document(&metadata) == DocumentOutcome::Decided(Verdict::Admitted))
         })
     }
 
@@ -1254,24 +1336,11 @@ impl FrequencyPair {
     ) -> Result<Outcome, QueryError> {
         let pattern = self.pattern_index(&query.pattern)?;
         let past_end = self.past_last_entry(pattern, query.offset)?;
-        let (clause_text, written) = match &query.clause {
-            Some(clause) => (clause.trim().to_owned(), Vec::new()),
-            None => match predicates(dimensions, &query.conditions) {
-                Ok(written) => (
-                    written
-                        .iter()
-                        .map(|(_, predicate)| predicate.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" & "),
-                    written,
-                ),
+        let scope =
+            match DocumentScope::resolve(dimensions, &query.conditions, query.clause.as_deref()) {
+                Ok(scope) => scope,
                 Err(unsupported) => return Ok(Outcome::Unsupported(unsupported)),
-            },
-        };
-        let clause = match document_clause(&clause_text) {
-            Ok(clause) => clause,
-            Err(unsupported) => return Ok(Outcome::Unsupported(unsupported)),
-        };
+            };
         let key = KeyEquals::new(query.key.clone().into_iter().collect());
         if let Err(error) = self.table.check_key_equals(pattern, &key)? {
             return Ok(Outcome::Unsupported(Unsupported::KeyField {
@@ -1279,7 +1348,7 @@ impl FrequencyPair {
             }));
         }
         self.admit_query()?;
-        let mask = self.mask(&self.admitted(clause.as_ref(), cancellation)?);
+        let mask = self.admission_mask(scope.parsed.as_ref(), cancellation)?;
         check_cancellation(cancellation)?;
         let subset = if key.is_empty() {
             None
@@ -1297,43 +1366,27 @@ impl FrequencyPair {
                 }
             }
         };
-        let totals = self.table.pattern_totals(&mask)?;
-        let total = totals[pattern];
+        let total = self.table.pattern_total(pattern, &mask, cancellation)?;
         let mut kept = BTreeMap::new();
-        for (index, (key, _)) in written.iter().enumerate() {
-            let others = written
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-                .map(|(_, (_, predicate))| predicate.as_str())
-                .collect::<Vec<_>>()
-                .join(" & ");
-            let others = document_clause(&others).unwrap_or(None);
-            let admitted_others = self.admitted(others.as_ref(), cancellation)?;
-            let mut excluded_missing_field_documents = 0;
-            if matches!(query.conditions.get(key), Some(Condition::Out { .. })) {
-                let predicate = document_clause(&written[index].1).expect("written predicate");
-                let mut reader = self.documents.reader()?;
-                for (id, admitted) in self.table.document_ids().iter().zip(&admitted_others) {
-                    if *admitted {
-                        check_cancellation(cancellation)?;
-                        let metadata = reader.document(*id)?;
-                        if predicate.as_ref().is_some_and(|predicate| {
-                            predicate.evaluate_document(&metadata)
-                                == DocumentOutcome::Decided(Verdict::Excluded(
-                                    ExclusionReason::MissingField,
-                                ))
-                        }) {
-                            excluded_missing_field_documents += 1;
-                        }
-                    }
-                }
-            }
-            let others = self.mask(&admitted_others);
+        for &(key, _) in &scope.written {
+            let others = match scope.without(key) {
+                Ok(others) => others,
+                Err(unsupported) => return Ok(Outcome::Unsupported(unsupported)),
+            };
+            let others = self.admission_mask(others.as_ref(), cancellation)?;
+            let excluded_missing_field_documents =
+                if matches!(query.conditions.get(key), Some(Condition::Out { .. })) {
+                    self.missing_documents(key, &others, cancellation)?
+                } else {
+                    0
+                };
             check_cancellation(cancellation)?;
-            let of = self.table.pattern_totals(&others)?[pattern].occurrences;
+            let of = self
+                .table
+                .pattern_total(pattern, &others, cancellation)?
+                .occurrences;
             kept.insert(
-                key.clone(),
+                key.to_owned(),
                 Kept {
                     kept: total.occurrences,
                     of,
@@ -1444,11 +1497,11 @@ impl FrequencyPair {
             })
             .collect::<Result<_, QueryError>>()?;
         let admission = self.table.top(&mask, 0)?;
-        let (command, recompute_command) = self.commands(&clause_text, &query.pattern, &key);
+        let (command, recompute_command) = self.commands(scope.source(), &query.pattern, &key);
         Ok(Outcome::Answer(Answer {
             command,
             recompute_command,
-            clause: clause_text,
+            clause: scope.source().to_owned(),
             occurrences: total.occurrences,
             works: total.works,
             documents_admitted: admission.documents_admitted,
@@ -1485,45 +1538,27 @@ impl FrequencyPair {
             }));
         }
         self.admit_query()?;
-        let mut others = conditions.clone();
-        others.remove(key);
-        let clause = match predicates(dimensions, &others).and_then(|written| {
-            document_clause(
-                &written
-                    .iter()
-                    .map(|(_, predicate)| predicate.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" & "),
-            )
-        }) {
-            Ok(clause) => clause,
+        let scope = match DocumentScope::from_conditions(dimensions, conditions, Some(key)) {
+            Ok(scope) => scope,
             Err(unsupported) => return Ok(Err(unsupported)),
         };
-        let admitted = self.admitted(clause.as_ref(), cancellation)?;
-        let counts = self.table.pattern_document_counts_iter(pattern)?;
+        let mask = self.admission_mask(scope.parsed.as_ref(), cancellation)?;
+        let index = self.key_index(key)?;
+        let mut counts = self.table.masked_pattern_counts(pattern, &mask)?;
         let budget = Arc::new(TempBudget::new(MAX_TEMP_BYTES));
-        let mut values = SortedRunCounts::<String>::with_policy(SPILL_POLICY, Arc::clone(&budget))?;
+        let mut values = SortedRunCounts::<u32>::with_policy(SPILL_POLICY, Arc::clone(&budget))?;
         values.set_cancellation(cancellation.clone());
-        let mut reader = self.documents.reader()?;
-        for ((id, count), admitted) in self.table.document_ids().iter().zip(counts).zip(&admitted) {
-            check_cancellation(cancellation)?;
-            let count = count?;
-            let metadata = reader.document(*id)?;
-            let scalars = match lookup(&metadata, key) {
-                Some(MetadataValue::Scalar(scalar)) => std::slice::from_ref(scalar),
-                Some(MetadataValue::Scalars(scalars)) => scalars,
-                _ => continue,
-            };
-            let distinct = scalars.iter().map(scalar_text).collect::<BTreeSet<_>>();
-            for value in distinct {
-                if value.contains('"') {
-                    continue;
+        for range in self.table_documents.slot_ranges(1) {
+            let batch = self.table_documents.slot_window(index, range)?;
+            for (slots, count) in batch.rows().zip(counts.by_ref()) {
+                check_cancellation(cancellation)?;
+                let weight = count.unwrap_or_default();
+                for &slot in slots {
+                    values.add(
+                        slot,
+                        usize::try_from(weight).map_err(std::io::Error::other)?,
+                    )?;
                 }
-                values.add(
-                    value,
-                    usize::try_from(if *admitted { count } else { 0 })
-                        .map_err(std::io::Error::other)?,
-                )?;
             }
         }
         let mut selected = match conditions.get(key) {
@@ -1534,10 +1569,16 @@ impl FrequencyPair {
             _ => BTreeMap::new(),
         };
         let mut values = values.into_sorted_drain()?;
-        let mut ordered = SortedRunCounts::<ValueOrder>::with_policy(SPILL_POLICY, budget)?;
+        let mut ordered =
+            SortedRunCounts::<(Reverse<u64>, u32)>::with_policy(SPILL_POLICY, budget)?;
         ordered.set_cancellation(cancellation.clone());
         let mut matching = 0;
-        while let Some((value, count)) = values.next_entry()? {
+        while let Some((slot, count)) = values.next_entry()? {
+            check_cancellation(cancellation)?;
+            let value = self.table_documents.value(index, slot)?;
+            if value.contains('"') {
+                continue;
+            }
             if let Some(selected_count) = selected.get_mut(&value) {
                 *selected_count = count as u64;
             }
@@ -1545,13 +1586,7 @@ impl FrequencyPair {
                 continue;
             }
             matching += 1;
-            ordered.add(
-                ValueOrder {
-                    inverted_count: u64::MAX - count as u64,
-                    value,
-                },
-                1,
-            )?;
+            ordered.add((Reverse(count as u64), slot), 1)?;
         }
         let mut rows = ordered.into_sorted_drain()?;
         let limit = if query.limit == 0 {
@@ -1565,13 +1600,15 @@ impl FrequencyPair {
         for value in selected.keys() {
             projection.charge(value)?;
         }
-        while let Some((row, _)) = rows.next_entry()? {
+        while let Some(((Reverse(count), slot), _)) = rows.next_entry()? {
+            check_cancellation(cancellation)?;
             if offset > 0 {
                 offset -= 1;
                 continue;
             }
-            projection.charge(&row.value)?;
-            values.push((row.value, u64::MAX - row.inverted_count));
+            let value = self.table_documents.value(index, slot)?;
+            projection.charge(&value)?;
+            values.push((value, count));
             if values.len() == limit {
                 break;
             }
@@ -1605,7 +1642,7 @@ pub(crate) mod tests {
         table_pair_documents(values, schema, vec![metadata])
     }
 
-    fn table_pair_documents(
+    pub(super) fn table_pair_documents(
         values: Vec<String>,
         schema: lingrep_corpus::GroupSchema,
         metadata: Vec<Metadata>,
@@ -1646,7 +1683,10 @@ pub(crate) mod tests {
             .expect("finish")
             .publish()
             .expect("publish");
-        let table = CountTable::open(&path, &key).expect("table");
+        let table = CountTable::open(&path, &key)
+            .expect("table")
+            .into_verified()
+            .expect("verify");
         let budget = Arc::new(TempBudget::new(MAX_TEMP_BYTES));
         let mut writer = documents::Writer::new(Arc::clone(&budget)).expect("metadata writer");
         for (id, metadata) in metadata.iter().enumerate() {
@@ -1848,10 +1888,17 @@ pub(crate) mod tests {
             )
         };
 
+        let all = pair.table.mask(|_| true);
+        for key in ["genre", "unindexed"] {
+            assert!(cancelled(
+                pair.missing_documents(key, &all, &raised)
+                    .expect_err("exclusions")
+            ));
+        }
         for clause in ["@document.genre = essay", "@section = intro"] {
             let clause = ScopeClause::parse(clause).expect("clause");
             assert!(cancelled(
-                pair.admitted(Some(&clause), &raised)
+                pair.admission_mask(Some(&clause), &raised)
                     .expect_err("admission")
             ));
         }
@@ -2027,6 +2074,115 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn profile_and_picker_apply_every_filter_except_the_one_being_counted() {
+        use serde_json::json;
+        let documents = [
+            ("essay", "ja", "A"),
+            ("novel", "ja", "B"),
+            ("essay", "en", "C"),
+        ]
+        .map(|(genre, lang, author)| {
+            metadata(&[
+                ("genre", json!(genre)),
+                ("language", json!(lang)),
+                ("author", json!(author)),
+            ])
+        });
+        let (_directory, pair) =
+            table_pair_documents(vec!["x".into()], surface_schema(), documents.into());
+        let dimensions = ["language", "genre", "author"].map(|key| categorical(key, false));
+        let include = |v: &[&str]| Condition::In { v: values(v) };
+        let conditions = BTreeMap::from([
+            ("genre".into(), include(&["essay"])),
+            ("language".into(), include(&["ja"])),
+            ("author".into(), include(&[])),
+        ]);
+        let cancel = CancellationFlag::new();
+        let group = json!({"kind":"surface","value":"x"});
+        let profile = pair
+            .profile(&dimensions, "p", &group, &conditions, &cancel)
+            .expect("profile")
+            .expect("supported");
+        assert_eq!(
+            profile.clause,
+            r#"@document.language = "ja" & @document.genre = "essay""#
+        );
+        assert_eq!((profile.count, profile.works), (1, 1));
+        assert_eq!(profile.charts.len(), dimensions.len());
+        let expected = [vec!["en", "ja"], vec!["essay", "novel"], vec!["A"]];
+        let query = ValueQuery::default();
+        for (chart, expected) in profile.charts.iter().zip(expected) {
+            let entry::Chart::Categorical { key, bars, .. } = chart else {
+                panic!("categorical chart")
+            };
+            let page = pair
+                .values(&dimensions, "p", key, &conditions, &query, &cancel)
+                .expect("picker")
+                .expect("supported");
+            let counts = page
+                .values
+                .iter()
+                .filter(|(_, n)| *n > 0)
+                .map(|(v, n)| (v.as_str(), *n));
+            let chart_counts = bars
+                .iter()
+                .map(|b| (b.value.as_deref().expect("value"), b.count));
+            let expected = expected.into_iter().map(|v| (v, 1)).collect::<Vec<_>>();
+            assert_eq!(counts.collect::<Vec<_>>(), expected, "{key}");
+            assert_eq!(chart_counts.collect::<Vec<_>>(), expected, "{key}");
+        }
+    }
+
+    #[test]
+    fn value_pages_keep_ties_zero_counts_and_off_page_selections() {
+        use serde_json::json;
+        let documents = vec![
+            metadata(&[
+                ("tags", json!(["b", "b", "a", "a\"", "猫"])),
+                ("lang", json!("ja")),
+            ]),
+            metadata(&[("tags", json!(["猫"])), ("lang", json!("ja"))]),
+            metadata(&[("tags", json!(["c"])), ("lang", json!("en"))]),
+            metadata(&[("tags", json!([]))]),
+            metadata(&[]),
+        ];
+        let (_directory, pair) =
+            table_pair_documents(vec!["x".into()], surface_schema(), documents);
+        let dimensions = [categorical("tags", true), categorical("lang", false)];
+        let conditions = BTreeMap::from([
+            (
+                "tags".into(),
+                Condition::In {
+                    v: values(&["猫", "missing"]),
+                },
+            ),
+            ("lang".into(), Condition::In { v: values(&["ja"]) }),
+        ]);
+        let query = ValueQuery {
+            offset: 1,
+            limit: 3,
+            ..ValueQuery::default()
+        };
+        let page = pair
+            .values(
+                &dimensions,
+                "p",
+                "tags",
+                &conditions,
+                &query,
+                &CancellationFlag::new(),
+            )
+            .expect("query")
+            .expect("supported");
+        assert_eq!(page.matching, 4);
+        assert_eq!(
+            page.values,
+            [("a".into(), 1), ("b".into(), 1), ("c".into(), 0)]
+        );
+        assert_eq!(page.selected, [("missing".into(), 0), ("猫".into(), 2)]);
+    }
+
+    #[test]
     fn facet_pages_and_search_accept_large_vocabularies_and_repeated_values() {
         let dimension = categorical("genre", true);
         let documents = (0..10_001)
@@ -2110,6 +2266,36 @@ pub(crate) mod tests {
 
     fn values(v: &[&str]) -> Vec<String> {
         v.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn document_predicates_preserve_the_exact_field_name() {
+        let condition = Condition::In {
+            v: values(&["essay"]),
+        };
+        for key in [
+            "文芸",
+            "publication year",
+            "tags,",
+            "genre ",
+            "genre = essay & @document.genre",
+        ] {
+            let source = predicate(&categorical(key, false), &condition)
+                .unwrap()
+                .unwrap();
+            let clause = document_clause(&source).unwrap().unwrap();
+            assert_eq!(
+                clause.metadata_keys().into_iter().collect::<Vec<_>>(),
+                [format!("@document.{key}")]
+            );
+            assert_eq!(
+                clause.evaluate_document(&metadata(&[(key, serde_json::json!("essay"))])),
+                DocumentOutcome::Decided(Verdict::Admitted)
+            );
+        }
+        for key in ["", "a\"b", "a\nb", "a\rb", "a\0b"] {
+            assert!(predicate(&categorical(key, false), &condition).is_err());
+        }
     }
 
     #[test]
@@ -2222,11 +2408,13 @@ pub(crate) mod tests {
             Err(Unsupported::Shape { key: "a".into() })
         );
         assert_eq!(
-            predicates(
+            DocumentScope::from_conditions(
                 &[categorical("a", false)],
-                &BTreeMap::from([("b".to_owned(), Condition::In { v: Vec::new() })])
-            ),
-            Err(Unsupported::UnknownKey { key: "b".into() })
+                &BTreeMap::from([("b".to_owned(), Condition::In { v: Vec::new() })]),
+                None
+            )
+            .err(),
+            Some(Unsupported::UnknownKey { key: "b".into() })
         );
     }
 
@@ -2292,6 +2480,59 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn multicolumn_admission_matches_metadata_across_batch_boundaries() {
+        use serde_json::json;
+        let docs = (0..5003)
+            .map(|i| {
+                let mut fields = vec![("year", json!(1900 + i % 53)), ("genre", json!(i % 7))];
+                fields.push(("serial", json!(i)));
+                match i % 5 {
+                    _ if i % 997 == 0 => fields.push(("tags", json!((0..70).collect::<Vec<_>>()))),
+                    0 => (),
+                    1 => fields.push(("tags", json!([]))),
+                    2 => fields.push(("tags", json!(["a", "a", "b"]))),
+                    _ => fields.push(("tags", json!(["b"]))),
+                }
+                metadata(&fields)
+            })
+            .collect();
+        let (_directory, pair) = table_pair_documents(vec!["x".into()], surface_schema(), docs);
+        for fields in [1, 2, 3, 1025] {
+            let mut next = 0;
+            for range in pair.table_documents.slot_ranges(fields) {
+                assert_eq!(range.start, next);
+                assert!(range.len() == 1 || range.len() * fields <= 1024);
+                next = range.end;
+            }
+            assert_eq!(next, pair.table.document_ids().len());
+        }
+        let cancel = CancellationFlag::new();
+        let selected = pair.table.mask(|id| id % 3 == 1);
+        let missing = (0..5003)
+            .filter(|id| id % 3 == 1 && id % 5 == 0 && id % 997 != 0)
+            .count();
+        assert_eq!(
+            pair.missing_documents("tags", &selected, &cancel)
+                .expect("missing tags"),
+            missing as u64
+        );
+        for source in [
+            "@document.year >= 1915",
+            "@document.serial >= 4096",
+            "@document.tags not contains a & @document.genre != 3",
+            "(@document.year < 1925 | @document.genre = 4) & @document.tags contains a",
+        ] {
+            let clause = ScopeClause::parse(source).expect("clause");
+            assert_eq!(
+                pair.admission_mask(Some(&clause), &cancel)
+                    .expect("numbered"),
+                pair.mask_from_metadata(&clause, &cancel).expect("metadata"),
+                "{source}"
+            );
+        }
+    }
+
     #[hegel::test(test_cases = 400, derandomize = true)]
     fn admission_from_numbered_values_equals_admission_from_metadata(tc: hegel::TestCase) {
         use hegel::generators;
@@ -2327,9 +2568,9 @@ pub(crate) mod tests {
         let source = drawn_clause(&tc, 2);
         let clause = ScopeClause::parse(&source).expect("clause");
         assert_eq!(
-            pair.admitted(Some(&clause), &CancellationFlag::new())
+            pair.admission_mask(Some(&clause), &CancellationFlag::new())
                 .expect("numbered"),
-            pair.admitted_from_metadata(&clause, &CancellationFlag::new())
+            pair.mask_from_metadata(&clause, &CancellationFlag::new())
                 .expect("metadata"),
             "{source}"
         );

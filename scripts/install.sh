@@ -207,6 +207,7 @@ upgrade() { # executable current-version check|apply
     if [ "$3" = apply ]; then
         [ "$1" = "$dir/ling" ] || die "renamed executable. Use your package manager or the release installer."
         check_install
+        original=$(sed -n '1p' "$receipt")
     fi
 
     # Read only the version assignment. Never run code from the downloaded script.
@@ -234,6 +235,14 @@ upgrade() { # executable current-version check|apply
         say "upgrade available"
         exit 0
     fi
+}
+
+cleanup_install() {
+    # A pending receipt after the binary rename means the upgrade did not commit.
+    if [ -f "$stage/previous" ] && [ ! -e "$stage/ling" ] && [ -f "$stage/receipt" ]; then
+        mv -f "$stage/previous" "$dir/ling" || die "restore $stage/previous to $dir/ling before retrying"
+    fi
+    rm -rf "$stage" "$tmp"
 }
 
 main() {
@@ -297,18 +306,24 @@ main() {
     [ -f "$tmp/$name/bin/ling" ] || die "$name.tar.gz has no bin/ling"
 
     mkdir -p "$dir"
-    stage=$(mktemp -d "$dir/.ling-upgrade.XXXXXX")
-    trap 'rm -rf "$tmp" "$stage"' EXIT
+    stage="$dir/.ling-upgrade.lock"
+    mkdir -m 700 "$stage" || die "cannot lock $dir for installation. Check for another installer or a stale $stage directory."
+    trap cleanup_install EXIT
     candidate="$stage/ling"
     cp "$tmp/$name/bin/ling" "$candidate"
     chmod 755 "$candidate"
     reported=$("$candidate" --version 2>&1) || die "downloaded ling does not run: $reported"
     [ "$reported" = "ling $version" ] || die "downloaded ling reports '$reported', expected 'ling $version'"
-    if "$upgrading"; then check_install; fi
-    printf '%s\n%s\n' "$(sha256_of "$candidate")" "$data" >"$tmp/receipt"
+    if "$upgrading"; then
+        check_install
+        [ "$original" = "$(sed -n '1p' "$receipt")" ] || die "installation changed during download. Retry the upgrade."
+        ln "$dir/ling" "$stage/previous"
+    fi
+    printf '%s\n%s\n' "$(sha256_of "$candidate")" "$data" >"$stage/receipt"
+    chmod 644 "$stage/receipt"
     install_data "$tmp/$name" "$data"
     mv -f "$candidate" "$dir/ling"
-    install_file "$tmp/receipt" "$dir/.ling-install" 644
+    mv -f "$stage/receipt" "$dir/.ling-install"
     say "installed $reported to $dir/ling"
     say "installed manual pages, shell completions and notices under $data"
     if "$upgrading"; then return 0; fi

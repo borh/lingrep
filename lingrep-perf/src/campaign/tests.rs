@@ -1361,6 +1361,20 @@ pub(crate) fn calibration() -> Campaign {
 }
 
 #[test]
+fn calibration_plans_for_the_fixed_sample_even_after_the_tier_minimum() {
+    for complete in [0, 5, 32] {
+        let mut campaign = calibration();
+        campaign.manifest.tier = Tier::Three;
+        campaign.manifest.escalation_ladder = vec![32];
+        campaign.observations = blocks(&campaign.manifest.primary_catalog, complete, 1.0);
+        let rows = crate::plan::plan(&seal(campaign)).expect("valid calibration");
+        assert_eq!(rows[0].required, 32);
+        assert_eq!(rows[0].complete, complete);
+        assert_eq!(rows[0].outstanding(), complete < 32);
+    }
+}
+
+#[test]
 fn fixed_calibration_uses_identical_binaries_and_checks_output_parity() {
     let campaign = calibration();
     let effect = calibration_effect(&campaign).unwrap();

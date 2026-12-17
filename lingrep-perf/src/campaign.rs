@@ -579,6 +579,29 @@ pub struct Campaign {
 }
 
 impl Campaign {
+    /// Check the sealed manifest and each run's link to it, including unfinished blocks.
+    pub fn verify_seal(&self) -> Result<(), Refusal> {
+        let recomputed = self
+            .manifest
+            .digest()
+            .ok_or(Refusal::ManifestNotDigestible)?;
+        if recomputed != self.manifest_digest {
+            return Err(Refusal::ManifestAltered {
+                recorded: self.manifest_digest.clone(),
+                recomputed,
+            });
+        }
+        for observation in &self.observations {
+            if observation.manifest_digest != self.manifest_digest {
+                return Err(Refusal::ManifestDigestMismatch {
+                    catalog: observation.catalog.clone(),
+                    found: observation.manifest_digest.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// The metric the verdict turns on: the last selection, or the sealed one.
     #[must_use]
     pub fn effective_primary_metric(&self) -> Metric {
@@ -618,10 +641,12 @@ impl Campaign {
 ///
 /// # Errors
 ///
+/// Returns a seal error if the manifest or any run has a mismatched digest.
 /// [`Refusal::SelectionRepeatsMetric`] when the metric is already in force —
 /// nothing was learned. [`Refusal::SelectionReasonEmpty`] when `--reason` is
 /// blank.
 pub fn reselect(campaign: &mut Campaign, metric: Metric, reason: &str) -> Result<(), Refusal> {
+    campaign.verify_seal()?;
     if reason.trim().is_empty() {
         return Err(Refusal::SelectionReasonEmpty);
     }
@@ -962,7 +987,7 @@ impl Coverage {
     }
 }
 
-/// What `catalog` owes under `manifest`.
+/// What `catalog` owes under `manifest`. A/A calibration uses its fixed sample size.
 ///
 /// The contract in `docs/PERFORMANCE_REQUIREMENTS.md` gives Tier 2 three
 /// blocks on the primary and on every catalog whose regime the change can
@@ -971,6 +996,11 @@ impl Coverage {
 /// which is the opposite of what this tooling is for.
 #[must_use]
 pub fn required_coverage(manifest: &Manifest, catalog: &CampaignCatalog) -> Coverage {
+    if manifest.calibration_wall_tolerance_pct.is_some()
+        && let [blocks] = manifest.escalation_ladder.as_slice()
+    {
+        return Coverage::Blocks(*blocks);
+    }
     let is_primary = catalog.path == manifest.primary_catalog;
     let is_affected = catalog
         .regimes
@@ -1216,14 +1246,7 @@ fn check_refusals(
     let manifest = &campaign.manifest;
     let catalogs = &manifest.catalogs;
 
-    // Every later check reads the manifest, so authenticate it first.
-    let recomputed = manifest.digest().ok_or(Refusal::ManifestNotDigestible)?;
-    if recomputed != campaign.manifest_digest {
-        return Err(Refusal::ManifestAltered {
-            recorded: campaign.manifest_digest.clone(),
-            recomputed,
-        });
-    }
+    campaign.verify_seal()?;
 
     // Every bar a verdict is measured against must be a number. Checked here
     // rather than at each comparison, because a NaN bar fails silently: the
@@ -1294,12 +1317,6 @@ fn check_refusals(
             return Err(Refusal::FailedRun {
                 catalog: observation.catalog.clone(),
                 block: observation.block,
-            });
-        }
-        if observation.manifest_digest != campaign.manifest_digest {
-            return Err(Refusal::ManifestDigestMismatch {
-                catalog: observation.catalog.clone(),
-                found: observation.manifest_digest.clone(),
             });
         }
     }

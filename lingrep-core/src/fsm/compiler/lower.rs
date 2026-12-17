@@ -4812,13 +4812,6 @@ impl<'a, 'src> Lowerer<'a, 'src> {
 
         let mut has_named_error_child = false;
         for index in 0..node.child_count() {
-            let index = u32::try_from(index).map_err(|_| {
-                self.error(
-                    node,
-                    DiagnosticCode::LimitExceeded,
-                    "lingrep patterns syntax node has too many children",
-                )
-            })?;
             let Some(child) = node.child(index) else {
                 continue;
             };
@@ -5214,7 +5207,7 @@ enum LoweredRelation {
 
 /// The tokens of an operator node, comments excluded, as written: `not has any`
 /// is `["not", "has", "any"]`.
-fn operator_words(node: Node<'_>) -> Vec<&'static str> {
+fn operator_words(node: Node<'_>) -> Vec<&str> {
     let mut cursor = node.walk();
     node.children(&mut cursor)
         .filter(|child| !child.is_extra())

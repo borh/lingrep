@@ -91,3 +91,8 @@ data-archive/*
 # at 7,847 lines. Accepting a snapshot rewrites the `.snap`; the `.new` is
 # never the artifact anyone wants tracked.
 *.snap.new
+
+/lingrep-web/assets/*.js
+/lingrep-web/assets/editor/*.js
+/lingrep-web/question-ui/*.js
+/lingrep-web/question-ui/state.mjs

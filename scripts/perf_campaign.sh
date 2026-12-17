@@ -418,11 +418,14 @@ cmd_suite() {
     # planning bug, not a real limit.
     local pass=0
     while [ "$pass" -lt 20 ]; do
+        local plan
+        plan=$("$tool" plan --campaign "$dir/campaign.json" --outstanding) ||
+            die "planning failed for $dir/campaign.json"
         local -a outstanding=()
         while IFS= read -r row; do
             [ -n "$row" ] || continue
             outstanding+=("$row")
-        done < <("$tool" plan --campaign "$dir/campaign.json" --outstanding)
+        done <<< "$plan"
 
         if [ ${#outstanding[@]} -eq 0 ]; then
             echo "perf_campaign: nothing outstanding. Next: $0 verdict --dir $dir" >&2
@@ -511,7 +514,8 @@ and its runs cannot be reproduced from it"
     local guard=0 warmed=0
     while true; do
         plan_row=$("$tool" plan --campaign "$dir/campaign.json" |
-            awk -F '\t' -v catalog="$catalog" '$1 == catalog' || true)
+            awk -F '\t' -v catalog="$catalog" '$1 == catalog') ||
+            die "planning failed for $dir/campaign.json"
         [ -n "$plan_row" ] || die "$catalog is not in this campaign's suite"
         IFS=$'\t' read -r _ kind required complete partial next_block next_order next_width _ \
             <<< "$plan_row"

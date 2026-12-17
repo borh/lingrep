@@ -28,10 +28,10 @@ axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["compression-br", "compression-gzip"] }
+tower-http = { version = "0.7", features = ["compression-br", "compression-gzip"] }
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std", "urlencode"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 futures = "0.3"
 thiserror.workspace = true
@@ -41,11 +41,11 @@ indexmap.workspace = true
 clap.workspace = true
 compact_str.workspace = true
 lingrep-cli-common = { path = "../lingrep-cli-common" }
-rust_xlsxwriter = "0.101"
+rust_xlsxwriter = "0.106"
 jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 flate2 = "1"
 base64 = "0.22"
-tree-sitter = "0.26.11"
+tree-sitter = "0.27"
 tree-sitter-lingrep.workspace = true
 
 [dev-dependencies]
@@ -62,7 +62,7 @@ hegeltest.workspace = true
 trycmd.workspace = true
 lingrep-core = { workspace = true, features = ["testing"] }
 lingrep-web = { path = ".", features = ["testing"] }
-calamine = "0.39"
+calamine = "0.40"
 
 [lints]
 workspace = true

@@ -81,6 +81,8 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
+      - run: npm install --global typescript@7.0.2
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-ci

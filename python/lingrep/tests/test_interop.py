@@ -218,6 +218,30 @@ class InteropTest(unittest.TestCase):
             from_arrow.assert_not_called()
         assert_frame_equal(accelerated, fallback)
 
+    def test_projected_dependency_matches_preserve_bindings_and_capture_spans(self):
+        schema = Schema._from_fields([("text", False), ("dep.head", False), ("dep.rel", False)])
+        sentence = Sentence._from_projection(
+            "猫眠る", schema, ["猫", "2", "nsubj", "眠る", "0", "root"],
+            [(0, 3), (3, 9)], [(0, 1), (1, 2)], 2,
+        )
+        query = Query("s := n:[] where v:[] -[nsubj]-> $n "
+                      "measure count($n -[*]-> []) as $k.").compile(schema)
+        span = {"start": 0, "end": 1}
+        self.assertEqual(query.find_matches(sentence), [{
+            "pattern": "s", "span": span, "char_span": span,
+            "captures": [{"name": "n", "hygienic_path": "s/n", "span": span, "char_span": span}],
+            "interpretations": [], "lexical": None,
+            "graph_bindings": [
+                {"binding_kind": "measure", "name": "k", "value": 0.0, "status": "ok"},
+                {"binding_kind": "node", "name": "v",
+                 "node": {"node_kind": "word", "token_index": 1}, "attributes": [
+                     {"name": "node.kind", "value": "word"},
+                     {"name": "node.id", "value": "2"},
+                     {"name": "text", "value": "眠る"},
+                 ]},
+            ],
+        }])
+
     def test_vibrato_rejects_a_query_compiled_for_another_sentence_schema(self):
         sentence = Sentence._from_projection("猫", Schema._from_fields([("text", False)]), ["猫"],
                                              [(0, 3)], [(0, 1)], 1)

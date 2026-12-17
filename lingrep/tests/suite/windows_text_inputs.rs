@@ -39,11 +39,7 @@ fn token_matches(dictionary: &MiniDictionary, input: &Path, extra: &[&str]) -> V
 }
 
 fn records(output: &Output, kind: &str) -> Vec<Value> {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(output);
     parse_jsonl(&output.stdout)
         .into_iter()
         .filter(|event| event["type"] == kind)

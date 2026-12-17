@@ -1132,7 +1132,7 @@ pub fn run(
     else {
         return Ok(CommandOutcome::Cancelled);
     };
-    let selected_corpus = resolved_corpus.corpus.as_deref();
+    let selected_corpus = resolved_corpus.path();
     mode.require_prepared_corpus(selected_corpus)?;
     let session = MatchingQuerySession::open(
         MatchingQuerySpec {

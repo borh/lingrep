@@ -5,7 +5,7 @@
   "description": "Vendored CodeMirror bundle for the lingrep-web lingrep patterns editor. Rebuild with: npm ci && npm run build",
   "type": "module",
   "scripts": {
-    "build": "esbuild entry.js --bundle --minify --format=esm --target=es2022 --outfile=../assets/editor/vendor/codemirror.js"
+    "build": "esbuild entry.ts --bundle --minify --format=esm --target=es2022 --outfile=../assets/editor/vendor/codemirror.js"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.19.1",

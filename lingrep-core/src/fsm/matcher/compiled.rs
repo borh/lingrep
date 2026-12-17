@@ -950,7 +950,7 @@ impl CompiledCatalog {
             .expect("matching exceeded its resource budget")
     }
 
-    /// Returns complete canonical matches, or an error when matching exceeds a graph budget or the memory budget for results.
+    /// Returns complete canonical matches, or an error when matching exceeds a sentence budget or the memory budget for results.
     pub fn try_find_matches<S: TokenSequence + ?Sized>(
         &self,
         tokens: &S,

@@ -34,11 +34,12 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use lingrep_core::corpus::DocumentId;
 use lingrep_core::scope::ScopeClause;
 use lingrep_corpus::resolve_scope;
 use lingrep_corpus::{DocumentMetadataRow, RegionSpanRow};
+use std::hint::black_box;
 
 /// Documents in the acceptance artifact.
 const DOCUMENTS: u64 = 1_534;

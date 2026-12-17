@@ -27,11 +27,7 @@ fn check(source: &str, flags: &[&str]) -> Value {
         .args(flags)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     parse_jsonl(&output.stdout)
         .into_iter()
         .find(|event| event["type"] == "check")
@@ -365,11 +361,7 @@ fn rewrite_modes_are_opt_in_and_idempotent() {
             .write_stdin(source)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
         lingrep_without_dictionary()
             .args(["fmt", flag, "--check", "-"])
@@ -481,11 +473,7 @@ fn fmt_expands_one_normalized_pattern_with_identical_captures_and_matches() {
         .write_stdin(source)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let expanded = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         expanded,

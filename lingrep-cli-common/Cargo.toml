@@ -22,7 +22,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-toml = "0.9.12"
+toml = "1.2"
 
 [lints]
 workspace = true

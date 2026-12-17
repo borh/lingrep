@@ -319,8 +319,6 @@
   "detail.definition_expanded": "Fully expanded",
   "detail.definition_references": "Resolved {n} reference(s):",
   "detail.definition_standalone": "No references to expand.",
-  "detail.hits_all": "{total} retained matches",
-  "detail.hits_partial": "{visible} of {total} retained matches",
   "detail.hits_range": "{start}–{end} of {total} retained matches",
   "detail.hits_range_zero": "0 retained matches",
   "detail.kwic": "Matched sentences in context",

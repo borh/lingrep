@@ -502,6 +502,36 @@ impl ResultIndex {
         })
     }
 
+    pub(crate) async fn document_samples(
+        &self,
+        pattern: PatternKey,
+        offset: u64,
+        limit: usize,
+        per_work: usize,
+    ) -> Result<Vec<(u64, ResultOccurrence)>, ResultIndexError> {
+        // Page the documents first, then seek only the first hits in each one.
+        sqlx::query(
+            "SELECT d.matches, m.payload
+             FROM (SELECT document, first_sequence, matches FROM documents
+                   WHERE pattern = ?1 ORDER BY first_sequence LIMIT ?2 OFFSET ?3) d
+             JOIN matches m ON m.sequence IN (
+                 SELECT sequence FROM matches WHERE pattern = ?1 AND document = d.document
+                 ORDER BY sequence LIMIT ?4
+             )
+             ORDER BY d.first_sequence, m.sequence",
+        )
+        .bind(pattern.index() as i64)
+        .bind(integer(limit as u64)?)
+        .bind(integer(offset)?)
+        .bind(integer(per_work as u64)?)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database)?
+        .into_iter()
+        .map(|row| Ok((row.get::<i64, _>("matches") as u64, occurrence(row)?)))
+        .collect()
+    }
+
     pub(crate) async fn documents_at(
         &self,
         pattern: PatternKey,
@@ -1101,6 +1131,42 @@ mod tests {
 
     fn test_budget() -> Arc<TempBudget> {
         Arc::new(TempBudget::new(SERVER_DISK_BUDGET))
+    }
+
+    #[tokio::test]
+    async fn samples_match_scoped_pages_in_first_occurrence_order() {
+        let index = tokio::task::spawn_blocking(|| {
+            let mut writer = ResultIndexWriter::new(Arc::from([]), &test_budget()).unwrap();
+            for (sentence, doc) in [9, 2, 9, 7, 9, 2, 5, 9, 4, 3, 1].into_iter().enumerate() {
+                writer.append(doc, &reference(sentence as u64, 0)).unwrap();
+                if sentence % 2 == 0 {
+                    writer.append(doc, &reference(sentence as u64, 1)).unwrap();
+                }
+            }
+            writer.finish().unwrap()
+        })
+        .await
+        .unwrap();
+        for pattern in 0..=2 {
+            let key = PatternKey::new(pattern).unwrap();
+            for (offset, per_work) in [(0, 1), (0, 3), (1, 2), (5, 3), (7, 1)] {
+                let mut expected = Vec::new();
+                for doc in index.documents(key, offset, 5).await.unwrap().documents {
+                    let page = index
+                        .page(key, Some(doc.ordinal), -1, per_work)
+                        .await
+                        .unwrap();
+                    expected.extend(page.rows.into_iter().map(|row| (page.matches_total, row)));
+                }
+                assert_eq!(
+                    index
+                        .document_samples(key, offset, 5, per_work)
+                        .await
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
     }
 
     #[tokio::test]

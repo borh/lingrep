@@ -24,6 +24,7 @@ use parse::Clause;
 
 pub use eval::{DocumentOutcome, ExclusionReason, Verdict};
 pub use labels::{ActiveLabels, NoLabels};
+pub use lex::document_selector;
 pub use tally::{ScopeOverflow, ScopeUniverse};
 
 /// A parsed, immutable scope clause.

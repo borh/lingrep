@@ -1,3 +1,5 @@
+pub mod borrowed;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 

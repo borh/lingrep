@@ -15,9 +15,9 @@ ling dictionary install novel      # any name from the table below
 `ling dictionary install` downloads the dictionary, checks its BLAKE3 digest,
 and writes it to `$XDG_DATA_HOME/lingrep/dictionaries/`
 (`~/.local/share/lingrep/dictionaries/` when `XDG_DATA_HOME` is unset). `ling`
-loads the installed `cwj` when neither `--dict-path` nor
-`LINGREP_DICTIONARY_PATH` specifies a dictionary; pass any other dictionary with
-`--dict-path`.
+uses the installed `cwj` by default. For direct searches, `ling matches
+--dictionary novel` selects the installed novel edition. Use `--dict-path`
+for a file. Both override `LINGREP_DICTIONARY_PATH` and cannot be combined.
 
 To use a mirror, pass `--download-base URL` or set `LING_DOWNLOAD_BASE`;
 `URL/unidic-202512/` must contain the compressed dictionary assets from the

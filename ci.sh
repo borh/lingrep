@@ -133,8 +133,7 @@ run_common_checks() {
 
 run_shared_tests() {
     echo "Running lingrep-web JavaScript tests"
-    python3 lingrep-web/question-ui/build.py --check
-    python3 lingrep-web/question-ui/build_test.py
+    tsc --project lingrep-web/browser
     node --test lingrep-web/js-tests/*.test.mjs lingrep-web/question-ui/*.test.mjs
 
     echo "Running workspace doctests"

@@ -233,11 +233,7 @@ fn prepared_block_samples_publish_the_exact_full_stream_subset() {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let query = |command: &str, extra: &[&str]| {
         let mut cmd = crate::support::lingrep_without_dictionary();
         cmd.args(["--json", command, "--corpus"])
@@ -247,11 +243,7 @@ fn prepared_block_samples_publish_the_exact_full_stream_subset() {
             cmd.args(["--limit", "all"]);
         }
         let output = cmd.args(extra).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         parse_jsonl(&output.stdout)
     };
     let matches = |records: &[Value]| {
@@ -387,11 +379,7 @@ fn retained_matches_preserve_exact_counts_and_full_record_evidence() {
             .arg(&root)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         parse_jsonl(&output.stdout)
     };
     let full = query(&[]);
@@ -470,11 +458,7 @@ fn retention_refuses_prefix_and_human_output_and_handles_no_hits() {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     assert!(!events.iter().any(|v| v["type"] == "match"));
     assert_eq!(
@@ -537,11 +521,7 @@ fn selective_prepared_queries_preserve_records_and_report_skipped_matcher_work()
         .arg(&root)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let query = |command: &str, predicate: &str, extra: &[&str]| {
         let mut cmd = crate::support::lingrep_without_dictionary();
         cmd.args(["--json", command, "--corpus"])
@@ -551,11 +531,7 @@ fn selective_prepared_queries_preserve_records_and_report_skipped_matcher_work()
             cmd.args(["--limit", "all"]);
         }
         let output = cmd.args(extra).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         parse_jsonl(&output.stdout)
     };
     let data = |records: &[Value], kind: &str| {

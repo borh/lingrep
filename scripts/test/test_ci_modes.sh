@@ -54,7 +54,7 @@ for script in "$repo_root"/scripts/*.sh "$repo_root"/scripts/*.py "$repo_root"/s
     make_script_stub "${script#"$repo_root/scripts/"}"
 done
 
-for command_name in uv python python3 nix; do
+for command_name in uv python python3 nix tsc; do
     cat >"$temporary/bin/$command_name" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -205,8 +205,7 @@ assert_has "cargo:clippy --locked --workspace --lib --bins --no-default-features
 assert_has "cargo:test --config .cargo/test.toml --workspace --lib --bins --example measure_spacy_process --quiet"
 assert_has "script-args:check-stanza-adapter.sh static"
 assert_lacks_prefix "script-args:check-stanza-adapter.sh full"
-assert_has "python3:lingrep-web/question-ui/build.py --check"
-assert_has "python3:lingrep-web/question-ui/build_test.py"
+assert_has "tsc:--project lingrep-web/browser"
 assert_has "node:--test lingrep-web/js-tests/*.test.mjs lingrep-web/question-ui/*.test.mjs"
 assert_has "cargo:test --workspace --doc"
 assert_lacks_prefix "$workspace_test_command"

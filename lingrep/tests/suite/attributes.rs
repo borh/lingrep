@@ -230,11 +230,7 @@ fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
         .current_dir(directory.path())
         .output()
         .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    crate::support::assert_success(&build);
     let artifact = std::fs::read_dir(directory.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())

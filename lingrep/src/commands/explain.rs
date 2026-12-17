@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::analyzer_selection::InputAnalyzer;
 use crate::catalog_input::load_and_compile;
 use crate::cli::{CacheArgs, Cli, Command, CorpusCommand, ExecutionCliConfig, QueryInputArgs};
-use crate::corpus_mode::{Preflight, ResolvedCorpus, preflight};
+use crate::corpus_mode::{Preflight, preflight};
 use crate::error::CliError;
 use crate::presentation::{ExplicitLimit, OutputMode};
 use crate::protocol::invocation::{InvocationData, InvocationEnvelope};
@@ -244,14 +244,11 @@ fn query(
     let mut analyzer_config = std::borrow::Cow::Borrowed(config);
     let mut dict_path = input.dict_path.clone();
     let (input_kind, format) = match preflight(input, cache)? {
-        Preflight::Decided(ResolvedCorpus {
-            corpus: Some(artifact),
-            ..
-        }) => {
+        Preflight::Addressed(artifact) => {
             read_manifest(&artifact)?;
             ("prepared", None)
         }
-        Preflight::Decided(_) => {
+        Preflight::Direct => {
             let root = input
                 .root
                 .as_deref()

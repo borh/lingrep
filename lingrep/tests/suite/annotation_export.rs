@@ -24,11 +24,7 @@ fn saved_extractions_map_to_exact_annotation_views_and_preserve_coverage() {
             .arg(&source)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         std::fs::write(scratch.path().join(path), output.stdout).unwrap();
     };
     query(&[], "full.jsonl");
@@ -98,9 +94,5 @@ else: raise AssertionError('accepted code point outside sentence')
         .arg(scratch.path())
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
 }

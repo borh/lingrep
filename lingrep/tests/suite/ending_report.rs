@@ -41,11 +41,7 @@ fn ending_report_includes_unmatched_sentences_and_uses_published_boundaries() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -94,11 +90,7 @@ fn ending_report_includes_unmatched_sentences_and_uses_published_boundaries() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    crate::support::assert_success(&built);
     let prepared_report = root.join("prepared.json");
     let prepared = lingrep_without_dictionary()
         .args(["matches", "--json", "--patterns"])
@@ -109,11 +101,7 @@ fn ending_report_includes_unmatched_sentences_and_uses_published_boundaries() {
         .arg(&artifact)
         .output()
         .unwrap();
-    assert!(
-        prepared.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prepared.stderr)
-    );
+    crate::support::assert_success(&prepared);
     let prepared: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&prepared_report).unwrap()).unwrap();
     assert_eq!(prepared["groups"], data["groups"]);
@@ -129,11 +117,7 @@ fn ending_report_includes_unmatched_sentences_and_uses_published_boundaries() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        suppressed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&suppressed.stderr)
-    );
+    crate::support::assert_success(&suppressed);
     let suppressed: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&suppressed_report).unwrap()).unwrap();
     assert_eq!(suppressed["unexplained_sentences"], 3);

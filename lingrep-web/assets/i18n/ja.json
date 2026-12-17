@@ -319,8 +319,6 @@
   "detail.definition_expanded": "展開後",
   "detail.definition_references": "{n} 件の参照を解決しました：",
   "detail.definition_standalone": "展開する参照はありません。",
-  "detail.hits_all": "用例 {total} 件",
-  "detail.hits_partial": "用例 {total} 件中 {visible} 件",
   "detail.hits_range": "用例 {total} 件中 {start}–{end} 件目",
   "detail.hits_range_zero": "用例 0 件",
   "detail.kwic": "一致文の用例",

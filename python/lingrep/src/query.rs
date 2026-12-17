@@ -1,12 +1,12 @@
+use lingrep_cli_common::protocol::query::borrowed::{Captures, GraphBindings, LexicalMatch};
 use lingrep_core::analysis::{
     AnalyzedInput, AnalyzerFamily, ExtractionProfile, declared_token_schema,
 };
-use lingrep_core::corpus::conllu::EnhancedNodeId;
 use lingrep_core::execution::{BoundSentenceInput, EnhancedGraphInput};
 use lingrep_core::fsm::{
-    BoundCatalog, BoundSentenceMatcher, Capture, CompileLimits, CompiledCatalog, GraphBinding,
-    Interpretation, Match, PatternSource, compile_catalog, normalize_inline_pattern,
-    render_diagnostics, render_pattern_error,
+    BoundCatalog, BoundSentenceMatcher, CompileLimits, CompiledCatalog, Interpretation, Match,
+    PatternSource, compile_catalog, normalize_inline_pattern, render_diagnostics,
+    render_pattern_error,
 };
 use lingrep_core::token_match::{
     AttributeKey, AttributeKind, AttributeOrdinal, AttributeValueRef, BoundProjection,
@@ -28,7 +28,7 @@ fn key_list(keys: &[AttributeKey]) -> String {
 }
 
 /// The attributes an analyzer can supply for each token.
-#[pyclass(frozen, eq, skip_from_py_object, module = "lingrep")]
+#[pyclass(frozen, eq, module = "lingrep")]
 #[derive(Clone)]
 pub struct Schema(pub Arc<TokenSchema>);
 
@@ -233,7 +233,7 @@ impl Sentence {
     #[getter]
     fn char_spans<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let spans = (0..self.words.len())
-            .map(|index| char_span(&self.words, index, index + 1))
+            .map(|index| self.words.char_span(index).map(RawSpan::from))
             .collect::<Vec<_>>();
         Ok(pythonize::pythonize(py, &spans)?)
     }
@@ -354,7 +354,12 @@ impl Token {
 
     #[getter]
     fn char_span<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let span = char_span(&self.sentence.get().words, self.index, self.index + 1);
+        let span = self
+            .sentence
+            .get()
+            .words
+            .char_span(self.index)
+            .map(RawSpan::from);
         Ok(pythonize::pythonize(py, &span)?)
     }
 
@@ -440,134 +445,20 @@ struct RawSpan<T> {
 }
 
 #[derive(Serialize)]
-struct RawCapture<'a> {
-    name: &'a str,
-    hygienic_path: &'a str,
-    span: RawSpan<usize>,
-    char_span: Option<RawSpan<u32>>,
-}
-
-#[derive(Serialize)]
 struct RawMatch<'a> {
     pattern: &'a str,
     span: RawSpan<usize>,
     char_span: Option<RawSpan<u32>>,
-    captures: Vec<RawCapture<'a>>,
+    captures: Captures<'a>,
     interpretations: &'a [Interpretation],
-    graph_bindings: Vec<RawBinding<'a>>,
-    lexical: Option<RawLexical<'a>>,
+    graph_bindings: GraphBindings<'a>,
+    lexical: Option<LexicalMatch<'a>>,
 }
 
-#[derive(Serialize)]
-struct RawLexical<'a> {
-    term: &'a str,
-    matched_by: Vec<&'a str>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "node_kind", rename_all = "snake_case")]
-enum RawNode {
-    Word { token_index: usize },
-    Empty { boundary: usize, subindex: usize },
-}
-
-impl From<EnhancedNodeId> for RawNode {
-    fn from(node: EnhancedNodeId) -> Self {
-        match node {
-            EnhancedNodeId::Word { token_index } => Self::Word { token_index },
-            EnhancedNodeId::Empty { boundary, subindex } => Self::Empty { boundary, subindex },
-        }
+impl From<CharSpan> for RawSpan<u32> {
+    fn from(CharSpan { start, end }: CharSpan) -> Self {
+        Self { start, end }
     }
-}
-
-#[derive(Serialize)]
-struct RawNodeAttribute<'a> {
-    name: &'a str,
-    value: &'a str,
-}
-
-/// Field names and tags follow `lingrep.query/v2` graph bindings, which
-/// docs/pattern-language-reference.md describes.
-#[derive(Serialize)]
-#[serde(tag = "binding_kind", rename_all = "snake_case")]
-enum RawBinding<'a> {
-    Measure {
-        name: &'a str,
-        value: Option<f64>,
-        status: &'static str,
-    },
-    Count {
-        name: &'a str,
-        value: Option<usize>,
-    },
-    Node {
-        name: &'a str,
-        node: RawNode,
-        attributes: Vec<RawNodeAttribute<'a>>,
-    },
-    Edge {
-        name: &'a str,
-        head: RawNode,
-        dependent: RawNode,
-        relation: &'a str,
-    },
-    Document {
-        name: &'a str,
-        value: &'a lingrep_core::corpus::document_relations::DocumentBinding,
-    },
-}
-
-impl<'a> From<&'a GraphBinding> for RawBinding<'a> {
-    fn from(binding: &'a GraphBinding) -> Self {
-        match binding {
-            GraphBinding::Measure { name, value } => Self::Measure {
-                name,
-                value: value.number(),
-                status: value.status(),
-            },
-            GraphBinding::Count { name, value } => Self::Count {
-                name,
-                value: *value,
-            },
-            GraphBinding::Node {
-                name,
-                node,
-                attributes,
-            } => Self::Node {
-                name,
-                node: (*node).into(),
-                attributes: attributes
-                    .iter()
-                    .map(|attribute| RawNodeAttribute {
-                        name: attribute.name.as_str(),
-                        value: &attribute.value,
-                    })
-                    .collect(),
-            },
-            GraphBinding::Document { name, value } => Self::Document { name, value },
-            GraphBinding::Edge {
-                name,
-                head,
-                dependent,
-                relation,
-            } => Self::Edge {
-                name,
-                head: (*head).into(),
-                dependent: (*dependent).into(),
-                relation,
-            },
-        }
-    }
-}
-
-fn char_span(words: &BoundTokenSentence, start: usize, end: usize) -> Option<RawSpan<u32>> {
-    if start >= end {
-        return None;
-    }
-    Some(RawSpan {
-        start: words.char_span(start)?.start,
-        end: words.char_span(end - 1)?.end,
-    })
 }
 
 #[pymethods]
@@ -697,7 +588,7 @@ impl CompiledQuery {
     }
 }
 
-fn records<'a>(matches: &'a [Match], words: &BoundTokenSentence) -> Vec<RawMatch<'a>> {
+fn records<'a>(matches: &'a [Match], words: &'a BoundTokenSentence) -> Vec<RawMatch<'a>> {
     matches
         .iter()
         .map(|m| RawMatch {
@@ -706,30 +597,18 @@ fn records<'a>(matches: &'a [Match], words: &BoundTokenSentence) -> Vec<RawMatch
                 start: m.start,
                 end: m.end,
             },
-            char_span: char_span(words, m.start, m.end),
-            captures: m
-                .captures
-                .iter()
-                .map(|c: &Capture| RawCapture {
-                    name: &c.name,
-                    hygienic_path: &c.path,
-                    span: RawSpan {
-                        start: c.start,
-                        end: c.end,
-                    },
-                    char_span: char_span(words, c.start, c.end),
-                })
-                .collect(),
+            char_span: words.char_span_for(m.start..m.end).map(Into::into),
+            captures: Captures {
+                captures: &m.captures,
+                sentence: words,
+                omit_absent_char_span: false,
+            },
             interpretations: &m.interpretations,
-            graph_bindings: m.graph_bindings.iter().map(RawBinding::from).collect(),
-            lexical: m.lexical.as_deref().map(|lexical| RawLexical {
-                term: &lexical.term,
-                matched_by: lexical
-                    .matched_by
-                    .iter()
-                    .map(lingrep_core::token_match::AttributeKey::as_str)
-                    .collect(),
-            }),
+            graph_bindings: GraphBindings {
+                bindings: &m.graph_bindings,
+                published: None,
+            },
+            lexical: m.lexical.as_deref().map(Into::into),
         })
         .collect()
 }

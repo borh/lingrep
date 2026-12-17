@@ -1,41 +1,23 @@
 #![allow(clippy::panic, clippy::panic_in_result_fn, clippy::unwrap_used)]
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use axum::{extract::Request, middleware::Next, response::Response};
 use clap::Parser;
 use lingrep_core::corpus::{Metadata, MetadataScalar, MetadataValue};
 use lingrep_core::execution::CancellationFlag;
 use lingrep_core::token_match::TokenInfo;
-use lingrep_corpus::{CountTableKey, CountTableWriter, DocumentTotals, GroupKind, GroupSchema};
+use lingrep_corpus::{CountTableWriter, DocumentTotals, GroupKind, GroupSchema};
 use serde_json::{Value, json};
 use thirtyfour::prelude::*;
 use tokio::net::TcpListener;
 
-use crate::frequency_e2e_test::{PAGE_ERRORS, observed};
+use crate::frequency_e2e_test::{PAGE_ERRORS, observed, record_errors, table_key, wait_for};
 
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../suite/v6_support.rs"]
 mod support;
 
 const CATALOG: &str = "pattern noun := [upos=NOUN].\npattern verb := [upos=VERB].\n";
-
-async fn record_errors(
-    statuses: Arc<Mutex<Vec<String>>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let uri = request.uri().to_string();
-    let response = next.run(request).await;
-    if response.status().as_u16() >= 400 {
-        statuses
-            .lock()
-            .unwrap()
-            .push(format!("{} {uri}", response.status()));
-    }
-    response
-}
 
 fn metadata() -> Vec<Metadata> {
     let text = |value: &str| MetadataScalar::String(value.into());
@@ -62,12 +44,7 @@ fn metadata() -> Vec<Metadata> {
 }
 
 fn write_table(artifact: &std::path::Path, destination: &std::path::Path) {
-    let opened = lingrep_corpus::CorpusArtifact::open(artifact).unwrap();
-    let key = CountTableKey {
-        analysis_identity: *opened.analysis_identity(),
-        catalog_fingerprint: lingrep_core::fsm::catalog_fingerprint(CATALOG),
-        matcher_revision: lingrep_core::fsm::MATCHER_SEMANTICS_IDENTITY.to_owned(),
-    };
+    let key = table_key(artifact, CATALOG);
     let documents = (0..6)
         .map(|document_id| DocumentTotals {
             document_id,
@@ -189,17 +166,6 @@ async fn driver(width: u32) -> WebDriverResult<WebDriver> {
         .await?;
     crate::resize(&driver, width, 900).await?;
     Ok(driver)
-}
-
-async fn wait_for(driver: &WebDriver, script: &str, what: &str) -> WebDriverResult<Value> {
-    for _ in 0..500 {
-        let value = driver.execute(script, Vec::new()).await?.json().clone();
-        if !value.is_null() && value != json!(false) {
-            return Ok(value);
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Err(WebDriverError::Timeout(format!("waiting for {what}")))
 }
 
 const SETTLED: &str = "return document.querySelector('[data-compare]:not([aria-busy])') && document.querySelectorAll('table.cmp-table tbody tr').length > 0";
@@ -651,6 +617,7 @@ async fn value_search_ignores_errors_for_an_earlier_query() -> WebDriverResult<(
                     const url = new URL(input, location.href);
                     if (url.pathname.endsWith('/frequency/values')) {
                         return new Promise((resolve, reject) => {
+                            (window.__lookups ??= []).push({signal: options?.signal, q: url.searchParams.get('q')});
                             window.__rejectValues = () => reject(new Error('earlier search failed'));
                         });
                     }
@@ -703,9 +670,27 @@ async fn value_search_ignores_errors_for_an_earlier_query() -> WebDriverResult<(
         .await?
         .json()
         .clone();
+    let requests = driver
+        .execute(
+            r#"
+            const cancelledOnInput = window.__lookups[0].signal?.aborted;
+            document.querySelector('.fq-pop [data-mode=out]').click();
+            document.body.click();
+            return [cancelledOnInput, window.__lookups.map(({q, signal}) => [q, signal?.aborted])];
+            "#,
+            Vec::new(),
+        )
+        .await?
+        .json()
+        .clone();
     driver.quit().await?;
     served.server.abort();
     assert_eq!(text, "", "the error belongs to the previous search");
+    assert_eq!(
+        requests,
+        json!([true, [[null, true], ["nov", true]]]),
+        "typing cancels immediately, a scope change refreshes the search and closing cancels it"
+    );
     Ok(())
 }
 

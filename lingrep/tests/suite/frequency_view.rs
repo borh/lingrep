@@ -478,7 +478,11 @@ fn expected_occurrences(fixture: &Fixture, clause: &str, pattern: &str) -> u64 {
 
 #[test]
 fn exclusions_report_missing_fields_within_the_other_conditions() {
-    let fixture = fixture();
+    let documents = format!(
+        "{DOCUMENTS}{}\n",
+        r#"{"text":"猫。","metadata":{"genre":"essay","tags":[],"year":2004}}"#
+    );
+    let fixture = fixture_with(CATALOG, &documents);
     let server = served(&fixture, &args(&[&"--count-table", &fixture.table]));
     let cases = [
         (
@@ -490,7 +494,9 @@ fn exclusions_report_missing_fields_within_the_other_conditions() {
         ),
         (
             "tags",
-            [("tags", Condition::Out(vec!["x"]))].into_iter().collect(),
+            [("tags", Condition::Out(vec!["x", "z"]))]
+                .into_iter()
+                .collect(),
             1,
         ),
         (

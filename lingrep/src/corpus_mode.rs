@@ -23,6 +23,7 @@ use crate::terminal::TerminalArbiter;
 
 /// Which corpus the run will read, and how that was decided.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ResolvedCorpus {
     /// The artifact to read, or `None` to analyze ROOT directly.
     pub corpus: Option<PathBuf>,
@@ -35,7 +36,6 @@ pub struct ResolvedCorpus {
     /// than from this one. So this is reported to a person, not to the
     /// protocol, and no contract moves.
     pub origin: CorpusOrigin,
-    _temporary: Option<tempfile::TempDir>,
 }
 
 /// How a run's corpus was chosen.
@@ -68,9 +68,7 @@ pub fn resolve(
     let resolved = decide(input, cache, markdown, config, terminal, output)?;
     // A human-format run that creates an artifact prints its path in every
     // `--progress` mode.
-    if let (Some(path), CorpusOrigin::Prepared, OutputMode::Human) =
-        (&resolved.corpus, resolved.origin, output)
-    {
+    if let (Selection::Prepared(path), OutputMode::Human) = (&resolved, output) {
         config
             .stderr
             .diagnostic(|stderr| {
@@ -82,27 +80,63 @@ pub fn resolve(
             })
             .map_err(CliError::Io)?;
     } else if config.progress == ProgressMode::Always {
-        let _ = config
-            .stderr
-            .diagnostic(|stderr| match (&resolved.corpus, resolved.origin) {
-                (Some(path), CorpusOrigin::Reused) => writeln!(
-                    stderr,
-                    "corpus: reusing the prepared artifact at {}",
-                    path.display()
-                ),
-                (Some(path), CorpusOrigin::Prepared) => {
-                    writeln!(stderr, "corpus: prepared and reading {}", path.display())
-                }
-                (Some(path), CorpusOrigin::Addressed) => {
-                    writeln!(stderr, "corpus: reading {}", path.display())
-                }
-                (_, _) => writeln!(
-                    stderr,
-                    "corpus: analyzing the input directly; no prepared artifact was read or written"
-                ),
-            });
+        let _ = config.stderr.diagnostic(|stderr| match &resolved {
+            Selection::Reused(path) => writeln!(
+                stderr,
+                "corpus: reusing the prepared artifact at {}",
+                path.display()
+            ),
+            Selection::Prepared(path) => {
+                writeln!(stderr, "corpus: prepared and reading {}", path.display())
+            }
+            Selection::Addressed(path) => {
+                writeln!(stderr, "corpus: reading {}", path.display())
+            }
+            Selection::Direct => writeln!(
+                stderr,
+                "corpus: analyzing the input directly; no prepared artifact was read or written"
+            ),
+        });
     }
-    Ok(resolved)
+    Ok(resolved.into())
+}
+
+#[derive(Debug)]
+enum Selection {
+    Direct,
+    Addressed(PathBuf),
+    Reused(PathBuf),
+    Prepared(PathBuf),
+}
+
+impl From<Selection> for ResolvedCorpus {
+    fn from(selection: Selection) -> Self {
+        let (corpus, origin) = match selection {
+            Selection::Direct => (None, CorpusOrigin::Direct),
+            Selection::Addressed(path) => (Some(path), CorpusOrigin::Addressed),
+            Selection::Reused(path) => (Some(path), CorpusOrigin::Reused),
+            Selection::Prepared(path) => (Some(path), CorpusOrigin::Prepared),
+        };
+        Self { corpus, origin }
+    }
+}
+
+pub(crate) enum MatchingCorpus {
+    Direct,
+    Persistent(PathBuf),
+    Temporary {
+        path: PathBuf,
+        _directory: tempfile::TempDir,
+    },
+}
+
+impl MatchingCorpus {
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Direct => None,
+            Self::Persistent(path) | Self::Temporary { path, .. } => Some(path),
+        }
+    }
 }
 
 pub(crate) fn resolve_matching(
@@ -112,9 +146,14 @@ pub(crate) fn resolve_matching(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
-) -> Result<Option<ResolvedCorpus>, CliError> {
+) -> Result<Option<MatchingCorpus>, CliError> {
     if !matcher.requires_document_relations() || cache.cache || input.corpus.is_some() {
-        return resolve(input, cache, &input.markdown, config, terminal, output).map(Some);
+        let resolved = resolve(input, cache, &input.markdown, config, terminal, output)?;
+        return Ok(Some(
+            resolved
+                .corpus
+                .map_or(MatchingCorpus::Direct, MatchingCorpus::Persistent),
+        ));
     }
     let root = input
         .root
@@ -145,27 +184,17 @@ pub(crate) fn resolve_matching(
         PublicationRole::IntermediateCommit,
         output,
     )?;
-    Ok(artifact.map(|artifact| ResolvedCorpus {
-        corpus: Some(artifact.into_path()),
-        origin: CorpusOrigin::Temporary,
-        _temporary: Some(temporary),
+    Ok(artifact.map(|artifact| MatchingCorpus::Temporary {
+        path: artifact.into_path(),
+        _directory: temporary,
     }))
-}
-
-/// Analyzing ROOT directly: no artifact is read and none is written.
-fn direct_run() -> ResolvedCorpus {
-    ResolvedCorpus {
-        corpus: None,
-        origin: CorpusOrigin::Direct,
-        _temporary: None,
-    }
 }
 
 /// What the decision settles without reading anything.
 #[derive(Debug)]
 pub(crate) enum Preflight {
-    /// Settled: this is the corpus, whatever is on disk.
-    Decided(ResolvedCorpus),
+    Direct,
+    Addressed(PathBuf),
     /// Not settled: look beside this root for a matching artifact.
     Search(PathBuf),
     /// Not settled: `--corpus` is spelled as a corpus name.
@@ -183,11 +212,7 @@ pub(crate) fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Result<Pre
         return Ok(Preflight::Named(reference));
     }
     if let Some(path) = &input.corpus {
-        return Ok(Preflight::Decided(ResolvedCorpus {
-            corpus: Some(path.clone()),
-            origin: CorpusOrigin::Addressed,
-            _temporary: None,
-        }));
+        return Ok(Preflight::Addressed(path.clone()));
     }
     if cache.cache
         && let Some(root) = &input.root
@@ -199,7 +224,7 @@ pub(crate) fn preflight(input: &QueryInputArgs, cache: &CacheArgs) -> Result<Pre
         }
         return Ok(Preflight::Search(root.clone()));
     }
-    Ok(Preflight::Decided(direct_run()))
+    Ok(Preflight::Direct)
 }
 
 fn decide(
@@ -209,62 +234,34 @@ fn decide(
     config: &ExecutionCliConfig,
     terminal: &TerminalArbiter,
     output: OutputMode,
-) -> Result<ResolvedCorpus, CliError> {
-    let request = match preflight(input, cache)? {
-        Preflight::Decided(resolved) => return Ok(resolved),
-        Preflight::Search(root) => BuildRequest {
-            root,
-            output: None,
-            dict_path: input.dict_path.clone(),
-            markdown: markdown.resolve().map_err(CliError::InvalidArgs)?,
-            input_format: input.input_format,
-            token_labels: None,
-        },
+) -> Result<Selection, CliError> {
+    let found = match preflight(input, cache)? {
+        Preflight::Direct => return Ok(Selection::Direct),
+        Preflight::Addressed(path) => return Ok(Selection::Addressed(path)),
+        Preflight::Search(root) => ensure_artifact(
+            &BuildRequest {
+                root,
+                output: None,
+                dict_path: input.dict_path.clone(),
+                markdown: markdown.resolve().map_err(CliError::InvalidArgs)?,
+                input_format: input.input_format,
+                token_labels: None,
+            },
+            config,
+            terminal,
+            true,
+            PublicationRole::IntermediateCommit,
+            output,
+        )?,
         Preflight::Named(reference) => {
-            return Ok(
-                match crate::corpus_store::resolve(&reference, config, terminal, output)? {
-                    Some(EnsuredArtifact::Reused(path)) => ResolvedCorpus {
-                        origin: CorpusOrigin::Reused,
-                        _temporary: None,
-                        corpus: Some(path),
-                    },
-                    Some(EnsuredArtifact::Prepared(path)) => ResolvedCorpus {
-                        origin: CorpusOrigin::Prepared,
-                        _temporary: None,
-                        corpus: Some(path),
-                    },
-                    None => direct_run(),
-                },
-            );
+            crate::corpus_store::resolve(&reference, config, terminal, output)?
         }
     };
-    let found = ensure_artifact(
-        &request,
-        config,
-        terminal,
-        true,
-        PublicationRole::IntermediateCommit,
-        output,
-    );
-    // Caching is explicit, so lookup and preparation failures must be visible
-    // rather than silently changing the requested execution mode.
-    let found = found?;
-    match found {
-        Some(EnsuredArtifact::Reused(path)) => Ok(ResolvedCorpus {
-            origin: CorpusOrigin::Reused,
-            _temporary: None,
-            corpus: Some(path),
-        }),
-        Some(EnsuredArtifact::Prepared(path)) => Ok(ResolvedCorpus {
-            origin: CorpusOrigin::Prepared,
-            _temporary: None,
-            corpus: Some(path),
-        }),
-        // Cancelled, or nothing to reuse and nothing asked to be built. A
-        // cancelled run stops at the terminal's own check; an absent artifact
-        // is simply a direct run.
-        None => Ok(direct_run()),
-    }
+    Ok(match found {
+        Some(EnsuredArtifact::Reused(path)) => Selection::Reused(path),
+        Some(EnsuredArtifact::Prepared(path)) => Selection::Prepared(path),
+        None => Selection::Direct,
+    })
 }
 
 #[cfg(test)]
@@ -284,31 +281,21 @@ mod tests {
         }
     }
 
-    fn decided(args: &QueryInputArgs, cache: &CacheArgs) -> ResolvedCorpus {
-        match preflight(args, cache).unwrap() {
-            Preflight::Decided(resolved) => resolved,
-            other => panic!("expected a decision without reading, got {other:?}"),
-        }
-    }
-
     #[test]
     fn an_addressed_artifact_is_taken_as_spelled() {
         let mut args = input(None);
         args.corpus = Some(PathBuf::from("corpus.lingcorpus"));
-        let resolved = decided(&args, &CacheArgs::default());
-        assert_eq!(resolved.origin, CorpusOrigin::Addressed);
-        assert_eq!(
-            resolved.corpus.as_deref(),
-            Some(Path::new("corpus.lingcorpus"))
-        );
+        assert!(matches!(preflight(&args, &CacheArgs::default()).unwrap(),
+            Preflight::Addressed(path) if path == Path::new("corpus.lingcorpus")));
     }
 
     #[test]
     fn default_declines_an_artifact_without_looking_for_one() {
         let args = input(Some("corpus.jsonl"));
-        let resolved = decided(&args, &CacheArgs::default());
-        assert_eq!(resolved.origin, CorpusOrigin::Direct);
-        assert_eq!(resolved.corpus, None);
+        assert!(matches!(
+            preflight(&args, &CacheArgs::default()).unwrap(),
+            Preflight::Direct
+        ));
     }
 
     /// A filesystem root is cached only when requested.
@@ -324,9 +311,9 @@ mod tests {
     #[test]
     fn stdin_resolves_directly_by_default() {
         let input = input(Some("-"));
-        assert_eq!(
-            decided(&input, &CacheArgs::default()).origin,
-            CorpusOrigin::Direct
-        );
+        assert!(matches!(
+            preflight(&input, &CacheArgs::default()).unwrap(),
+            Preflight::Direct
+        ));
     }
 }

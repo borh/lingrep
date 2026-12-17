@@ -67,11 +67,7 @@ impl Corpus {
             .arg(&self.root)
             .output()
             .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
+        crate::support::assert_success(&build);
         lingrep_without_dictionary()
             .args(["--json", "matches", "--limit", "all"])
             .arg("--patterns")
@@ -84,11 +80,7 @@ impl Corpus {
 }
 
 fn matched(output: &Output) -> BTreeSet<(String, u64)> {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(output);
     parse_jsonl(&output.stdout)
         .into_iter()
         .filter(|record| record["type"] == "match")
@@ -188,11 +180,7 @@ fn scoped_witness_marks_the_number_of_context_tokens() {
         .arg(&corpus.root)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::support::assert_success(&out);
     let events = parse_jsonl(&out.stdout);
     let hit = events.iter().find(|e| e["type"] == "match").unwrap();
     let test = hit["data"]["witnesses"]

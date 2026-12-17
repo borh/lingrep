@@ -5,11 +5,7 @@ use crate::support::{fixture, lingrep_without_dictionary, parse_jsonl};
 
 fn successful_check(args: &[&str]) -> serde_json::Value {
     let output = lingrep_without_dictionary().args(args).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     parse_jsonl(&output.stdout).remove(0)
 }
 
@@ -370,11 +366,7 @@ fn catalog_comparison_ignores_spelling_and_reports_transitive_and_one_sided_defi
         .arg(&after)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let report = parse_jsonl(&output.stdout).remove(0);
     let definitions = report["data"]["comparison"].as_array().unwrap();
     let definition = |name: &str| definitions.iter().find(|d| d["name"] == name).unwrap();
@@ -420,11 +412,7 @@ fn catalog_diff_compares_published_assignments_over_both_catalogs_examples() {
         .arg(dictionary.path())
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["definitions"][0]["status"], "changed");
     assert_eq!(report["example_sentences"], 3);
@@ -465,11 +453,7 @@ fn catalog_diff_reports_prepared_corpus_differences_and_refuses_failed_runs() {
             .unwrap()
     };
     let output = run(&artifact);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["behavior"]["only_before"]["p"], 1);
     assert_eq!(report["behavior"]["only_after"]["p"], 1);

@@ -209,11 +209,7 @@ fn tokenize_emits_markdown_provenance_and_sparse_tokens_without_an_pattern_catal
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     validate_tokenize_jsonl(&output.stdout).unwrap();
     let events = parse_jsonl(&output.stdout);
     assert_eq!(event_types(&events), ["run", "sentence", "complete"]);
@@ -287,11 +283,7 @@ fn tokenize_stdin_uses_one_run_local_stream_id_and_only_an_observed_digest_at_eo
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     validate_tokenize_jsonl(&output.stdout).unwrap();
     let events = parse_jsonl(&output.stdout);
     assert_eq!(event_types(&events), ["run", "sentence", "complete"]);
@@ -326,11 +318,7 @@ fn tokenize_stdin_honors_the_declared_markdown_reader() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let sentences = sentence_events(&output.stdout);
     assert_eq!(
         sentences.len(),
@@ -405,11 +393,7 @@ fn tokenize_sentence_protocol_and_identity_are_invariant_to_batching_and_workers
     );
 
     for output in [&one, &four] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(output);
         validate_tokenize_jsonl(&output.stdout).unwrap();
     }
     assert_eq!(sentence_events(&one.stdout), sentence_events(&four.stdout));
@@ -719,11 +703,7 @@ fn conllu_export_round_trips_sentence_analysis_in_direct_and_prepared_modes() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    crate::support::assert_success(&direct);
     lingrep()
         .args(["corpus", "build", "--output"])
         .arg(&artifact)

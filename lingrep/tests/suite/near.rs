@@ -57,11 +57,7 @@ fn matches(pattern: &str, corpus: &Path, vectors: Option<&Path>, env: Option<&Pa
 }
 
 fn matched_lemmas(output: &Output) -> Vec<String> {
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(output);
     parse_jsonl(&output.stdout)
         .iter()
         .filter(|event| event["type"] == "match")
@@ -87,11 +83,7 @@ fn a_shared_query_pins_the_table_only_when_it_resolves_a_neighborhood() {
             .arg(&fixture.corpus)
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         String::from_utf8(output.stdout).unwrap()
     };
     let digest = blake3::hash(VECTORS.as_bytes());
@@ -434,11 +426,7 @@ fn every_value_is_near_itself_and_near_selects_the_values_neighbors_lists() {
         .arg(&corpus)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let mut matched_itself: Vec<(String, String)> = parse_jsonl(&output.stdout)
         .iter()
         .filter(|event| event["type"] == "match")

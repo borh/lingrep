@@ -47,11 +47,7 @@ fn check_diagrams_keep_stdout_separate_from_check_reports() {
             .env_remove("LINGREP_DICTIONARY_PATH")
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(!stdout.contains("catalog checked:"));
         assert!(stdout.contains("[upos=VERB]"));
@@ -584,11 +580,7 @@ fn diagram_policy_note_is_printed_once_per_output() {
             command.args(["--width", "32"]);
         }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         let stdout = String::from_utf8(output.stdout).unwrap();
         let normalized = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(normalized.matches(note).count(), 1, "{format}: {stdout}");
@@ -647,11 +639,7 @@ fn diagram_options_reject_hidden_reports_and_ambiguous_svg() {
         .arg(&path)
         .output()
         .unwrap();
-    assert!(
-        selected.status.success(),
-        "{}",
-        String::from_utf8_lossy(&selected.stderr)
-    );
+    crate::support::assert_success(&selected);
     assert!(!String::from_utf8_lossy(&selected.stdout).contains("@f"));
 }
 
@@ -1292,11 +1280,7 @@ fn check_has_single_object_success_and_empty_stdout_on_compile_error() {
         .args(["--json", "check", "--pattern", "[]."])
         .output()
         .unwrap();
-    assert!(
-        success.status.success(),
-        "{}",
-        String::from_utf8_lossy(&success.stderr)
-    );
+    crate::support::assert_success(&success);
     let lines = success
         .stdout
         .split(|byte| *byte == b'\n')
@@ -1418,11 +1402,7 @@ b := [text=b].
         .args(["--json", "check", "--patterns", catalog.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let value: serde_json::Value = serde_json::from_slice(
         output
             .stdout
@@ -1466,11 +1446,7 @@ fn multiple_definitions_work_inline_and_on_stdin() {
             .output()
             .unwrap(),
     ] {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         assert_eq!(
             output.stdout,
             b"catalog checked: 2 definition(s), 0 warning(s)\n"
@@ -1967,11 +1943,7 @@ fn check_schema_lists_unavailable_attributes_and_stays_successful() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let value: serde_json::Value = serde_json::from_slice(
         output
             .stdout
@@ -2083,11 +2055,7 @@ fn check_compare_with_identical_catalogs_emits_no_drift_field() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let line = String::from_utf8(output.stdout).unwrap();
     assert!(
         !line.contains("drift"),
@@ -2178,11 +2146,7 @@ fn check_compare_with_is_repeatable_and_human_format_names_each_carrier() {
         ])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("drift: p has 2 bodies"), "{text}");
     // a.lx and c.lx share a body; b.lx carries the other.
@@ -2421,11 +2385,7 @@ fn a_directory_without_an_override_still_resolves_to_markdown() {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::support::assert_success(&output);
     let events = parse_jsonl(&output.stdout);
     let run = &events[0]["data"];
     assert_eq!(
@@ -2444,11 +2404,7 @@ fn a_file_root_override_resolves_the_declared_format() {
         let mut args = vec!["--json", "corpus", "inventory"];
         args.extend_from_slice(extra);
         let output = lingrep().args(&args).arg(&file).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::support::assert_success(&output);
         parse_jsonl(&output.stdout)[0]["data"]["reader_identity"]
             .as_str()
             .unwrap()
@@ -2581,11 +2537,7 @@ fn routine_help_keeps_advanced_options_available_by_explicit_request() {
     ] {
         let help = |flag: &str| {
             let output = lingrep().args(&command).arg(flag).output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            crate::support::assert_success(&output);
             String::from_utf8(output.stdout).unwrap()
         };
         let normal = help("--help");

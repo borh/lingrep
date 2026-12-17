@@ -1122,12 +1122,8 @@ fn character_span(
     sentence: &dyn lingrep_core::token_match::TokenSequence,
     span: std::ops::Range<usize>,
 ) -> Option<std::ops::Range<u32>> {
-    if span.is_empty() {
-        return None;
-    }
-    let first = sentence.char_span(span.start)?;
-    let last = sentence.char_span(span.end - 1)?;
-    Some(first.start..last.end)
+    let chars = sentence.char_span_for(span)?;
+    Some(chars.start..chars.end)
 }
 
 fn occurrence_bytes(row: &crate::result_index::ResultOccurrence) -> usize {

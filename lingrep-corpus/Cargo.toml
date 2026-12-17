@@ -18,16 +18,16 @@ futures = "0.3"
 libc = "0.2"
 libm = "0.2"
 spec_math = "0.1.6"
-libsqlite3-sys = "=0.39.1"
+libsqlite3-sys = "=0.40.0"
 memmap2 = "0.9.5"
 rayon.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 schemars = "1.2.2"
-roaring = "0.10.6"
+roaring = "0.12"
 serde_json.workspace = true
-similar = { version = "2.7", default-features = false }
+similar = { version = "3.3", default-features = false }
 sqlx.workspace = true
 thiserror.workspace = true
 # The provenance recorder thread drives a runtime with SQLx's timer.
@@ -37,7 +37,7 @@ yoke = { version = "0.8.4", features = ["derive"] }
 zstd.workspace = true
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 hegeltest.workspace = true
 rayon.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "time"] }

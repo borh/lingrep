@@ -2,7 +2,19 @@ use std::borrow::Cow;
 
 pub(crate) const TRUNCATION_MARKER: &str = "…[truncated]";
 
-pub(super) fn split_cell(text: &str, limit: usize) -> (&str, &str) {
+pub(super) fn split_utf16(text: &str, mut units: usize) -> (&str, &str) {
+    if text.len() > units {
+        for (index, ch) in text.char_indices() {
+            let Some(remaining) = units.checked_sub(ch.len_utf16()) else {
+                return text.split_at(index);
+            };
+            units = remaining;
+        }
+    }
+    (text, "")
+}
+
+fn split_chars(text: &str, limit: usize) -> (&str, &str) {
     if text.len() <= limit {
         return (text, "");
     }
@@ -18,15 +30,22 @@ pub(super) fn split_cell(text: &str, limit: usize) -> (&str, &str) {
 /// `TRUNCATION_MARKER` and is still ≤ `limit` characters; if `limit` is smaller
 /// than the marker, the value is a bare `limit`-char prefix.
 pub(super) fn truncate_cell<'a>(text: impl Into<Cow<'a, str>>, limit: usize) -> String {
-    let text = text.into();
-    let (prefix, rest) = split_cell(&text, limit);
+    truncate(text.into(), limit, split_chars)
+}
+
+pub(super) fn truncate_excel<'a>(text: impl Into<Cow<'a, str>>, units: usize) -> String {
+    truncate(text.into(), units, split_utf16)
+}
+
+fn truncate(text: Cow<'_, str>, limit: usize, split: fn(&str, usize) -> (&str, &str)) -> String {
+    let (prefix, rest) = split(&text, limit);
     if rest.is_empty() {
         return text.into_owned();
     }
     let Some(keep) = limit.checked_sub(TRUNCATION_MARKER.chars().count()) else {
         return prefix.to_owned();
     };
-    let mut out = split_cell(prefix, keep).0.to_owned();
+    let mut out = split(prefix, keep).0.to_owned();
     out.push_str(TRUNCATION_MARKER);
     out
 }

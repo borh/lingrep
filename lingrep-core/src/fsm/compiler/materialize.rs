@@ -21,7 +21,7 @@ pub(crate) fn materialize_program(
         bound,
         limits,
         assertion_occurrences,
-        super::Inspection::default(),
+        super::InspectionPlan::default(),
     )
 }
 
@@ -29,12 +29,12 @@ pub(crate) fn materialize_for_inspection(
     bound: &BoundProgram,
     limits: &CompileLimits,
     assertion_occurrences: &super::assertion::OccurrenceSites,
-    inspection: super::Inspection,
+    inspection: super::InspectionPlan,
 ) -> Result<Box<[ExecutionDefinition]>, CompileError> {
     let mut output = Vec::new();
     for definition in &bound.definitions {
         let mut state = Materializer {
-            witnesses: inspection.witnesses,
+            witnesses: inspection.witnesses.records(),
             origin: definition.span,
             branch: 0,
             bound,

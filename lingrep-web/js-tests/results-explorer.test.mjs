@@ -14,7 +14,6 @@ import {
   rateLabel,
   rateTenths,
   emptyHitState,
-  filterStatus,
   groupLabelNode,
   groupCatalog,
   isOverflowing,
@@ -106,6 +105,14 @@ test("page transitions reset for filters and page size", () => {
 });
 
 test("page range reports the visible slice and active scopes", () => {
+  assert.equal(
+    pageRangeLabel(0, 40, 40, null, null),
+    "1–40 of 40 retained matches · All surfaces · All sections",
+  );
+  assert.equal(
+    pageRangeLabel(0, 3, 10, "食べる"),
+    "1–3 of 10 retained matches · Surface “食べる”",
+  );
   assert.equal(
     pageRangeLabel(100, 143, 143, "食べる", "methods"),
     "101–143 of 143 retained matches · Surface “食べる” · Section “methods”",
@@ -239,37 +246,12 @@ test("ranked tail is a textual aggregate", () => {
   assert.equal(rankedTailSummary(0, 0, 0), "Other: 0 matches across 0 variations (0.0% of retained matches)");
 });
 
-test("status labels a retained-sample subset", () => {
-  assert.equal(
-    filterStatus(3, 10, "食べる"),
-    "3 of 10 retained matches · Surface “食べる”",
-  );
-});
-
 test("section filtering matches membership, all, and the empty bucket", () => {
   assert.equal(visibleForSection(["0", "2"], "all"), true);
   assert.equal(visibleForSection(["0", "2"], "2"), true);
   assert.equal(visibleForSection(["0", "2"], "3"), false);
   assert.equal(visibleForSection([], "none"), true);
   assert.equal(visibleForSection(["0"], "none"), false);
-});
-
-test("status names both scopes, stating an explicit 'all' rather than dropping it", () => {
-  assert.equal(
-    filterStatus(40, 40, null, null),
-    "40 retained matches · All surfaces · All sections",
-  );
-  assert.equal(
-    filterStatus(12, 40, "食べる", "methods"),
-    "12 of 40 retained matches · Surface “食べる” · Section “methods”",
-  );
-});
-
-test("status omits the section scope when there is no section dimension", () => {
-  assert.equal(
-    filterStatus(40, 40, null),
-    "40 retained matches · All surfaces",
-  );
 });
 
 test("grid movement skips hidden rows and wraps", () => {

@@ -55,6 +55,26 @@ test('question conditions retain raw codes and numeric bounds and reject invalid
 });
 
 
+test('document conditions quote the whole selector and restore the original field names',()=>{
+  const metadata={
+    'publication year':{numeric:true,min:'1950',max:''},
+    '文芸 & genre':{list:true,exclude:false,values:['essay']},
+    'genre = novel & @document.genre':{list:false,exclude:false,values:['novel']},
+  };
+  const where='"@document.publication year" >= 1950 & "@document.文芸 & genre" contains "essay" & "@document.genre = novel & @document.genre" in {"novel"}';
+  assert.equal(scopeClause(metadata),where);
+  const file={format:'lingrep.question/v1',question:'',source:'p := [].',corpus:'default',analysis:'',where,metadata:JSON.stringify(metadata)};
+  assert.equal(savedQuestion(file).metadata,file.metadata);
+  for(const key of ['', 'a"b', 'a\nb', 'a\rb', 'a\0b']){
+    assert.throws(()=>questionSettings(new URLSearchParams({metadata:JSON.stringify({[key]:metadata['publication year']})})),/document conditions/);
+  }
+});
+
+test('imported metadata cannot turn a selected value into a second condition',()=>{
+  const genre={list:true,exclude:false,values:['novel"} | @document.genre in {"essay']};
+  assert.throws(()=>questionSettings(new URLSearchParams({metadata:JSON.stringify({genre})})),/metadata values/);
+});
+
 test('compiler byte spans select the same text after Japanese and astral characters', async () => {
   const {sourceSelection}=await import('./model.js');
   const source='猫😀\nbroken := [upos=VERB.';

@@ -1,7 +1,7 @@
 use super::{
-    Candidate, CaptureId, ExecutionDefinition, ExecutionExpr, PREDICATE_SITE_EVALUATED_TOKEN,
-    PredicateId, PredicateSession, RelationPolarity, RuntimeExpr, RuntimeRelation,
-    RuntimeRelationTarget, SentenceGraphIndex, TokenSequence, relation_label_matches,
+    Candidate, CaptureId, ExecutionDefinition, ExecutionExpr, MatchBudget, MatchResourceError,
+    PREDICATE_SITE_EVALUATED_TOKEN, PredicateId, PredicateSession, RuntimeExpr, RuntimeRelation,
+    SentenceGraphIndex, TokenSequence, relation_label_matches,
 };
 
 const MAX_OPERANDS: usize = 4;
@@ -28,6 +28,7 @@ enum Topology {
 
 pub(super) struct Search<'a, S: ?Sized> {
     plan: &'a Plan,
+    pattern: &'a str,
     relations: &'a [RuntimeRelation],
     tokens: &'a S,
     index: &'a SentenceGraphIndex<'a>,
@@ -101,13 +102,7 @@ impl Plan {
         let mut connected = [false; MAX_OPERANDS];
         let mut shared = false;
         for edge in edges {
-            let RuntimeRelationTarget::Captured {
-                capture,
-                polarity: RelationPolarity::Positive,
-            } = edge.target
-            else {
-                return None;
-            };
+            let capture = edge.positive_dependent()?;
             if capture == edge.head {
                 return None;
             }
@@ -121,9 +116,10 @@ impl Plan {
             && !any_order
         {
             let joins = |edge: &RuntimeRelation, l: Operand, r: Operand| {
-                matches!(edge.target, RuntimeRelationTarget::Captured { capture, .. }
-                    if (edge.head == l.capture && capture == r.capture)
-                        || (edge.head == r.capture && capture == l.capture))
+                edge.positive_dependent().is_some_and(|capture| {
+                    (edge.head == l.capture && capture == r.capture)
+                        || (edge.head == r.capture && capture == l.capture)
+                })
             };
             if joins(left, *a, *c) && joins(right, *b, *d) {
                 Topology::Crossing { reversed: false }
@@ -144,12 +140,14 @@ impl Plan {
 
     pub(super) fn search<'a, S: TokenSequence + ?Sized>(
         &'a self,
+        pattern: &'a str,
         relations: &'a [RuntimeRelation],
         tokens: &'a S,
         index: &'a SentenceGraphIndex<'a>,
     ) -> Search<'a, S> {
         Search {
             plan: self,
+            pattern,
             relations,
             tokens,
             index,
@@ -193,7 +191,8 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
         reversed: bool,
         predicates: &PredicateSession<'_>,
         start: usize,
-    ) -> Option<Candidate> {
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<Option<Candidate>, MatchResourceError> {
         let first = &self.relations[usize::from(reversed)];
         let second = &self.relations[usize::from(!reversed)];
         let first_is_head = first.head == self.plan.operands[0].capture;
@@ -203,6 +202,7 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
             .partners(start, first_is_head)
             .take_while(|&end| end > start + 1)
         {
+            budget.candidate_search(self.pattern, 1, 0)?;
             let (dependent, head) = if first_is_head {
                 (middle_end, start)
             } else {
@@ -214,7 +214,9 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
 
             let mut best_for_edge = best;
             for middle_start in (start + 1..middle_end).rev() {
+                budget.candidate_search(self.pattern, 1, 0)?;
                 for end in self.partners(middle_start, second_is_head) {
+                    budget.candidate_search(self.pattern, 1, 0)?;
                     let assignment = (end, middle_start, middle_end);
                     if end <= middle_end || best_for_edge.is_some_and(|known| assignment <= known) {
                         break;
@@ -239,9 +241,11 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
                 best = best_for_edge;
             }
         }
-        let (end, middle_start, middle_end) = best?;
+        let Some((end, middle_start, middle_end)) = best else {
+            return Ok(None);
+        };
         if !self.matches_operand(predicates, self.plan.operands[0], start) {
-            return None;
+            return Ok(None);
         }
         let mut slots = vec![None; MAX_OPERANDS];
         for (operand, word) in self
@@ -252,34 +256,40 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
         {
             slots[operand.capture.index()] = Some((word, word + 1));
         }
-        Some(Candidate {
+        Ok(Some(Candidate {
             position: end + 1,
             slots,
             history: Vec::new(),
             any_order_branches: Vec::new(),
-        })
+        }))
     }
 
     pub(super) fn candidates(
         &self,
         predicates: &PredicateSession<'_>,
         start: usize,
-    ) -> Vec<Candidate> {
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<Vec<Candidate>, MatchResourceError> {
         if let Topology::Crossing { reversed } = self.plan.topology {
-            let candidate = self.crossing_candidate(reversed, predicates, start);
+            let candidate = self.crossing_candidate(reversed, predicates, start, budget)?;
+            budget.candidate_search(
+                self.pattern,
+                1,
+                candidate.as_ref().map_or(0, Candidate::estimated_bytes),
+            )?;
             #[cfg(feature = "bench-instrumentation")]
             if candidate.is_some() {
                 predicates.record_candidates(1, 1);
             }
-            return candidate.into_iter().collect();
+            return Ok(candidate.into_iter().collect());
         }
         let mut found = Vec::new();
         if matches!(self.plan.topology, Topology::SharedCapture) {
-            self.walk::<true>(predicates, Partial::default(), start, &mut found);
+            self.walk::<true>(predicates, Partial::default(), start, &mut found, budget)?;
         } else {
-            self.walk::<false>(predicates, Partial::default(), start, &mut found);
+            self.walk::<false>(predicates, Partial::default(), start, &mut found, budget)?;
         }
-        found
+        Ok(found)
     }
 
     fn walk<const DERIVE: bool>(
@@ -288,9 +298,10 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
         partial: Partial,
         minimum: usize,
         found: &mut Vec<Candidate>,
-    ) {
+        budget: &mut MatchBudget<'_>,
+    ) -> Result<(), MatchResourceError> {
         if partial.depth == self.plan.operands.len() {
-            found.push(Candidate {
+            let candidate = Candidate {
                 position: minimum,
                 slots: partial.positions[..self.plan.operands.len()]
                     .iter()
@@ -302,10 +313,12 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
                 } else {
                     Vec::new()
                 },
-            });
+            };
+            budget.candidate_search(self.pattern, 0, candidate.estimated_bytes())?;
+            found.push(candidate);
             #[cfg(feature = "bench-instrumentation")]
             predicates.record_candidates(1, 1);
-            return;
+            return Ok(());
         }
 
         let next = if self.plan.any_order {
@@ -318,9 +331,11 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
             if partial.positions[operand.capture.index()].is_some() {
                 continue;
             }
-            let mut place = |position, constrained: bool| {
+            let mut place = |position, constrained: bool| -> Result<(), MatchResourceError> {
+                budget.candidate_search(self.pattern, 1, 0)?;
                 if (!constrained || self.relations_hold(operand.capture, position, &partial))
-                    && self.partners_can_follow(operand.capture, position, &partial)
+                    && (partial.depth + 1 == self.plan.operands.len()
+                        || self.partners_can_follow(operand.capture, position, &partial))
                     && predicates.matches_at_site::<PREDICATE_SITE_EVALUATED_TOKEN, _>(
                         operand.predicate,
                         self.tokens,
@@ -331,11 +346,12 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
                     next.positions[operand.capture.index()] = Some(position);
                     next.order[next.depth] = index;
                     next.depth += 1;
-                    self.walk::<DERIVE>(predicates, next, position + 1, found);
+                    self.walk::<DERIVE>(predicates, next, position + 1, found, budget)?;
                 }
+                Ok(())
             };
             if partial.depth == 0 {
-                place(minimum, false);
+                place(minimum, false)?;
                 continue;
             }
             // Unrestricted gaps try later positions first. Publication keeps
@@ -343,10 +359,10 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
             match self.positions::<DERIVE>(operand.capture, &partial) {
                 Positions::Any => (minimum..self.tokens.len())
                     .rev()
-                    .for_each(|position| place(position, false)),
+                    .try_for_each(|position| place(position, false))?,
                 Positions::Parent(parent) => {
                     if let Some(parent) = parent.filter(|&parent| parent >= minimum) {
-                        place(parent, true);
+                        place(parent, true)?;
                     }
                 }
                 Positions::Children(children) => {
@@ -356,11 +372,12 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
                         .map(|&child| child as usize)
                         .take_while(|&child| child >= minimum)
                     {
-                        place(child, true);
+                        place(child, true)?;
                     }
                 }
             }
         }
+        Ok(())
     }
 
     fn positions<const DERIVE: bool>(
@@ -369,10 +386,7 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
         partial: &Partial,
     ) -> Positions<'_> {
         for relation in self.relations {
-            let RuntimeRelationTarget::Captured {
-                capture: dependent, ..
-            } = relation.target
-            else {
+            let Some(dependent) = relation.positive_dependent() else {
                 continue;
             };
             if capture == relation.head {
@@ -399,10 +413,7 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
             return Positions::Parent(position);
         }
         for relation in self.relations {
-            let RuntimeRelationTarget::Captured {
-                capture: dependent, ..
-            } = relation.target
-            else {
+            let Some(dependent) = relation.positive_dependent() else {
                 continue;
             };
             if capture == dependent
@@ -433,12 +444,7 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
             return None;
         }
         self.relations.iter().find_map(|relation| {
-            let RuntimeRelationTarget::Captured {
-                capture: dependent, ..
-            } = relation.target
-            else {
-                return None;
-            };
+            let dependent = relation.positive_dependent()?;
             if relation.head != capture {
                 return None;
             }
@@ -449,21 +455,12 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
 
     fn relations_hold(&self, capture: CaptureId, position: usize, partial: &Partial) -> bool {
         self.relations.iter().all(|relation| {
-            let RuntimeRelationTarget::Captured {
-                capture: dependent, ..
-            } = relation.target
-            else {
-                return true;
-            };
-            if capture == relation.head {
-                partial.positions[dependent.index()]
-                    .is_none_or(|dependent| self.edge_matches(relation, dependent, position))
-            } else if capture == dependent {
-                partial.positions[relation.head.index()]
-                    .is_none_or(|head| self.edge_matches(relation, position, head))
-            } else {
-                true
-            }
+            relation.allows_placement(
+                capture,
+                position,
+                |id| partial.positions[id.index()],
+                |dependent, head| self.edge_matches(relation, dependent, head),
+            )
         })
     }
 
@@ -471,10 +468,7 @@ impl<S: TokenSequence + ?Sized> Search<'_, S> {
     /// still be placed after `position`, where every later placement goes.
     fn partners_can_follow(&self, capture: CaptureId, position: usize, partial: &Partial) -> bool {
         self.relations.iter().all(|relation| {
-            let RuntimeRelationTarget::Captured {
-                capture: dependent, ..
-            } = relation.target
-            else {
+            let Some(dependent) = relation.positive_dependent() else {
                 return true;
             };
             if capture == relation.head {

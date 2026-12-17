@@ -243,12 +243,8 @@ fn assert_label_invariants(labels: &Value) {
 
 pub(crate) async fn driver() -> WebDriverResult<WebDriver> {
     let driver_url = crate::chromedriver_url().await;
-    let mut capabilities = DesiredCapabilities::chrome();
-    capabilities.add_arg("--headless")?;
-    capabilities.add_arg("--no-sandbox")?;
-    capabilities.add_arg("--disable-dev-shm-usage")?;
-    capabilities.add_arg("--disable-gpu")?;
-    let driver = crate::session(&driver_url, capabilities).await?;
+    let driver =
+        crate::headless(&driver_url, &["--disable-dev-shm-usage", "--disable-gpu"]).await?;
     driver
         .cdp()
         .send_raw(
@@ -968,6 +964,9 @@ async fn serve_entries_with_tags(tags: bool) -> Served {
             ];
             if let Some(genre) = genre {
                 fields.push(("genre".to_owned(), scalar(genre)));
+                if tags {
+                    fields.push(("文芸 & genre".to_owned(), scalar(genre)));
+                }
             }
             if tags {
                 fields.push((
@@ -3361,16 +3360,81 @@ async fn repeat_search_loads_only_the_pattern_shown_in_the_count_and_picker() ->
 
 #[tokio::test]
 #[ignore = "requires a browser and WebDriver"]
-async fn result_scope_stays_with_the_count_when_excluding_a_value() -> WebDriverResult<()> {
+async fn metadata_picker_cancels_superseded_values_and_reuses_fields() -> WebDriverResult<()> {
     let driver = driver().await?;
     let served = serve_entries().await;
+    let result: WebDriverResult<()> = async {
+        driver.goto(served.base.trim_end_matches("frequencies")).await?;
+        wait_for(&driver, "return performance.getEntriesByType('resource').some(r => r.name.endsWith('/metadata'))", "the corpus fields").await?;
+        driver.execute(r#"
+            const send = window.fetch;
+            window.fieldReads = 0;
+            window.values = document.querySelector('#metadata-values');
+            window.searchValues = text => {
+                const box = document.querySelector('#metadata-query');
+                box.value = text;
+                box.dispatchEvent(new Event('input'));
+            };
+            window.fetch = (url, options) => {
+                if (String(url).endsWith('/metadata')) fieldReads++;
+                if (String(url).includes('q=held')) {
+                    window.held = options?.signal;
+                    return new Promise(resolve => {
+                        window.release = () => resolve(Response.json({values:[{value:'old',label:'old',documents:1}]}));
+                    });
+                }
+                return send(url, options);
+            };
+            document.querySelector('#scope-toggle').click();
+        "#, Vec::new()).await?;
+        wait_for(&driver, "return !!values.querySelector('input') && !values.inert", "the first values").await?;
+        observed(&driver, "searchValues('held'); return [fieldReads, values.inert]",
+            json!([0, true]), "reuse the field list and disable old values immediately").await?;
+        wait_for(&driver, "return !!window.release", "the delayed value search").await?;
+        observed(&driver, "searchValues('new'); const stopped = held.aborted; release(); delete window.release; return stopped",
+            json!(true), "typing cancels the previous fetch before the debounce expires").await?;
+        wait_for(&driver, "return !values.inert && !!values.textContent && !values.textContent.includes('old')", "the new values").await?;
+        driver.execute("searchValues('held')", Vec::new()).await?;
+        wait_for(&driver, "return !!window.release", "a pending search before closing").await?;
+        observed(&driver, "document.querySelector('#metadata-close').click(); release(); delete window.release; return held.aborted",
+            json!(true), "closing cancels the pending search").await?;
+        driver.find(By::Id("scope-toggle")).await?.click().await?;
+        wait_for(&driver, "return !!window.release", "reopening resumes the current query").await?;
+        observed(&driver, "const field = document.querySelector('#metadata-field'); field.value = 'year'; field.dispatchEvent(new Event('change')); release(); return held.aborted",
+            json!(true), "switching to a numeric field cancels the value search").await?;
+        two_frames(&driver).await?;
+        observed(&driver, "return [values.inert, !!values.querySelector('[data-bound=min]'), fieldReads]",
+            json!([false, true, 0]), "the delayed reply cannot overwrite the numeric controls").await?;
+        observed(&driver, r#"
+            for (const [bound, year] of [['min',1953], ['max',1959]]) {
+                const input = values.querySelector('[data-bound=' + bound + ']');
+                input.value = year;
+                input.dispatchEvent(new Event('input'));
+            }
+            const range = values.querySelector('.range-window');
+            range.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight'}));
+            return [range.getAttribute('aria-valuetext'), document.querySelector('#clause-preview').textContent];
+        "#, json!(["1954–1960", "@document.year >= 1954 & @document.year <= 1960"]),
+            "the keyboard range and the document condition agree").await?;
+        assert_no_page_errors(&driver).await
+    }.await;
+    driver.quit().await?;
+    served.server.abort();
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires a browser and WebDriver"]
+async fn result_scope_stays_with_the_count_when_excluding_a_value() -> WebDriverResult<()> {
+    let driver = driver().await?;
+    let served = serve_entries_with_tags(true).await;
     let result: WebDriverResult<()> = async {
         driver.goto(limited_question(&served.base, ENTRY_CATALOG, true)).await?;
         select_question_kwic(&driver).await?;
         driver.find(By::Id("scope-toggle")).await?.click().await?;
         wait_for(&driver, "return !document.querySelector('#metadata-picker').hidden", "the scope picker").await?;
         driver.execute(
-            "const field = document.querySelector('#metadata-field'); field.value = 'genre'; field.dispatchEvent(new Event('change'));",
+            "const field = document.querySelector('#metadata-field'); field.value = '文芸 & genre'; field.dispatchEvent(new Event('change'));",
             Vec::new(),
         ).await?;
         let value = "[...document.querySelectorAll('.metadata-value')].find(label => label.children[1].textContent === 'novel')";
@@ -4273,9 +4337,14 @@ async fn token_conditions_survive_reopening_the_same_sentence_only() -> WebDrive
                const observer = new MutationObserver(() => {});
                observer.observe(ribbon.children[1], {attributes:true});
                document.querySelector('[data-token="0"]').click();
-               document.querySelector('[data-attribute="text"]').click();
+               const attribute = document.querySelector('[data-attribute="text"]');
+               attribute.focus();
+               attribute.click();
+               const keptFocus = document.activeElement === attribute;
                add.click();
+               const condition = document.querySelector('[data-remove-condition]');
                document.querySelector('[data-token="2"]').click();
+               const keptDraft = condition === document.querySelector('[data-remove-condition]');
                const selected = document.querySelector('#token-attributes [aria-pressed="true"]');
                selected.focus();
                add.click();
@@ -4283,10 +4352,10 @@ async fn token_conditions_survive_reopening_the_same_sentence_only() -> WebDrive
                document.querySelector('[data-remove-condition]').click();
                const changes = observer.takeRecords().length;
                observer.disconnect();
-               return [both, preview.textContent, add.disabled, document.activeElement === selected,
+               return [keptFocus, keptDraft, both, preview.textContent, add.disabled, document.activeElement === selected,
                        [...ribbon.children].map(b => b.getAttribute('aria-pressed')),
                        getComputedStyle(ribbon.children[2]).outlineStyle, changes]"#,
-            json!(["probe := [text=猫] []{1} [text=鳴く].", "probe := [text=鳴く].", true, true,
+            json!([true, true, "probe := [text=猫] []{1} [text=鳴く].", "probe := [text=鳴く].", true, true,
                    ["false","false","true"], "solid", 0]),
             "adding and removing conditions preserves the focused attribute",
         ).await?;
@@ -4525,6 +4594,27 @@ async fn the_reader_uses_one_match_lookup_per_step_from_grouped_results() -> Web
             "return lookups",
             json!(["match"]),
             "one match response with both neighbors",
+        )
+        .await?;
+        driver.find(By::Id("close-inspector")).await?.click().await?;
+        wait_for(
+            &driver,
+            "return !!document.querySelector('#inspector:not([open])')",
+            "the reader to close",
+        )
+        .await?;
+        select_question_kwic(&driver).await?;
+        wait_for(
+            &driver,
+            "return !!document.querySelector('.kwic-list:not(.work-sample-list) > .kwic-row[aria-expanded=true] + #token-lab:not([hidden])')",
+            "the inspected match in KWIC",
+        )
+        .await?;
+        driver.find(By::Id("document")).await?.click().await?;
+        wait_for(
+            &driver,
+            "return !!document.querySelector('#token-lab + #inspector[open] [data-reader-document=\"1\"][href]')",
+            "the original document reopened below its match after leaving By work",
         )
         .await?;
         assert_no_page_errors(&driver).await
@@ -5035,7 +5125,7 @@ async fn restoring_an_expired_parent_keeps_it_before_its_available_child() -> We
                const view = JSON.parse(params.get('view')).returnTo;
                params.set('view', JSON.stringify(view));
                params.set('sections', JSON.stringify([
-                 {...child,id:parent},
+                 {...child,id:parent,recipe:{...child.recipe,analysis:null}},
                  {...child,origin:{parent,view,label:'original search'}}
                ]));
                url.hash = params.toString();
@@ -5048,10 +5138,12 @@ async fn restoring_an_expired_parent_keeps_it_before_its_available_child() -> We
         wait_for(&driver, "return document.querySelector('[data-section-origin]')", "the restored parent link").await?;
         observed(&driver, r#"const panels = [...document.querySelectorAll('#result-panels .result-panel')];
               const [parent,child] = JSON.parse(__probe.questionDocument().sections);
+              const [saved] = JSON.parse(sessionStorage.getItem('ling-questions-sections'));
               const origin = new URL(document.querySelector('[data-section-origin]').href);
-              return [panels.length, panels[0].dataset.run === parent.id, panels[1].dataset.run === child.id,
+              return [saved.id === parent.id && saved.recipe.analysis === __probe.state.completed.contract_run.analysis_identity,
+                panels.length, panels[0].dataset.run === parent.id, panels[1].dataset.run === child.id,
                 child.origin.parent === parent.id, new URLSearchParams(origin.hash.slice(1)).get('evidence') === parent.id];"#,
-            json!([2,true,true,true,true]), "saved order and the replacement parent identity").await
+            json!([true,2,true,true,true,true]), "resolved analysis, saved order and the replacement parent identity").await
     }.await;
     driver.quit().await?;
     served.server.abort();
@@ -5226,19 +5318,25 @@ async fn an_example_opened_during_the_initial_search_stays_open() -> WebDriverRe
                history.replaceState = function(...args) { writes++; return original.apply(this,args); };
                const changes = new MutationObserver(() => {});
                const picker = document.querySelector('.result-panel .pattern-list');
-               changes.observe(picker, {attributes:true, childList:true, subtree:true});
+               for (const element of [picker, ...document.querySelectorAll(
+                 '.search-status, #source-label, #draft-badge, #definition-preview, #draft-note, #replay-note, #replay'
+               )]) changes.observe(element, {attributes:true, childList:true, characterData:true, subtree:true});
                try {
                  for (let i=1; i<=10; i++) __progress({received:run.received+i});
-                 const stable = changes.takeRecords().length;
-                 const button = picker.querySelector('button'), name = button.dataset.pattern;
+                 const status = document.querySelector('#status');
+                 const stable = changes.takeRecords().filter(m => !status.contains(m.target)).length;
+                 __progress({received:run.received+10});
+                 const repeated = changes.takeRecords().length;
+                 const button = picker.querySelector('button[aria-pressed=true]'), name = button.dataset.pattern;
                  const next = (run.counts[name] ?? 0) + 1;
                  __progress({counts:{[name]:next}});
-                 return [__probe.state.current.received-run.received, writes, stable,
+                 return [__probe.state.current.received-run.received, writes, stable, repeated,
+                         document.querySelector('#live-counts strong')?.textContent === String(next),
                          button.querySelector('.count').textContent === next+'+',
                          button.getAttribute('aria-label').includes(name+' '+next)];
                } finally { changes.disconnect(); history.replaceState = original; }"#,
-            json!([10, 0, 0, true, true]),
-            "progress alone leaves the address and pattern buttons intact",
+            json!([10, 0, 0, 0, true, true, true]),
+            "progress updates only changed status text and leaves the address intact",
         ).await?;
         driver.execute("document.querySelector('.kwic-row').click()", Vec::new()).await?;
         wait_for(&driver, "return !document.querySelector('#token-lab').hidden", "the open example").await?;

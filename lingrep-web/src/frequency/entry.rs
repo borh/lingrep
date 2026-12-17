@@ -14,12 +14,14 @@ use lingrep_core::fsm::{
     PublishedRecord, RecordView,
 };
 use lingrep_core::token_match::{AttributeKey, TokenSequence};
-use lingrep_corpus::{DocumentMask, FieldValue, Group, ValueCount};
+use lingrep_corpus::{
+    DocumentCount, DocumentMask, DocumentOccurrences, FieldValue, Group, ScopeCount, SentenceCount,
+};
 use serde::Serialize;
 
 use super::{
-    Condition, Dimension, DimensionKind, FrequencyPair, MAX_MASK_BYTES, MAX_QUERY_ITEMS,
-    ProjectionBudget, QueryError, Unsupported, document_clause, predicates,
+    Condition, Dimension, DimensionKind, DocumentScope, FrequencyPair, MAX_MASK_BYTES,
+    MAX_QUERY_ITEMS, ProjectionBudget, QueryError, Unsupported,
 };
 use crate::corpus_runtime::ReadyCorpus;
 use crate::ling_invocation::{LingInvocation, shell_word};
@@ -563,36 +565,51 @@ impl FrequencyPair {
         Ok(self.table.bounded_group(entry, MAX_QUERY_ITEMS)?)
     }
 
-    fn key_index(&self, key: &str) -> Result<usize, QueryError> {
-        Ok(self
-            .table_documents
-            .key(key)
-            .ok_or_else(|| std::io::Error::other(format!("{key} is not a dimension")))?)
-    }
-
-    /// Sums `counts`, pairs of a table document position and a count, over
-    /// the documents `mask` admits, per slot of `key`'s values, by
-    /// [`CountTable::value_counts`]: the last slot is the documents without a
-    /// value.
+    /// Counts follow the verified entry's ascending document positions.
+    /// The last slot groups absent fields and empty lists.
     fn value_sums(
         &self,
         key: &str,
         mask: &DocumentMask,
-        counts: impl IntoIterator<Item = (usize, u64)>,
+        counts: impl IntoIterator<Item = DocumentCount>,
         cancellation: &CancellationFlag,
-    ) -> Result<Vec<ValueCount>, QueryError> {
+    ) -> Result<Vec<ScopeCount>, QueryError> {
         let index = self.key_index(key)?;
         let values = self.table_documents.value_count(index) as usize;
-        if values > MAX_MASK_BYTES / std::mem::size_of::<ValueCount>() {
+        if values >= MAX_MASK_BYTES / std::mem::size_of::<ScopeCount>() {
             return Err(QueryError::ResourceLimit {
                 resource: "value sum bytes",
                 limit: MAX_MASK_BYTES as u64,
             });
         }
-        let column = self.table_documents.numbered_column(index)?;
-        Ok(self
-            .table
-            .value_counts_cancellable(&column, mask, counts, cancellation)?)
+        let mut sums = vec![ScopeCount::default(); values + 1];
+        let missing = [values as u32];
+        let mut counts = counts.into_iter().peekable();
+        for range in self.table_documents.slot_ranges(1) {
+            super::check_cancellation(cancellation)?;
+            let Some(next) = counts.peek() else {
+                break;
+            };
+            if next.position.index() >= range.end {
+                continue;
+            }
+            let column = self.table_documents.slot_window(index, range.clone())?;
+            while let Some(row) = counts.next_if(|row| row.position.index() < range.end) {
+                let position = row.position.index();
+                let count = row.occurrences;
+                super::check_cancellation(cancellation)?;
+                if !mask.admits(position) {
+                    continue;
+                }
+                let slots = column.slots(position - range.start);
+                for &slot in if slots.is_empty() { &missing } else { slots } {
+                    let sum = &mut sums[slot as usize];
+                    sum.count += u64::from(count);
+                    sum.works += u64::from(count > 0);
+                }
+            }
+        }
+        Ok(sums)
     }
 
     fn slot_of(&self, key: &str, value: &str) -> Result<Option<usize>, QueryError> {
@@ -652,20 +669,6 @@ impl FrequencyPair {
             .map(|entry| (pattern, entry)))
     }
 
-    fn conditions_clause(
-        &self,
-        dimensions: &[Dimension],
-        conditions: &BTreeMap<String, Condition>,
-    ) -> Result<(String, Option<lingrep_core::scope::ScopeClause>), Unsupported> {
-        let clause = predicates(dimensions, conditions)?
-            .into_iter()
-            .map(|(_, predicate)| predicate)
-            .collect::<Vec<_>>()
-            .join(" & ");
-        let parsed = document_clause(&clause)?;
-        Ok((clause, parsed))
-    }
-
     /// The entry's count and works under `conditions`, and for each
     /// dimension its counts per value under the other conditions.
     ///
@@ -684,37 +687,35 @@ impl FrequencyPair {
         let Some((_, entry)) = self.find_entry(pattern, group)? else {
             return Ok(Err(Unsupported::UnknownEntry));
         };
-        let (clause, parsed) = match self.conditions_clause(dimensions, conditions) {
+        let scope = match DocumentScope::from_conditions(dimensions, conditions, None) {
             Ok(found) => found,
             Err(unsupported) => return Ok(Err(unsupported)),
         };
-        let mask = self.mask(&self.admitted(parsed.as_ref(), cancellation)?);
-        let (documents, counts) = self.table.entry_documents(entry)?;
-        let pairs = || {
-            documents
-                .iter()
-                .zip(counts)
-                .map(|(document, count)| (*document as usize, u64::from(*count)))
-        };
+        let mask = self.admission_mask(scope.parsed.as_ref(), cancellation)?;
+        let counts = self.table.entry_document_counts(entry)?;
         let mut total = (0, 0);
-        for (document, count) in pairs() {
+        for row in counts.clone() {
             super::check_cancellation(cancellation)?;
-            if mask.admits(document) {
-                total.0 += count;
+            if mask.admits(row.position.index()) {
+                total.0 += u64::from(row.occurrences);
                 total.1 += 1;
             }
         }
         let mut charts = Vec::with_capacity(dimensions.len());
         for dimension in dimensions {
             super::check_cancellation(cancellation)?;
-            let mut others = conditions.clone();
-            others.remove(&dimension.key);
-            let (_, parsed) = match self.conditions_clause(dimensions, &others) {
-                Ok(found) => found,
-                Err(unsupported) => return Ok(Err(unsupported)),
+            let other_mask;
+            let chart_mask = if scope.written.iter().any(|(key, _)| *key == dimension.key) {
+                let other = match scope.without(&dimension.key) {
+                    Ok(clause) => clause,
+                    Err(unsupported) => return Ok(Err(unsupported)),
+                };
+                other_mask = self.admission_mask(other.as_ref(), cancellation)?;
+                &other_mask
+            } else {
+                &mask
             };
-            let mask = self.mask(&self.admitted(parsed.as_ref(), cancellation)?);
-            let sums = self.value_sums(&dimension.key, &mask, pairs(), cancellation)?;
+            let sums = self.value_sums(&dimension.key, chart_mask, counts.clone(), cancellation)?;
             let (none, sums) = sums
                 .split_last()
                 .expect("value counts include the slot of documents without a value");
@@ -774,8 +775,8 @@ impl FrequencyPair {
             count: total.0,
             works: total.1,
             charts,
-            command: self.lines_command(pattern, group, &clause),
-            clause,
+            command: self.lines_command(pattern, group, scope.source()),
+            clause: scope.source().to_owned(),
         }))
     }
 
@@ -845,29 +846,32 @@ impl FrequencyPair {
         let Some((_, entry)) = self.find_entry(pattern, group)? else {
             return Ok(Err(Unsupported::UnknownEntry));
         };
-        let (_, parsed) = match self.conditions_clause(dimensions, conditions) {
+        let scope = match DocumentScope::from_conditions(dimensions, conditions, None) {
             Ok(found) => found,
             Err(unsupported) => return Ok(Err(unsupported)),
         };
-        let mask = self.mask(&self.admitted(parsed.as_ref(), cancel)?);
+        let mask = self.admission_mask(scope.parsed.as_ref(), cancel)?;
         let limit = if limit == 0 {
             LINE_PAGE
         } else {
             limit.min(MAX_LINE_PAGE)
         };
-        let (documents, counts) = self.table.entry_documents(entry)?;
-        let mut admitted = documents
-            .iter()
-            .zip(counts)
-            .filter(|(document, _)| mask.admits(**document as usize))
-            .map(|(document, count)| {
-                let document = *document as usize;
+        let mut admitted = self
+            .table
+            .entry_document_counts(entry)?
+            .filter(|row| mask.admits(row.position.index()))
+            .map(|row| {
+                let document = row.position.index();
                 let sentences = self.sentences(document)?;
-                Ok((document, u64::from(*count), sentences))
+                Ok(DocumentOccurrences {
+                    document_id: self.table.document_ids()[document],
+                    occurrences: u64::from(row.occurrences),
+                    sentences,
+                })
             })
             .collect::<Result<Vec<_>, QueryError>>()?;
-        admitted.sort_by_key(|(_, _, sentences)| sentences.start);
-        let total = admitted.iter().map(|(_, count, _)| count).sum::<u64>();
+        admitted.sort_by_key(|row| row.sentences.start);
+        let total = admitted.iter().map(|row| row.occurrences).sum::<u64>();
         let table_group = self.entry_group(entry)?;
         let matcher = self
             .matcher
@@ -877,17 +881,10 @@ impl FrequencyPair {
             QueryError::Lines(format!("pattern {pattern} is not bound to the corpus"))
         })?;
         let policy = catalog.bound.catalog_policy();
-        let (sentences, sentence_counts) = self.table.entry_sentences(entry)?;
-        let ids = self.table.document_ids();
-        let (listed, skip) = page_sentences(
-            admitted
-                .into_iter()
-                .map(|(document, count, range)| (ids[document], count, range)),
-            sentences,
-            sentence_counts,
-            offset as u64..offset.saturating_add(limit) as u64,
-        )
-        .map_err(QueryError::Lines)?;
+        let sentences = self.table.entry_sentence_counts(entry)?;
+        let (listed, skip) = sentences
+            .page(admitted, offset as u64..offset.saturating_add(limit) as u64)
+            .map_err(QueryError::Lines)?;
         let mut sink = EntrySink {
             pattern,
             entry: &table_group,
@@ -898,13 +895,17 @@ impl FrequencyPair {
             .run(
                 catalog,
                 cancel,
-                listed.iter().map(|(sentence, _)| *sentence).collect(),
+                listed.iter().map(|row| row.ordinal).collect(),
                 &mut sink,
             )
             .map_err(|error| QueryError::Lines(error.to_string()))?;
         let mut found = sink.lines.into_iter().peekable();
         let mut lines = Vec::new();
-        for (sentence, count) in listed {
+        for SentenceCount {
+            ordinal: sentence,
+            occurrences: count,
+        } in listed
+        {
             let mut held = 0;
             while let Some(line) = found.next_if(|line| line.sentence == sentence) {
                 held += 1;
@@ -931,62 +932,10 @@ impl FrequencyPair {
     }
 }
 
-/// The sentences, with the entry's count in each, that hold the entry's
-/// occurrences numbered `page` in the order of `documents`, and how many of
-/// the first sentence's occurrences precede the page. `documents` are a
-/// document ID, its count and its corpus sentences, in corpus order;
-/// `sentences` and `counts` are the entry's recorded sentences.
-fn page_sentences(
-    documents: impl IntoIterator<Item = (u64, u64, std::ops::Range<u64>)>,
-    sentences: &[u32],
-    counts: &[u32],
-    page: std::ops::Range<u64>,
-) -> Result<(Vec<(u64, u64)>, u64), String> {
-    let mut before = 0u64;
-    let mut skip = 0u64;
-    let mut listed = Vec::new();
-    for (id, count, range) in documents {
-        if before.saturating_add(count) <= page.start {
-            before += count;
-            continue;
-        }
-        if before >= page.end {
-            break;
-        }
-        let first = sentences.partition_point(|sentence| u64::from(*sentence) < range.start);
-        let last = sentences.partition_point(|sentence| u64::from(*sentence) < range.end);
-        let recorded = counts[first..last]
-            .iter()
-            .map(|count| u64::from(*count))
-            .sum::<u64>();
-        if recorded != count {
-            return Err(format!(
-                "document {id} records {recorded} occurrences of the entry in its sentences, but the table counts {count}"
-            ));
-        }
-        for (sentence, count) in sentences[first..last].iter().zip(&counts[first..last]) {
-            let count = u64::from(*count);
-            if before + count <= page.start {
-                before += count;
-                continue;
-            }
-            if before >= page.end {
-                break;
-            }
-            if listed.is_empty() {
-                skip = page.start - before;
-            }
-            listed.push((u64::from(*sentence), count));
-            before += count;
-        }
-    }
-    Ok((listed, skip))
-}
-
 /// Columns over `[min, max]` with the entry's sums per value slot, given
 /// each slot's number: one per integer when the values are integers within
 /// `INTEGER_COLUMNS`, otherwise `RANGE_BINS` of equal width.
-fn columns(min: f64, max: f64, numbers: &[f64], sums: &[ValueCount]) -> Vec<Column> {
+fn columns(min: f64, max: f64, numbers: &[f64], sums: &[ScopeCount]) -> Vec<Column> {
     let valued = || {
         numbers
             .iter()
@@ -1041,6 +990,41 @@ fn json_number(number: f64) -> serde_json::Number {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_entry_charts_count_distinct_values_and_missing_works_across_batches() {
+        use crate::frequency::tests::{surface_schema, table_pair_documents};
+        use lingrep_core::corpus::metadata_from_json;
+        use serde_json::json;
+
+        let mut docs = vec![metadata_from_json(json!({}), "empty").unwrap(); 2051];
+        for (position, tags) in [
+            (0, json!(["a", "b", "a"])),
+            (1, json!(["b"])),
+            (2048, json!(["b"])),
+            (2049, json!([])),
+        ] {
+            docs[position] = metadata_from_json(json!({"tags": tags}), "tags").unwrap();
+        }
+        let (_directory, pair) = table_pair_documents(vec!["x".into()], surface_schema(), docs);
+        let mask = pair.table.mask(|id| id != 1);
+        let counts =
+            [(0, 2), (1, 7), (2048, 3), (2049, 4), (2050, 1)].map(|(position, occurrences)| {
+                DocumentCount {
+                    position: lingrep_corpus::DocumentPosition(position),
+                    occurrences,
+                }
+            });
+        let sums = pair
+            .value_sums("tags", &mask, counts, &CancellationFlag::new())
+            .expect("sums");
+        assert_eq!(
+            sums.iter()
+                .map(|sum| (sum.count, sum.works))
+                .collect::<Vec<_>>(),
+            [(2, 1), (5, 2), (5, 2)]
+        );
+    }
 
     #[test]
     fn displayed_lines_commands_filter_matches_by_pattern_and_group() {
@@ -1245,12 +1229,7 @@ mod tests {
             numbers.push(f64::NAN);
         }
         let sums = (0..numbers.len())
-            .map(|_| ValueCount {
-                admission: lingrep_corpus::Admission {
-                    documents_admitted: 0,
-                    sentences_admitted: 0,
-                    tokens_admitted: 0,
-                },
+            .map(|_| ScopeCount {
                 count: tc.draw(generators::integers::<u64>().max_value(9)),
                 works: tc.draw(generators::integers::<u64>().max_value(3)),
             })
@@ -1316,68 +1295,6 @@ mod tests {
         }
     }
 
-    #[hegel::test(test_cases = 300, derandomize = true)]
-    fn a_page_lists_exactly_the_sentences_holding_its_occurrences(tc: hegel::TestCase) {
-        let shapes = tc.draw(
-            generators::vecs(
-                generators::vecs(generators::integers::<u32>().min_value(1).max_value(3))
-                    .min_size(1)
-                    .max_size(4),
-            )
-            .max_size(5),
-        );
-        let (mut sentences, mut counts, mut documents, mut occurrences) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (index, shape) in shapes.iter().enumerate() {
-            let start = 10 * index as u64;
-            for (offset, count) in shape.iter().enumerate() {
-                let sentence = start + offset as u64;
-                sentences.push(sentence as u32);
-                counts.push(*count);
-                occurrences.extend(std::iter::repeat_n(sentence, *count as usize));
-            }
-            let count = shape.iter().map(|count| u64::from(*count)).sum();
-            documents.push((index as u64, count, start..start + 10));
-        }
-        let start = tc.draw(generators::integers::<u64>().max_value(occurrences.len() as u64 + 2));
-        let length = tc.draw(generators::integers::<u64>().min_value(1).max_value(6));
-        let (listed, skip) = page_sentences(
-            documents.clone(),
-            &sentences,
-            &counts,
-            start..start + length,
-        )
-        .expect("consistent counts");
-        let shown = occurrences
-            .iter()
-            .skip(start as usize)
-            .take(length as usize)
-            .copied()
-            .collect::<Vec<_>>();
-        let mut expected = shown.clone();
-        expected.dedup();
-        assert_eq!(
-            listed
-                .iter()
-                .map(|(sentence, _)| *sentence)
-                .collect::<Vec<_>>(),
-            expected
-        );
-        for (sentence, count) in &listed {
-            assert_eq!(
-                *count,
-                occurrences.iter().filter(|held| *held == sentence).count() as u64
-            );
-        }
-        let held = listed
-            .iter()
-            .flat_map(|(sentence, count)| std::iter::repeat_n(*sentence, *count as usize))
-            .skip(skip as usize)
-            .take(length as usize)
-            .collect::<Vec<_>>();
-        assert_eq!(held, shown);
-    }
-
     #[test]
     fn each_pattern_gets_the_first_catalog_that_publishes_it() {
         let cases: [(&[&str], usize); 3] =
@@ -1404,14 +1321,5 @@ mod tests {
             }
             assert_eq!(compiled.len(), 4);
         }
-    }
-
-    #[test]
-    fn a_document_whose_sentences_disagree_with_its_count_is_an_error() {
-        let error = page_sentences([(7, 3, 0..10)], &[1, 2], &[1, 1], 0..50).expect_err("mismatch");
-        assert_eq!(
-            error,
-            "document 7 records 2 occurrences of the entry in its sentences, but the table counts 3"
-        );
     }
 }

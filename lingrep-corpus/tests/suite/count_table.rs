@@ -399,7 +399,7 @@ fn top_and_rows_equal_a_direct_count_under_every_strategy(tc: hegel::TestCase) {
         .collect::<Vec<_>>();
     let directory = tempfile::tempdir().expect("tempdir");
     let table = write_table(&directory.path().join("t.lingtable"), &documents, &pairs);
-    table.verify().expect("verify");
+    let table = table.into_verified().expect("verify");
 
     let ids = documents
         .iter()
@@ -407,7 +407,22 @@ fn top_and_rows_equal_a_direct_count_under_every_strategy(tc: hegel::TestCase) {
         .filter(|(_, admitted)| **admitted)
         .map(|(document, _)| document.document_id)
         .collect::<Vec<_>>();
-    let mask = table.mask(|id| ids.contains(&id));
+    let mask = table
+        .try_mask(|position, id| {
+            assert_eq!(id, documents[position].document_id);
+            Ok::<_, ()>(admitted[position])
+        })
+        .expect("mask by position");
+    assert_eq!(mask, table.mask(|id| ids.contains(&id)));
+    for (stop, document) in documents.iter().enumerate() {
+        let mut visited = 0;
+        let stopped = table.try_mask(|position, id| {
+            visited += 1;
+            if position == stop { Err(id) } else { Ok(true) }
+        });
+        assert_eq!(stopped, Err(document.document_id));
+        assert_eq!(visited, stop + 1);
+    }
     let expected = expected_rows(&pairs, &admitted, limit);
     let admitted_documents = documents.iter().zip(&admitted).filter(|(_, a)| **a);
     let expected_admission = lingrep_corpus::Admission {
@@ -415,10 +430,22 @@ fn top_and_rows_equal_a_direct_count_under_every_strategy(tc: hegel::TestCase) {
         sentences_admitted: admitted_documents.clone().map(|(d, _)| d.sentences).sum(),
         tokens_admitted: admitted_documents.map(|(d, _)| d.tokens).sum(),
     };
-    assert_eq!(
-        table.pattern_totals(&mask).expect("pattern totals"),
-        expected_totals(&pairs, &admitted)
-    );
+    let totals = expected_totals(&pairs, &admitted);
+    assert_eq!(table.pattern_totals(&mask).expect("pattern totals"), totals);
+    let cancellation = CancellationFlag::new();
+    for expected in totals {
+        assert_eq!(
+            table
+                .pattern_total(expected.pattern, &mask, &cancellation)
+                .expect("selected total"),
+            expected
+        );
+    }
+    assert!(is_corrupt(table.pattern_total(
+        pairs.len(),
+        &mask,
+        &cancellation
+    )));
     let every_row = (0..pairs.len())
         .map(|pattern| {
             surfaces(
@@ -461,12 +488,10 @@ fn top_and_rows_equal_a_direct_count_under_every_strategy(tc: hegel::TestCase) {
         }
     }
     for (entry, entry_pairs) in pairs.iter().flatten().enumerate() {
-        let (documents, counts) = table.entry_documents(entry as u32).expect("pairs");
+        let rows = table.entry_document_counts(entry as u32).expect("pairs");
+        assert_eq!(rows.len(), entry_pairs.len());
         assert_eq!(
-            documents
-                .iter()
-                .zip(counts)
-                .map(|(document, count)| (*document, u64::from(*count)))
+            rows.map(|row| (row.position.0, u64::from(row.occurrences)))
                 .collect::<Vec<_>>(),
             *entry_pairs
         );
@@ -488,6 +513,13 @@ fn top_and_rows_equal_a_direct_count_under_every_strategy(tc: hegel::TestCase) {
         for (document, count) in entries.iter().flatten() {
             expected[*document as usize] += count;
         }
+        let scoped = table.masked_pattern_counts(pattern, &mask).expect("scoped");
+        assert!(
+            scoped.eq(expected
+                .iter()
+                .zip(&admitted)
+                .map(|(&count, &admit)| (admit && count > 0).then_some(count)))
+        );
         assert_eq!(
             table.pattern_document_counts(pattern).expect("counts"),
             expected,
@@ -632,6 +664,7 @@ fn verify_rejects_document_pattern_totals_that_differ_from_the_pairs() {
         .expect("rewrite totals");
     let table = CountTable::open(&path, &key()).expect("open");
     assert!(matches!(table.verify(), Err(CountTableError::Corrupt(_))));
+    assert!(is_corrupt(table.into_verified()));
 }
 
 fn is_corrupt<T>(result: Result<T, CountTableError>) -> bool {
@@ -1775,7 +1808,14 @@ fn masks_and_scopes_of_another_table_are_rejected() {
     let reopened = CountTable::open(&path, &key()).expect("open");
     let mask = table.mask(|id| id != 11);
     let scopes = table.scopes([&mask, &mask]).expect("scopes");
+    let other = other.into_verified().expect("verified other");
+    let reopened = reopened.into_verified().expect("verified reopened");
     for foreign in [&other, &reopened] {
+        assert!(is_corrupt(foreign.pattern_total(
+            0,
+            &mask,
+            &CancellationFlag::new()
+        )));
         assert!(foreign.scopes([&mask, &mask]).is_err());
         assert!(foreign.pattern_totals(&mask).is_err());
         assert!(
@@ -1830,6 +1870,11 @@ fn a_raised_cancellation_stops_contrast_ranking() {
         2
     );
     cancellation.cancel();
+    let table = table.into_verified().expect("verified");
+    assert!(matches!(
+        table.pattern_total(0, &mask, &cancellation),
+        Err(CountTableError::Cancelled)
+    ));
     assert!(matches!(
         table.contrast_top(0, &scopes, 10, &cancellation),
         Err(CountTableError::Cancelled)

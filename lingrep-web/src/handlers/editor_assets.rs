@@ -1,76 +1,46 @@
 use axum::Router;
 
-use crate::handlers::asset::{AssetEntry, asset_routes};
+use crate::handlers::asset::{AssetEntry, asset_routes, javascript};
 use crate::state::RequestStore;
 
-const RUNTIME_JS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/vendor/web-tree-sitter.js"
-));
-const RUNTIME_WASM: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/vendor/web-tree-sitter.wasm"
-));
-const GRAMMAR_WASM: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/vendor/tree-sitter-lingrep.wasm"
-));
-// Vendored CodeMirror bundle for the LSP-like editor; built and pinned via
-// `lingrep-web/editor` (see its README) and hash-checked by `editor_asset_test`.
-const CODEMIRROR_JS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/vendor/codemirror.js"
-));
-const HIGHLIGHTS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/vendor/highlights.scm"
-));
-const MANIFEST: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/vendor/manifest.json"
-));
-const EDITOR_JS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/pattern-editor.js"
-));
-const EDITOR_CSS: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/editor/pattern-editor.css"
-));
-
 const ASSETS: &[AssetEntry] = &[
+    javascript!("/assets/editor", "/language.js"),
+    javascript!("/assets/editor", "/pattern-editor.js"),
+    (
+        "/pattern-editor.css",
+        include_bytes!("../../assets/editor/pattern-editor.css"),
+        "text/css; charset=utf-8",
+    ),
     (
         "/vendor/web-tree-sitter.js",
-        RUNTIME_JS,
+        include_bytes!("../../assets/editor/vendor/web-tree-sitter.js"),
         "text/javascript; charset=utf-8",
     ),
     (
         "/vendor/web-tree-sitter.wasm",
-        RUNTIME_WASM,
+        include_bytes!("../../assets/editor/vendor/web-tree-sitter.wasm"),
         "application/wasm",
     ),
     (
         "/vendor/tree-sitter-lingrep.wasm",
-        GRAMMAR_WASM,
+        include_bytes!("../../assets/editor/vendor/tree-sitter-lingrep.wasm"),
         "application/wasm",
     ),
     (
         "/vendor/codemirror.js",
-        CODEMIRROR_JS,
+        include_bytes!("../../assets/editor/vendor/codemirror.js"),
         "text/javascript; charset=utf-8",
     ),
     (
         "/vendor/highlights.scm",
-        HIGHLIGHTS,
+        include_bytes!("../../assets/editor/vendor/highlights.scm"),
         "text/plain; charset=utf-8",
     ),
-    ("/vendor/manifest.json", MANIFEST, "application/json"),
     (
-        "/pattern-editor.js",
-        EDITOR_JS,
-        "text/javascript; charset=utf-8",
+        "/vendor/manifest.json",
+        include_bytes!("../../assets/editor/vendor/manifest.json"),
+        "application/json",
     ),
-    ("/pattern-editor.css", EDITOR_CSS, "text/css; charset=utf-8"),
     (
         "/label-names.json",
         lingrep_core::fsm::LABEL_NAMES_JSON.as_bytes(),
