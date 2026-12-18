@@ -139,8 +139,8 @@ pub(crate) fn partition_by_bytes(inputs: Vec<TextUnit>, parts: usize) -> Vec<Vec
 #[cfg(test)]
 mod tests {
     use crate::analysis::{
-        ExtractionProfile, InputUnitId, NormalizationPolicy, SegmentationMode, SudachiConfig,
-        SudachiEdition, SudachiPlan, SudachiResources, SudachiSplit, TextUnitKind, VibratoPlan,
+        ExtractionProfile, InputUnitId, NormalizationPolicy, SegmentationMode, SudachiEdition,
+        SudachiPlan, SudachiResources, SudachiSplit, TextUnitKind, VibratoPlan,
     };
     use crate::token_match::AttributeKey;
 
@@ -350,21 +350,15 @@ mod tests {
     fn sudachi_test_plan() -> Option<SudachiPlan> {
         let dictionary = fixed_resource("LINGREP_SUDACHI_DICT_CORE")?;
         let resources = fixed_resource("LINGREP_SUDACHI_RESOURCES")?;
-        let (dictionary_digest, resource_digest) =
-            SudachiConfig::content_digests(&dictionary, &SudachiResources::directory(&resources))
-                .ok()?;
-        let config = SudachiConfig::new(
-            dictionary,
+        SudachiPlan::open(
+            dictionary.as_ref(),
             SudachiResources::directory(resources),
-            dictionary_digest,
-            resource_digest,
             SudachiEdition::Core,
             SudachiSplit::C,
             ExtractionProfile::Morphology,
             SegmentationMode::Input,
             NormalizationPolicy::None,
         )
-        .ok()?;
-        SudachiPlan::load(config).ok()
+        .ok()
     }
 }

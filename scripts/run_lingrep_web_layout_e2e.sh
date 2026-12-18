@@ -4,6 +4,15 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
 
+if [[ $# == 1 && $1 == --smoke ]]; then
+    set -- --exact \
+        frequency_e2e_test::frequency_view_round_trips_its_address_and_keeps_labels_distinct \
+        query_library_e2e_test::query_library_uses_real_indexeddb_and_enhanced_editor \
+        sample_e2e_test::live_workbench_waits_for_composition_and_keeps_the_editor_focused \
+        layout_e2e_test::exploration_preserves_the_original_search_and_applies_one_editor_change \
+        frequency_e2e_test::superseded_frequency_requests_are_aborted
+fi
+
 platform=$(uname -s)
 driver=${CHROMEDRIVER:-chromedriver}
 if [ "$platform" = Darwin ]; then
@@ -64,4 +73,4 @@ if [ "$platform" = Linux ] && [ "${RUST_TEST_THREADS:-}" != 1 ]; then
 fi
 
 export LINGREP_WEB_LAYOUT_CHROMEDRIVER_URL="http://127.0.0.1:$driver_port"
-"$repo_root/scripts/cargo-test-selected.py" --config .cargo/test.toml --workspace --test browser -- --ignored --test-threads="$test_threads" --nocapture "$@"
+"$repo_root/scripts/cargo-test-selected.py" --config .cargo/test.toml --locked --workspace --test browser -- --ignored --test-threads="$test_threads" --nocapture "$@"

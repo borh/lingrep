@@ -1,10 +1,11 @@
 // Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
 #![allow(clippy::panic, clippy::panic_in_result_fn, clippy::unwrap_used)]
 
+use crate::support::matched;
 use lingrep_core::execution::{BoundSentenceInput, EnhancedGraphInput};
 use lingrep_core::fsm::{
-    Capture, CatalogPolicy, CompileLimits, Match, PatternSource, PolicyStats, ProgramStats,
-    PublishedRecord, apply_policy_records, compile_catalog,
+    CatalogPolicy, CompileLimits, Match, PatternSource, PolicyStats, ProgramStats, PublishedRecord,
+    apply_policy_records, compile_catalog,
 };
 
 #[derive(Clone, Copy)]
@@ -52,6 +53,19 @@ fn captures<'a>(nodes: &[DependencyNode<'a>], names: &[&'a str]) -> Vec<(&'a str
         .collect()
 }
 
+fn read_sentence(sentence: &str) -> lingrep_core::corpus::conllu::Sentence {
+    let mut reader = lingrep_core::corpus::conllu::Reader::new(
+        std::io::BufReader::new(sentence.as_bytes()),
+        "dependency-repertoire-test",
+    );
+    let sentence = reader
+        .next()
+        .expect("fixture holds one sentence")
+        .expect("fixture parses");
+    assert!(reader.next().is_none(), "fixture holds one sentence");
+    sentence
+}
+
 fn match_catalog(source_name: &str, source: &str, sentence: &str) -> Vec<Match> {
     let compiled = compile_catalog(
         PatternSource::named(source_name, source),
@@ -62,15 +76,7 @@ fn match_catalog(source_name: &str, source: &str, sentence: &str) -> Vec<Match> 
     let bound = compiled
         .bind(&lingrep_core::corpus::conllu::token_schema())
         .unwrap_or_else(|error| panic!("{source_name} must bind to CoNLL-U: {error}"));
-    let mut reader = lingrep_core::corpus::conllu::Reader::new(
-        std::io::BufReader::new(sentence.as_bytes()),
-        "dependency-repertoire-test",
-    );
-    let sentence = reader
-        .next()
-        .expect("fixture holds one sentence")
-        .expect("fixture parses");
-    assert!(reader.next().is_none(), "fixture holds one sentence");
+    let sentence = read_sentence(sentence);
     let input = BoundSentenceInput::new(
         sentence
             .project(bound.projection())
@@ -109,15 +115,7 @@ fn publish_over_conllu(
             lingrep_core::execution::cached_run_attributes(&output.matcher),
         )
         .unwrap_or_else(|error| panic!("{source_name} must bind to CoNLL-U: {error}"));
-    let mut reader = lingrep_core::corpus::conllu::Reader::new(
-        std::io::BufReader::new(sentence.as_bytes()),
-        "dependency-repertoire-test",
-    );
-    let sentence = reader
-        .next()
-        .expect("fixture holds one sentence")
-        .expect("fixture parses");
-    assert!(reader.next().is_none(), "fixture holds one sentence");
+    let sentence = read_sentence(sentence);
     let sentence = sentence
         .project(bound.projection())
         .expect("fixture projects to the catalog schema");
@@ -138,28 +136,6 @@ fn publish_over_conllu(
     )
     .expect("the positions come from this catalog's own compilation");
     (records, stats)
-}
-
-fn matched(pattern: &str, start: usize, end: usize, captures: &[(&str, usize, usize)]) -> Match {
-    Match {
-        witnesses: Box::default(),
-        pattern: pattern.into(),
-        start,
-        end,
-        captures: captures
-            .iter()
-            .map(|(name, start, end)| Capture {
-                name: (*name).into(),
-                path: format!("{pattern}/{name}").into(),
-                start: *start,
-                end: *end,
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        graph_bindings: Box::default(),
-        interpretations: Box::default(),
-        lexical: None,
-    }
 }
 
 #[test]
@@ -882,14 +858,7 @@ fn nonprojectivity_matches_independent_generated_edge_topologies() {
                 .enumerate()
                 .map(|(i, head)| format!("{}\tw{i}\tw{i}\tNOUN\t_\t_\t{head}\tobj\t_\t_\n", i + 1))
                 .collect::<String>();
-            let mut reader = lingrep_core::corpus::conllu::Reader::new(
-                std::io::BufReader::new(sentence.as_bytes()),
-                "topology-oracle",
-            );
-            let sentence = reader
-                .next()
-                .unwrap()
-                .unwrap()
+            let sentence = read_sentence(&sentence)
                 .project(bound.projection())
                 .unwrap();
             assert_eq!(
@@ -1666,9 +1635,9 @@ fn basic_path_publishes_the_same_endpoints_as_a_direct_edge() {
 fn basic_path_negation_requires_an_observed_chain_to_root() {
     let sentence = "1\th\th\tVERB\t_\t_\t0\troot\t_\t_\n2\td\td\tNOUN\t_\t_\t1\tobj\t_\t_\n";
     let pattern = |edge: &str| format!("p := (?<h> [text=h]) (?<d> [text=d]) where {edge}.");
-    let expected = match_catalog("p", &pattern("$h -[obj]-> $d"), sentence);
-    assert_eq!(expected.len(), 1);
+    let expected = [matched("p", 0, 2, &[("h", 0, 1), ("d", 1, 2)])];
     for edge in [
+        "$h -[obj]-> $d",
         "$h -[+ conj first obj]-> $d",
         "$h -[+ conj last obj]-> $d",
         "not $h -[+ conj]-> $d",
@@ -1705,9 +1674,26 @@ fn regular_paths_filter_each_arrival_and_preserve_complete_bindings() {
             text,
         )
     };
-    let expected = query("+ xcomp last obj");
-    assert_eq!(expected.len(), 1);
+    let mut hit = matched("p", 0, 1, &[("v", 0, 1)]);
+    hit.graph_bindings = Box::new([lingrep_core::fsm::GraphBinding::Node {
+        name: "o".into(),
+        node: lingrep_core::corpus::conllu::EnhancedNodeId::Word { token_index: 2 },
+        attributes: [
+            ("node.kind", "word"),
+            ("node.id", "3"),
+            ("text", "me"),
+            ("lemma", "I"),
+            ("upos", "PRON"),
+        ]
+        .map(|(name, value)| lingrep_core::fsm::GraphNodeAttribute {
+            name: lingrep_core::token_match::AttributeKey::new(name).unwrap(),
+            value: value.into(),
+        })
+        .into(),
+    }]);
+    let expected = [hit];
     for path in [
+        "+ xcomp last obj",
         "path(xcomp* obj)",
         "path((@C [@verb])* family(obj))",
         "path((xcomp | ccomp)+ [lemma=see] obj)",
@@ -1750,39 +1736,57 @@ fn regular_paths_reject_zero_hop_queries_and_nullable_loops() {
 
 #[test]
 fn regular_paths_publish_once_through_empty_nodes_parallel_edges_and_cycles() {
-    let text = "1\tgo\tgo\tVERB\t_\t_\t0\troot\t0:root|2:back\t_\n\
-        1.1\texpect\texpect\tVERB\t_\t_\t_\t_\t1:xcomp|1:ccomp\t_\n\
-        1.2\ttry\ttry\tVERB\t_\t_\t_\t_\t1:xcomp\t_\n\
-        2\tme\tI\tPRON\t_\t_\t1\tobj\t1.1:obj|1.2:obj\t_\n";
-    let query = |edge: &str| format!("p := h:[text=go] d:[text=me] where {edge}.");
-    let expected = match_catalog("p", &query("$h -[obj]-> $d"), text);
-    assert_eq!(expected.len(), 1);
-    for edge in [
-        "$h -[enhanced path(((xcomp | ccomp) [node.kind=empty] obj back)* . obj)]-> $d",
-        "$d -[enhanced path(^obj [lemma=try] ^xcomp)]-> $h",
-        "$h -[enhanced path(.+)]-> $h",
-        "not $h -[enhanced path(. [node.kind=word] obj)]-> $d",
-    ] {
-        assert_eq!(match_catalog("p", &query(edge), text), expected, "{edge}");
-        assert!(match_catalog("p", &query(edge), &text.replace("1.1:obj|1.2:obj", "_")).is_empty());
+    let expected = [matched("p", 0, 2, &[("h", 0, 1), ("d", 1, 2)])];
+    for mask in 0u8..16 {
+        let edge = |bit| mask & (1u8 << bit) != 0u8;
+        let first = edge(0) && edge(2);
+        let second = edge(1) && edge(3);
+        let text = format!(
+            "1\tgo\tgo\tVERB\t_\t_\t0\troot\t0:root|2:back\t_\n\
+            1.1\texpect\texpect\tVERB\t_\t_\t_\t_\t{}\t_\n\
+            1.2\ttry\ttry\tVERB\t_\t_\t_\t_\t{}\t_\n\
+            2\tme\tI\tPRON\t_\t_\t1\tobj\t1.1:{}|1.2:{}\t_\n",
+            if edge(0) { "1:xcomp|1:ccomp" } else { "0:root" },
+            if edge(1) { "1:xcomp" } else { "0:root" },
+            if edge(2) { "obj" } else { "dep" },
+            if edge(3) { "obj" } else { "dep" }
+        );
+        let query = |clause: &str| format!("p := h:[text=go] d:[text=me] where {clause}.");
+        for (clause, holds) in [
+            ("$h -[obj]-> $d", true),
+            (
+                "$h -[enhanced path(((xcomp | ccomp) [node.kind=empty] obj back)* . obj)]-> $d",
+                first || second,
+            ),
+            ("$d -[enhanced path(^obj [lemma=try] ^xcomp)]-> $h", second),
+            ("$h -[enhanced path(.+)]-> $h", edge(0) || edge(1)),
+            ("not $h -[enhanced path(. [node.kind=word] obj)]-> $d", true),
+        ] {
+            let pattern = query(clause);
+            assert_eq!(
+                match_catalog("p", &pattern, &text),
+                &expected[..usize::from(holds)],
+                "{clause} mask={mask:04b}"
+            );
+            if mask == 15 && clause.contains("enhanced") {
+                assert!(
+                    match_catalog("p", &pattern, &text.replace("1.1:obj|1.2:obj", "_")).is_empty()
+                );
+            }
+        }
     }
 }
 
 #[test]
 fn dependency_routes_replay_only_the_selected_assignment_in_traversal_order() {
-    use lingrep_core::corpus::conllu::{Reader, token_schema};
+    use lingrep_core::corpus::conllu::token_schema;
     use lingrep_core::fsm::{Inspection, WitnessKind, compile_catalog_for_inspection};
-    let sentence = Reader::new(
+    let sentence = read_sentence(
         "1\tsee\tsee\tVERB\t_\t_\t0\troot\t0:root\t_\n\
         1.1\tpro\tpro\tVERB\t_\t_\t_\t_\t1:conj\t_\n\
         2\tme\tI\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n\
-        3\tyou\tyou\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n"
-            .as_bytes(),
-        "routes",
-    )
-    .next()
-    .unwrap()
-    .unwrap();
+        3\tyou\tyou\tPRON\t_\t_\t1\tobj\t1.1:obj\t_\n",
+    );
     let source = "p := v:[text=see] where $v -[enhanced path(conj ^conj conj obj)]-> d:[], $v -[+ obj]-> $d.";
     let bind = |witnesses| {
         compile_catalog_for_inspection(
@@ -1808,6 +1812,7 @@ fn dependency_routes_replay_only_the_selected_assignment_in_traversal_order() {
     let matches = normal.find_matches_input(&input).unwrap();
     let inspected = bind(true).find_matches_input(&input).unwrap();
     assert_eq!(matches.len(), 2);
+    assert_eq!(inspected.len(), matches.len());
     for (i, hit) in matches.iter().enumerate() {
         assert!(hit.witnesses.is_empty());
         let routes = normal.dependency_routes(&input, hit).unwrap();
@@ -1999,16 +2004,11 @@ fn graph_head_filters_only_read_basic_children_of_word_nodes() {
 
 #[test]
 fn inspection_modes_keep_candidates_independent_of_witness_history() {
-    use lingrep_core::corpus::conllu::{Reader, token_schema};
+    use lingrep_core::corpus::conllu::token_schema;
     use lingrep_core::fsm::{Inspection, compile_catalog_for_inspection};
 
-    let sentence = Reader::new(
-        &b"1\ta\ta\tNOUN\t_\t_\t0\troot\t_\t_\n2\tb\tb\tAUX\t_\t_\t1\tcop\t_\t_\n\n"[..],
-        "inspection",
-    )
-    .next()
-    .unwrap()
-    .unwrap();
+    let sentence =
+        read_sentence("1\ta\ta\tNOUN\t_\t_\t0\troot\t_\t_\n2\tb\tb\tAUX\t_\t_\t1\tcop\t_\t_\n\n");
     let run = |candidates, witnesses, derivations| {
         let bound = compile_catalog_for_inspection(
             PatternSource::named(

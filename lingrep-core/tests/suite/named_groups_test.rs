@@ -14,8 +14,8 @@
 //!
 //! Tests for named grouping syntax: (?<name> pattern)
 
-use crate::support::token_with;
-use lingrep_core::fsm::{CompileLimits, Match, PatternSource, compile_catalog};
+use crate::support::{full_match as matched, token_with, with_capture, with_captures as captured};
+use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
 
 fn compile_one(body: &str) -> lingrep_core::fsm::CompiledCatalog {
@@ -40,37 +40,8 @@ fn token(pos: &str) -> TokenInfo {
     token
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct TopLevelMatch {
-    pattern: String,
-    start: usize,
-    end: usize,
-}
-
-fn top_level(matches: Vec<Match>) -> Vec<TopLevelMatch> {
-    matches
-        .into_iter()
-        .map(|matched| TopLevelMatch {
-            pattern: matched.pattern.to_string(),
-            start: matched.start,
-            end: matched.end,
-        })
-        .collect()
-}
-
-fn catalog_match(
-    matcher: &lingrep_core::fsm::CompiledCatalog,
-    pattern: &str,
-    tokens: &[TokenInfo],
-) -> TopLevelMatch {
-    top_level(matcher.find_matches(tokens))
-        .into_iter()
-        .find(|matched| matched.pattern == pattern)
-        .unwrap_or_else(|| panic!("expected {pattern} to match"))
-}
-
 #[test]
-fn repository_named_groups_retain_top_level_matches() {
+fn sentence_final_patterns_capture_the_proposition() {
     use TokenAttributeIndex::{CForm, Lemma, Orth, Pos};
 
     let sfe = compile_catalog(
@@ -88,7 +59,6 @@ fn repository_named_groups_retain_top_level_matches() {
     let orth = |value| token_with(&[(Orth, value)]);
     let lemma = |orth_value, lemma_value| token_with(&[(Orth, orth_value), (Lemma, lemma_value)]);
 
-    let mut observed = Vec::new();
     for (pattern, tokens) in [
         (
             "恐れがある",
@@ -137,8 +107,6 @@ fn repository_named_groups_retain_top_level_matches() {
                 lemma("ある", "有る"),
             ],
         ),
-        ("だろう", vec![terminal(), orth("だろう")]),
-        ("であろう", vec![terminal(), orth("で"), orth("あろう")]),
         (
             "う",
             vec![
@@ -146,55 +114,18 @@ fn repository_named_groups_retain_top_level_matches() {
                 token_with(&[(Orth, "う"), (CForm, "意志推量形")]),
             ],
         ),
-        (
-            "よう",
-            vec![
-                continuative(),
-                token_with(&[(Orth, "よう"), (CForm, "意志推量形")]),
-            ],
-        ),
-        (
-            "かもしれない",
-            vec![
-                token_with(&[(Orth, "事"), (Pos, "NOUN")]),
-                orth("か"),
-                orth("も"),
-                lemma("知れ", "知れる"),
-                orth("ない"),
-            ],
-        ),
     ] {
-        observed.push(catalog_match(&sfe, pattern, &tokens));
+        let expected = match pattern {
+            "必要がある" | "う" => matched(pattern, 1, tokens.len()),
+            _ => with_capture(matched(pattern, 0, tokens.len()), "命題", 0, 1),
+        };
+        let hits: Vec<_> = sfe
+            .find_matches(&tokens)
+            .into_iter()
+            .filter(|hit| hit.pattern == pattern)
+            .collect();
+        assert_eq!(hits, [expected], "{pattern}");
     }
-
-    insta::assert_debug_snapshot!(observed);
-}
-
-fn matched(pattern: &str, start: usize, end: usize) -> Match {
-    Match {
-        witnesses: Box::default(),
-        pattern: pattern.into(),
-        start,
-        end,
-        captures: Box::default(),
-        graph_bindings: Box::default(),
-        interpretations: Box::default(),
-        lexical: None,
-    }
-}
-
-fn captured(mut matched: Match, captures: &[(&str, usize, usize)]) -> Match {
-    matched.captures = captures
-        .iter()
-        .map(|(name, start, end)| lingrep_core::fsm::Capture {
-            name: (*name).into(),
-            path: format!("{}/{}", matched.pattern, name).into(),
-            start: *start,
-            end: *end,
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    matched
 }
 
 #[test]

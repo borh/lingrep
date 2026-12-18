@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AnalysisIdentity;
 use crate::publication::StagingDirectory;
-use crate::sidecar::{self, EnvelopeError, HEADER, KeyFields};
+use crate::sidecar::{self, HEADER, KeyFields};
 use crate::value_slots::DocumentSlots;
 
 mod contrast;
@@ -223,37 +223,6 @@ pub enum CountTableError {
         "{0} is a count table that `ling corpus prune --execute` renamed for deletion and did not finish deleting; run it again to delete it"
     )]
     PruneLeftover(PathBuf),
-}
-
-impl From<EnvelopeError> for CountTableError {
-    fn from(error: EnvelopeError) -> Self {
-        match error {
-            EnvelopeError::Io(error) => Self::Io(error),
-            EnvelopeError::Header(error) => Self::Header(error),
-            EnvelopeError::UnsupportedFormat {
-                path,
-                found,
-                version,
-            } => Self::UnsupportedFormat {
-                path,
-                found,
-                version,
-            },
-            EnvelopeError::KeyMismatch {
-                path,
-                field,
-                expected,
-                found,
-            } => Self::KeyMismatch {
-                path,
-                field,
-                expected,
-                found,
-            },
-            EnvelopeError::DestinationExists(path) => Self::DestinationExists(path),
-            EnvelopeError::Publication(error) => Self::Publication(error),
-        }
-    }
 }
 
 fn corrupt(message: impl Into<String>) -> CountTableError {

@@ -1,3 +1,4 @@
+use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
 
 use lingrep_core::analysis::{AnalyzerDescriptor, SemanticAnalysisIdentity};
@@ -452,6 +453,58 @@ impl SourceObservation {
             ordered_inventory_digest,
             document_count,
         })
+    }
+}
+
+/// A reader that observes the exact raw chunks consumed from one logical file.
+pub struct HashingReader<R> {
+    reader: R,
+    observation: SourceObservation,
+    ended: bool,
+    error_kind: io::ErrorKind,
+}
+
+impl<R: Read> HashingReader<R> {
+    pub fn new(
+        reader: R,
+        observation: SourceObservation,
+        logical_name: &str,
+    ) -> Result<Self, IdentityError> {
+        observation.begin_source(logical_name)?;
+        Ok(Self {
+            reader,
+            observation,
+            ended: false,
+            error_kind: io::ErrorKind::InvalidData,
+        })
+    }
+
+    #[must_use]
+    pub fn with_identity_error_kind(mut self, kind: io::ErrorKind) -> Self {
+        self.error_kind = kind;
+        self
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return self.reader.read(buffer);
+        }
+        let read = self.reader.read(buffer)?;
+        if read == 0 {
+            if !self.ended {
+                self.observation
+                    .end_source()
+                    .map_err(|error| io::Error::new(self.error_kind, error))?;
+                self.ended = true;
+            }
+        } else {
+            self.observation
+                .update_source_bytes(&buffer[..read])
+                .map_err(|error| io::Error::new(self.error_kind, error))?;
+        }
+        Ok(read)
     }
 }
 

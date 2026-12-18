@@ -13,7 +13,7 @@ const DEFINITIONS: &str = "layer: \"x\"\npriority_order: 2\na := [text=a].\n\
      layer: \"y\"\npriority_order: 1\na_again := [text=a].\n\
      layer: \"x\"\nab := [text=a] [text=b].\n\
      layer: \"y\"\nba := [text=b] [text=a].\n\
-     layer: \"x\"\npriority_order: 3\naba := [text=a] [text=b] [text=a].\n\
+     layer: \"x\"\npriority_order: 3\naba := first:[text=a] [text=b] [text=a].\n\
      layer: \"y\"\nrun := [text=a]+.\n\
      bb := [text=b] [text=b].\n";
 
@@ -90,6 +90,42 @@ fn in_canonical_order(mut records: Vec<PublishedRecord>) -> Vec<PublishedRecord>
     records
 }
 
+fn ranked_winners(raw: &[Match], rank: &str, partitioned: bool, excluding: bool) -> Vec<Match> {
+    let layer = |m: &Match| match m.pattern.as_str() {
+        "a" | "ab" | "aba" => Some("x"),
+        "bb" => None,
+        _ => Some("y"),
+    };
+    let mut pending: Vec<_> = raw
+        .iter()
+        .filter(|m| !excluding || m.pattern != "ab")
+        .collect();
+    let mut expected = Vec::new();
+    while let Some(&winner) = pending.iter().min_by_key(|m| {
+        let score = match rank {
+            "longest" => usize::MAX - (m.end - m.start),
+            "shortest" => m.end - m.start,
+            _ => match m.pattern.as_str() {
+                "a" => 2,
+                "a_again" => 1,
+                "aba" => 3,
+                _ => 0,
+            },
+        };
+        (score, m.start, m.end, &m.pattern)
+    }) {
+        expected.push(winner.clone());
+        pending.retain(|m| {
+            *m != winner
+                && (m.end <= winner.start
+                    || winner.end <= m.start
+                    || (partitioned && (layer(m).is_none() || layer(m) != layer(winner))))
+        });
+    }
+    expected.sort_by(|a, b| (a.start, a.end, &a.pattern).cmp(&(b.start, b.end, &b.pattern)));
+    expected
+}
+
 proptest! {
     #[test]
     fn stable_predecessors_agree_with_exhaustive_snapshot_pruning(
@@ -137,20 +173,33 @@ proptest! {
     }
 
     #[test]
-    fn overlaps_longest_publishes_no_two_overlapping_records(
+    fn resolve_publishes_exactly_the_ranked_winners(
         words in words(),
         excluding in any::<bool>(),
+        partitioned in any::<bool>(),
+        rank in prop::sample::select(vec!["longest", "shortest", "priority_order"]),
     ) {
-        let matcher = if excluding { catalog(&[EXCLUDE]) } else { matcher_for(DEFINITIONS) }
-            .with_overlaps(Overlaps::Longest);
-        let published = publish_canonical(&matcher, &words);
-        for (index, left) in published.iter().enumerate() {
-            for right in &published[index + 1..] {
-                prop_assert!(
-                    left.end <= right.start || right.end <= left.start,
-                    "{left:?} overlaps {right:?}"
-                );
-            }
+        let partition = if partitioned { " partition: layer," } else { "" };
+        let resolve = format!("resolve patterns{partition} rank: [{rank}, start, end, pattern].");
+        let mut statements = Vec::new();
+        if excluding {
+            statements.push("exclude @ab with: @a, relation: at_start, evidence: raw.");
+        }
+        let default_longest = !partitioned && rank == "longest";
+        let matcher = if default_longest {
+            let base = if excluding { catalog(&statements) } else { matcher_for(DEFINITIONS) };
+            base.with_overlaps(Overlaps::Longest)
+        } else {
+            statements.push(&resolve);
+            catalog(&statements)
+        };
+        let raw = matcher.find_matches(&tokens_with_orth(&words));
+        let expected = ranked_winners(&raw, rank, partitioned, excluding);
+        let records = publish(&matcher, &words, &raw);
+        prop_assert_eq!(records.len(), expected.len());
+        for (record, winner) in records.into_iter().zip(expected) {
+            prop_assert_eq!(&record.raw, &winner);
+            prop_assert_eq!(record.into_match(), winner);
         }
     }
 

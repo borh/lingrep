@@ -6,49 +6,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use blake3::Hasher;
 use lingrep_core::corpus::DiscoveryReport;
 use lingrep_core::execution::ExecutionError;
-use lingrep_corpus::{IdentityError, SourceObservation};
-
-/// A reader that observes the exact raw chunks consumed from one logical file.
-pub struct HashingReader<R> {
-    reader: R,
-    observation: SourceObservation,
-    ended: bool,
-}
-
-impl<R: Read> HashingReader<R> {
-    pub fn new(
-        reader: R,
-        observation: SourceObservation,
-        logical_name: &str,
-    ) -> Result<Self, IdentityError> {
-        observation.begin_source(logical_name)?;
-        Ok(Self {
-            reader,
-            observation,
-            ended: false,
-        })
-    }
-}
-
-impl<R: Read> Read for HashingReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return self.reader.read(buffer);
-        }
-        let read = self.reader.read(buffer)?;
-        if read == 0 {
-            if !self.ended {
-                self.observation.end_source().map_err(identity_io_error)?;
-                self.ended = true;
-            }
-        } else {
-            self.observation
-                .update_source_bytes(&buffer[..read])
-                .map_err(identity_io_error)?;
-        }
-        Ok(read)
-    }
-}
+pub use lingrep_corpus::HashingReader;
+use lingrep_corpus::IdentityError;
 
 /// Run-local observation of stdin bytes. It cannot produce a durable corpus
 /// identity because stdin has no reopenable logical source name.

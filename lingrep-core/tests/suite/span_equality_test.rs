@@ -1,100 +1,42 @@
-// Exempt test/bench/example code from the workspace panic deny-floor (see docs/lint-policy.md).
-#![allow(
-    clippy::string_slice,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable,
-    clippy::exit,
-    clippy::unchecked_time_subtraction,
-    clippy::unwrap_used
-)]
-use hegel::generators;
-use lingrep_core::fsm::{
-    Capture, CompileLimits, DiagnosticCode, Match, PatternSource, compile_catalog,
+use crate::support::{full_match, token_with, with_capture};
+use lingrep_core::fsm::{CompileLimits, DiagnosticCode, PatternSource, compile_catalog};
+use lingrep_core::testing::token;
+use lingrep_core::token_match::{
+    AttributeKey,
+    TokenAttributeIndex::{Kana, Lemma, Orth, Pron},
 };
-use lingrep_core::token_match::{AttributeKey, TokenAttributeIndex, TokenInfo};
-
-fn token(orth: &str, lemma: Option<&str>, kana: Option<&str>, pron: Option<&str>) -> TokenInfo {
-    let mut token = TokenInfo::default();
-    token.set(TokenAttributeIndex::Orth, orth.into());
-    for (attribute, value) in [
-        (TokenAttributeIndex::Lemma, lemma),
-        (TokenAttributeIndex::Kana, kana),
-        (TokenAttributeIndex::Pron, pron),
-    ] {
-        if let Some(value) = value {
-            token.set(attribute, value.into());
-        }
-    }
-    token
-}
 
 fn matcher(source: &str) -> lingrep_core::fsm::CompiledCatalog {
     compile_catalog(
         PatternSource::named("span-equality.lx", source),
         CompileLimits::default(),
     )
-    .unwrap()
+    .expect("valid span equality fixture")
     .matcher
 }
 
 #[test]
-fn matches_multi_token_onomatopoeia_and_reports_the_unit() {
-    let matcher = matcher("pattern redup := (?<unit> a b) same_as($unit).");
-    let matches = matcher.find_matches(&[
-        token("a", Some("A"), Some("ア"), Some("ア")),
-        token("b", Some("B"), Some("ブ"), Some("ブ")),
-        token("a", Some("A"), Some("ア"), Some("ア")),
-        token("b", Some("B"), Some("ブ"), Some("ブ")),
-    ]);
-    assert_eq!(matches.len(), 1);
-    assert_eq!((matches[0].start, matches[0].end), (0, 4));
-    assert_eq!(matches[0].captures[0].name, "unit");
-    assert_eq!(matches[0].captures[0].path, "redup/unit");
-    assert_eq!(
-        (matches[0].captures[0].start, matches[0].captures[0].end),
-        (0, 2)
-    );
-}
-
-#[test]
-fn projection_is_exact_and_missing_values_do_not_match() {
-    for (projection, expected) in [
-        ("text", 0),
-        ("lemma", 1),
-        ("unidic.kana", 1),
-        ("unidic.pron", 1),
-    ] {
-        let source = format!("pattern p := (?<u> x) same_as($u, by={projection}).");
-        let matcher = matcher(&source);
-        let matches = matcher.find_matches(&[
-            token("x", Some("same"), Some("同"), Some("ドウ")),
-            token("y", Some("same"), Some("同"), Some("ドウ")),
-        ]);
-        assert_eq!(matches.len(), expected, "projection {projection}");
+fn a_span_equality_binding_survives_a_failing_one_at_the_same_position() {
+    let tokens = ["a", "b", "a", "b"].map(token);
+    for (pattern, body) in [("redup", "(?<unit> a b)"), ("p", "([]* (?<unit> []{1,2}))")] {
+        let source = format!("pattern {pattern} := {body} same_as($unit).");
+        assert_eq!(
+            matcher(&source).find_matches(&tokens),
+            [with_capture(full_match(pattern, 0, 4), "unit", 0, 2)],
+            "{source}"
+        );
     }
-
-    let matcher = matcher("pattern p := (?<u> x) same_as($u, by=lemma).");
-    assert!(
-        matcher
-            .find_matches(&[token("x", None, None, None), token("x", None, None, None)])
-            .is_empty()
-    );
 }
 
 #[test]
 fn greedy_capture_falls_back_to_a_shorter_successful_width() {
     let matcher = matcher("pattern p := (?<u> a{1,3}) same_as($u).");
-    let tokens = (0..4)
-        .map(|_| token("a", Some("a"), Some("a"), Some("a")))
-        .collect::<Vec<_>>();
-    let matches = matcher.find_matches(&tokens);
-    assert!(
-        matches
-            .iter()
-            .any(|matched| matched.start == 0 && matched.end == 4 && matched.captures[0].end == 2)
+    assert_eq!(
+        matcher.find_matches(&["a"; 4].map(token)),
+        [
+            with_capture(full_match("p", 0, 4), "u", 0, 2),
+            with_capture(full_match("p", 2, 4), "u", 2, 3),
+        ]
     );
 }
 
@@ -114,33 +56,13 @@ fn rejects_nullable_unbounded_and_too_wide_referenced_captures() {
             DiagnosticCode::BackreferencedCaptureTooWide,
         ),
     ] {
-        let error = match compile_catalog(
+        let error = compile_catalog(
             PatternSource::named("invalid.lx", source),
             CompileLimits::default(),
-        ) {
-            Ok(_) => panic!("fixture must fail: {source}"),
-            Err(error) => error,
-        };
+        )
+        .err()
+        .expect("invalid capture must be rejected");
         assert_eq!(error.diagnostics[0].code(), code, "source {source}");
-    }
-}
-
-/// The single `p` match over `start..end` capturing `u` at `0..1`.
-fn unit_match(end: usize) -> Match {
-    Match {
-        witnesses: Box::default(),
-        pattern: "p".into(),
-        start: 0,
-        end,
-        captures: Box::new([Capture {
-            name: "u".into(),
-            path: "p/u".into(),
-            start: 0,
-            end: 1,
-        }]),
-        graph_bindings: Box::default(),
-        interpretations: Box::default(),
-        lexical: None,
     }
 }
 
@@ -150,101 +72,79 @@ fn required_attributes_cover_the_history_plan() {
     assert_eq!(
         matcher.required_attributes(),
         vec![
-            AttributeKey::new("lemma").unwrap(),
-            AttributeKey::new("unidic.kana").unwrap(),
+            AttributeKey::new("lemma").expect("valid attribute"),
+            AttributeKey::new("unidic.kana").expect("valid attribute"),
         ]
     );
     let tokens = [
-        token("a", Some("x"), Some("same"), Some("A")),
-        token("b", Some("y"), Some("same"), Some("B")),
+        token_with(&[(Orth, "a"), (Lemma, "x"), (Kana, "same"), (Pron, "A")]),
+        token_with(&[(Orth, "b"), (Lemma, "y"), (Kana, "same"), (Pron, "B")]),
     ];
-    assert_eq!(matcher.find_matches(&tokens), vec![unit_match(2)]);
+    assert_eq!(
+        matcher.find_matches(&tokens),
+        [with_capture(full_match("p", 0, 2), "u", 0, 1)]
+    );
 }
 
 #[test]
 fn repeated_same_as_occurrences_compare_one_capture() {
     let matcher = matcher("pattern p := (?<u> a) same_as($u) same_as($u).");
-    let tokens = [
-        token("a", Some("a"), Some("a"), Some("a")),
-        token("a", Some("a"), Some("a"), Some("a")),
-        token("a", Some("a"), Some("a"), Some("a")),
-    ];
-    assert_eq!(matcher.find_matches(&tokens), vec![unit_match(3)]);
-}
-
-#[hegel::test(test_cases = 500, derandomize = true)]
-fn generated_bounded_units_match_exactly_and_mutation_breaks_equality(tc: hegel::TestCase) {
-    let width = tc.draw(generators::integers::<usize>().min_value(1).max_value(8));
-    let projection = tc.draw(generators::sampled_from(vec![
-        "text",
-        "lemma",
-        "unidic.kana",
-        "unidic.pron",
-    ]));
-    tc.target(width as f64);
-    let source = format!("pattern p := (?<u> a{{{width}}}) same_as($u, by={projection}).");
-    let matcher = matcher(&source);
-    let mut tokens = (0..width * 2)
-        .map(|_| token("a", Some("a"), Some("a"), Some("a")))
-        .collect::<Vec<_>>();
-    assert!(
-        matcher
-            .find_matches(&tokens)
-            .iter()
-            .any(|matched| matched.start == 0 && matched.end == width * 2)
-    );
-
-    let attribute = match projection {
-        "text" => TokenAttributeIndex::Orth,
-        "lemma" => TokenAttributeIndex::Lemma,
-        "unidic.kana" => TokenAttributeIndex::Kana,
-        "unidic.pron" => TokenAttributeIndex::Pron,
-        _ => unreachable!(),
-    };
-    tokens[width].set(attribute, "different".into());
-    assert!(
-        !matcher
-            .find_matches(&tokens)
-            .iter()
-            .any(|matched| matched.start == 0 && matched.end == width * 2)
-    );
-}
-
-/// The narrow deduplication key's whole purpose, preserved by the wide one.
-///
-/// `deduplicate` used to key candidates on `(position, the same_as operand's
-/// slot)`, and that one slot was in the key because `same_as` reads it. The
-/// **parentheses are what make this bite**: `deduplicate` runs at the end of
-/// every `evaluate`, so a group collapses its own candidates before the
-/// `same_as` after it can filter them. Without the group, `same_as` is
-/// another element of the same sequence and runs first, which is why the
-/// flat spelling survives a position-only key and this one does not.
-///
-/// Here `[]*` lets `$unit` start anywhere, so two assignments leave the group
-/// at position 2 — `unit` = (0,2) and (1,2) — and only (0,2) has its
-/// repetition after it. `repeat` yields levels longest-first, so the failing
-/// (1,2) is enumerated first and a position-only key keeps exactly that one.
-/// Verified: this test fails with the key narrowed to the position.
-///
-/// The key is now the whole slot vector, of which that slot is one component,
-/// so this is the same guarantee generalized rather than a behaviour change.
-/// Pinned because deleting a special case should leave visible evidence that
-/// what it protected still holds.
-#[test]
-fn a_span_equality_binding_survives_a_failing_one_at_the_same_position() {
-    let matcher = matcher("pattern p := ([]* (?<unit> []{1,2})) same_as($unit).");
-    let matches = matcher.find_matches(&[
-        token("a", Some("A"), Some("ア"), Some("ア")),
-        token("b", Some("B"), Some("ブ"), Some("ブ")),
-        token("a", Some("A"), Some("ア"), Some("ア")),
-        token("b", Some("B"), Some("ブ"), Some("ブ")),
-    ]);
-    assert_eq!(matches.len(), 1, "the ab/ab repetition must be found");
-    assert_eq!((matches[0].start, matches[0].end), (0, 4));
     assert_eq!(
-        (matches[0].captures[0].start, matches[0].captures[0].end),
-        (0, 2),
-        "the two-token unit, not the one-token binding that reaches the same \
-         position first"
+        matcher.find_matches(&["a"; 3].map(token)),
+        [with_capture(full_match("p", 0, 3), "u", 0, 1)]
     );
+    assert!(matcher.find_matches(&["a", "a", "b"].map(token)).is_empty());
+}
+
+#[test]
+fn same_as_checks_every_position_of_the_selected_attribute() {
+    for (projection, attribute) in [
+        ("text", Orth),
+        ("lemma", Lemma),
+        ("unidic.kana", Kana),
+        ("unidic.pron", Pron),
+    ] {
+        for width in 1..=8 {
+            let source = format!("pattern p := (?<u> []{{{width}}}) same_as($u, by={projection}).");
+            let matcher = matcher(&source);
+            let mut tokens = (0..2 * width)
+                .map(|i| {
+                    let mut word = token_with(&[
+                        (Orth, if i < width { "x" } else { "y" }),
+                        (Lemma, "same"),
+                        (Kana, "同"),
+                        (Pron, "ドウ"),
+                    ]);
+                    word.set(attribute, (i % width).to_string().into());
+                    word
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                matcher.find_matches(&tokens),
+                [with_capture(full_match("p", 0, 2 * width), "u", 0, width)],
+                "{source}"
+            );
+            for i in 0..width {
+                tokens[width + i].set(attribute, "different".into());
+                assert!(
+                    matcher.find_matches(&tokens).is_empty(),
+                    "{source} mismatch at {i}"
+                );
+                tokens[width + i].set(attribute, i.to_string().into());
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_values_never_satisfy_same_as() {
+    let matcher = matcher("pattern p := (?<u> x) same_as($u, by=lemma).");
+    let present = token_with(&[(Orth, "x"), (Lemma, "x")]);
+    for pair in [
+        [token("x"), token("x")],
+        [token("x"), present.clone()],
+        [present, token("x")],
+    ] {
+        assert!(matcher.find_matches(&pair).is_empty());
+    }
 }

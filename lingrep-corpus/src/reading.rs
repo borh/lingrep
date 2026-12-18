@@ -25,7 +25,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::publication::StagingDirectory;
-use crate::sidecar::{self, EnvelopeError, HEADER, KeyFields};
+use crate::sidecar::{self, HEADER, KeyFields};
 use crate::{
     AnalysisIdentity, CorpusArtifact, CorpusError, DocumentId, ObservedSources, ReaderIdentity,
     SentenceId, SourceIdentity, SourceObservation, format_identity,
@@ -120,37 +120,6 @@ pub enum ReadingSidecarError {
     DestinationExists(PathBuf),
     #[error("reading sidecar writing was cancelled")]
     Cancelled,
-}
-
-impl From<EnvelopeError> for ReadingSidecarError {
-    fn from(error: EnvelopeError) -> Self {
-        match error {
-            EnvelopeError::Io(error) => Self::Io(error),
-            EnvelopeError::Header(error) => Self::Header(error),
-            EnvelopeError::UnsupportedFormat {
-                path,
-                found,
-                version,
-            } => Self::UnsupportedFormat {
-                path,
-                found,
-                version,
-            },
-            EnvelopeError::KeyMismatch {
-                path,
-                field,
-                expected,
-                found,
-            } => Self::KeyMismatch {
-                path,
-                field,
-                expected,
-                found,
-            },
-            EnvelopeError::DestinationExists(path) => Self::DestinationExists(path),
-            EnvelopeError::Publication(error) => Self::Publication(error),
-        }
-    }
 }
 
 fn corrupt(message: impl Into<String>) -> ReadingSidecarError {

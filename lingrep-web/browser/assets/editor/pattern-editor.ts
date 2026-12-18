@@ -688,23 +688,14 @@ export function navigationTarget(index: Navigation, pos: number, action: Navigat
   return { from: site.from, to: site.to, message: t("editor.nav_reference", { n: next + 1, total: sites.length }) };
 }
 
-// Turn tree-sitter highlight captures into ordered, non-overlapping decoration
-// spans. `captures` are `{ name, start, end }` where start/end are tree-sitter
-// node indices — which are UTF-16 code-unit offsets into the very string
-// CodeMirror holds, so they ARE CodeMirror positions and must be used as-is.
-// (The byte<->UTF-16 position index is only for the server's UTF-8 byte ranges;
-// running tree-sitter indices through it mis-scales every position the moment
-// the document contains multi-byte text, so decorations drift earlier and
-// earlier until captures near the end map before the visible tail and it goes
-// completely unstyled.) Sort start-ascending, longest-first on ties, then keep a
-// single monotonic cover so the longest capture on any span wins.
-export function highlightRangesFromCaptures(captures: {name: string; start: number; end: number}[]) {
+// Web Tree-sitter and CodeMirror both use UTF-16 offsets. Only server spans need byte conversion.
+export function highlightRangesFromCaptures(captures: Capture[]) {
   const spans = captures
     .filter((capture) => captureClasses.has(capture.name))
     .map((capture) => ({
       cls: captureClasses.get(capture.name)!,
-      start: capture.start,
-      end: capture.end,
+      start: capture.node.startIndex,
+      end: capture.node.endIndex,
     }))
     .sort((left, right) => left.start - right.start || right.end - left.end);
   const ranges = [];
@@ -1179,13 +1170,7 @@ function patternTreeSitter(state: Editor, cm: CodeMirror) {
     state.tree?.delete();
     state.tree = tree;
     if (!tree) return Decoration.none;
-    const spans = highlightRangesFromCaptures(
-      state.query.captures(tree.rootNode).map(({ name, node }) => ({
-        name,
-        start: node.startIndex,
-        end: node.endIndex,
-      })),
-    );
+    const spans = highlightRangesFromCaptures(state.query.captures(tree.rootNode));
     const ranges = spans.map((span) =>
       Decoration.mark({ class: span.cls }).range(span.start, span.end),
     );

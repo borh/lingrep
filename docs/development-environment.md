@@ -23,7 +23,8 @@ Choose the shell for the work you are doing:
 | `nix develop` | Daily development and repository gates, on the pinned toolchain |
 | `nix develop .#nightly` | Sanitizer fuzzing (`LINGREP_FUZZ_SANITIZER=address`) |
 | `nix develop .#stable` | The newest stable in the locked `rust-overlay` |
-| `nix develop .#ci` | The GitHub workflow's shell: the pinned toolchain and only what `./ci.sh --fast` invokes |
+| `nix develop .#ci` | Pinned toolchain and dependencies for `./ci.sh --fast` |
+| `nix develop .#ci-browser` | Linux CI adds Chromium and ChromeDriver to the fast shell |
 | `nix develop .#packaged` | User workflows: the default shell plus the packaged `ling` and `lingrep-web` on `PATH` |
 | `nix develop .#verification` | Opt-in Kani and Verus proofs on x86-64 Linux |
 

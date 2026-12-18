@@ -1719,7 +1719,8 @@ mod tests {
     use crate::execution::{
         ExecutionBatch, ExecutionLimits, ExecutionSentence, SentenceBatchSource,
     };
-    use crate::token_match::{TokenAttributeIndex, TokenInfo};
+    use crate::testing::token;
+    use crate::token_match::TokenInfo;
 
     #[test]
     fn output_budget_retries_preserve_context_and_publish_each_sentence_once() {
@@ -2031,12 +2032,6 @@ mod tests {
                 .unwrap();
             assert_eq!(partitioner.values.len(), 1);
         }
-    }
-
-    fn token(orth: &str) -> TokenInfo {
-        let mut token = TokenInfo::default();
-        token.set(TokenAttributeIndex::Orth, orth.into());
-        token
     }
 
     fn pool() -> rayon::ThreadPool {
@@ -2392,99 +2387,85 @@ mod tests {
     }
 
     #[test]
-    fn observer_cancellation_prevents_the_private_matcher_hook() {
-        let cancel = CancellationFlag::new();
-        let observer_cancel = cancel.clone();
-        let mut matcher_calls = 0usize;
-        let mut sink = Sink::default();
-
-        let outcome = execute_fixture_with_matcher(
-            source([vec![(0, vec![token("a")])]]),
-            |_| {
-                #[expect(clippy::unreachable, reason = "tokenized source bypasses tokenization")]
-                {
-                    unreachable!("tokenized source bypasses tokenization")
-                }
-            },
-            &pool(),
-            &ExecutionLimits::default(),
-            1,
-            &cancel,
-            &mut sink,
-            &mut NoopProgress,
-            &mut move |_observation: TokenizedBatchObservation| {
-                observer_cancel.cancel();
-                Ok(())
-            },
-            &SentenceAdmission::All,
-            &[],
-            |sentences| {
-                matcher_calls += 1;
-                vec![Vec::new(); sentences.len()]
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            outcome,
-            RunOutcome::Cancelled(ExecutionReport {
-                counts: ExecutionProgress {
-                    sentences_admitted: 1,
-                    ..Default::default()
+    fn cancellation_before_or_during_matching_prevents_publication() {
+        for during_match in [false, true] {
+            let cancel = CancellationFlag::new();
+            let mut matcher_calls = 0;
+            let mut sink = Sink::default();
+            let outcome = execute_fixture_with_matcher(
+                source([vec![(0, vec![token("a")])]]),
+                |_| {
+                    #[expect(
+                        clippy::unreachable,
+                        reason = "tokenized source bypasses tokenization"
+                    )]
+                    {
+                        unreachable!("tokenized source bypasses tokenization")
+                    }
                 },
-                policy_stats: crate::fsm::PolicyStats::default(),
-                ..ExecutionReport::default()
-            })
-        );
-        assert_eq!(matcher_calls, 0);
-        assert_eq!(sink.pushes, 0);
+                &pool(),
+                &ExecutionLimits::default(),
+                1,
+                &cancel,
+                &mut sink,
+                &mut NoopProgress,
+                &mut |_observation: TokenizedBatchObservation| {
+                    if !during_match {
+                        cancel.cancel();
+                    }
+                    Ok(())
+                },
+                &SentenceAdmission::All,
+                &[],
+                |sentences| {
+                    matcher_calls += 1;
+                    cancel.cancel();
+                    vec![Vec::new(); sentences.len()]
+                },
+            )
+            .unwrap();
+
+            assert_eq!(
+                outcome,
+                RunOutcome::Cancelled(ExecutionReport {
+                    counts: ExecutionProgress {
+                        sentences_admitted: 1,
+                        tokens_scanned: u64::from(during_match),
+                        ..Default::default()
+                    },
+                    ..ExecutionReport::default()
+                })
+            );
+            assert_eq!(matcher_calls, usize::from(during_match));
+            assert_eq!((sink.pushes, sink.finishes), (0, 0));
+        }
     }
 
     #[test]
-    fn matcher_cancellation_prevents_sink_publication() {
-        let cancel = CancellationFlag::new();
-        let matcher_cancel = cancel.clone();
-        let mut matcher_calls = 0usize;
-        let mut sink = Sink::default();
-
-        let outcome = execute_fixture_with_matcher(
-            source([vec![(0, vec![token("a")])]]),
-            |_| {
-                #[expect(clippy::unreachable, reason = "tokenized source bypasses tokenization")]
-                {
-                    unreachable!("tokenized source bypasses tokenization")
+    fn ordered_publication_stops_at_the_first_error_or_cancellation() {
+        for len in [2, 4] {
+            for fail in [false, true] {
+                let cancel = CancellationFlag::new();
+                let mut pushed = Vec::new();
+                let control = SinkControl::Continue { records_emitted: 1 };
+                let result = publish_ordered(0..len, &cancel, |i| {
+                    pushed.push(i);
+                    if i == 1 {
+                        if fail {
+                            return Err(i);
+                        }
+                        cancel.cancel();
+                    }
+                    Ok(control)
+                });
+                assert_eq!(pushed, [0, 1]);
+                if fail {
+                    assert_eq!(result, Err(1));
+                } else {
+                    assert_eq!(result, Ok((vec![control; 2], true)));
                 }
-            },
-            &pool(),
-            &ExecutionLimits::default(),
-            1,
-            &cancel,
-            &mut sink,
-            &mut NoopProgress,
-            &mut |_observation: TokenizedBatchObservation| Ok(()),
-            &SentenceAdmission::All,
-            &[],
-            |sentences| {
-                matcher_calls += 1;
-                matcher_cancel.cancel();
-                vec![Vec::new(); sentences.len()]
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            outcome,
-            RunOutcome::Cancelled(ExecutionReport {
-                counts: ExecutionProgress {
-                    sentences_admitted: 1,
-                    tokens_scanned: 1,
-                    ..Default::default()
-                },
-                ..ExecutionReport::default()
-            })
-        );
-        assert_eq!(matcher_calls, 1);
-        assert_eq!(sink.pushes, 0);
+            }
+        }
     }
 
     #[test]

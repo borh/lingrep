@@ -147,9 +147,7 @@ fn a_corpus_built_from_a_notepad_file_stores_the_records_of_the_same_text_withou
     let records = |variant: &str, content: String| {
         let input = write_named(directory.path(), variant, "notepad.txt", content.as_bytes());
         let artifact = directory.path().join(format!("{variant}.lingcorpus"));
-        lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        crate::support::corpus_build_command(dictionary.path())
             .arg("--output")
             .arg(&artifact)
             .arg(&input)
@@ -207,9 +205,7 @@ fn a_cp932_source_names_its_first_invalid_byte_and_the_conversion() {
         assert!(stderr.contains(name), "{stderr}");
         assert_shift_jis_hint(&stderr, "line 2, byte offset 7");
 
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        let build = crate::support::corpus_build_command(dictionary.path())
             .arg("--output")
             .arg(directory.path().join(format!("{name}.lingcorpus")))
             .arg(&input)

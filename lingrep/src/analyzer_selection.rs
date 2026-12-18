@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use lingrep_core::{
     analysis::{
-        AnalyzerDescriptor, AnalyzerPlan, NativeAnalyzerPlan, SudachiConfig, SudachiPlan,
-        SudachiResources, VibratoPlan,
+        AnalyzerDescriptor, AnalyzerPlan, NativeAnalyzerPlan, SudachiPlan, SudachiResources,
+        VibratoPlan,
     },
     corpus::{CorpusFormat, conllu},
     dictionary::create_tokenizer_with_identity,
@@ -296,14 +296,9 @@ pub(crate) fn resolve_native(
             let resources = resources
                 .as_ref()
                 .map_or(SudachiResources::BuiltIn, SudachiResources::directory);
-            let (dictionary_digest, resource_digest) =
-                SudachiConfig::content_digests(dictionary, &resources)
-                    .map_err(|error| CliError::Dictionary(error.to_string()))?;
-            let config = SudachiConfig::new(
+            let plan = SudachiPlan::open(
                 dictionary,
                 resources,
-                dictionary_digest,
-                resource_digest,
                 *edition,
                 *split,
                 config.profile,
@@ -311,8 +306,6 @@ pub(crate) fn resolve_native(
                 config.normalization,
             )
             .map_err(|error| CliError::Dictionary(error.to_string()))?;
-            let plan = SudachiPlan::load(config)
-                .map_err(|error| CliError::Dictionary(error.to_string()))?;
             Ok(ResolvedNativeAnalyzer {
                 resource_identity: *plan.descriptor().resource_manifest_digest(),
                 plan: CliAnalyzerPlan::Native(Box::new(NativeAnalyzerPlan::Sudachi(plan))),

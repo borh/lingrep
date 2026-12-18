@@ -13,7 +13,10 @@ fail() {
 }
 
 [ -n "${LINGREP_DICTIONARY_PATH:-}" ] || fail "LINGREP_DICTIONARY_PATH is unset"
-[ "${CARGO_INCREMENTAL:-}" = "1" ] || fail "CARGO_INCREMENTAL is '${CARGO_INCREMENTAL:-unset}', expected 1"
+incremental=1
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then incremental=0; fi
+[[ ${CARGO_INCREMENTAL:-} == "$incremental" ]] ||
+    fail "CARGO_INCREMENTAL is '${CARGO_INCREMENTAL:-unset}', expected $incremental"
 
 # The linker is the one dev-shell setting that differs by platform. mold has no
 # Mach-O backend, so darwin takes the default ld64 and RUSTFLAGS is empty

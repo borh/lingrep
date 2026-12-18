@@ -28,10 +28,12 @@ case "$mode" in
       pytest "$project/tests"
     adapter_python=$(uv run --project "$project" --frozen \
       --extra cpu --extra spacy python -c 'import sys; print(sys.executable)')
+    english=$(nix build "$repo_root#spacy-model-en-core-web-sm" --no-link --print-out-paths)
     LINGREP_SPACY_ADAPTER_PYTHON=$adapter_python \
-      "$repo_root/scripts/cargo-test-selected.py" -p lingrep-core --test external_process_contract \
-      locked_spacy_adapter_runs_through_the_verified_rust_process_owner \
-      -- --exact --ignored
+      LINGREP_SPACY_ENGLISH_MODEL="$english/share/spacy/en_core_web_sm" \
+      "$repo_root/scripts/cargo-test-selected.py" --locked -p lingrep-core --test external_process_contract \
+      -- --ignored --exact locked_spacy_adapter_runs_through_the_verified_rust_process_owner \
+      packaged_english_model_preserves_matches_across_process_runs
     uv run --project "$project" --frozen --extra cpu --extra spacy ruff check \
       "$project/src" "$repo_root/python/adapter-protocol/src" "$project/tests" \
       "$project/bin/lingrep-spacy-adapter" "$project/bin/ginza-gpu"

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::tui::cache::{KwicLine, PagedResult, SurfaceEntry};
 use crate::tui::model::PlaygroundMatch;
-use crate::tui::types::{ErrorCode, PatternId, RequestId, Tab, TaskKind};
+use crate::tui::types::{Detail, ErrorCode, PatternId, RequestId, Tab, TaskKind};
 use crate::tui::watcher::PatternFileChanged;
 use crossterm::event::{KeyEvent, MouseEvent};
 
@@ -47,13 +47,6 @@ pub(crate) enum ExplorerMessage {
         window_start: usize,
         result: Result<Vec<SurfaceEntry>, String>,
     },
-    SurfaceFailed {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        code: Option<ErrorCode>,
-        error: String,
-    },
-
     KwicFinished {
         request_id: RequestId,
         pattern_id: PatternId,
@@ -66,7 +59,8 @@ pub(crate) enum ExplorerMessage {
         window_start: usize,
         result: Result<Vec<KwicLine>, String>,
     },
-    KwicFailed {
+    DetailFailed {
+        detail: Detail,
         request_id: RequestId,
         pattern_id: PatternId,
         code: Option<ErrorCode>,

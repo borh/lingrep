@@ -1,7 +1,7 @@
 use crate::tui::cache::{KwicLine, ResultCache, SurfaceEntry};
 use crate::tui::command::Command;
 use crate::tui::types::{
-    AppMode, LoadStatus, PatternId, PlaygroundFocus, Progress, RequestId, Tab,
+    AppMode, Detail, LoadStatus, PatternId, PlaygroundFocus, Progress, RequestId, Tab,
 };
 use lingrep_cli_common::sanitize_terminal;
 use std::collections::HashMap;
@@ -134,8 +134,7 @@ pub struct Model {
     pub tasks: TaskStates,
     pub cache: ResultCache,
     pub pattern_draft: String,
-    /// Text of the most recent pattern scan. Surface and KWIC scans compile
-    /// this, not the draft, so they describe the patterns in the frequency table.
+    /// Surface and KWIC requests use the source behind the frequency table.
     pub scanned_pattern: String,
     pub selected_pattern: Option<PatternId>,
     pub scroll: ScrollState,
@@ -282,6 +281,15 @@ pub struct SubTaskLoadState {
     pub pattern_id: Option<PatternId>,
     pub received_lines: usize,
     pub(crate) page_request_id: Option<u64>,
+}
+
+impl TaskStates {
+    pub(crate) fn detail(&mut self, detail: Detail) -> &mut SubTaskLoadState {
+        match detail {
+            Detail::Surface => &mut self.surface,
+            Detail::Kwic => &mut self.kwic,
+        }
+    }
 }
 
 impl SubTaskLoadState {

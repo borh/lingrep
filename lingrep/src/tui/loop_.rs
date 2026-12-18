@@ -1,14 +1,13 @@
 use crate::tui::command::Command;
 use crate::tui::message::{ExplorerMessage, UiMsg};
 use crate::tui::model::{Model, PlaygroundMatch, PlaygroundResult};
-use crate::tui::types::{AppMode, LoadStatus, Tab, TaskKind};
+use crate::tui::types::{AppMode, Detail, LoadStatus, Tab, TaskKind};
 use crate::tui::update::update;
-use crate::tui::workers::{IoJob, TaskHandles, WatcherGuard};
+use crate::tui::workers::{IoJob, Scan, TaskHandles, WatcherGuard};
 use crossbeam_channel::{Receiver, Sender};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use lingrep_cli_common::sanitize_terminal;
 use lingrep_core::execution::CancellationFlag;
-use lingrep_core::fsm::CompiledCatalog;
 use lingrep_core::token_match::TokenSequence;
 use ratatui::{
     Frame, Terminal,
@@ -165,8 +164,8 @@ fn translate_event(ev: Event, model: &Model) -> Option<UiMsg> {
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) => {
                 let kind = match model.mode {
-                    AppMode::Viewing { tab: Tab::Surface } => TaskKind::Surface,
-                    AppMode::Viewing { tab: Tab::Context } => TaskKind::Kwic,
+                    AppMode::Viewing { tab: Tab::Surface } => TaskKind::Detail(Detail::Surface),
+                    AppMode::Viewing { tab: Tab::Context } => TaskKind::Detail(Detail::Kwic),
                     _ => TaskKind::Pattern,
                 };
                 Some(UiMsg::Cancel(kind))
@@ -217,7 +216,7 @@ fn run_command(
 
             let handle = crate::tui::workers::PatternWorker::spawn(
                 request_id,
-                pattern_text,
+                handles.start_scan(pattern_text),
                 execution.clone(),
                 tx.clone(),
             );
@@ -228,8 +227,7 @@ fn run_command(
         Command::Cancel { kind, request_id } => {
             let handle = match kind {
                 TaskKind::Pattern => &mut handles.pattern,
-                TaskKind::Surface => &mut handles.surface,
-                TaskKind::Kwic => &mut handles.kwic,
+                TaskKind::Detail(detail) => handles.detail(detail),
             };
 
             if let Some(h) = handle.take_if(|h| h.request_id == request_id) {
@@ -237,48 +235,25 @@ fn run_command(
             }
         }
 
-        Command::StartSurface {
+        Command::StartDetail {
+            detail,
             request_id,
             pattern_id,
             pattern_name,
             pattern_text,
         } => {
-            if let Some(h) = handles.surface.take() {
-                handles.cancel(h);
+            if let Some(previous) = handles.detail(detail).take() {
+                handles.cancel(previous);
             }
-
-            let handle = crate::tui::workers::SurfaceWorker::spawn(
+            let worker = crate::tui::workers::DetailWorker {
+                detail,
                 request_id,
                 pattern_id,
                 pattern_name,
-                pattern_text,
-                execution.clone(),
-                tx.clone(),
-            );
-
-            handles.surface = Some(handle);
-        }
-
-        Command::StartKwic {
-            request_id,
-            pattern_id,
-            pattern_name,
-            pattern_text,
-        } => {
-            if let Some(h) = handles.kwic.take() {
-                handles.cancel(h);
-            }
-
-            let handle = crate::tui::workers::KwicWorker::spawn(
-                request_id,
-                pattern_id,
-                pattern_name,
-                pattern_text,
-                execution.clone(),
-                tx.clone(),
-            );
-
-            handles.kwic = Some(handle);
+                scan: handles.scan_for(pattern_text),
+                execution: execution.clone(),
+            };
+            *handles.detail(detail) = Some(worker.spawn(tx.clone()));
         }
         Command::StartPlayground {
             request_id,
@@ -286,22 +261,19 @@ fn run_command(
             sample_text,
             stored,
         } => {
+            let scan = handles.scan_for(pattern_text);
             let execution = Arc::clone(execution);
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let message = match execute_playground(
-                    &execution,
-                    &pattern_text,
-                    &sample_text,
-                    stored.as_deref(),
-                ) {
-                    Ok((matches, source)) => ExplorerMessage::PlaygroundComplete {
-                        request_id,
-                        matches,
-                        source,
-                    },
-                    Err(error) => ExplorerMessage::PlaygroundFailed { request_id, error },
-                };
+                let message =
+                    match execute_playground(&execution, &scan, &sample_text, stored.as_deref()) {
+                        Ok((matches, source)) => ExplorerMessage::PlaygroundComplete {
+                            request_id,
+                            matches,
+                            source,
+                        },
+                        Err(error) => ExplorerMessage::PlaygroundFailed { request_id, error },
+                    };
                 let _ = tx.send(message);
             });
         }
@@ -369,11 +341,11 @@ fn run_command(
 
 fn execute_playground(
     execution: &crate::interactive_execution::InteractiveExecution,
-    pattern_text: &str,
+    scan: &Scan,
     sample_text: &str,
     stored: Option<&crate::interactive_execution::StoredPlaygroundSentence>,
 ) -> Result<(Vec<PlaygroundMatch>, &'static str), String> {
-    let matcher = compile_pattern(pattern_text)?;
+    let matcher = scan.matcher("tui.lx")?;
     let mut matches = Vec::new();
     if execution.is_prepared() {
         if let Some(stored) = stored
@@ -432,10 +404,6 @@ fn playground_matches<'a>(
             .collect(),
         pattern_name: Some(matched.pattern.to_string()),
     })
-}
-
-fn compile_pattern(pattern_text: &str) -> Result<CompiledCatalog, String> {
-    crate::tui::compile_catalog_source("tui.lx", pattern_text)
 }
 
 // ============================================================================
@@ -1016,8 +984,8 @@ mod tests {
     fn control_c_cancels_the_visible_task() {
         for (tab, expected) in [
             (Tab::Frequencies, TaskKind::Pattern),
-            (Tab::Surface, TaskKind::Surface),
-            (Tab::Context, TaskKind::Kwic),
+            (Tab::Surface, TaskKind::Detail(Detail::Surface)),
+            (Tab::Context, TaskKind::Detail(Detail::Kwic)),
         ] {
             let model = Model {
                 mode: AppMode::Viewing { tab },
@@ -1174,7 +1142,13 @@ mod tests {
     fn direct_playground_executes_with_the_retained_tokenizer() {
         let (_directory, execution) = crate::interactive_execution::direct_test_execution("猫。\n");
 
-        let (matches, _) = execute_playground(&execution, "p := [text=猫].", "猫。", None).unwrap();
+        let (matches, _) = execute_playground(
+            &execution,
+            &TaskHandles::default().scan_for("p := [text=猫].".into()),
+            "猫。",
+            None,
+        )
+        .unwrap();
 
         assert_eq!(
             matches,
@@ -1374,26 +1348,17 @@ mod tests {
     #[test]
     fn invalid_detail_drafts_emit_one_corresponding_failure_terminal() {
         let (_directory, execution) = crate::interactive_execution::direct_test_execution("猫。\n");
-        for (command, is_expected) in [
-            (
-                Command::StartSurface {
-                    request_id: RequestId(41),
-                    pattern_id: PatternId(7),
-                    pattern_name: "p".into(),
-                    pattern_text: "not valid pattern".into(),
-                },
-                true,
-            ),
-            (
-                Command::StartKwic {
-                    request_id: RequestId(42),
-                    pattern_id: PatternId(8),
-                    pattern_name: "p".into(),
-                    pattern_text: "not valid pattern".into(),
-                },
-                false,
-            ),
+        for (detail, request_id, pattern_id) in [
+            (Detail::Surface, RequestId(41), PatternId(7)),
+            (Detail::Kwic, RequestId(42), PatternId(8)),
         ] {
+            let command = Command::StartDetail {
+                detail,
+                request_id,
+                pattern_id,
+                pattern_name: "p".into(),
+                pattern_text: "not valid pattern".into(),
+            };
             let (tx, rx) = crossbeam_channel::bounded(1);
             tx.send(ExplorerMessage::Tick).unwrap();
             let mut handles = TaskHandles::default();
@@ -1404,27 +1369,10 @@ mod tests {
             let message = rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("worker should deliver compile failure asynchronously");
-            if is_expected {
-                assert!(matches!(
-                    message,
-                    ExplorerMessage::SurfaceFailed {
-                        request_id: RequestId(41),
-                        pattern_id: PatternId(7),
-                        code: Some(crate::tui::types::ErrorCode::PatternError),
-                        ..
-                    }
-                ));
-            } else {
-                assert!(matches!(
-                    message,
-                    ExplorerMessage::KwicFailed {
-                        request_id: RequestId(42),
-                        pattern_id: PatternId(8),
-                        code: Some(crate::tui::types::ErrorCode::PatternError),
-                        ..
-                    }
-                ));
-            }
+            assert!(matches!(message, ExplorerMessage::DetailFailed {
+                detail: failed, request_id: request, pattern_id: pattern,
+                code: Some(crate::tui::types::ErrorCode::PatternError), ..
+            } if (failed,request,pattern)==(detail,request_id,pattern_id)));
             assert!(rx.try_recv().is_err());
         }
     }

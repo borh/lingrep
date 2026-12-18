@@ -1,12 +1,12 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Preview Cargo artifacts older than two days.
+# Preview the workspace debug artifacts removed by just clean.
 clean-dry-run:
-    cargo sweep --dry-run --time 2 .
+    cargo clean --workspace --profile dev --dry-run
 
-# Reclaim Cargo artifacts older than two days while preserving recent builds.
+# Remove workspace debug artifacts, keeping dependencies and release builds.
 clean:
-    cargo sweep --time 2 .
+    cargo clean --workspace --profile dev
 
 # Run the source-tree ling binary inside the active Nix development shell.
 [positional-arguments]

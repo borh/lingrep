@@ -119,24 +119,34 @@ fn canonical_sudachi_batches_round_trip_through_candidate_provenance() {
         let (dictionary_digest, resource_digest) =
             SudachiConfig::content_digests(&dictionary, &SudachiResources::directory(&resources))
                 .unwrap();
+        let config = |split, profile, segmentation| {
+            SudachiConfig::new(
+                &dictionary,
+                SudachiResources::directory(&resources),
+                dictionary_digest,
+                resource_digest,
+                edition,
+                split,
+                profile,
+                segmentation,
+                NormalizationPolicy::None,
+            )
+            .unwrap()
+        };
+        let loaded = SudachiPlan::load(config(
+            SudachiSplit::C,
+            ExtractionProfile::Morphology,
+            SegmentationMode::Input,
+        ))
+        .unwrap();
         for split in [SudachiSplit::A, SudachiSplit::B, SudachiSplit::C] {
             for profile in [ExtractionProfile::Tokenize, ExtractionProfile::Morphology] {
                 for segmentation in [SegmentationMode::Input, SegmentationMode::Analyzer] {
-                    let plan = SudachiPlan::load(
-                        SudachiConfig::new(
-                            &dictionary,
-                            SudachiResources::directory(&resources),
-                            dictionary_digest,
-                            resource_digest,
-                            edition,
-                            split,
-                            profile,
-                            segmentation,
-                            NormalizationPolicy::None,
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap();
+                    let plan = loaded.with_options(split, profile, segmentation).unwrap();
+                    assert_eq!(
+                        plan.descriptor().semantic_identity(),
+                        config(split, profile, segmentation).semantic_identity(),
+                    );
                     let projection = plan
                         .schema()
                         .bind_projection(plan.schema().keys().iter().cloned())

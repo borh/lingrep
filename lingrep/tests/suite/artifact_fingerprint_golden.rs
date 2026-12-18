@@ -45,15 +45,7 @@ fn build_fixture_artifact() -> (tempfile::TempDir, std::path::PathBuf) {
     fs::write(root.join("a.md"), DOC_A).unwrap();
     fs::write(root.join("b.md"), DOC_B).unwrap();
     let artifact = directory.path().join("corpus.lingcorpus");
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .args(["--output"])
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&build);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     (directory, artifact)
 }
 

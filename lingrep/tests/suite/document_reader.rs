@@ -38,9 +38,7 @@ struct Fixture {
 fn build(directory: &Path, dictionary: &MiniDictionary, input: &Path, name: &str) -> PathBuf {
     let artifact = directory.join(format!("{name}.lingcorpus"));
     assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        &crate::support::corpus_build_command(dictionary.path())
             .arg("--output")
             .arg(&artifact)
             .arg(input)

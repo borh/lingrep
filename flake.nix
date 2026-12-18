@@ -77,7 +77,6 @@
             tree-sitter
             uv
             python314
-            cargo-sweep
             inferno
             just
             zsh
@@ -343,20 +342,20 @@
           # release and Nix package builds; rustup reads the same file outside Nix.
           pinnedToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-          # `devShells.ci` exists because a GitHub runner has to hold the shell,
-          # the 1.31 GB CWJ dictionary and a cargo target directory at the same
-          # time, and the full shell does not fit. Chromium and chromedriver
-          # belong to the browser layout checks in the full lane; perf, gdb,
-          # valgrind and the ROCm stack belong to profiling. `sqlx-cli` goes too:
-          # the committed `.sqlx` cache with `SQLX_OFFLINE=true` is what the build
-          # reads, and the tool only regenerates that cache. Everything
-          # `./ci.sh --fast` invokes stays, including mold, which
-          # `scripts/check-build-env.sh` requires on Linux.
-          ciDevDeps =
-            buildDeps
-            ++ runtimeDeps
-            ++ (lib.filter (package: package != pkgs.sqlx-cli) portableDevDeps)
-            ++ lib.optionals isLinux [ pkgs.mold ];
+          # GitHub runners need room for the dictionary and Cargo artifacts.
+          mkCiShell =
+            extra:
+            mkDevShellWith {
+              rustToolchain = pinnedToolchain;
+              packages =
+                buildDeps
+                ++ runtimeDeps
+                ++ (lib.filter (package: package != pkgs.sqlx-cli) portableDevDeps)
+                ++ lib.optionals isLinux [ pkgs.mold ]
+                ++ extra;
+              profilingExtras = false;
+              fullSudachiDictionaries = false;
+            };
 
           mecabDicConverter = pkgs.rustPlatform.buildRustPackage {
             pname = "mecab-dic-converter";
@@ -995,13 +994,8 @@
               ];
             };
 
-            # What CI enters. See `ciDevDeps` for what it leaves out and why.
-            ci = mkDevShellWith {
-              rustToolchain = pinnedToolchain;
-              packages = ciDevDeps;
-              profilingExtras = false;
-              fullSudachiDictionaries = false;
-            };
+            ci = mkCiShell [ ];
+            ci-browser = mkCiShell ([ pkgs.chromedriver ] ++ lib.optionals isLinux [ pkgs.chromium ]);
 
             nightly = mkDevShell (
               pkgs.rust-bin.nightly.latest.default.override { extensions = [ "rust-src" ]; }

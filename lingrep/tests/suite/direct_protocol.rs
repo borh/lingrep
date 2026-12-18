@@ -342,6 +342,70 @@ fn instrumentation_distinguishes_owned_summary_and_borrowed_json_evidence() {
     );
 }
 
+fn conllu_results(input: &Path, artifact: &Path, query: &[&str]) -> (Vec<Value>, Vec<Value>) {
+    let run = |mode: &str, workers: &str, batch: &str| {
+        let events = |command: &str, limit: &str, kind: &str| {
+            let mut cli = lingrep();
+            cli.args(["--json", command, limit, "all"])
+                .args(["--workers", workers, "--batch-sentences", batch])
+                .args(query);
+            match mode {
+                "file" => cli.arg(input),
+                "prepared" => cli.arg("--corpus").arg(artifact),
+                "stdin" => cli
+                    .args(["--input-format", "conllu", "-"])
+                    .write_stdin(std::fs::read(input).unwrap()),
+                _ => unreachable!("unknown mode {mode}"),
+            };
+            let result = cli.assert().success();
+            let output = result.get_output();
+            validate_query_jsonl(&output.stdout).unwrap();
+            let mut rows = parse_jsonl(&output.stdout);
+            let complete = rows.pop().unwrap();
+            assert_eq!(complete["type"], "complete");
+            assert_eq!(complete["data"]["coverage"], "full");
+            rows.retain(|e| e["type"] == kind);
+            let mut counters = complete["data"]["counters"].as_object().unwrap().clone();
+            assert_eq!(
+                counters.remove("records_emitted"),
+                Some(Value::from(rows.len()))
+            );
+            (rows, counters)
+        };
+        let (mut hits, counters) = events("matches", "--limit", "match");
+        let (groups, totals) = events("summarize", "--top", "summary");
+        assert_eq!(counters, totals, "{mode}");
+        if mode == "stdin" {
+            for event in &mut hits {
+                let source = &mut event["data"]["source_name"];
+                assert_eq!(source, "<stdin>");
+                *source = Value::from(input.file_name().unwrap().to_str().unwrap());
+            }
+        }
+        let count: u64 = groups
+            .iter()
+            .map(|e| e["data"]["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(count, hits.len() as u64, "{mode}");
+        (hits, groups, counters)
+    };
+    let (hits, groups, counters) = run("file", "1", "257");
+    for (mode, workers, batch) in [
+        ("file", "3", "17"),
+        ("prepared", "3", "17"),
+        ("stdin", "2", "31"),
+    ] {
+        let (actual, summary, counts) = run(mode, workers, batch);
+        assert_eq!(counts, counters, "{mode}");
+        assert_eq!(summary, groups, "{mode}");
+        assert_eq!(actual.len(), hits.len(), "{mode}");
+        for (index, (got, want)) in actual.iter().zip(&hits).enumerate() {
+            assert_eq!(got, want, "{mode} hit {index}, {query:?}");
+        }
+    }
+    (hits, groups)
+}
+
 #[test]
 fn object_counts_and_summary_keys_survive_batch_and_storage_boundaries() {
     use std::collections::BTreeMap;
@@ -411,51 +475,26 @@ fn object_counts_and_summary_keys_survive_batch_and_storage_boundaries() {
         let pattern = format!(
             "key: [$n.lemma, $k]\nobjects := v:[upos=VERB] where $v -[{layer}obj]-> n:[feat.Number has Plur], count($n -[case]-> [text=を]) as $k."
         );
-        let run = |command: &str, prepared: bool| {
-            let mut cli = lingrep();
-            cli.args(["--json", command, "--pattern", &pattern]);
-            cli.args([
-                if command == "matches" {
-                    "--limit"
-                } else {
-                    "--top"
-                },
-                "all",
-            ]);
-            if prepared {
-                cli.args(["--workers", "3", "--batch-sentences", "17", "--corpus"])
-                    .arg(&artifact);
-            } else {
-                cli.args(["--workers", "1", "--batch-sentences", "257"])
-                    .arg(&input);
-            }
-            let output = cli.assert().success();
-            let bytes = &output.get_output().stdout;
-            validate_query_jsonl(bytes).unwrap();
-            parse_jsonl(bytes)
-                .into_iter()
-                .filter(|e| e["type"] == "match" || e["type"] == "summary")
-                .map(|e| e["data"].clone())
-                .collect::<Vec<_>>()
-        };
-        let matches = run("matches", false);
-        assert_eq!(matches, run("matches", true));
+        let (matches, summaries) = conllu_results(&input, &artifact, &["--pattern", &pattern]);
         let keys = matches
             .iter()
             .map(|m| {
                 (
-                    m["corpus_sentence_ordinal"].as_u64().unwrap(),
-                    key(&m["key"]),
+                    m["data"]["corpus_sentence_ordinal"].as_u64().unwrap(),
+                    key(&m["data"]["key"]),
                 )
             })
             .collect::<Vec<_>>();
         assert_eq!(keys, expected);
-        let summaries = run("summarize", false);
-        assert_eq!(summaries, run("summarize", true));
         assert_eq!(summaries.len(), totals.len());
         let actual = summaries
             .iter()
-            .map(|row| (key(&row["group"]["fields"]), row["count"].as_u64().unwrap()))
+            .map(|row| {
+                (
+                    key(&row["data"]["group"]["fields"]),
+                    row["data"]["count"].as_u64().unwrap(),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         assert_eq!(actual, totals);
     }
@@ -484,37 +523,13 @@ fn enhanced_graph_assignments_are_identical_direct_and_prepared() {
         "-[enhanced nsubj as $role]-> $argument.\n",
     );
 
-    let direct = lingrep()
-        .args(["--json", "matches", "--pattern", pattern, "--limit", "all"])
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&direct);
-
-    let built = lingrep()
+    lingrep()
         .args(["corpus", "build", "--output"])
         .arg(&artifact)
         .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
-    let prepared = lingrep()
-        .args([
-            "--json",
-            "matches",
-            "--pattern",
-            pattern,
-            "--limit",
-            "all",
-            "--corpus",
-        ])
-        .arg(&artifact)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&prepared);
-
-    let direct_matches = match_events(&direct);
-    assert_eq!(match_events(&prepared), direct_matches);
+        .assert()
+        .success();
+    let (direct_matches, _) = conllu_results(&input, &artifact, &["--pattern", pattern]);
     assert_eq!(direct_matches.len(), 1);
     let data = &direct_matches[0]["data"];
     assert_eq!(data["surface"], "They");
@@ -547,20 +562,8 @@ fn joint_interpretations_survive_preparation_and_count_as_one_match() {
         .arg(&input)
         .assert()
         .success();
-    let run = |command, prepared| {
-        let mut cli = lingrep();
-        cli.args(["--json", command, "--patterns"]).arg(&path);
-        if prepared {
-            cli.arg("--corpus").arg(&artifact);
-        } else {
-            cli.arg(&input);
-        }
-        cli.assert().success().get_output().clone()
-    };
-    let direct = run("matches", false);
-    validate_query_jsonl(&direct.stdout).unwrap();
-    let matches = match_events(&direct);
-    assert_eq!(matches, match_events(&run("matches", true)));
+    let (matches, summary) =
+        conllu_results(&input, &artifact, &["--patterns", path.to_str().unwrap()]);
     assert_eq!(matches.len(), 2);
     assert_eq!(matches[0]["data"]["pattern"], "linker");
     let expected = ["case", "genitive"].map(|reading| {
@@ -575,7 +578,6 @@ fn joint_interpretations_survive_preparation_and_count_as_one_match() {
     );
     assert_eq!(matches[1]["data"]["pattern"], "plain");
     assert!(matches[1]["data"].get("interpretations").is_none());
-    let summary = parse_jsonl(&run("summarize", true).stdout);
     let counts = summary
         .iter()
         .filter(|e| e["type"] == "summary")
@@ -601,14 +603,17 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
         .join("patterns/dependency-structure/basic-dependencies.lx");
     let artifact = directory.path().join("ja-gsd.lingcorpus");
 
-    let direct = lingrep()
-        .args(["--json", "matches", "--limit", "all", "--patterns"])
-        .arg(&catalog)
+    lingrep()
+        .args(["corpus", "build", "--output"])
+        .arg(&artifact)
         .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&direct);
-    let direct_matches = match_events(&direct);
+        .assert()
+        .success();
+    let (direct_matches, _) = conllu_results(
+        &input,
+        &artifact,
+        &["--patterns", catalog.to_str().unwrap()],
+    );
     let summary: Vec<(String, String)> = direct_matches
         .iter()
         .map(|event| {
@@ -629,23 +634,6 @@ fn where_clause_catalog_runs_direct_and_prepared_identically() {
         .map(|(pattern, surface)| (pattern.to_owned(), surface.to_owned())),
         "the edge-constrained witnesses, in canonical (start, end, pattern) order"
     );
-
-    let built = lingrep()
-        .args(["corpus", "build", "--output"])
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
-    let prepared = lingrep()
-        .args(["--json", "matches", "--limit", "all", "--patterns"])
-        .arg(&catalog)
-        .arg("--corpus")
-        .arg(&artifact)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&prepared);
-    assert_eq!(match_events(&prepared), direct_matches);
 }
 
 #[test]
@@ -1387,15 +1375,7 @@ fn human_matches_keep_the_spaces_the_source_has_between_tokens() {
         let input = directory.path().join(format!("{name}.txt"));
         std::fs::write(&input, text).unwrap();
         let artifact = directory.path().join(format!("{name}.lingcorpus"));
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&input)
-            .output()
-            .unwrap();
-        crate::support::assert_success(&build);
+        crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
         for source in [&input, &artifact] {
             let mut command = lingrep();
             command.args(["matches", "--color", "never", "--pattern", pattern]);
@@ -1734,15 +1714,7 @@ fn serve_starts_over_prepared_corpora_without_a_dictionary() {
     std::fs::write(&source, "猫。\n").unwrap();
     let artifact = directory.path().join("one.lingcorpus");
     let dictionary = MiniDictionary::new();
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&source)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&build);
+    crate::support::build_test_corpus(dictionary.path(), &source, &artifact);
 
     let mut command = crate::support::under_open_file_limit(crate::support::lingrep_binary_path());
     command
@@ -3601,15 +3573,7 @@ fn source_metadata_projection_remains_joinable_after_scope_and_sampling() {
     let documents = documents + "\n";
     std::fs::write(&input, &documents).unwrap();
     let artifact = directory.path().join("captions.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     for mode in ["direct", "prepared", "stdin"] {
         let mut command = lingrep();
         command.args(["--json", "matches"]).args([
@@ -3754,15 +3718,7 @@ fn jsonl_sentence_metadata_scopes_and_projections_agree_for_direct_and_prepared(
     )
     .unwrap();
     let artifact = directory.path().join("sentence-metadata.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     for (clause, expected) in [
         ("@sentence.id = s0", vec!["猫"]),
         ("@document.id = document", vec!["猫", "犬", "鳥"]),
@@ -3900,15 +3856,7 @@ fn structural_metadata_has_identical_owner_values_and_scope_counts_in_direct_and
     });
     std::fs::write(&input, format!("{value}\n")).unwrap();
     let artifact = directory.path().join("structure.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     for (clause, expected) in [
         (None, vec!["first", "second", "third"]),
         (
@@ -4051,15 +3999,7 @@ fn source_offsets_are_identical_when_prepared() {
         .output()
         .unwrap();
     crate::support::assert_success(&direct);
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     let prepared = crate::support::lingrep_without_dictionary()
         .args(["--json", "matches", "--corpus"])
         .arg(&artifact)
@@ -5244,44 +5184,8 @@ fn corpus_specific_annotations_match_and_group_directly_and_after_preparation() 
         "key: [$s.misc.lang]\np := s:[feat.Number[psor] has Sing & feat.Clitic has Yes & misc.lang=ja & miscset.tag has b & unidic.lform=ネコ & luw.lemma=猫].",
         "p := s:[morph.segment has dog & morph.gloss has PL & morph.pair has s:PL & morph.pair not has dog:PL & misc.gloss=a=b] where h:[unidic.pron=ネコ] -[enhanced obj]-> $s.",
     ] {
-        let run = |prepared: bool| {
-            let mut cli = lingrep();
-            cli.args(["--json", "matches", "--pattern", pattern, "--limit", "all"]);
-            if prepared {
-                cli.arg("--corpus").arg(&artifact);
-            } else {
-                cli.arg(&input);
-            }
-            let result = cli.assert().success();
-            let events = match_events(result.get_output());
-            assert_eq!(
-                events.len(),
-                1,
-                "{pattern} {}",
-                String::from_utf8_lossy(&result.get_output().stderr)
-            );
-            events[0]["data"].clone()
-        };
-        let expected = run(false);
-        assert_eq!(expected, run(true));
-        let stdin = lingrep()
-            .args([
-                "--json",
-                "matches",
-                "--input-format",
-                "conllu",
-                "--pattern",
-                pattern,
-                "-",
-            ])
-            .write_stdin(std::fs::read(&input).unwrap())
-            .assert()
-            .success();
-        let streamed = match_events(stdin.get_output());
-        assert_eq!(streamed.len(), 1);
-        for field in ["span", "captures", "graph_bindings", "key", "surface"] {
-            assert_eq!(streamed[0]["data"][field], expected[field]);
-        }
+        let (matches, _) = conllu_results(&input, &artifact, &["--pattern", pattern]);
+        assert_eq!(matches.len(), 1, "{pattern}");
     }
     for option in [&input, &artifact] {
         let mut cli = lingrep();

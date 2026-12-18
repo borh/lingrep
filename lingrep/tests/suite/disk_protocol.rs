@@ -31,9 +31,7 @@ fn artifacts(directory: &Path) -> BTreeSet<PathBuf> {
 pub(crate) fn build(dictionary: &MiniDictionary, source: &Path, extra: &[&str]) -> PathBuf {
     let directory = source.parent().unwrap();
     let before = artifacts(directory);
-    let output = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let output = crate::support::corpus_build_command(dictionary.path())
         .args(extra)
         .arg(source)
         .output()

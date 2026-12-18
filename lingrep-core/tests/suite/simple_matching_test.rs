@@ -1,4 +1,4 @@
-use lingrep_core::fsm::{CompileLimits, Match, PatternSource, compile_catalog};
+use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 use lingrep_core::token_match::TokenInfo;
 
 #[hegel::test(test_cases = 100, derandomize = true)]
@@ -59,16 +59,7 @@ fn scalar_predicates_distinguish_absent_empty_equal_and_unequal_values(tc: hegel
                 ("equal", value == Some(literal)),
             ] {
                 if accepts {
-                    expected.push(Match {
-                        witnesses: Box::default(),
-                        pattern: pattern.into(),
-                        start,
-                        end: start + 1,
-                        captures: Box::default(),
-                        graph_bindings: Box::default(),
-                        interpretations: Box::default(),
-                        lexical: None,
-                    });
+                    expected.push(crate::support::full_match(pattern, start, start + 1));
                 }
             }
         }

@@ -218,34 +218,9 @@ async fn published_run_retains_its_overlap_and_selection_for_cli_replay() {
 }
 
 async fn collect_updates(response: axum::response::Response) -> Vec<Value> {
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response.headers()["Content-Type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-    let bytes = tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
+    tokio::time::timeout(Duration::from_secs(5), UpdateReader::new(response).rest())
         .await
         .expect("question SSE must terminate")
-        .unwrap()
-        .to_bytes();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    text.split("\n\n")
-        .filter_map(|frame| {
-            let event = frame
-                .lines()
-                .find_map(|line| line.strip_prefix("event:"))
-                .map(str::trim)?;
-            let data = frame
-                .lines()
-                .find_map(|line| line.strip_prefix("data:"))
-                .unwrap()
-                .trim();
-            assert_eq!(event, "update", "{data}");
-            Some(serde_json::from_str(data).unwrap())
-        })
-        .collect()
 }
 
 fn expected_match(sequence: u64) -> Value {
@@ -281,7 +256,7 @@ fn expected_match(sequence: u64) -> Value {
 }
 
 #[tokio::test]
-async fn work_samples_reach_later_documents_and_page_each_work_independently() {
+async fn completed_run_pages_work_samples_reader_and_results() {
     let (_fixture, store, identity) = fixture(8);
     let app = lingrep_web::app_router(store);
     let id = submit(&app, SOURCE, "", Some(&identity)).await;
@@ -289,11 +264,20 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently() {
         updates(&app, &id).await.last().unwrap()["patch"]["phase"],
         "complete"
     );
+    work_samples_reach_later_documents_and_page_each_work_independently(&app, &id).await;
+    reader_requests_only_the_selected_match_and_adjacent_document_ordinals(&app, &id).await;
+    work_results_page_complete_hits_across_work_boundaries(&app, &id).await;
+}
+
+async fn work_samples_reach_later_documents_and_page_each_work_independently(
+    app: &Router,
+    id: &str,
+) {
     let endpoint = format!("/api/questions/runs/{id}/work-samples?pattern=phrase");
     let get = async |suffix: &str| {
         let address = format!("{endpoint}{suffix}");
         json_response(
-            request(&app, Method::GET, &address, None).await,
+            request(app, Method::GET, &address, None).await,
             StatusCode::OK,
         )
         .await
@@ -345,26 +329,17 @@ async fn work_samples_reach_later_documents_and_page_each_work_independently() {
     assert_eq!(last["groups"][0]["edition"], "");
 }
 
-#[tokio::test]
-async fn reader_requests_only_the_selected_match_and_adjacent_document_ordinals() {
-    let (_fixture, store, identity) = fixture(8);
-    let app = lingrep_web::app_router(store);
-    let id = submit(&app, SOURCE, "", Some(&identity)).await;
-    assert_eq!(
-        updates(&app, &id).await.last().unwrap()["patch"]["phase"],
-        "complete"
-    );
+async fn reader_requests_only_the_selected_match_and_adjacent_document_ordinals(
+    app: &Router,
+    id: &str,
+) {
     let endpoint = format!("/api/questions/runs/{id}/documents?pattern=phrase");
-    let get = |query: &str| {
-        let address = format!("{endpoint}&{query}");
-        let app = &app;
-        async move {
-            json_response(
-                request(app, Method::GET, &address, None).await,
-                StatusCode::OK,
-            )
-            .await
-        }
+    let get = async |query: &str| {
+        json_response(
+            request(app, Method::GET, &format!("{endpoint}&{query}"), None).await,
+            StatusCode::OK,
+        )
+        .await
     };
     assert_eq!(
         get("reader=match&document=0&limit=1").await,
@@ -387,31 +362,19 @@ async fn reader_requests_only_the_selected_match_and_adjacent_document_ordinals(
         "reader=neighbors&document=1&q=foo",
         "reader=match&document=1&continuous=1",
     ] {
-        let response = request(&app, Method::GET, &format!("{endpoint}&{query}"), None).await;
+        let response = request(app, Method::GET, &format!("{endpoint}&{query}"), None).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
 
-#[tokio::test]
-async fn work_results_page_complete_hits_across_work_boundaries() {
-    let (_fixture, store, identity) = fixture(8);
-    let app = lingrep_web::app_router(store);
-    let id = submit(&app, SOURCE, "", Some(&identity)).await;
-    assert_eq!(
-        updates(&app, &id).await.last().unwrap()["patch"]["phase"],
-        "complete"
-    );
+async fn work_results_page_complete_hits_across_work_boundaries(app: &Router, id: &str) {
     let endpoint = format!("/api/questions/runs/{id}/work-results?pattern=phrase");
-    let get = |query: &str| {
-        let address = format!("{endpoint}&{query}");
-        let app = &app;
-        async move {
-            json_response(
-                request(app, Method::GET, &address, None).await,
-                StatusCode::OK,
-            )
-            .await
-        }
+    let get = async |query: &str| {
+        json_response(
+            request(app, Method::GET, &format!("{endpoint}&{query}"), None).await,
+            StatusCode::OK,
+        )
+        .await
     };
     let first = get("limit=34").await;
     assert_eq!(first["total"], 2);
@@ -1470,28 +1433,60 @@ async fn a_compile_failure_publishes_complete_cli_diagnostic_records() {
     store.coordinators.shutdown().await;
 }
 
+#[tokio::test]
+async fn updates_survive_byte_splits_inside_utf8_and_event_boundaries() {
+    let chunks = ": keep-alive\n\nevent: update\ndata: \"猫\"\n\n"
+        .bytes()
+        .map(|byte| Ok::<_, std::io::Error>(vec![byte]));
+    let response = axum::response::Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from_stream(tokio_stream::iter(chunks)))
+        .unwrap();
+    assert_eq!(UpdateReader::new(response).rest().await, [json!("猫")]);
+}
+
 /// Reads `update` events from an open question SSE response one at a time.
 struct UpdateReader {
     body: Body,
-    buffered: String,
+    buffered: Vec<u8>,
 }
 
 impl UpdateReader {
     fn new(response: axum::response::Response) -> Self {
         assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()["Content-Type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream")
+        );
         Self {
             body: response.into_body(),
-            buffered: String::new(),
+            buffered: Vec::new(),
         }
     }
 
     async fn next(&mut self) -> Option<Value> {
         loop {
-            if let Some((frame, rest)) = self.buffered.split_once("\n\n") {
-                let frame = frame.to_owned();
-                self.buffered = rest.to_owned();
-                if let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data:")) {
-                    return Some(serde_json::from_str(data.trim()).unwrap());
+            if let Some(end) = self.buffered.windows(2).position(|pair| pair == b"\n\n") {
+                let frame = std::str::from_utf8(&self.buffered[..end]).unwrap();
+                let field = |prefix: &str| {
+                    frame
+                        .lines()
+                        .find_map(|line| line.strip_prefix(prefix))
+                        .map(str::trim)
+                };
+                let event = field("event:");
+                let data = field("data:");
+                let update = if event.is_none() && data.is_none() {
+                    None
+                } else {
+                    assert_eq!(event, Some("update"), "{frame}");
+                    Some(serde_json::from_str(data.unwrap()).unwrap())
+                };
+                self.buffered.drain(..end + 2);
+                if update.is_some() {
+                    return update;
                 }
                 continue;
             }
@@ -1500,7 +1495,7 @@ impl UpdateReader {
                 .expect("question SSE must produce a frame")?
                 .unwrap();
             if let Ok(data) = frame.into_data() {
-                self.buffered.push_str(std::str::from_utf8(&data).unwrap());
+                self.buffered.extend_from_slice(&data);
             }
         }
     }
@@ -1510,6 +1505,7 @@ impl UpdateReader {
         while let Some(frame) = self.next().await {
             frames.push(frame);
         }
+        assert!(self.buffered.is_empty(), "incomplete question event at EOF");
         frames
     }
 }

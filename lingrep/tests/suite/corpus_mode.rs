@@ -62,9 +62,7 @@ fn explicit_cache_and_default_direct_publish_the_same_records() {
 
     // And `corpus build` recognizes what the query published as its own, which
     // is what makes them one artifact rather than two spellings of one.
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let build = crate::support::corpus_build_command(dictionary.path())
         .arg(&root)
         .output()
         .unwrap();
@@ -304,9 +302,7 @@ fn an_inferred_markdown_directory_without_md_files_names_the_plain_text_flag() {
     fs::create_dir(&root).unwrap();
     fs::write(root.join("a.txt"), "猫。\n").unwrap();
 
-    let output = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let output = crate::support::corpus_build_command(dictionary.path())
         .arg(&root)
         .output()
         .unwrap();

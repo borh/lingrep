@@ -48,9 +48,7 @@ fn corpus_build_rejects_retired_encoding_option() {
     let artifact = directory.path().join("corpus.lingcorpus");
     fs::write(&source, "猫。\n").unwrap();
 
-    let output = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let output = crate::support::corpus_build_command(dictionary.path())
         .arg("--output")
         .arg(&artifact)
         .args(["--encoding", "uncompressed"])
@@ -160,15 +158,7 @@ impl PreparedFixture {
         )
         .unwrap();
         let artifact = directory.path().join("corpus.lingcorpus");
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .args(["--output"])
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap();
-        crate::support::assert_success(&build);
+        let build = crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
         assert!(String::from_utf8_lossy(&build.stdout).contains("prepared corpus:"));
         Self {
             _directory: directory,
@@ -294,15 +284,7 @@ impl JsonlEvidenceFixture {
         let no_matches = directory.path().join("no-matches.lx");
         fs::write(&no_matches, "pattern absent := [text=鳥].\n").unwrap();
         let artifact = directory.path().join("evidence.lingcorpus");
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .args(["--output"])
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap();
-        assert_success(&build);
+        crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
 
         Self {
             _directory: directory,
@@ -622,15 +604,7 @@ fn multi_record_jsonl_builds_one_admitted_document_per_record() {
     let patterns = directory.path().join("patterns.lx");
     fs::write(&patterns, "animal := [text in {猫, 犬}].\n").unwrap();
 
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .args(["--output"])
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert_success(&build);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
 
     let documents = lingrep()
         .args(["--json", "corpus", "inspect", "--documents"])
@@ -1350,15 +1324,7 @@ fn direct_oversize_gap_preserves_prepared_ordinals() {
     let source = directory.path().join("sentences.md");
     std::fs::write(&source, "猫。\n犬犬犬。\n鳥。\n").unwrap();
     let artifact = directory.path().join("sentences.lingcorpus");
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert_success(&build);
+    crate::support::build_test_corpus(dictionary.path(), &source, &artifact);
 
     let direct = lingrep()
         .args(["--json", "matches", "--dict-path"])
@@ -1752,15 +1718,7 @@ fn corpus_build_with_explicit_output_never_replaces_an_existing_artifact() {
     let artifact = directory.path().join("explicit.lingcorpus");
     fs::write(&source, "猫。\n").unwrap();
 
-    let first = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&source)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&first);
+    crate::support::build_test_corpus(dictionary.path(), &source, &artifact);
     let manifest = fs::read(artifact.join("manifest.json")).unwrap();
 
     let second = lingrep()
@@ -1830,9 +1788,7 @@ fn corpus_build_without_output_names_a_symlinked_root_as_spelled() {
     let link = link_parent.join("corpus");
     symlink(&real, &link).unwrap();
 
-    let output = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let output = crate::support::corpus_build_command(dictionary.path())
         .arg(&link)
         .output()
         .unwrap();
@@ -1873,9 +1829,7 @@ fn corpus_build_without_output_publishes_where_lingrep_corpus_names_it() {
     let source = directory.path().join("source.md");
     fs::write(&source, "猫。\n").unwrap();
 
-    let output = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let output = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -1912,9 +1866,7 @@ fn corpus_build_without_output_reuses_an_existing_matching_artifact() {
     let source = directory.path().join("source.md");
     fs::write(&source, "猫。\n").unwrap();
 
-    let first = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let first = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -1923,9 +1875,7 @@ fn corpus_build_without_output_reuses_an_existing_matching_artifact() {
     assert_eq!(artifacts.len(), 1);
     let manifest = fs::read(artifacts[0].join("manifest.json")).unwrap();
 
-    let second = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let second = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -1966,9 +1916,7 @@ fn corpus_build_reports_each_retained_siblings_size_and_the_prune_plan_command()
     let source = directory.path().join("work's corpus.md");
     fs::write(&source, "猫。\n").unwrap();
     let build = |profile: &str| {
-        let output = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        let output = crate::support::corpus_build_command(dictionary.path())
             .args(["--profile", profile])
             .arg(&source)
             .output()
@@ -2022,9 +1970,7 @@ fn corpus_build_without_output_keeps_the_old_artifact_when_the_source_changes() 
     let source = directory.path().join("source.md");
     fs::write(&source, "猫。\n").unwrap();
 
-    let first = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let first = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -2034,9 +1980,7 @@ fn corpus_build_without_output_keeps_the_old_artifact_when_the_source_changes() 
     let first_manifest = fs::read(before[0].join("manifest.json")).unwrap();
 
     fs::write(&source, "犬。\n").unwrap();
-    let second = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let second = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -2067,9 +2011,7 @@ fn corpus_build_without_output_refuses_a_canonical_artifact_of_another_identity(
     let source = directory.path().join("source.md");
 
     let build = || {
-        let output = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        let output = crate::support::corpus_build_command(dictionary.path())
             .arg(&source)
             .output()
             .unwrap();
@@ -2089,9 +2031,7 @@ fn corpus_build_without_output_refuses_a_canonical_artifact_of_another_identity(
     fs::rename(&held, &canonical).unwrap();
     let planted = directory_snapshot(&canonical);
 
-    let refused = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let refused = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -2132,9 +2072,7 @@ fn corpus_build_without_output_refuses_a_corrupt_canonical_artifact() {
     let source = directory.path().join("source.md");
     fs::write(&source, "猫。\n").unwrap();
 
-    let first = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let first = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -2144,9 +2082,7 @@ fn corpus_build_without_output_refuses_a_corrupt_canonical_artifact() {
     fs::write(artifact.join("manifest.json"), b"not a manifest").unwrap();
     let tampered = directory_snapshot(&artifact);
 
-    let second = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let second = crate::support::corpus_build_command(dictionary.path())
         .arg(&source)
         .output()
         .unwrap();
@@ -2208,9 +2144,7 @@ fn corpus_build_admits_text_that_normalization_recomposes() {
     let composed_source = write("composed", "がまん。");
 
     let build = |source: &Path, artifact: &Path, normalization: &str| {
-        lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        crate::support::corpus_build_command(dictionary.path())
             .args(["--normalization", normalization])
             .arg("--output")
             .arg(artifact)

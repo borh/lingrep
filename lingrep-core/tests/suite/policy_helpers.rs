@@ -89,11 +89,8 @@ pub(crate) fn tokens_with_pos(tags: &[&str]) -> Vec<TokenInfo> {
 pub(crate) fn tokens_with_orth(words: &[&str]) -> Vec<TokenInfo> {
     words
         .iter()
-        .map(|orth| {
-            let mut token = TokenInfo::default();
-            token.set(TokenAttributeIndex::Orth, (*orth).into());
-            token
-        })
+        .copied()
+        .map(lingrep_core::testing::token)
         .collect()
 }
 
@@ -208,20 +205,7 @@ pub(crate) fn unanchored_matcher() -> CompiledCatalog {
     matcher_for("pattern toiu := [text=という].\n")
 }
 
-/// One bare `Match` over `[start, end)`, for tests about the policy engine's
-/// ordering rather than about recognition.
-pub(crate) fn record(pattern: &str, start: usize, end: usize) -> Match {
-    Match {
-        witnesses: Box::default(),
-        pattern: CompactString::new(pattern),
-        start,
-        end,
-        captures: Box::default(),
-        graph_bindings: Box::default(),
-        interpretations: Box::default(),
-        lexical: None,
-    }
-}
+pub(crate) use crate::support::full_match as record;
 
 /// What `source` publishes over `words`, after policy.
 pub(crate) fn published_records(source: &str, words: &[&str]) -> Vec<Match> {

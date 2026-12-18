@@ -2813,18 +2813,6 @@ pub enum SudachiEditionArg {
     Full,
 }
 
-impl SudachiEditionArg {
-    /// Reads the edition from SudachiDict's file names, `system_<edition>.dic`.
-    fn from_dictionary_file_name(dictionary: &std::path::Path) -> Option<Self> {
-        match dictionary.file_name()?.to_str()? {
-            "system_small.dic" => Some(Self::Small),
-            "system_core.dic" => Some(Self::Core),
-            "system_full.dic" => Some(Self::Full),
-            _ => None,
-        }
-    }
-}
-
 impl From<SudachiEditionArg> for lingrep_core::analysis::SudachiEdition {
     fn from(value: SudachiEditionArg) -> Self {
         match value {
@@ -3210,7 +3198,12 @@ impl Cli {
                     })?;
                     let edition = resources
                         .sudachi_edition
-                        .or_else(|| SudachiEditionArg::from_dictionary_file_name(&dictionary))
+                        .map(lingrep_core::analysis::SudachiEdition::from)
+                        .or_else(|| {
+                            lingrep_core::analysis::SudachiEdition::from_dictionary_file_name(
+                                &dictionary,
+                            )
+                        })
                         .ok_or_else(|| {
                             CliError::InvalidArgs(format!(
                                 "the Sudachi edition cannot be read from the file name {}; \
@@ -3222,7 +3215,7 @@ impl Cli {
                         dictionary,
                         resources: resources.sudachi_resources.clone(),
                         split: resources.sudachi_split.unwrap_or(SudachiSplitArg::C).into(),
-                        edition: edition.into(),
+                        edition,
                     }
                 }
             }

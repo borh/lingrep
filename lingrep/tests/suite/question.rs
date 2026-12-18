@@ -583,16 +583,7 @@ fn a_question_with_several_patterns_answers_for_each() {
     let root = directory.path().join("corpus.md");
     fs::write(&root, "猫と犬。\n").unwrap();
     let artifact = directory.path().join("corpus.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     let source = "pattern cat := [text=猫].\npattern dog := [text=犬].\n";
     let catalog = directory.path().join("animals.lx");
     fs::write(&catalog, source).unwrap();
@@ -825,16 +816,7 @@ fn options_that_change_the_answer_are_rejected_after_the_separator() {
     let root = directory.path().join("corpus.md");
     fs::write(&root, "猫。\n犬。\n").unwrap();
     let artifact = directory.path().join("corpus.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     let file = directory.path().join("question.json");
     let ask = |contrast: bool, options: &[&str]| {
         let mut document = serde_json::json!({
@@ -902,16 +884,7 @@ fn a_question_is_colored_like_its_command() {
     let root = directory.path().join("corpus.md");
     fs::write(&root, "猫。\n犬。\n").unwrap();
     let artifact = directory.path().join("corpus.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     let file = directory.path().join("question.json");
     fs::write(
         &file,

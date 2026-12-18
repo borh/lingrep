@@ -29,9 +29,7 @@ fn artifact_directories(parent: &Path) -> Vec<PathBuf> {
 }
 
 fn build(dictionary: &MiniDictionary, source: &Path) -> PathBuf {
-    let output = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let output = crate::support::corpus_build_command(dictionary.path())
         .arg(source)
         .output()
         .unwrap();
@@ -94,9 +92,7 @@ fn two_readers_over_one_tree_are_a_reader_difference_with_no_analyzer_difference
     fs::write(root.join("a.md"), "猫。\n").unwrap();
 
     for sections in ["references", "references,appendix"] {
-        let output = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        let output = crate::support::corpus_build_command(dictionary.path())
             .args(["--md-exclude-sections", sections])
             .arg(&root)
             .output()
@@ -194,9 +190,7 @@ fn a_directory_source_root_reports_the_realizations_beside_it() {
     // Two readers over one tree: two correct realizations of one directory,
     // which is what `--input-format` and the BCCWJ reader make routine.
     for sections in ["references", "references,appendix"] {
-        let output = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        let output = crate::support::corpus_build_command(dictionary.path())
             .args(["--md-exclude-sections", sections])
             .arg(&root)
             .output()

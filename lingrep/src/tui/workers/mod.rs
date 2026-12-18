@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -12,16 +12,16 @@ use crate::direct_source::MissingRequiredAttribute;
 use crate::tui::cache::{KwicLine, SurfaceEntry};
 use crate::tui::message::ExplorerMessage;
 use crate::tui::paged_store::{DEFAULT_PAGE_ROWS, PagedStore};
-use crate::tui::types::{PatternId, RequestId};
+use crate::tui::types::{Detail, PatternId, RequestId};
 use crate::tui::watcher::PatternWatcher;
 
+mod detail;
 mod kwic;
 mod pattern;
 mod surface;
 
-pub(crate) use kwic::KwicWorker;
+pub(crate) use detail::DetailWorker;
 pub(crate) use pattern::PatternWorker;
-pub(crate) use surface::SurfaceWorker;
 
 enum RenderSinkError {
     Display(MissingRequiredAttribute),
@@ -77,8 +77,33 @@ pub(crate) enum IoJob {
     },
 }
 
+pub(crate) struct Scan {
+    source: String,
+    catalog: OnceLock<Result<lingrep_core::fsm::CompiledCatalog, String>>,
+}
+
+impl Scan {
+    fn new(source: String) -> Arc<Self> {
+        Arc::new(Self {
+            source,
+            catalog: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn matcher(
+        &self,
+        name: &str,
+    ) -> Result<&lingrep_core::fsm::CompiledCatalog, String> {
+        self.catalog
+            .get_or_init(|| crate::tui::compile_catalog_source(name, &self.source))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TaskHandles {
+    scan: Option<Arc<Scan>>,
     pub pattern: Option<TaskHandle>,
     pub surface: Option<TaskHandle>,
     pub kwic: Option<TaskHandle>,
@@ -89,6 +114,27 @@ pub(crate) struct TaskHandles {
 }
 
 impl TaskHandles {
+    pub(crate) fn detail(&mut self, detail: Detail) -> &mut Option<TaskHandle> {
+        match detail {
+            Detail::Surface => &mut self.surface,
+            Detail::Kwic => &mut self.kwic,
+        }
+    }
+
+    pub(crate) fn start_scan(&mut self, source: String) -> Arc<Scan> {
+        Arc::clone(self.scan.insert(Scan::new(source)))
+    }
+
+    pub(crate) fn scan_for(&self, source: String) -> Arc<Scan> {
+        // Pending or failed submissions must not block a draft or supply its diagnostics.
+        match &self.scan {
+            Some(scan) if scan.source == source && matches!(scan.catalog.get(), Some(Ok(_))) => {
+                Arc::clone(scan)
+            }
+            _ => Scan::new(source),
+        }
+    }
+
     /// Cancels a worker and keeps its thread for [`Self::shutdown`].
     pub(crate) fn cancel(&mut self, handle: TaskHandle) {
         handle.cancel.cancel();
@@ -245,6 +291,60 @@ impl Drop for WatcherGuard {
 mod tests {
     use super::*;
 
+    #[test]
+    fn detail_catalog_is_the_submitted_scan_and_survives_replacement() {
+        let mut handles = TaskHandles::default();
+        let source = "p := [text=犬].";
+        let first = handles.start_scan(source.into());
+        let compiled = first.matcher("tui-worker.lx").unwrap();
+        let detail = handles.scan_for(source.into());
+        assert!(std::ptr::eq(compiled, detail.matcher("tui.lx").unwrap()));
+        let draft = handles.scan_for("bad draft".into());
+        assert!(matches!(draft.matcher("tui.lx"), Err(message) if message.contains("tui.lx")));
+        assert!(Arc::ptr_eq(&first, &handles.scan_for(source.into())));
+        let next = handles.start_scan("p := [text=猫].".into());
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert!(!Arc::ptr_eq(&first, &handles.scan_for(source.into())));
+        assert!(std::ptr::eq(compiled, detail.matcher("tui.lx").unwrap()));
+    }
+
+    #[test]
+    fn detail_workers_report_one_failure_for_missing_input_or_exhausted_storage() {
+        use crate::tui::types::ErrorCode;
+        for expected in [None, Some(ErrorCode::CacheError)] {
+            let (dir, execution) = crate::interactive_execution::direct_test_execution("猫。\n");
+            let budget = execution.temp_budget();
+            let _reservation = if expected.is_some() {
+                Some(budget.reserve(budget.snapshot().limit_bytes()).unwrap())
+            } else {
+                drop(dir);
+                None
+            };
+            for detail in [Detail::Surface, Detail::Kwic] {
+                let (tx, rx) = crossbeam_channel::unbounded();
+                DetailWorker {
+                    detail,
+                    request_id: RequestId(5),
+                    pattern_id: PatternId(6),
+                    pattern_name: "p".into(),
+                    scan: Scan::new("p := [text=猫].".into()),
+                    execution: execution.clone(),
+                }
+                .spawn(tx)
+                .thread
+                .join()
+                .unwrap();
+                let messages = rx.try_iter().collect::<Vec<_>>();
+                assert!(
+                    matches!(messages.as_slice(),
+                        [ExplorerMessage::DetailFailed { detail: failed, request_id: RequestId(5), pattern_id: PatternId(6), code, .. }] if *failed == detail && *code==expected
+                    ),
+                    "{messages:?}"
+                );
+            }
+        }
+    }
+
     fn entries(directory: &std::path::Path) -> Vec<PathBuf> {
         let mut entries = std::fs::read_dir(directory)
             .unwrap()
@@ -267,23 +367,20 @@ mod tests {
         let temporary = std::env::temp_dir();
         let before = entries(&temporary);
         let (tx, rx) = crossbeam_channel::bounded(64);
+        let spawn = |detail, request_id| {
+            DetailWorker {
+                detail,
+                request_id,
+                pattern_id: PatternId(1),
+                pattern_name: "p".into(),
+                scan: Scan::new("p := [text=犬].".into()),
+                execution: Arc::clone(&execution),
+            }
+            .spawn(tx.clone())
+        };
         let mut handles = TaskHandles {
-            surface: Some(SurfaceWorker::spawn(
-                RequestId(1),
-                PatternId(1),
-                "p".into(),
-                "p := [text=犬].".into(),
-                Arc::clone(&execution),
-                tx.clone(),
-            )),
-            kwic: Some(KwicWorker::spawn(
-                RequestId(2),
-                PatternId(1),
-                "p".into(),
-                "p := [text=犬].".into(),
-                Arc::clone(&execution),
-                tx.clone(),
-            )),
+            surface: Some(spawn(Detail::Surface, RequestId(1))),
+            kwic: Some(spawn(Detail::Kwic, RequestId(2))),
             ..TaskHandles::default()
         };
         // A spill directory for the surface tally, and the KWIC store's data
@@ -305,5 +402,31 @@ mod tests {
             quit.elapsed()
         );
         drop(corpus);
+    }
+
+    #[test]
+    fn kwic_scan_over_a_conllu_root_renders_token_surfaces() {
+        let worker = DetailWorker {
+            detail: Detail::Kwic,
+            request_id: RequestId(10),
+            pattern_id: PatternId(5),
+            pattern_name: "subject".into(),
+            scan: Scan::new("subject := [text=子ども & dep.rel=nsubj].".into()),
+            execution: crate::interactive_execution::conllu_test_execution(),
+        };
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        worker.spawn(tx).thread.join().unwrap();
+        let messages = rx.try_iter().collect::<Vec<_>>();
+
+        let [ExplorerMessage::KwicFinished { result, .. }] = messages.as_slice() else {
+            panic!("expected one completed KWIC result, got {messages:?}");
+        };
+        let lines = result
+            .window
+            .iter()
+            .map(|line| (line.pre.as_str(), line.key.as_str(), line.post.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [("新聞を", "子ども", "が読む")]);
     }
 }

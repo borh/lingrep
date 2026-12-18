@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{self, BufReader, Read},
+    io::{self, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
 };
@@ -23,7 +23,7 @@ use lingrep_core::{
 use lingrep_corpus::build_window::{BuildEntry, read_build_window, replay_build_window};
 use lingrep_corpus::{
     AdmissionIdentity, AnalysisIdentity, AnalysisInputs, BuildConfig, CorpusArtifact,
-    CorpusBuilder, CorpusError, DictionaryFingerprint, IdentityError, ObservedSources,
+    CorpusBuilder, CorpusError, DictionaryFingerprint, HashingReader, ObservedSources,
     PreparedTokenReader, ProvenanceView, ReaderIdentity, SiblingScan, SourceObservation,
     TrustClass, artifact_bytes, canonical_artifact_path, containing_directory,
     derive_analysis_identity, foreign_entries, format_identity, is_older_format,
@@ -765,47 +765,6 @@ impl CorpusRuntimeInvalidator {
     }
 }
 
-struct HashingReader<R> {
-    reader: R,
-    observation: SourceObservation,
-    ended: bool,
-}
-
-impl<R: Read> HashingReader<R> {
-    fn new(
-        reader: R,
-        observation: SourceObservation,
-        logical_name: &str,
-    ) -> Result<Self, IdentityError> {
-        observation.begin_source(logical_name)?;
-        Ok(Self {
-            reader,
-            observation,
-            ended: false,
-        })
-    }
-}
-
-impl<R: Read> Read for HashingReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return self.reader.read(buffer);
-        }
-        let read = self.reader.read(buffer)?;
-        if read == 0 {
-            if !self.ended {
-                self.observation.end_source().map_err(io::Error::other)?;
-                self.ended = true;
-            }
-        } else {
-            self.observation
-                .update_source_bytes(&buffer[..read])
-                .map_err(io::Error::other)?;
-        }
-        Ok(read)
-    }
-}
-
 #[derive(Clone, Default)]
 struct DiscoveredDocuments(Arc<StdMutex<VecDeque<SourceDocument>>>);
 
@@ -870,7 +829,8 @@ impl ArtifactCorpusEvents {
     ) -> io::Result<Box<dyn Iterator<Item = io::Result<CorpusEvent>> + Send>> {
         let file = File::open(&document.path)?;
         let reader = HashingReader::new(file, self.observation.clone(), &document.logical_name)
-            .map_err(io::Error::other)?;
+            .map_err(io::Error::other)?
+            .with_identity_error_kind(io::ErrorKind::Other);
         let (reader, _) = BoundedRecordReader::new(
             BufReader::new(reader),
             self.max_record_bytes,

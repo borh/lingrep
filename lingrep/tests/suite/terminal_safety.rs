@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 
 use lingrep::output::{KwicLine, format_kwic_aligned_line, sanitize_terminal};
 
-use crate::support::{lingrep, lingrep_std, parse_jsonl};
+use crate::support::{lingrep_std, parse_jsonl};
 
 #[test]
 fn terminal_controls_are_visible_before_width_measurement() {
@@ -77,15 +77,7 @@ fn prepared_jsonl_output_failure_after_a_committed_record_is_typed() {
         let patterns = directory.path().join("patterns.lx");
         fs::write(&patterns, "pattern cat := [text=猫].\n").unwrap();
         let artifact = directory.path().join("corpus.lingcorpus");
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&corpus)
-            .output()
-            .unwrap();
-        crate::support::assert_success(&build);
+        crate::support::build_test_corpus(dictionary.path(), &corpus, &artifact);
 
         let mut child = lingrep_std()
             .args(["--json", "matches", "--patterns"])

@@ -20,6 +20,29 @@ impl MiniDictionary {
         let directory = tempfile::tempdir().expect("create miniature dictionary directory");
         let path = directory.path().join("mini.dic");
         let compressed_path = directory.path().join("mini.dic.zst");
+        static CONTENTS: std::sync::LazyLock<(Vec<u8>, Vec<u8>)> =
+            std::sync::LazyLock::new(MiniDictionary::serialize);
+        let (bytes, compressed) = &*CONTENTS;
+        std::fs::write(&path, bytes).expect("write miniature dictionary");
+        std::fs::write(&compressed_path, compressed).expect("write compressed dictionary");
+
+        for artifact in [&path, &compressed_path] {
+            let mut permissions = std::fs::metadata(artifact)
+                .expect("read miniature dictionary metadata")
+                .permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(artifact, permissions)
+                .expect("mark miniature dictionary read-only");
+        }
+
+        Self {
+            _directory: directory,
+            path,
+            compressed_path,
+        }
+    }
+
+    fn serialize() -> (Vec<u8>, Vec<u8>) {
         let lexicon = concat!(
             "猫,0,0,1,名詞,普通名詞,一般,*,*,*,ネコ,猫,猫,ネコ,猫,ネコ,和,*,*\n",
             "犬,0,0,1,名詞,普通名詞,一般,*,*,*,イヌ,犬\n",
@@ -60,25 +83,9 @@ impl MiniDictionary {
         dictionary
             .write(&mut bytes)
             .expect("serialize miniature dictionary");
-        std::fs::write(&path, &bytes).expect("write miniature dictionary");
         let compressed =
             zstd::stream::encode_all(bytes.as_slice(), 0).expect("compress miniature dictionary");
-        std::fs::write(&compressed_path, compressed).expect("write compressed dictionary");
-
-        for artifact in [&path, &compressed_path] {
-            let mut permissions = std::fs::metadata(artifact)
-                .expect("read miniature dictionary metadata")
-                .permissions();
-            permissions.set_readonly(true);
-            std::fs::set_permissions(artifact, permissions)
-                .expect("mark miniature dictionary read-only");
-        }
-
-        Self {
-            _directory: directory,
-            path,
-            compressed_path,
-        }
+        (bytes, compressed)
     }
 
     /// Borrow the serialized dictionary path for a runtime or child process.

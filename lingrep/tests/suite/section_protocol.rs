@@ -206,15 +206,7 @@ impl AgreementFixture {
         )
         .unwrap();
         let artifact = directory.path().join("agreement.lingcorpus");
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap();
-        crate::support::assert_success(&build);
+        crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
         Self {
             _directory: directory,
             root,
@@ -660,9 +652,7 @@ fn prepared_artifact(
         fs::write(root.join(file), contents).unwrap();
     }
     let artifact = directory.join(format!("{name}.lingcorpus"));
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let build = crate::support::corpus_build_command(dictionary.path())
         .arg("--output")
         .arg(&artifact)
         .arg(root.join(input))

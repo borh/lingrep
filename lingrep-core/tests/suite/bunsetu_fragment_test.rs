@@ -2,7 +2,8 @@
 //! the guide and run over GiNZA's `BunsetuBILabel` values for the sentence the
 //! guide describes.
 
-use lingrep_core::fsm::{Capture, CompileLimits, Match, PatternSource, compile_catalog};
+use crate::support::matched;
+use lingrep_core::fsm::{CompileLimits, PatternSource, compile_catalog};
 use lingrep_core::token_match::{
     AttributeKey, AttributeKind, BoundTokenSentence, SchemaAttribute, TokenSchema,
 };
@@ -18,27 +19,6 @@ fn guide_catalog() -> String {
         .split_once("```")
         .expect("the BUNSETU block is closed");
     format!("fragment BUNSETU{body}")
-}
-
-fn matched(pattern: &str, start: usize, end: usize, captures: &[(&str, usize, usize)]) -> Match {
-    Match {
-        witnesses: Box::default(),
-        pattern: pattern.into(),
-        start,
-        end,
-        captures: captures
-            .iter()
-            .map(|(name, start, end)| Capture {
-                name: (*name).into(),
-                path: format!("{pattern}/{name}").into(),
-                start: *start,
-                end: *end,
-            })
-            .collect(),
-        graph_bindings: Box::default(),
-        interpretations: Box::default(),
-        lexical: None,
-    }
 }
 
 #[test]

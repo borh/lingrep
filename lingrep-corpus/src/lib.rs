@@ -98,9 +98,9 @@ pub use error::CorpusError;
 pub use exclusions::SentenceExclusions;
 pub mod scope_resolution;
 pub use identity::{
-    AdmissionIdentity, AnalysisIdentity, AnalysisInputs, DictionaryFingerprint, IdentityError,
-    ObservedSources, ReaderIdentity, SourceIdentity, SourceObservation, TokenSchemaIdentity,
-    derive_analysis_identity,
+    AdmissionIdentity, AnalysisIdentity, AnalysisInputs, DictionaryFingerprint, HashingReader,
+    IdentityError, ObservedSources, ReaderIdentity, SourceIdentity, SourceObservation,
+    TokenSchemaIdentity, derive_analysis_identity,
 };
 pub use lingrep_core::corpus::{DocumentId, SentenceId};
 pub use lingrep_core::execution::SentenceLocation;

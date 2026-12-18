@@ -2,125 +2,29 @@ use std::cmp::Ordering;
 use std::io;
 use std::sync::Arc;
 
-use crate::tui::types::ErrorCode;
-use crossbeam_channel::Sender;
-use lingrep_core::execution::{
-    CancellationFlag, ExecutionError, MatchSink, RunOutcome, SentenceLocation, SinkControl,
-};
+use lingrep_core::execution::{CancellationFlag, MatchSink, SentenceLocation, SinkControl};
 use lingrep_core::fsm::Match;
 use lingrep_core::spill::{SortedRunCounts, SpillPolicy};
 use serde::{Deserialize, Serialize};
 
-use super::{RenderSinkError, TaskHandle};
+use super::RenderSinkError;
 use crate::direct_source::matched_surface;
-use crate::interactive_execution::InteractiveExecution;
-use crate::tui::cache::{PagedResult, SurfaceEntry};
-use crate::tui::message::ExplorerMessage;
+use crate::tui::cache::SurfaceEntry;
 use crate::tui::paged_store::{PagedStore, PagedStoreWriter};
-use crate::tui::types::{PatternId, RequestId};
-
-pub(crate) struct SurfaceWorker {
-    request_id: RequestId,
-    pattern_id: PatternId,
-    pattern_name: String,
-    pattern_text: String,
-    execution: Arc<InteractiveExecution>,
-    cancel: CancellationFlag,
-}
-
-impl SurfaceWorker {
-    pub(crate) fn spawn(
-        request_id: RequestId,
-        pattern_id: PatternId,
-        pattern_name: String,
-        pattern_text: String,
-        execution: Arc<InteractiveExecution>,
-        tx: Sender<ExplorerMessage>,
-    ) -> TaskHandle {
-        TaskHandle::spawn(request_id, move |cancel| {
-            Self {
-                request_id,
-                pattern_id,
-                pattern_name,
-                pattern_text,
-                execution,
-                cancel,
-            }
-            .run(tx);
-        })
-    }
-
-    pub(crate) fn run(self, tx: Sender<ExplorerMessage>) {
-        let matcher = match crate::tui::compile_catalog_source("tui.lx", &self.pattern_text) {
-            Ok(matcher) => matcher,
-            Err(error) => {
-                let _ = tx.send(ExplorerMessage::SurfaceFailed {
-                    request_id: self.request_id,
-                    pattern_id: self.pattern_id,
-                    code: Some(ErrorCode::PatternError),
-                    error,
-                });
-                return;
-            }
-        };
-        let budget = self.execution.temp_budget();
-        let mut sink = match SurfaceSink::new(self.pattern_name, budget.clone()) {
-            Ok(sink) => sink,
-            Err(error) => {
-                send_failure(&tx, self.request_id, self.pattern_id, error);
-                return;
-            }
-        };
-        let result =
-            self.execution
-                .execute(&matcher, &self.cancel, &mut sink, &mut |_progress, _| {});
-        match result {
-            Ok(RunOutcome::Completed(_)) => {
-                match sink
-                    .finish(budget, &self.cancel)
-                    .and_then(PagedResult::load_initial)
-                {
-                    Ok(result) => {
-                        let _ = tx.send(ExplorerMessage::SurfaceFinished {
-                            request_id: self.request_id,
-                            pattern_id: self.pattern_id,
-                            result,
-                        });
-                    }
-                    Err(_) if self.cancel.is_cancelled() => {
-                        send_cancelled(&tx, self.request_id, self.pattern_id);
-                    }
-                    Err(error) => send_failure(&tx, self.request_id, self.pattern_id, error),
-                }
-            }
-            Ok(RunOutcome::Cancelled(_)) => {
-                send_cancelled(&tx, self.request_id, self.pattern_id);
-            }
-            Err(crate::error::CliError::Execution(ExecutionError::SinkIo(error))) => {
-                send_failure(&tx, self.request_id, self.pattern_id, error);
-            }
-            Err(error) => {
-                let _ = tx.send(ExplorerMessage::SurfaceFailed {
-                    request_id: self.request_id,
-                    pattern_id: self.pattern_id,
-                    code: None,
-                    error: error.to_string(),
-                });
-            }
-        }
-    }
-}
 
 const MAX_BUFFERED_SURFACES: usize = 4_096;
 const MERGE_FAN_IN: usize = 16;
 
-struct SurfaceSink {
+pub(super) struct SurfaceSink {
     pattern: String,
     counts: SortedRunCounts<String>,
 }
 
 impl SurfaceSink {
-    fn new(pattern: String, budget: Arc<lingrep_core::spill::TempBudget>) -> io::Result<Self> {
+    pub(super) fn new(
+        pattern: String,
+        budget: Arc<lingrep_core::spill::TempBudget>,
+    ) -> io::Result<Self> {
         Ok(Self {
             pattern,
             counts: SortedRunCounts::with_policy(
@@ -136,7 +40,7 @@ impl SurfaceSink {
 
     /// Orders the tallied forms into a paged store, failing once `cancel`
     /// is set.
-    fn finish(
+    pub(super) fn finish(
         self,
         budget: Arc<lingrep_core::spill::TempBudget>,
         cancel: &CancellationFlag,
@@ -202,29 +106,6 @@ impl Ord for SurfaceOrder {
             .cmp(&self.count)
             .then_with(|| self.form.as_bytes().cmp(other.form.as_bytes()))
     }
-}
-
-fn send_cancelled(tx: &Sender<ExplorerMessage>, request_id: RequestId, pattern_id: PatternId) {
-    let _ = tx.send(ExplorerMessage::SurfaceFailed {
-        request_id,
-        pattern_id,
-        code: Some(ErrorCode::Cancelled),
-        error: "Processing cancelled".into(),
-    });
-}
-
-fn send_failure(
-    tx: &Sender<ExplorerMessage>,
-    request_id: RequestId,
-    pattern_id: PatternId,
-    error: io::Error,
-) {
-    let _ = tx.send(ExplorerMessage::SurfaceFailed {
-        request_id,
-        pattern_id,
-        code: (error.kind() == io::ErrorKind::StorageFull).then_some(ErrorCode::CacheError),
-        error: error.to_string(),
-    });
 }
 
 impl MatchSink for SurfaceSink {
@@ -329,57 +210,5 @@ mod tests {
         cancel.cancel();
         assert!(sink.finish(budget.clone(), &cancel).is_err());
         assert_eq!(budget.used_bytes(), 0);
-    }
-
-    #[test]
-    fn temporary_exhaustion_is_a_typed_cache_failure_without_completion() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        send_failure(
-            &tx,
-            RequestId(5),
-            PatternId(6),
-            io::Error::new(io::ErrorKind::StorageFull, "temporary budget exhausted"),
-        );
-        let messages = rx.try_iter().collect::<Vec<_>>();
-        assert!(matches!(
-            messages.as_slice(),
-            [ExplorerMessage::SurfaceFailed {
-                request_id: RequestId(5),
-                pattern_id: PatternId(6),
-                code: Some(ErrorCode::CacheError),
-                ..
-            }]
-        ));
-    }
-
-    #[test]
-    fn new_surface_worker_emits_failure_not_completion() {
-        let (directory, execution) = crate::interactive_execution::direct_test_execution("猫。\n");
-        drop(directory);
-        let worker = SurfaceWorker {
-            request_id: RequestId(9),
-            pattern_id: PatternId(4),
-            pattern_name: "p".into(),
-            pattern_text: "p := [text=猫].".into(),
-            execution,
-            cancel: CancellationFlag::new(),
-        };
-        let (tx, rx) = crossbeam_channel::unbounded();
-
-        worker.run(tx);
-        let messages = rx.try_iter().collect::<Vec<_>>();
-
-        assert!(messages.iter().any(|message| matches!(
-            message,
-            ExplorerMessage::SurfaceFailed {
-                request_id: RequestId(9),
-                ..
-            }
-        )));
-        assert!(
-            !messages
-                .iter()
-                .any(|message| matches!(message, ExplorerMessage::SurfaceFinished { .. }))
-        );
     }
 }

@@ -1,22 +1,17 @@
 #![allow(clippy::panic, clippy::unwrap_used)]
 
+use crate::support::full_match;
 use lingrep_core::fsm::{
     CompileLimits, ContextSegment, ContextWindow, DiagnosticCode, LookaroundContext,
     LookaroundReach, LookaroundScope, Match, PatternSource, compile_catalog,
 };
-use lingrep_core::token_match::{TokenAttributeIndex, TokenInfo};
+use lingrep_core::testing::token;
+use lingrep_core::token_match::TokenInfo;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 fn tokens(texts: &[&str]) -> Vec<TokenInfo> {
-    texts
-        .iter()
-        .map(|text| {
-            let mut token = TokenInfo::default();
-            token.set(TokenAttributeIndex::Orth, (*text).into());
-            token
-        })
-        .collect()
+    texts.iter().copied().map(token).collect()
 }
 
 fn compile(source: &str) -> lingrep_core::fsm::CompiledCatalog {
@@ -47,52 +42,20 @@ fn document<'a>(
     }
 }
 
-fn named(matches: Vec<Match>, name: &str) -> Vec<Match> {
-    matches
-        .into_iter()
-        .filter(|matched| matched.pattern == name)
-        .map(|mut matched| {
-            matched.pattern = "_".into();
-            matched
-        })
-        .collect()
-}
-
-fn spans_in_context(
+fn matches_in_context(
     source: &str,
     sentence: &[&str],
     before: &[&[&str]],
     after: &[&[&str]],
-) -> Vec<(usize, usize)> {
+) -> Vec<Match> {
     let before: Vec<_> = before.iter().map(|texts| tokens(texts)).collect();
     let after: Vec<_> = after.iter().map(|texts| tokens(texts)).collect();
     let sentence = tokens(sentence);
     let context = document(whole(&before), whole(&after));
-    compile(source)
-        .find_matches_in_context(sentence.as_slice(), &context)
-        .into_iter()
-        .map(|matched| (matched.start, matched.end))
-        .collect()
+    compile(source).find_matches_in_context(sentence.as_slice(), &context)
 }
-
-const BODIES: [&str; 3] = [
-    "[text=a] [text=b]?",
-    "[text=a] | [text=b] [text=b]",
-    "[text=b]{2,3}",
-];
-const FORMS: [&str; 4] = [
-    "followed_by",
-    "not_followed_by",
-    "preceded_by",
-    "not_preceded_by",
-];
 
 fn sentence_strategy() -> impl Strategy<Value = Vec<TokenInfo>> {
-    prop::collection::vec(prop::sample::select(vec!["x", "a", "b"]), 0..4)
-        .prop_map(|texts| tokens(&texts))
-}
-
-fn skipping_sentence_strategy() -> impl Strategy<Value = Vec<TokenInfo>> {
     prop::collection::vec(prop::sample::select(vec!["x", "a", "b", "s"]), 0..5)
         .prop_map(|texts| tokens(&texts))
 }
@@ -117,71 +80,47 @@ fn joined_within_reach(
 
 proptest! {
     #[test]
-    fn a_document_lookaround_matches_as_over_the_joined_sentences(
+    fn document_lookaround_agrees_with_joined_context_and_keeps_local_matches(
         before in prop::collection::vec(sentence_strategy(), 0..3),
         sentence in sentence_strategy(),
         after in prop::collection::vec(sentence_strategy(), 0..3),
-        body in prop::sample::select(BODIES.to_vec()),
-        form in prop::sample::select(FORMS.to_vec()),
+        (body, width) in prop::sample::select(vec![
+            ("[text=a] [text=b]?", 2), ("[text=a] | [text=b] [text=b]", 2), ("[text=b]{2,3}", 3),
+        ]),
+        negative in any::<bool>(),
+        skip in any::<bool>(),
     ) {
-        let source = format!(
-            "pattern local := [text=x] {form}({body}).\n\
-             pattern scoped := [text=x] {form}({body}, within=document)."
-        );
-        let matcher = compile(&source);
         let context = document(whole(&before), whole(&after));
-        let in_context = matcher.find_matches_in_context(sentence.as_slice(), &context);
-
-        let offset: usize = before.iter().map(Vec::len).sum();
-        let joined: Vec<TokenInfo> =
-            before.iter().chain([&sentence]).chain(&after).flatten().cloned().collect();
-        let expected: Vec<Match> = named(matcher.find_matches(joined.as_slice()), "local")
-            .into_iter()
-            .filter(|matched| matched.start >= offset && matched.end <= offset + sentence.len())
-            .map(|mut matched| {
-                matched.start -= offset;
-                matched.end -= offset;
-                matched
-            })
-            .collect();
-        prop_assert_eq!(named(in_context.clone(), "scoped"), expected);
-        prop_assert_eq!(
-            named(in_context, "local"),
-            named(matcher.find_matches(sentence.as_slice()), "local")
-        );
-    }
-}
-
-proptest! {
-    #[test]
-    fn a_skipping_document_lookaround_matches_as_over_the_sentences_within_its_reach(
-        before in prop::collection::vec(skipping_sentence_strategy(), 0..3),
-        sentence in skipping_sentence_strategy(),
-        after in prop::collection::vec(skipping_sentence_strategy(), 0..3),
-        body in prop::sample::select(BODIES.to_vec()),
-        form in prop::sample::select(FORMS.to_vec()),
-    ) {
-        let source = format!(
-            "test s := text=s.\n\
-             skip: @s\npattern local := [text=x] {form}({body}).\n\
-             skip: @s\npattern scoped := [text=x] {form}({body}, within=document)."
-        );
-        let matcher = compile(&source);
-        let reach = matcher.lookaround_reach()[&LookaroundScope::Document];
-        let context = document(whole(&before), whole(&after));
-        let in_context = matcher.find_matches_in_context(sentence.as_slice(), &context);
-
-        let (joined, offset) = joined_within_reach(&before, &sentence, &after, reach);
-        let expected: Vec<Match> = named(matcher.find_matches(joined.as_slice()), "local")
-            .into_iter()
-            .filter(|matched| matched.start >= offset && matched.end <= offset + sentence.len())
-            .map(|mut matched| {
-                matched.start -= offset;
-                matched.end -= offset;
-                matched
-            })
-            .collect();
-        prop_assert_eq!(named(in_context, "scoped"), expected);
+        let prefix = if negative { "not_" } else { "" };
+        let skip_rule = if skip { "skip: @s\n" } else { "" };
+        for backward in [true, false] {
+            let expression = |scope: &str| if backward {
+                format!("{prefix}preceded_by({body}{scope}) [text=x]")
+            } else {
+                format!("[text=x] {prefix}followed_by({body}{scope})")
+            };
+            let source = format!(
+                "test s := text=s.\n{skip_rule}local := {}.\n{skip_rule}scoped := {}.",
+                expression(""), expression(", within=document")
+            );
+            let matcher = compile(&source);
+            let reach = if backward {
+                LookaroundReach { before: width, after: 0 }
+            } else {
+                LookaroundReach { before: 0, after: width }
+            };
+            prop_assert_eq!(matcher.lookaround_reach()[&LookaroundScope::Document], reach);
+            let (joined, offset) = joined_within_reach(&before, &sentence, &after, reach);
+            let mut expected: Vec<_> = matcher.find_matches(&sentence).into_iter()
+                .filter(|m| m.pattern == "local").collect();
+            for m in matcher.find_matches(&joined) {
+                if m.pattern == "local" && m.start >= offset && m.end <= offset + sentence.len() {
+                    expected.push(full_match("scoped", m.start - offset, m.end - offset));
+                }
+            }
+            expected.sort_by(|a, b| (a.start, &a.pattern).cmp(&(b.start, &b.pattern)));
+            prop_assert_eq!(matcher.find_matches_in_context(sentence.as_slice(), &context), expected, "{}", source);
+        }
     }
 }
 
@@ -197,10 +136,10 @@ fn under_skip_the_reach_is_the_body_width_and_skipped_context_tokens_count_towar
         }
     );
     assert_eq!(
-        spans_in_context(source, &["s", "a"], &[&["p"]], &[]),
-        [(1, 2)]
+        matches_in_context(source, &["s", "a"], &[&["p"]], &[]),
+        [full_match("p", 1, 2)]
     );
-    assert_eq!(spans_in_context(source, &["a"], &[&["p", "s"]], &[]), []);
+    assert_eq!(matches_in_context(source, &["a"], &[&["p", "s"]], &[]), []);
 }
 
 #[test]
@@ -209,30 +148,48 @@ fn under_skip_sentence_anchors_in_a_scoped_body_step_over_skipped_tokens() {
     let followed =
         format!("{skip}pattern p := [text=x] followed_by($ [text=a] [text=b]?, within=document).");
     assert_eq!(
-        spans_in_context(&followed, &["x"], &[], &[&["s", "a"]]),
-        [(0, 1)]
+        matches_in_context(&followed, &["x"], &[], &[&["s", "a"]]),
+        [full_match("p", 0, 1)]
     );
-    assert_eq!(spans_in_context(&followed, &["x"], &[], &[&["b", "a"]]), []);
+    assert_eq!(
+        matches_in_context(&followed, &["x"], &[], &[&["b", "a"]]),
+        []
+    );
 
     let preceded = format!(
         "{skip}pattern p := preceded_by(^ [text=b]? [text=x] $, within=document) [text=a]."
     );
     assert_eq!(
-        spans_in_context(&preceded, &["a"], &[&["x", "s"]], &[]),
-        [(0, 1)]
+        matches_in_context(&preceded, &["a"], &[&["x", "s"]], &[]),
+        [full_match("p", 0, 1)]
     );
-    assert_eq!(spans_in_context(&preceded, &["a"], &[&["x", "b"]], &[]), []);
+    assert_eq!(
+        matches_in_context(&preceded, &["a"], &[&["x", "b"]], &[]),
+        []
+    );
 }
 
 #[test]
 fn sentence_anchors_in_a_scoped_body_hold_at_the_neighbouring_sentence_boundaries() {
     let followed = "pattern p := [text=x] followed_by($ [text=a], within=document).";
-    assert_eq!(spans_in_context(followed, &["x"], &[], &[&["a"]]), [(0, 1)]);
-    assert_eq!(spans_in_context(followed, &["x", "b"], &[], &[&["a"]]), []);
+    assert_eq!(
+        matches_in_context(followed, &["x"], &[], &[&["a"]]),
+        [full_match("p", 0, 1)]
+    );
+    assert_eq!(
+        matches_in_context(followed, &["x", "b"], &[], &[&["a"]]),
+        []
+    );
 
     let preceded = "pattern p := preceded_by(^ [text=x], within=document) [text=a].";
-    assert_eq!(spans_in_context(preceded, &["a"], &[&["x"]], &[]), [(0, 1)]);
-    assert_eq!(spans_in_context(preceded, &["a"], &[&["b", "x"]], &[]), []);
+    assert_eq!(
+        matches_in_context(preceded, &["a"], &[&["x"]], &[]),
+        [full_match("p", 0, 1)]
+    );
+    assert_eq!(
+        matches_in_context(preceded, &["a"], &[&["b", "x"]], &[]),
+        []
+    );
 }
 
 #[test]
@@ -254,8 +211,11 @@ fn a_segment_cut_inside_its_sentence_has_no_anchor_at_the_cut() {
 #[test]
 fn a_scope_without_a_window_matches_sentence_locally() {
     let source = "pattern p := [text=x] followed_by([text=a], within=paragraph).";
-    assert_eq!(spans_in_context(source, &["x"], &[], &[&["a"]]), []);
-    assert_eq!(spans_in_context(source, &["x", "a"], &[], &[]), [(0, 1)]);
+    assert_eq!(matches_in_context(source, &["x"], &[], &[&["a"]]), []);
+    assert_eq!(
+        matches_in_context(source, &["x", "a"], &[], &[]),
+        [full_match("p", 0, 1)]
+    );
 }
 
 #[test]

@@ -10,8 +10,8 @@ use lingrep_cli_common::external_analyzer::ExternalPlan;
 use lingrep_core::{
     analysis::{
         AnalyzerDescriptor, AnalyzerPlan, AnalyzerSession, ExtractionProfile, InputUnitId,
-        NormalizationPolicy, SegmentationMode, SudachiConfig, SudachiEdition, SudachiPlan,
-        SudachiResources, SudachiSplit, TextUnit, TextUnitKind, VibratoPlan,
+        NormalizationPolicy, SegmentationMode, SudachiEdition, SudachiPlan, SudachiResources,
+        SudachiSplit, TextUnit, TextUnitKind, VibratoPlan,
     },
     execution::CancellationFlag,
     token_match::{BoundProjection, BoundTokenSentence, TokenSchema},
@@ -369,21 +369,12 @@ impl LiveSampleAnalyzer {
         mode: SampleMode,
         worker: SampleWorker,
     ) -> Result<Self, String> {
-        let edition = match dictionary.file_name().and_then(std::ffi::OsStr::to_str) {
-            Some("system_small.dic") => SudachiEdition::Small,
-            Some("system_core.dic") => SudachiEdition::Core,
-            Some("system_full.dic") => SudachiEdition::Full,
-            _ => return Err("the Sudachi dictionary must be named system_small.dic, system_core.dic, or system_full.dic".to_owned()),
-        };
+        let edition = SudachiEdition::from_dictionary_file_name(dictionary)
+            .ok_or("the Sudachi dictionary must be named system_small.dic, system_core.dic, or system_full.dic")?;
         let resources = resources.map_or(SudachiResources::BuiltIn, SudachiResources::directory);
-        let (dictionary_digest, resource_digest) =
-            SudachiConfig::content_digests(dictionary, &resources)
-                .map_err(|error| error.to_string())?;
-        let config = SudachiConfig::new(
+        let plan = SudachiPlan::open(
             dictionary,
             resources,
-            dictionary_digest,
-            resource_digest,
             edition,
             split,
             mode.profile,
@@ -391,7 +382,6 @@ impl LiveSampleAnalyzer {
             mode.normalization,
         )
         .map_err(|error| error.to_string())?;
-        let plan = SudachiPlan::load(config).map_err(|error| error.to_string())?;
         Self::new(
             format!("Sudachi {split:?}"),
             Plan::Sudachi(Box::new(plan)),

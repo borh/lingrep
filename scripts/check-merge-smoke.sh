@@ -26,12 +26,7 @@ common=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo/ flake.nix flake.lock n
 
 if changed "${common[@]}" lingrep/ lingrep-web/ patterns/ scripts/run_lingrep_web_layout_e2e.sh \
     scripts/cargo-test-selected.py scripts/run-cargo-test.py; then
-    echo "Checking two browser workflows before merge"
-    for scenario in \
-        frequency_e2e_test::frequency_view_round_trips_its_address_and_keeps_labels_distinct \
-        query_library_e2e_test::query_library_uses_real_indexeddb_and_enhanced_editor; do
-        scripts/run_lingrep_web_layout_e2e.sh --exact "$scenario"
-    done
+    scripts/run_lingrep_web_layout_e2e.sh --smoke
 fi
 
 if changed "${common[@]}" python/lingrep/; then

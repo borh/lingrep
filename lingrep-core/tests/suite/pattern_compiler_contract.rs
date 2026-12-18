@@ -10,6 +10,7 @@
     clippy::unchecked_time_subtraction,
     clippy::unwrap_used
 )]
+use crate::support::{full_match, with_capture, with_captures};
 use lingrep_core::execution::{BoundSentenceInput, EnhancedGraphInput};
 use lingrep_core::fsm::policy_program::BoundOp;
 use lingrep_core::fsm::{
@@ -6243,43 +6244,6 @@ fn final_tree_lowering_has_golden_full_match_coverage() {
             case.name
         );
     }
-}
-
-fn full_match(pattern: &str, start: usize, end: usize) -> Match {
-    Match {
-        witnesses: Box::default(),
-        pattern: pattern.into(),
-        start,
-        end,
-        captures: Box::default(),
-        graph_bindings: Box::default(),
-        interpretations: Box::default(),
-        lexical: None,
-    }
-}
-
-fn with_capture(mut matched: Match, name: &str, start: usize, end: usize) -> Match {
-    matched.captures = vec![lingrep_core::fsm::Capture {
-        name: name.into(),
-        path: format!("{}/{}", matched.pattern, name).into(),
-        start,
-        end,
-    }]
-    .into_boxed_slice();
-    matched
-}
-
-fn with_captures(mut matched: Match, captures: &[(&str, usize, usize)]) -> Match {
-    matched.captures = captures
-        .iter()
-        .map(|&(name, start, end)| lingrep_core::fsm::Capture {
-            name: name.into(),
-            path: format!("{}/{}", matched.pattern, name).into(),
-            start,
-            end,
-        })
-        .collect();
-    matched
 }
 
 #[test]

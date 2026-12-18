@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::support::{
-    Server, assert_success, get, lingrep, lingrep_binary_path, parse_jsonl, under_open_file_limit,
+    Server, assert_success, get, lingrep_binary_path, parse_jsonl, under_open_file_limit,
 };
 
 const CATALOG: &str = "cat := [text=猫].\n\
@@ -67,15 +67,7 @@ fn build_artifact(
     let input = directory.join(format!("{name}.jsonl"));
     fs::write(&input, documents).unwrap();
     let artifact = directory.join(format!("{name}.lingcorpus"));
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     artifact
 }
 

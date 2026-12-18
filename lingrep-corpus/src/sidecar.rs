@@ -29,6 +29,45 @@ pub(crate) enum EnvelopeError {
     Publication(PublicationError),
 }
 
+// The public errors have distinct diagnostics and recovery instructions.
+macro_rules! envelope_conversion {
+    ($error:ty) => {
+        impl From<EnvelopeError> for $error {
+            fn from(error: EnvelopeError) -> Self {
+                match error {
+                    EnvelopeError::Io(error) => Self::Io(error),
+                    EnvelopeError::Header(error) => Self::Header(error),
+                    EnvelopeError::UnsupportedFormat {
+                        path,
+                        found,
+                        version,
+                    } => Self::UnsupportedFormat {
+                        path,
+                        found,
+                        version,
+                    },
+                    EnvelopeError::KeyMismatch {
+                        path,
+                        field,
+                        expected,
+                        found,
+                    } => Self::KeyMismatch {
+                        path,
+                        field,
+                        expected,
+                        found,
+                    },
+                    EnvelopeError::DestinationExists(path) => Self::DestinationExists(path),
+                    EnvelopeError::Publication(error) => Self::Publication(error),
+                }
+            }
+        }
+    };
+}
+
+envelope_conversion!(crate::CountTableError);
+envelope_conversion!(crate::ReadingSidecarError);
+
 /// A sidecar's `(field name, spelled value)` pairs, compared in order.
 pub(crate) type KeyFields<const N: usize> = [(&'static str, String); N];
 

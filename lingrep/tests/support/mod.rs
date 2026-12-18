@@ -37,6 +37,25 @@ pub fn lingrep() -> assert_cmd::Command {
     assert_cmd::Command::from_std(lingrep_std())
 }
 
+pub fn corpus_build_command(dictionary: &Path) -> assert_cmd::Command {
+    let mut command = lingrep();
+    command
+        .args(["corpus", "build", "--dict-path"])
+        .arg(dictionary);
+    command
+}
+
+pub fn build_test_corpus(dictionary: &Path, input: &Path, artifact: &Path) -> Output {
+    let output = corpus_build_command(dictionary)
+        .arg("--output")
+        .arg(artifact)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    output
+}
+
 /// Construct the package binary for a command proven not to load a dictionary.
 ///
 /// Prepared-corpus queries and commands such as `check` do not need the

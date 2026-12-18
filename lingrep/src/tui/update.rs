@@ -2,7 +2,7 @@ use crate::tui::command::Command;
 use crate::tui::message::{ExplorerMessage, UiMsg};
 use crate::tui::model::{Model, PlaygroundResult};
 use crate::tui::types::ErrorCode;
-use crate::tui::types::{AppMode, LoadStatus, PatternId, Tab, TaskKind};
+use crate::tui::types::{AppMode, Detail, LoadStatus, PatternId, Tab, TaskKind};
 use crossterm::event::{KeyCode, KeyModifiers, MouseEventKind};
 
 pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>) {
@@ -168,29 +168,6 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
             (model, None)
         }
 
-        ExplorerMessage::SurfaceFailed {
-            request_id,
-            pattern_id,
-            code,
-            error,
-        } => {
-            if model.tasks.surface.request_id != Some(request_id) {
-                return (model, None);
-            }
-            model.tasks.surface.request_id = None;
-            model.tasks.surface.page_request_id = None;
-            if code == Some(ErrorCode::Cancelled) {
-                model.tasks.surface.status = LoadStatus::Idle;
-                model.tasks.surface.displayed_request_id = None;
-                model.tasks.surface.pattern_id = None;
-                return (model, None);
-            }
-            model.tasks.surface.status = LoadStatus::Failed;
-            model.tasks.surface.pattern_id = Some(pattern_id);
-            model.mode = AppMode::Error { message: error };
-            (model, None)
-        }
-
         ExplorerMessage::KwicFinished {
             request_id,
             pattern_id,
@@ -239,25 +216,27 @@ pub fn update(msg: ExplorerMessage, mut model: Model) -> (Model, Option<Command>
             (model, None)
         }
 
-        ExplorerMessage::KwicFailed {
+        ExplorerMessage::DetailFailed {
+            detail,
             request_id,
             pattern_id,
             code,
             error,
         } => {
-            if model.tasks.kwic.request_id != Some(request_id) {
+            let task = model.tasks.detail(detail);
+            if task.request_id != Some(request_id) {
                 return (model, None);
             }
-            model.tasks.kwic.request_id = None;
-            model.tasks.kwic.page_request_id = None;
+            task.request_id = None;
+            task.page_request_id = None;
             if code == Some(ErrorCode::Cancelled) {
-                model.tasks.kwic.status = LoadStatus::Idle;
-                model.tasks.kwic.displayed_request_id = None;
-                model.tasks.kwic.pattern_id = None;
+                task.status = LoadStatus::Idle;
+                task.displayed_request_id = None;
+                task.pattern_id = None;
                 return (model, None);
             }
-            model.tasks.kwic.status = LoadStatus::Failed;
-            model.tasks.kwic.pattern_id = Some(pattern_id);
+            task.status = LoadStatus::Failed;
+            task.pattern_id = Some(pattern_id);
             model.mode = AppMode::Error { message: error };
             (model, None)
         }
@@ -320,8 +299,8 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
         UiMsg::TabChange(tab) => {
             model.mode = AppMode::Viewing { tab };
             let (model, cmd) = match tab {
-                Tab::Surface => start_surface_if_selected(model),
-                Tab::Context => start_kwic_if_selected(model),
+                Tab::Surface => start_detail_if_selected(model, Detail::Surface),
+                Tab::Context => start_detail_if_selected(model, Detail::Kwic),
                 _ => (model, None),
             };
             (model, cmd)
@@ -329,40 +308,22 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
 
         UiMsg::SubmitPattern => start_pattern_scan(model),
 
-        UiMsg::Cancel(TaskKind::Pattern) => {
-            let Some(active_id) = model.tasks.pattern.request_id else {
+        UiMsg::Cancel(kind) => {
+            let (request_id, status) = match kind {
+                TaskKind::Pattern => (
+                    model.tasks.pattern.request_id,
+                    &mut model.tasks.pattern.status,
+                ),
+                TaskKind::Detail(detail) => {
+                    let task = model.tasks.detail(detail);
+                    (task.request_id, &mut task.status)
+                }
+            };
+            let Some(request_id) = request_id else {
                 return (model, None);
             };
-            model.tasks.pattern.status = LoadStatus::Cancelling;
-            let cmd = Command::Cancel {
-                kind: TaskKind::Pattern,
-                request_id: active_id,
-            };
-            (model, Some(cmd))
-        }
-
-        UiMsg::Cancel(TaskKind::Surface) => {
-            let Some(active_id) = model.tasks.surface.request_id else {
-                return (model, None);
-            };
-            model.tasks.surface.status = LoadStatus::Cancelling;
-            let cmd = Command::Cancel {
-                kind: TaskKind::Surface,
-                request_id: active_id,
-            };
-            (model, Some(cmd))
-        }
-
-        UiMsg::Cancel(TaskKind::Kwic) => {
-            let Some(active_id) = model.tasks.kwic.request_id else {
-                return (model, None);
-            };
-            model.tasks.kwic.status = LoadStatus::Cancelling;
-            let cmd = Command::Cancel {
-                kind: TaskKind::Kwic,
-                request_id: active_id,
-            };
-            (model, Some(cmd))
+            *status = LoadStatus::Cancelling;
+            (model, Some(Command::Cancel { kind, request_id }))
         }
 
         UiMsg::DismissError => {
@@ -434,7 +395,7 @@ fn handle_ui(msg: UiMsg, mut model: Model) -> (Model, Option<Command>) {
                 && model.selected_pattern.is_some()
             {
                 model.mode = AppMode::Viewing { tab: Tab::Surface };
-                return start_surface_if_selected(model);
+                return start_detail_if_selected(model, Detail::Surface);
             }
             (model, None)
         }
@@ -653,55 +614,33 @@ fn start_pattern_scan(mut model: Model) -> (Model, Option<Command>) {
     )
 }
 
-fn start_surface_if_selected(mut model: Model) -> (Model, Option<Command>) {
-    if let Some(pid) = model.selected_pattern
-        && let Some(pattern_name) = model.patterns.name(pid).map(str::to_owned)
+fn start_detail_if_selected(mut model: Model, detail: Detail) -> (Model, Option<Command>) {
+    if let Some(pattern_id) = model.selected_pattern
+        && let Some(pattern_name) = model.patterns.name(pattern_id).map(str::to_owned)
     {
         let pattern_text = model.scanned_pattern.clone();
         let request_id = model.next_request_id();
-
-        model.tasks.surface.status = LoadStatus::Loading;
-        model.tasks.surface.request_id = Some(request_id);
-        model.tasks.surface.displayed_request_id = Some(request_id);
-        model.tasks.surface.pattern_id = Some(pid);
-        model.tasks.surface.received_lines = 0;
-        model.tasks.surface.page_request_id = None;
-        model.scroll.surface.offset = 0;
-
+        *model.tasks.detail(detail) = crate::tui::model::SubTaskLoadState {
+            status: LoadStatus::Loading,
+            request_id: Some(request_id),
+            displayed_request_id: Some(request_id),
+            pattern_id: Some(pattern_id),
+            received_lines: 0,
+            page_request_id: None,
+        };
+        match detail {
+            Detail::Surface => model.scroll.surface.offset = 0,
+            Detail::Kwic => {
+                model.scroll.context.offset = 0;
+                model.selected_kwic_line = 0;
+            }
+        }
         return (
             model,
-            Some(Command::StartSurface {
+            Some(Command::StartDetail {
+                detail,
                 request_id,
-                pattern_id: pid,
-                pattern_name,
-                pattern_text,
-            }),
-        );
-    }
-    (model, None)
-}
-
-fn start_kwic_if_selected(mut model: Model) -> (Model, Option<Command>) {
-    if let Some(pid) = model.selected_pattern
-        && let Some(pattern_name) = model.patterns.name(pid).map(str::to_owned)
-    {
-        let pattern_text = model.scanned_pattern.clone();
-        let request_id = model.next_request_id();
-
-        model.tasks.kwic.status = LoadStatus::Loading;
-        model.tasks.kwic.request_id = Some(request_id);
-        model.tasks.kwic.displayed_request_id = Some(request_id);
-        model.tasks.kwic.pattern_id = Some(pid);
-        model.tasks.kwic.received_lines = 0;
-        model.tasks.kwic.page_request_id = None;
-        model.scroll.context.offset = 0;
-        model.selected_kwic_line = 0;
-
-        return (
-            model,
-            Some(Command::StartKwic {
-                request_id,
-                pattern_id: pid,
+                pattern_id,
                 pattern_name,
                 pattern_text,
             }),
@@ -920,16 +859,16 @@ mod tests {
         model.selected_pattern = Some(pattern);
         model.pattern_draft.push_str(" unsubmitted");
 
-        let (model, surface) = start_surface_if_selected(model);
-        let (_, kwic) = start_kwic_if_selected(model);
+        let (model, surface) = start_detail_if_selected(model, Detail::Surface);
+        let (_, kwic) = start_detail_if_selected(model, Detail::Kwic);
 
         assert!(matches!(
             surface,
-            Some(Command::StartSurface { pattern_text, .. }) if pattern_text == "p := [text=猫]."
+            Some(Command::StartDetail { detail: Detail::Surface, pattern_text, .. }) if pattern_text == "p := [text=猫]."
         ));
         assert!(matches!(
             kwic,
-            Some(Command::StartKwic { pattern_text, .. }) if pattern_text == "p := [text=猫]."
+            Some(Command::StartDetail { detail: Detail::Kwic, pattern_text, .. }) if pattern_text == "p := [text=猫]."
         ));
     }
 
@@ -1144,12 +1083,18 @@ mod tests {
 
     #[test]
     fn cancelling_tasks_without_active_requests_is_a_no_op() {
-        for kind in [TaskKind::Pattern, TaskKind::Surface, TaskKind::Kwic] {
+        for kind in [
+            TaskKind::Pattern,
+            TaskKind::Detail(Detail::Surface),
+            TaskKind::Detail(Detail::Kwic),
+        ] {
             let mut model = make_model();
             match kind {
                 TaskKind::Pattern => model.tasks.pattern.status = LoadStatus::Complete,
-                TaskKind::Surface => model.tasks.surface.status = LoadStatus::Complete,
-                TaskKind::Kwic => model.tasks.kwic.status = LoadStatus::Complete,
+                TaskKind::Detail(Detail::Surface) => {
+                    model.tasks.surface.status = LoadStatus::Complete
+                }
+                TaskKind::Detail(Detail::Kwic) => model.tasks.kwic.status = LoadStatus::Complete,
             }
             let expected_pattern = model.tasks.pattern.status;
             let expected_surface = model.tasks.surface.status;
@@ -1194,13 +1139,17 @@ mod tests {
         model.tasks.surface.pattern_id = Some(PatternId(3));
         model.tasks.surface.status = LoadStatus::Loading;
 
-        let (model, command) = update(ExplorerMessage::Ui(UiMsg::Cancel(TaskKind::Surface)), model);
+        let (model, command) = update(
+            ExplorerMessage::Ui(UiMsg::Cancel(TaskKind::Detail(Detail::Surface))),
+            model,
+        );
         assert_eq!(model.tasks.surface.status, LoadStatus::Cancelling);
         assert_eq!(model.tasks.surface.request_id, Some(RequestId(7)));
         assert!(matches!(command, Some(Command::Cancel { .. })));
 
         let (model, command) = update(
-            ExplorerMessage::SurfaceFailed {
+            ExplorerMessage::DetailFailed {
+                detail: Detail::Surface,
                 request_id: RequestId(7),
                 pattern_id: PatternId(99),
                 code: Some(ErrorCode::Cancelled),
@@ -1222,9 +1171,13 @@ mod tests {
         model.tasks.kwic.pattern_id = Some(PatternId(3));
         model.tasks.kwic.status = LoadStatus::Loading;
 
-        let (model, _) = update(ExplorerMessage::Ui(UiMsg::Cancel(TaskKind::Kwic)), model);
+        let (model, _) = update(
+            ExplorerMessage::Ui(UiMsg::Cancel(TaskKind::Detail(Detail::Kwic))),
+            model,
+        );
         let (model, command) = update(
-            ExplorerMessage::KwicFailed {
+            ExplorerMessage::DetailFailed {
+                detail: Detail::Kwic,
                 request_id: RequestId(7),
                 pattern_id: PatternId(99),
                 code: Some(ErrorCode::Cancelled),
@@ -1247,7 +1200,8 @@ mod tests {
         model.tasks.surface.status = LoadStatus::Loading;
 
         let (model, command) = update(
-            ExplorerMessage::SurfaceFailed {
+            ExplorerMessage::DetailFailed {
+                detail: Detail::Surface,
                 request_id: RequestId(7),
                 pattern_id: PatternId(99),
                 code: Some(ErrorCode::CacheError),
@@ -1273,7 +1227,8 @@ mod tests {
         model.tasks.surface.status = LoadStatus::Loading;
 
         let (model, command) = update(
-            ExplorerMessage::SurfaceFailed {
+            ExplorerMessage::DetailFailed {
+                detail: Detail::Surface,
                 request_id: RequestId(7),
                 pattern_id: PatternId(99),
                 code: Some(ErrorCode::CacheError),
@@ -1296,7 +1251,8 @@ mod tests {
         model.tasks.kwic.status = LoadStatus::Loading;
 
         let (model, command) = update(
-            ExplorerMessage::KwicFailed {
+            ExplorerMessage::DetailFailed {
+                detail: Detail::Kwic,
                 request_id: RequestId(7),
                 pattern_id: PatternId(3),
                 code: Some(ErrorCode::CacheError),

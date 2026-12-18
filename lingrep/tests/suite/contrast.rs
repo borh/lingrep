@@ -8,7 +8,7 @@ use lingrep_core::testing::MiniDictionary;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{assert_success, lingrep, lingrep_without_dictionary, parse_jsonl};
+use crate::support::{assert_success, lingrep_without_dictionary, parse_jsonl};
 
 const CATALOG: &str = "cat := [text=猫].\n\
     key: [text]\n\
@@ -39,16 +39,7 @@ pub(crate) fn fixture() -> Fixture {
     let input = directory.path().join("works.jsonl");
     fs::write(&input, DOCUMENTS).unwrap();
     let artifact = directory.path().join("works.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&input)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     let root = directory.path().join("patterns");
     fs::create_dir(&root).unwrap();
     let catalog = root.join("contrast.lx");

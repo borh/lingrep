@@ -44,9 +44,26 @@ overflow. Keep structural tests for mappings, layout, and checksums.
 
 ## Pre-Commit Validation
 
-`./ci.sh --fast` runs the pre-push checks, including documentation and the
-feature-gated screen lane. `./ci.sh --full` adds the complete integration,
-adapter, and browser suites. Use `--fuzz` and `--performance` separately.
+`./ci.sh --fast` includes workspace unit tests, the core integration suite,
+JavaScript tests, documentation and the feature-gated screen lane.
+`./ci.sh --full` adds the other integration, adapter and browser suites.
+`./ci.sh --release v<VERSION>` runs the full lane plus release checks.
+Use `--fuzz` and `--performance` separately.
+
+Linux CI runs `scripts/run_lingrep_web_layout_e2e.sh --smoke` on pull requests
+and pushes to main. Omit `--smoke` to reproduce the nightly and release browser
+suite. For a property failure, set `PROPTEST_RNG_SEED` to the GitHub run ID
+and rerun the failing test. Linux failure logs and generated regression files
+are retained for seven days.
+
+To estimate the cost of clearing local workspace build products while keeping
+dependencies and release builds, run `just clean-dry-run`. Use `just clean` to
+remove those artifacts, including recent builds. Hard links
+can make the reported size larger than the space reclaimed.
+
+For matcher changes, compare complete ordered matches against an independent
+expectation. Two paths can agree on an empty result. Use a table for a finite
+set of cases and generate sequences when order or repetition matters.
 See [development environment](development-environment.md) for browser setup.
 
 Reproduce the web test file limit with
@@ -59,6 +76,25 @@ change. For a direct Git merge, run the same check on the committed branch.
 ```bash
 nix develop --command scripts/check-merge-smoke.sh main
 ```
+
+### Ignored Rust tests
+
+List the inventory with `cargo test --workspace --lib --bins --tests -- --ignored --list`.
+The full lane selects the browser, dictionary, adversarial input and real
+adapter cases. Three isolated workers run through their parent tests.
+Run individual local checks with
+`scripts/cargo-test-selected.py -p CRATE --test suite -- --ignored --exact NAME`
+(use `--lib` for library tests).
+
+- Reader parity needs the [Markdown inputs below](#ooc-execution-validation).
+  Orthography comparison uses `LINGREP_REAL_WORLD_CORPUS_PATH` and the shell
+  dictionary. Question search uses `LINGREP_QUESTION_TEST_CORPUS` pointing to a
+  prepared Soranoha author corpus.
+- Proxy streaming needs `LINGREP_CADDY_BINARY`. Installed analyzer checks need
+  `LINGREP_ADAPTER_WHEELS`, `LINGREP_SPACY_ADAPTER_PYTHON` or
+  `LINGREP_STANZA_ADAPTER_PYTHON` depending on the test, plus model access.
+- Run capacity, RSS and provenance measurements separately. Avoid a blanket
+  `--ignored` run because `durability::regenerate_fixtures` writes fixtures.
 
 ### Question search with Bombadil
 
@@ -172,8 +208,9 @@ executable, production command, input scope, redirection, exit status, wall
 time, and peak RSS. Leave RSS unmeasured if GNU Time is unavailable.
 
 Configure a dictionary before running the ignored adversarial probe. The
-probe checks five 64 KiB records against the tokenized budget and verifies
-that each 64 KiB + 1 variant fails before tokenization.
+probe sets a 64 KiB sentence limit and checks five records at that limit
+against the tokenized budget. Each variant with one extra byte must fail
+before tokenization.
 
 ```bash
 cargo test -p lingrep-core --test suite -- \

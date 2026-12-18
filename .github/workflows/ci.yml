@@ -8,6 +8,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "35 3 * * *"
   # The Release workflow runs these jobs for the tagged commit and publishes
   # only when they pass.
   workflow_call:
@@ -17,7 +19,7 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  group: ${{ github.workflow }}-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -25,10 +27,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  PROPTEST_RNG_SEED: ${{ github.run_id }}
 
 jobs:
   fast:
-    name: Fast lane (Linux)
+    name: Linux checks
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -40,9 +45,7 @@ jobs:
       - name: Check history for corpus data
         run: python3 scripts/check-private-corpora.py --history
 
-      # `devShells.ci`, the CWJ dictionary it exports (1.31 GB in the store) and
-      # a cargo target directory have to fit on one runner. The image's preinstalled SDKs are the cheapest thing to
-      # give up and nothing in this repository uses them.
+      # Make room for Chromium, the CWJ dictionary and Cargo artifacts.
       - name: Reclaim disk space
         run: |
           sudo rm -rf \
@@ -65,9 +68,35 @@ jobs:
           cmp python/stanza-adapter/requirements-cpu.txt "$source/python/stanza-adapter/requirements-cpu.txt"
 
       - name: Fast lane
-        run: nix develop .#ci --command ./ci.sh --fast
+        if: github.event_name != 'schedule'
+        shell: bash
+        run: |
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+          nix develop .#ci-browser --command env CARGO_INCREMENTAL=0 \
+            ./ci.sh --fast 2>&1 | tee "$RUNNER_TEMP/fast.log"
+
+      - name: Browser workflows
+        shell: bash
+        env:
+          FULL: ${{ github.event_name == 'schedule' || inputs.ref != '' }}
+        run: |
+          args=(--smoke)
+          if [[ $FULL == true ]]; then args=(); fi
+          nix develop .#ci-browser --command env CARGO_INCREMENTAL=0 \
+            scripts/run_lingrep_web_layout_e2e.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/browser.log"
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: linux-test-failures-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/fast.log
+            ${{ runner.temp }}/browser.log
+            **/proptest-regressions/**/*.txt
 
   macos:
+    if: github.event_name != 'schedule'
     name: Build and package (Apple silicon)
     runs-on: macos-15
     timeout-minutes: 90

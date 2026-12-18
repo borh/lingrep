@@ -4,7 +4,7 @@
 #   ./ci.sh               comprehensive correctness
 #   ./ci.sh --full        comprehensive correctness
 #   ./ci.sh --fast        routine local/pre-push correctness
-#   ./ci.sh --release TAG local release checks, including workspace integration tests
+#   ./ci.sh --release TAG full lane plus dependency and tag checks
 #   ./ci.sh --workspace-tests locked Rust unit and integration tests only
 #   ./ci.sh --fuzz        bounded fuzz smoke only
 #   ./ci.sh --performance retained benchmarks and real-corpus measurement only
@@ -43,10 +43,6 @@ case "${1:-}" in
         ;;
 esac
 
-run_environment() {
-    scripts/check-build-env.sh
-}
-
 run_repository_guards() {
     local metadata
     metadata=$(cargo metadata --no-deps --format-version=1)
@@ -69,7 +65,7 @@ run_repository_guards() {
 }
 
 run_common_checks() {
-    run_environment
+    scripts/check-build-env.sh
     run_repository_guards
 
     echo "Checking CI and fuzz runner contracts"
@@ -82,7 +78,7 @@ run_common_checks() {
     echo "Checking the locked spaCy adapter contract"
     scripts/check-spacy-adapter.sh static
 
-    if [[ $mode == fast || $mode == release ]]; then
+    if [[ $mode == fast ]]; then
         echo "Checking the locked Stanza adapter contract"
         scripts/check-stanza-adapter.sh static
     fi
@@ -144,11 +140,13 @@ run_fast_tests() {
     echo "Running workspace library and binary unit tests"
     cargo test --config .cargo/test.toml --workspace --lib --bins --example measure_spacy_process --quiet 2>&1 |
         tee "${TMPDIR:-/tmp}/cargo-test-fast.log"
+    echo "Running core integration tests"
+    cargo test --config .cargo/test.toml -p lingrep-core --test suite --locked --quiet
 }
 
 run_workspace_tests() {
     echo "Running workspace Rust unit and integration tests"
-    cargo test --config .cargo/test.toml --workspace --lib --bins --tests --example measure_spacy_process --locked --quiet 2>&1 |
+    cargo test --config .cargo/test.toml --workspace --lib --bins --tests --example measure_spacy_process --locked --quiet "$@" 2>&1 |
         tee "${TMPDIR:-/tmp}/cargo-test-workspace.log"
 }
 
@@ -193,24 +191,24 @@ run_full_adapter_checks() {
 }
 
 run_full_tests_and_extras() {
-    echo "Running complete workspace Rust test inventory"
-    LINGREP_CI_CLI_TEST_THREADS="${RUST_TEST_THREADS:-4}" \
-        cargo test --config .cargo/test.toml --workspace --tests --example measure_spacy_process \
-            --bench prepared_tokens --quiet 2>&1 | tee "${TMPDIR:-/tmp}/cargo-test-full.log"
+    LINGREP_CI_CLI_TEST_THREADS="${RUST_TEST_THREADS:-4}" run_workspace_tests --bench prepared_tokens
 
     echo "Checking the DuckDB examples against the native measures"
     local ling_target=${CARGO_TARGET_DIR:-target}
     [[ $ling_target = /* ]] || ling_target="$repo_root/$ling_target"
     LING="$ling_target/debug/ling" python3 -m unittest scripts/test/test_duckdb_examples.py
 
-    echo "Running real native portable-catalog realizations"
-    scripts/cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- \
+    echo "Running dictionary-backed correctness tests"
+    local selected=(scripts/cargo-test-selected.py --config .cargo/test.toml --locked --workspace)
+    "${selected[@]}" --test suite -- --ignored sudachi_contract::
+    "${selected[@]}" --test suite -- --ignored --exact \
         portable_catalog_realization::real_vibrato_and_sudachi_realize_the_same_portable_catalog \
-        --exact --ignored
-    scripts/cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- \
+        execution_adversarial_probe::public_executor_bounds_adversarial_64k_records_and_rejects_64k_plus_one \
         direct_protocol::sudachi_portable_catalog_publishes_nonzero_context_without_unidic_fields \
-        --exact --ignored
-    scripts/cargo-test-selected.py --config .cargo/test.toml --workspace --test suite -- sudachi_contract:: --ignored
+        direct_protocol::a_sudachi_artifact_is_queryable_and_agrees_with_the_direct_run \
+        text_key_literals::over_sudachi_a_folded_text_literal_finds_the_written_spelling
+    "${selected[@]}" --lib -- --ignored --exact \
+        provenance::candidate_tests::canonical_sudachi_batches_round_trip_through_candidate_provenance
 
     echo "Checking the installed Python bindings with Vibrato and ling"
     PATH="$ling_target/debug:$PATH" \
@@ -229,17 +227,6 @@ run_full_tests_and_extras() {
     uv run --project python/stanza-adapter --frozen --extra cpu --with ./python/lingrep \
         python -m unittest discover -s python/lingrep/tests -p test_interop.py -k stanza
 
-    run_shared_tests
-
-    if [[ $(uname -s) == Darwin ]]; then
-        if ! command -v "${CHROMEDRIVER:-chromedriver}" >/dev/null; then
-            echo "full CI requires chromedriver" >&2
-            exit 2
-        fi
-    elif ! command -v chromium >/dev/null || ! command -v "${CHROMEDRIVER:-chromedriver}" >/dev/null; then
-        echo "full CI requires chromium and chromedriver" >&2
-        exit 2
-    fi
     echo "Running lingrep-web browser layout checks"
     scripts/run_lingrep_web_layout_e2e.sh
 
@@ -286,7 +273,7 @@ run_doc_lane() {
 }
 
 run_fuzz() {
-    run_environment
+    scripts/check-build-env.sh
     if ! command -v cargo-fuzz >/dev/null; then
         echo "fuzz CI requires cargo-fuzz" >&2
         exit 2
@@ -295,7 +282,7 @@ run_fuzz() {
 }
 
 run_performance() {
-    run_environment
+    scripts/check-build-env.sh
     if [[ -n ${LINGREP_REAL_CORPUS_PATH:-} && ! -f $LINGREP_REAL_CORPUS_PATH ]]; then
         echo "LINGREP_REAL_CORPUS_PATH must name a file" >&2
         exit 2
@@ -324,22 +311,19 @@ run_release_checks() {
 
 echo "Lingrep CI: $mode"
 case "$mode" in
-    fast | release)
+    fast | full | release)
         if [[ $mode == release ]]; then
             run_release_checks
             run_common_checks --tag "$release_tag"
-            run_workspace_tests
         else
             run_common_checks
+        fi
+        if [[ $mode == fast ]]; then
             run_fast_tests
+        else
+            run_full_tests_and_extras
         fi
         run_shared_tests
-        run_screen_lane
-        run_doc_lane
-        ;;
-    full)
-        run_common_checks
-        run_full_tests_and_extras
         run_screen_lane
         run_doc_lane
         ;;

@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::support::{
-    assert_success, lingrep, lingrep_std, lingrep_without_dictionary, parse_jsonl,
-};
+use crate::support::{assert_success, lingrep_std, lingrep_without_dictionary, parse_jsonl};
 use lingrep_core::testing::MiniDictionary;
 
 struct Fixture {
@@ -27,15 +25,7 @@ fn fixture() -> Fixture {
     )).unwrap();
     let dictionary = MiniDictionary::new();
     let artifact = directory.path().join("documents.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     let catalog = directory.path().join("counts.lx");
     fs::write(&catalog, "cat := [text=猫].\nkey: [term, segments(text)]\nlexicon words by [text] := {\"猫\", \"猫が猫\"}.\n").unwrap();
     let table = directory.path().join("counts.lingtable");

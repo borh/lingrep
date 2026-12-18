@@ -998,15 +998,7 @@ fn by_document_publishes_every_document_with_an_admitted_sentence() {
     )
     .unwrap();
     let artifact = directory.path().join("documents.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
 
     let mut published = Vec::new();
     for prepared in [false, true] {
@@ -1192,15 +1184,7 @@ fn documents_admitted_counts_the_documents_by_document_publishes() {
     }
     fs::write(root.join("zoo2.md"), "").unwrap();
     let artifact = directory.path().join("documents.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
 
     let run = |prepared: bool, arguments: &[&str], clause: Option<&str>| {
         let mut command = lingrep();
@@ -1332,15 +1316,7 @@ fn sectioned_artifact(directory: &TempDir, dictionary: &MiniDictionary) -> PathB
     )
     .unwrap();
     let artifact = directory.path().join("sections.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     artifact
 }
 
@@ -1450,15 +1426,7 @@ fn partitioned_artifact(directory: &TempDir, dictionary: &MiniDictionary) -> Pat
     )
     .unwrap();
     let artifact = directory.path().join("partitioned.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     artifact
 }
 
@@ -1682,15 +1650,7 @@ fn tagged_artifact(directory: &TempDir, dictionary: &MiniDictionary) -> PathBuf 
     )
     .unwrap();
     let artifact = directory.path().join("tagged.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     artifact
 }
 
@@ -1902,16 +1862,7 @@ fn metadata_groups_spill_even_without_hits_and_charge_both_commands() {
         .join("\n");
     fs::write(&input, documents).unwrap();
     let artifact = directory.path().join("values.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&input)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     let catalog = directory.path().join("cat.lx");
     fs::write(&catalog, "cat := [text=猫].").unwrap();
     let table = directory.path().join("values.lingtable");
@@ -2173,15 +2124,7 @@ impl QueryFixture {
         )
         .unwrap();
         let artifact = directory.path().join("fixture.lingcorpus");
-        let build = lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .args(["--output"])
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap();
-        assert_success(&build);
+        crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
         Self {
             _directory: directory,
             root,
@@ -2393,15 +2336,7 @@ fn a_prepared_summary_keyed_on_a_non_matcher_attribute_matches_the_direct_one() 
     )
     .unwrap();
     let artifact = directory.path().join("keyed.lingcorpus");
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    assert_success(&build);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
 
     let direct = lingrep()
         .arg("summarize")
@@ -3265,15 +3200,7 @@ fn profile_artifact(directory: &TempDir, dictionary: &MiniDictionary) -> PathBuf
     )
     .unwrap();
     let artifact = directory.path().join("profile.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
     artifact
 }
 
@@ -3592,15 +3519,7 @@ fn table_rejects_a_table_for_another_catalog_or_artifact() {
     let other_input = directory.path().join("other.jsonl");
     fs::write(&other_input, "{\"text\":\"猫。\"}\n").unwrap();
     let other_artifact = directory.path().join("other.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&other_artifact)
-        .arg(&other_input)
-        .output()
-        .unwrap();
-    assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &other_input, &other_artifact);
     for (field, catalog, artifact) in [
         ("catalog fingerprint", &other_catalog, &artifact),
         ("analysis identity", &catalog, &other_artifact),
@@ -5094,16 +5013,7 @@ fn prepared_summary_retries_a_single_sentence_block_after_batch_output_exhaustio
     let input = temp.path().join("sentences.txt");
     let artifact = temp.path().join("sentences.lingcorpus");
     fs::write(&input, "猫。\n".repeat(257)).unwrap();
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&input)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &input, &artifact);
 
     let run = |workers: &str, batch: &str, options: &[&str]| {
         let result = lingrep()

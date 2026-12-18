@@ -241,7 +241,27 @@ with ling.search(query, text="猫") as results:
         fragments = ("🍣", "U\u0304\u0304", "は", "猫", "犬", "。", "𠮷", "\u3000")
         texts = ["", "🍣 猫 犬。"]
         texts.extend(" ".join(rng.choices(fragments, k=rng.randrange(15))) for _ in range(511))
-        expected = [query.find_matches(tok.analyze(text)) for text in texts]
+
+        def expected_hits(text):
+            sentence = tok.analyze(text)
+            positions = sentence.char_spans
+            hits = []
+            for offset, char in enumerate(text):
+                if char not in "猫犬":
+                    continue
+                pattern = "cat" if char == "猫" else "dog"
+                chars = span(offset, offset + 1)
+                index = positions.index(chars)
+                location = {"span": span(index, index + 1), "char_span": chars}
+                hits.append({
+                    "pattern": pattern, **location,
+                    "captures": [{"name": "animal", "hygienic_path": f"{pattern}/animal", **location}],
+                    "graph_bindings": [], "interpretations": [], "lexical": None,
+                })
+            self.assertEqual(query.find_matches(sentence), hits, text[:80])
+            return hits
+
+        expected = [expected_hits(text) for text in texts]
 
         for length in (0, 1, 255, 256, 257, len(texts)):
             with self.subTest(length=length):
@@ -250,7 +270,7 @@ with ling.search(query, text="猫") as results:
         padding = " " * (2**17 - 1)
         long_texts = [padding + "猫", padding + "犬", "", "🍣 猫", padding + "犬"]
         self.assertEqual(list(tok.match_pipe(iter(long_texts), query)),
-                         [query.find_matches(tok.analyze(text)) for text in long_texts])
+                         [expected_hits(text) for text in long_texts])
 
         extra = ["text", "lemma", "norm", "upos", "xpos"]
         for index, text in enumerate(texts[:64]):
@@ -258,9 +278,4 @@ with ling.search(query, text="猫") as results:
             rng.shuffle(attributes)
             with self.subTest(index=index, attributes=attributes):
                 projected = tok.analyze(text, attributes=attributes)
-                matches = query.find_matches(projected)
-                self.assertEqual(matches, expected[index])
-                for match in matches:
-                    surface = {"cat": "猫", "dog": "犬"}[match["pattern"]]
-                    for match_span in (match["char_span"], match["captures"][0]["char_span"]):
-                        self.assertEqual(text[match_span["start"]:match_span["end"]], surface)
+                self.assertEqual(query.find_matches(projected), expected[index])

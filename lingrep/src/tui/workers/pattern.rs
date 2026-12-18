@@ -10,14 +10,14 @@ use lingrep_core::fsm::Match;
 #[cfg(test)]
 use lingrep_core::token_match::TokenInfo;
 
-use super::TaskHandle;
+use super::{Scan, TaskHandle};
 use crate::interactive_execution::InteractiveExecution;
 use crate::tui::message::ExplorerMessage;
 use crate::tui::types::RequestId;
 
 pub(crate) struct PatternWorker {
     request_id: RequestId,
-    pattern_text: String,
+    scan: Arc<Scan>,
     execution: Arc<InteractiveExecution>,
     cancel: CancellationFlag,
 }
@@ -25,14 +25,14 @@ pub(crate) struct PatternWorker {
 impl PatternWorker {
     pub(crate) fn spawn(
         request_id: RequestId,
-        pattern_text: String,
+        scan: Arc<Scan>,
         execution: Arc<InteractiveExecution>,
         tx: Sender<ExplorerMessage>,
     ) -> TaskHandle {
         TaskHandle::spawn(request_id, move |cancel| {
             Self {
                 request_id,
-                pattern_text,
+                scan,
                 execution,
                 cancel,
             }
@@ -41,8 +41,7 @@ impl PatternWorker {
     }
 
     pub(crate) fn run(self, tx: Sender<ExplorerMessage>) {
-        let matcher = match crate::tui::compile_catalog_source("tui-worker.lx", &self.pattern_text)
-        {
+        let matcher = match self.scan.matcher("tui-worker.lx") {
             Ok(matcher) => matcher,
             Err(error) => {
                 let _ = tx.send(ExplorerMessage::PatternFailed {
@@ -60,7 +59,7 @@ impl PatternWorker {
         };
         let result =
             self.execution
-                .execute(&matcher, &self.cancel, &mut sink, &mut |progress, _| {
+                .execute(matcher, &self.cancel, &mut sink, &mut |progress, _| {
                     let _ = tx.send(ExplorerMessage::PatternProgress {
                         request_id: self.request_id,
                         current: progress.sentences_admitted as usize,
@@ -140,7 +139,7 @@ mod tests {
             directory,
             PatternWorker {
                 request_id,
-                pattern_text: "p := [text=猫].".into(),
+                scan: Scan::new("p := [text=猫].".into()),
                 execution,
                 cancel: CancellationFlag::new(),
             },
@@ -212,7 +211,7 @@ mod tests {
     fn pattern_scan_over_a_conllu_root_counts_dependency_matches() {
         let worker = PatternWorker {
             request_id: RequestId(14),
-            pattern_text: "subject := [upos=NOUN & dep.rel=nsubj].\nverb := [upos=VERB].".into(),
+            scan: Scan::new("subject := [upos=NOUN & dep.rel=nsubj].\nverb := [upos=VERB].".into()),
             execution: crate::interactive_execution::conllu_test_execution(),
             cancel: CancellationFlag::new(),
         };

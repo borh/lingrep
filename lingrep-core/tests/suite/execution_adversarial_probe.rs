@@ -66,7 +66,10 @@ fn public_executor_bounds_adversarial_64k_records_and_rejects_64k_plus_one() {
         .num_threads(8)
         .build()
         .expect("adversarial probe pool must build");
-    let limits = ExecutionLimits::default();
+    let limits = ExecutionLimits {
+        max_sentence_bytes: SENTENCE_BYTES,
+        ..ExecutionLimits::default()
+    };
 
     let fixtures = [
         ("spaced-digits", "1 ".repeat(SENTENCE_BYTES / 2)),

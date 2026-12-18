@@ -35,25 +35,41 @@ def run_selected(command):
     if passed == 0:
         print(f"no tests executed: {shlex.join(command)}", file=sys.stderr)
         return 1
+    if "--" in command and "--exact" in command:
+        args = iter(command[command.index("--") + 1:])
+        names = []
+        for arg in args:
+            if arg in ("--color", "--format", "--test-threads", "--skip", "--logfile", "-Z"):
+                next(args, None)
+            elif not arg.startswith("-"):
+                names.append(arg)
+        if names and passed != len(names):
+            print(f"{passed} tests executed, expected {len(names)}: {shlex.join(command)}", file=sys.stderr)
+            return 1
     return 0
 
 
 def main():
-    if sys.argv[1:2] != ["--screen"]:
-        return run_selected(["cargo", "test", *sys.argv[1:]])
-
-    command = sys.argv[2:]
-    if os.environ["CARGO_PKG_NAME"] != "lingrep-core":
-        os.execv(command[0], command)
-
-    status = run_selected([*command, "::instrumentation_"])
-    if status:
-        return status
-    return run_selected([
-        *command,
-        "fsm::compiler::published_baseline::repository_catalog_published_records",
-        "--exact",
-    ])
+    mode = sys.argv[1:2]
+    if mode == ["--each"]:
+        binary, *filters = sys.argv[2:]
+        commands = [[binary, "--quiet", name] for name in filters if name != "--quiet"]
+        if not commands:
+            sys.exit("--each requires at least one filter")
+    elif mode == ["--screen"]:
+        command = sys.argv[2:]
+        if os.environ["CARGO_PKG_NAME"] != "lingrep-core":
+            os.execv(command[0], command)
+        commands = [
+            [*command, "::instrumentation_"],
+            [*command, "fsm::compiler::published_baseline::repository_catalog_published_records", "--exact"],
+        ]
+    else:
+        commands = [["cargo", "test", *sys.argv[1:]]]
+    for command in commands:
+        if status := run_selected(command):
+            return status
+    return 0
 
 
 if __name__ == "__main__":

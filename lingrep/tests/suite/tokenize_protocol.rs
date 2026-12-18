@@ -49,9 +49,7 @@ fn tokenize_limits_whole_sentences_and_reports_prefix_coverage() {
     let artifact = directory.path().join("sentences.lingcorpus");
     std::fs::write(&plain, text).unwrap();
     std::fs::write(&markdown, text).unwrap();
-    lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    crate::support::corpus_build_command(dictionary.path())
         .arg("--output")
         .arg(&artifact)
         .arg(&plain)

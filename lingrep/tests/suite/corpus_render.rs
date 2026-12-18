@@ -30,16 +30,7 @@ fn fixture() -> Fixture {
     fs::write(root.join("c.md"), "# 見出しだけ\n").unwrap();
     let dictionary = MiniDictionary::new();
     let artifact = directory.path().join("papers.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     Fixture {
         scratch: directory.path().to_path_buf(),
         _directory: directory,

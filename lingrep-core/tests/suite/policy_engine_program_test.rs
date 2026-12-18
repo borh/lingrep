@@ -19,15 +19,9 @@ use lingrep_core::fsm::{
 };
 
 use crate::policy_helpers::{
-    matcher_for, no_anchors, sym_anchor_matcher, tokens_with_orth, tokens_with_orth_and_pos,
+    matcher_for, no_anchors, published_records as published, record, sym_anchor_matcher,
+    tokens_with_orth, tokens_with_orth_and_pos,
 };
-
-/// The published stream for a catalog run over `words`.
-fn published(source: &str, words: &[&str]) -> Vec<Match> {
-    matcher_for(source)
-        .try_find_published_matches(&tokens_with_orth(words))
-        .expect("the fixture declares no anchor, so nothing can fail to resolve")
-}
 
 // --- the reserved `sentence_end` anchor ---------------------------------------
 //
@@ -165,46 +159,21 @@ fn the_reserved_anchor_does_not_keep_a_declared_anchor_referenced() {
 }
 
 #[test]
-fn a_non_operand_match_never_triggers_an_effect() {
-    let published = published(
-        "a := [text=猫].\nb := [text=犬].\nfragment N := [text=鳥].\n\
-         policy\n  exclude @a with: @N, relation: after, evidence: raw.\nend\n",
-        &["猫", "犬"],
-    );
-    assert!(
-        published.iter().any(|record| record.pattern == "a"),
-        "`b` is not the operand, so it must not exclude `a`: {published:?}"
-    );
-}
-
-#[test]
-fn a_definition_naming_itself_does_not_annihilate_its_own_records() {
-    let published = published(
-        "a := [text=猫].\n\
-         policy\n  exclude @a with: @a, relation: in_sentence, evidence: raw.\nend\n",
-        &["猫"],
-    );
-    assert!(
-        published.iter().any(|record| record.pattern == "a"),
-        "self-exclusion must remove the subject from its own operand set: {published:?}"
-    );
-}
-
-#[test]
-fn records_outside_the_subject_are_untouched() {
-    let published = published(
-        "a := [text=猫].\nb := [text=犬].\n\
-         policy\n  resolve @a rank: [longest, start, end, pattern].\nend\n",
-        &["猫", "犬"],
-    );
-    assert_eq!(
-        published
-            .iter()
-            .filter(|record| record.pattern == "b")
-            .count(),
-        1,
-        "a resolve over `@a` never touches `b`: {published:?}"
-    );
+fn policy_only_contests_selected_records_and_excludes_distinct_operands() {
+    for statement in [
+        "exclude @a with: @N, relation: after, evidence: raw.",
+        "exclude @a with: @a, relation: in_sentence, evidence: raw.",
+        "resolve @a rank: [longest, start, end, pattern].",
+    ] {
+        let source = format!(
+            "a := [text=猫].\nb := [text=犬].\nfragment N := [text=鳥].\npolicy\n  {statement}\nend"
+        );
+        assert_eq!(
+            published(&source, &["猫", "犬"]),
+            [record("a", 0, 1), record("b", 1, 2)],
+            "{statement}"
+        );
+    }
 }
 
 /// The published names, in publication order.
@@ -216,40 +185,21 @@ fn names(published: &[Match]) -> Vec<&str> {
 }
 
 #[test]
-fn resolve_keeps_the_longest_and_drops_what_overlaps_it() {
-    let published = published(
-        "long := [text=猫] [text=犬].\nshort := [text=猫].\n\
-         policy\n  resolve all rank: [longest, start, end, pattern].\nend\n",
-        &["猫", "犬"],
-    );
-    assert_eq!(names(&published), vec!["long"]);
-}
-
-#[test]
-fn resolve_keeps_the_shortest_when_that_is_what_the_rank_asks_for() {
-    // The same fixture under the opposite first criterion. `longest` winning
-    // above proves only that the contest ran, not that it read the rank.
-    let published = published(
-        "long := [text=猫] [text=犬].\nshort := [text=猫].\n\
-         policy\n  resolve all rank: [shortest, start, end, pattern].\nend\n",
-        &["猫", "犬"],
-    );
-    assert_eq!(names(&published), vec!["short"]);
-}
-
-#[test]
-fn resolve_rank_is_a_decision_order_not_a_publication_order() {
-    let published = published(
-        "first := [text=猫].\nsecond := [text=犬] [text=鳥].\n\
-         policy\n  resolve all rank: [longest, start, end, pattern].\nend\n",
-        &["猫", "犬", "鳥"],
-    );
-    assert_eq!(
-        names(&published),
-        vec!["first", "second"],
-        "they do not overlap, so both survive — in canonical order, and \
-         `longest` would have put `second` first"
-    );
+fn width_decides_the_winner_and_survivors_keep_publication_order() {
+    for (rank, winner) in [
+        ("longest", record("long", 1, 3)),
+        ("shortest", record("short", 1, 2)),
+    ] {
+        let source = format!(
+            "first := [text=鳥].\nlong := [text=猫] [text=犬].\nshort := [text=猫].\n\
+             policy\n  resolve all rank: [{rank}, start, end, pattern].\nend"
+        );
+        assert_eq!(
+            published(&source, &["鳥", "猫", "犬"]),
+            [record("first", 0, 1), winner],
+            "{rank}"
+        );
+    }
 }
 
 #[test]

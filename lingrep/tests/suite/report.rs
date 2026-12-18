@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use crate::support::{assert_success, lingrep, lingrep_without_dictionary};
+use crate::support::{assert_success, lingrep_without_dictionary};
 use lingrep_core::testing::MiniDictionary;
 use serde_json::Value;
 
@@ -41,9 +41,7 @@ fn static_report_keeps_admitted_tokens_and_publishes_only_selected_evidence() {
     let dictionary = MiniDictionary::new();
     let corpus = dir.path().join("fixture.lingcorpus");
     assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        &crate::support::corpus_build_command(dictionary.path())
             .arg("--output")
             .arg(&corpus)
             .arg(input)
@@ -214,9 +212,7 @@ fn report_renders_a_sampled_summary_that_omits_documents_without_sampled_sentenc
     let dictionary = MiniDictionary::new();
     let corpus = dir.path().join("fixture.lingcorpus");
     assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
+        &crate::support::corpus_build_command(dictionary.path())
             .arg("--output")
             .arg(&corpus)
             .arg(input)

@@ -127,6 +127,15 @@ pub enum SudachiEdition {
 }
 
 impl SudachiEdition {
+    pub fn from_dictionary_file_name(dictionary: &Path) -> Option<Self> {
+        match dictionary.file_name()?.to_str()? {
+            "system_small.dic" => Some(Self::Small),
+            "system_core.dic" => Some(Self::Core),
+            "system_full.dic" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
     const fn identity(self) -> &'static [u8] {
         match self {
             Self::Small => b"small",
@@ -172,6 +181,7 @@ pub struct SudachiConfig {
     resources: SudachiResources,
     dictionary_digest: [u8; 32],
     resource_digest: [u8; 32],
+    edition: SudachiEdition,
     split: SudachiSplit,
     segmentation: SegmentationMode,
     normalization: NormalizationPolicy,
@@ -247,6 +257,7 @@ impl SudachiConfig {
             resources,
             dictionary_digest,
             resource_digest,
+            edition,
             split,
             segmentation,
             normalization,
@@ -309,14 +320,35 @@ pub enum SudachiLoadError {
 pub struct SudachiPlan {
     dictionary: Arc<JapaneseDictionary>,
     fold: ViewFold,
-    schema: TokenSchema,
-    descriptor: AnalyzerDescriptor,
-    split: SudachiSplit,
-    segmentation: SegmentationMode,
-    normalization: NormalizationPolicy,
+    config: SudachiConfig,
 }
 
 impl SudachiPlan {
+    /// Resolve the file digests and load a plan verified against them.
+    pub fn open(
+        dictionary: &Path,
+        resources: SudachiResources,
+        edition: SudachiEdition,
+        split: SudachiSplit,
+        profile: ExtractionProfile,
+        segmentation: SegmentationMode,
+        normalization: NormalizationPolicy,
+    ) -> Result<Self, SudachiLoadError> {
+        let (dictionary_digest, resource_digest) =
+            SudachiConfig::content_digests(dictionary, &resources)?;
+        Self::load(SudachiConfig::new(
+            dictionary,
+            resources,
+            dictionary_digest,
+            resource_digest,
+            edition,
+            split,
+            profile,
+            segmentation,
+            normalization,
+        )?)
+    }
+
     pub fn load(config: SudachiConfig) -> Result<Self, SudachiLoadError> {
         let (dictionary_digest, resource_digest) =
             SudachiConfig::content_digests(&config.dictionary_path, &config.resources)?;
@@ -348,17 +380,39 @@ impl SudachiPlan {
         Ok(Self {
             dictionary: Arc::new(dictionary),
             fold,
-            schema: config.schema,
-            descriptor: config.descriptor,
-            split: config.split,
-            segmentation: config.segmentation,
-            normalization: config.normalization,
+            config,
+        })
+    }
+
+    /// Build a plan over the same verified dictionary and fold, without rereading files.
+    pub fn with_options(
+        &self,
+        split: SudachiSplit,
+        profile: ExtractionProfile,
+        segmentation: SegmentationMode,
+    ) -> Result<Self, SudachiLoadError> {
+        let source = &self.config;
+        let config = SudachiConfig::new(
+            &source.dictionary_path,
+            source.resources.clone(),
+            source.dictionary_digest,
+            source.resource_digest,
+            source.edition,
+            split,
+            profile,
+            segmentation,
+            source.normalization,
+        )?;
+        Ok(Self {
+            dictionary: Arc::clone(&self.dictionary),
+            fold: self.fold.clone(),
+            config,
         })
     }
 
     #[must_use]
     pub const fn descriptor(&self) -> &AnalyzerDescriptor {
-        &self.descriptor
+        self.config.descriptor()
     }
 }
 
@@ -404,7 +458,7 @@ impl AnalyzerPlan for SudachiPlan {
     type Session = SudachiSession;
 
     fn schema(&self) -> &TokenSchema {
-        &self.schema
+        &self.config.schema
     }
 
     fn create_session(&self) -> Self::Session {
@@ -412,10 +466,10 @@ impl AnalyzerPlan for SudachiPlan {
             tokenizer: StatefulTokenizer::new(Arc::clone(&self.dictionary), Mode::C),
             results: MorphemeList::empty(Arc::clone(&self.dictionary)),
             fold: self.fold.clone(),
-            schema: self.schema.clone(),
-            split: self.split,
-            segmentation: self.segmentation,
-            normalization: self.normalization,
+            schema: self.config.schema.clone(),
+            split: self.config.split,
+            segmentation: self.config.segmentation,
+            normalization: self.config.normalization,
         }
     }
 }

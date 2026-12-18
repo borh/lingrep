@@ -218,89 +218,49 @@ fn dictionary_env(edition: SudachiEdition) -> &'static str {
     }
 }
 
-fn load_plan(
-    edition: SudachiEdition,
-    split: SudachiSplit,
-    profile: ExtractionProfile,
-    segmentation: SegmentationMode,
-) -> SudachiPlan {
-    let resources =
-        SudachiResources::directory(std::env::var_os("LINGREP_SUDACHI_RESOURCES").unwrap());
-    load_plan_with(edition, split, profile, segmentation, resources)
-}
-
-fn load_plan_with(
-    edition: SudachiEdition,
-    split: SudachiSplit,
-    profile: ExtractionProfile,
-    segmentation: SegmentationMode,
-    resources: SudachiResources,
-) -> SudachiPlan {
+fn load(edition: SudachiEdition, resources: SudachiResources) -> SudachiPlan {
     let dictionary = PathBuf::from(std::env::var_os(dictionary_env(edition)).unwrap());
-    let (dictionary_digest, resource_digest) =
-        SudachiConfig::content_digests(&dictionary, &resources).unwrap();
-    SudachiPlan::load(
-        SudachiConfig::new(
-            dictionary,
-            resources,
-            dictionary_digest,
-            resource_digest,
-            edition,
-            split,
-            profile,
-            segmentation,
-            NormalizationPolicy::None,
-        )
-        .unwrap(),
+    SudachiPlan::open(
+        &dictionary,
+        resources,
+        edition,
+        SudachiSplit::C,
+        ExtractionProfile::Morphology,
+        SegmentationMode::Input,
+        NormalizationPolicy::None,
     )
     .unwrap()
 }
 
-static CORE_A_MORPHOLOGY: LazyLock<SudachiPlan> = LazyLock::new(|| {
-    load_plan(
-        SudachiEdition::Core,
-        SudachiSplit::A,
-        ExtractionProfile::Morphology,
-        SegmentationMode::Input,
-    )
-});
+fn directory_plan(edition: SudachiEdition) -> SudachiPlan {
+    let resources =
+        SudachiResources::directory(std::env::var_os("LINGREP_SUDACHI_RESOURCES").unwrap());
+    load(edition, resources)
+}
 
-static CORE_C_MORPHOLOGY: LazyLock<SudachiPlan> = LazyLock::new(|| {
-    load_plan(
-        SudachiEdition::Core,
-        SudachiSplit::C,
-        ExtractionProfile::Morphology,
-        SegmentationMode::Input,
-    )
-});
+static CORE_C_MORPHOLOGY: LazyLock<SudachiPlan> =
+    LazyLock::new(|| directory_plan(SudachiEdition::Core));
 
-static CORE_C_TOKENIZE: LazyLock<SudachiPlan> = LazyLock::new(|| {
-    load_plan(
-        SudachiEdition::Core,
-        SudachiSplit::C,
-        ExtractionProfile::Tokenize,
-        SegmentationMode::Input,
-    )
-});
+fn core(
+    split: SudachiSplit,
+    profile: ExtractionProfile,
+    segmentation: SegmentationMode,
+) -> SudachiPlan {
+    CORE_C_MORPHOLOGY
+        .with_options(split, profile, segmentation)
+        .unwrap()
+}
 
 fn builtin_core_morphology(split: SudachiSplit) -> SudachiPlan {
-    fn load(split: SudachiSplit) -> SudachiPlan {
-        load_plan_with(
-            SudachiEdition::Core,
+    static BUILTIN: LazyLock<SudachiPlan> =
+        LazyLock::new(|| load(SudachiEdition::Core, SudachiResources::BuiltIn));
+    BUILTIN
+        .with_options(
             split,
             ExtractionProfile::Morphology,
             SegmentationMode::Input,
-            SudachiResources::BuiltIn,
         )
-    }
-
-    static SPLIT_A: LazyLock<SudachiPlan> = LazyLock::new(|| load(SudachiSplit::A));
-    static SPLIT_C: LazyLock<SudachiPlan> = LazyLock::new(|| load(SudachiSplit::C));
-    match split {
-        SudachiSplit::A => SPLIT_A.clone(),
-        SudachiSplit::B => load(split),
-        SudachiSplit::C => SPLIT_C.clone(),
-    }
+        .unwrap()
 }
 
 fn analyze_forms(plan: &SudachiPlan, kind: TextUnitKind, text: &str) -> Vec<Vec<String>> {
@@ -354,17 +314,19 @@ fn surface_forms(analyzed: &AnalyzedInput, surface_ordinal: AttributeOrdinal) ->
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn built_in_resources_match_the_pinned_resource_directory() {
     let text = "ｱｲｳ　国家公務員が𠮷野家で働いた。";
-    for (split, from_directory) in [
-        (SudachiSplit::A, &*CORE_A_MORPHOLOGY),
-        (SudachiSplit::C, &*CORE_C_MORPHOLOGY),
-    ] {
+    for split in [SudachiSplit::A, SudachiSplit::C] {
+        let from_directory = core(
+            split,
+            ExtractionProfile::Morphology,
+            SegmentationMode::Input,
+        );
         let built_in = builtin_core_morphology(split);
         assert_eq!(
             from_directory.descriptor().semantic_identity(),
             built_in.descriptor().semantic_identity()
         );
         assert_eq!(
-            analyze_forms(from_directory, TextUnitKind::Sentence, text),
+            analyze_forms(&from_directory, TextUnitKind::Sentence, text),
             analyze_forms(&built_in, TextUnitKind::Sentence, text)
         );
     }
@@ -374,7 +336,15 @@ fn built_in_resources_match_the_pinned_resource_directory() {
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_tokenize_returns_exact_surfaces_in_split_c() {
     assert_eq!(
-        analyze_forms(&CORE_C_TOKENIZE, TextUnitKind::Sentence, "国家公務員"),
+        analyze_forms(
+            &core(
+                SudachiSplit::C,
+                ExtractionProfile::Tokenize,
+                SegmentationMode::Input
+            ),
+            TextUnitKind::Sentence,
+            "国家公務員"
+        ),
         [vec!["国家公務員"]]
     );
 }
@@ -447,12 +417,7 @@ fn every_sudachi_edition_loads_and_produces_complete_morphology() {
         let plan = if edition == SudachiEdition::Core {
             CORE_C_MORPHOLOGY.clone()
         } else {
-            load_plan(
-                edition,
-                SudachiSplit::C,
-                ExtractionProfile::Morphology,
-                SegmentationMode::Input,
-            )
+            directory_plan(edition)
         };
         let projection = plan
             .schema()
@@ -488,8 +453,7 @@ fn every_sudachi_edition_loads_and_produces_complete_morphology() {
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_analyzer_segmentation_groups_sentences_under_the_segment() {
-    let plan = load_plan(
-        SudachiEdition::Core,
+    let plan = core(
         SudachiSplit::C,
         ExtractionProfile::Tokenize,
         SegmentationMode::Analyzer,
@@ -545,7 +509,11 @@ fn sudachi_provider_pos_hierarchy_maps_to_portable_upos() {
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn long_sudachi_input_keeps_one_sentence_and_complete_source_alignment() {
-    let plan = &*CORE_C_TOKENIZE;
+    let plan = &core(
+        SudachiSplit::C,
+        ExtractionProfile::Tokenize,
+        SegmentationMode::Input,
+    );
     let mut builder = lingrep_core::fsm::FsmBuilder::new();
     builder
         .add_definition(lingrep_core::fsm::PatternSource::named(
@@ -727,7 +695,11 @@ fn sudachi_batch(
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_input_segmentation_batch_matches_snapshot() {
     insta::assert_debug_snapshot!(sudachi_batch(
-        &CORE_A_MORPHOLOGY,
+        &core(
+            SudachiSplit::A,
+            ExtractionProfile::Morphology,
+            SegmentationMode::Input
+        ),
         TextUnitKind::Sentence,
         &["国家公務員がＡＢＣを読んだ。", "ｶﾀｶﾅ"],
     ));
@@ -736,8 +708,7 @@ fn sudachi_input_segmentation_batch_matches_snapshot() {
 #[test]
 #[ignore = "requires LINGREP_SUDACHI_RESOURCES and LINGREP_SUDACHI_DICT_CORE"]
 fn sudachi_analyzer_segmentation_batch_matches_snapshot() {
-    let plan = load_plan(
-        SudachiEdition::Core,
+    let plan = core(
         SudachiSplit::C,
         ExtractionProfile::Morphology,
         SegmentationMode::Analyzer,

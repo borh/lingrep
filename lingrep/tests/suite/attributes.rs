@@ -223,9 +223,7 @@ fn coverage_warns_about_a_section_label_the_corpus_does_not_record() {
         "# Methods {.methods}\n\n猫が走った。\n",
     )
     .unwrap();
-    let build = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
+    let build = crate::support::corpus_build_command(dictionary.path())
         .arg(&documents)
         .current_dir(directory.path())
         .output()
@@ -409,16 +407,7 @@ fn scope_counts_equal_summarize_counters_for_the_same_clause() {
         std::fs::write(root.join(name), text).unwrap();
     }
     let artifact = directory.path().join("documents.lingcorpus");
-    assert_success(
-        &lingrep()
-            .args(["corpus", "build", "--dict-path"])
-            .arg(dictionary.path())
-            .arg("--output")
-            .arg(&artifact)
-            .arg(&root)
-            .output()
-            .unwrap(),
-    );
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
 
     let run = |prepared: bool, arguments: &[&str], clause: Option<&str>| {
         let mut command = lingrep();

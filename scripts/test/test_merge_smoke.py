@@ -7,10 +7,7 @@ import unittest
 
 
 GATE = Path(__file__).resolve().parents[1] / "check-merge-smoke.sh"
-BROWSER = [
-    "browser:--exact frequency_e2e_test::frequency_view_round_trips_its_address_and_keeps_labels_distinct",
-    "browser:--exact query_library_e2e_test::query_library_uses_real_indexeddb_and_enhanced_editor",
-]
+BROWSER = ["browser:--smoke"]
 WHEEL = (
     "wheel:run --project python/lingrep --isolated --locked --all-extras --no-editable "
     "python -m unittest "
@@ -89,7 +86,7 @@ class MergeSmokeTest(unittest.TestCase):
 
     def test_a_failed_workflow_or_unknown_target_fails_the_gate(self):
         self.commit_file("Cargo.lock")
-        for failed, expected in (("browser", BROWSER[:1]), ("wheel", [*BROWSER, WHEEL])):
+        for failed, expected in (("browser", BROWSER), ("wheel", [*BROWSER, WHEEL])):
             with self.subTest(failed=failed):
                 result, calls = self.run_gate(fail=failed)
                 self.assertEqual(result.returncode, 42, result.stderr)

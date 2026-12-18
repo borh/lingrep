@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::tui::cache::{KwicLine, SurfaceEntry};
 use crate::tui::paged_store::PagedStore;
-use crate::tui::types::{PatternId, RequestId, TaskKind};
+use crate::tui::types::{Detail, PatternId, RequestId, TaskKind};
 
 #[derive(Debug)]
 pub(crate) enum Command {
@@ -11,13 +11,8 @@ pub(crate) enum Command {
         request_id: RequestId,
         pattern_text: String,
     },
-    StartSurface {
-        request_id: RequestId,
-        pattern_id: PatternId,
-        pattern_name: String,
-        pattern_text: String,
-    },
-    StartKwic {
+    StartDetail {
+        detail: Detail,
         request_id: RequestId,
         pattern_id: PatternId,
         pattern_name: String,

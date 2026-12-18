@@ -225,15 +225,7 @@ fn prepared_block_samples_publish_the_exact_full_stream_subset() {
     let (directory, root) = corpus();
     let dictionary = MiniDictionary::new();
     let artifact = directory.path().join("sample.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     let query = |command: &str, extra: &[&str]| {
         let mut cmd = crate::support::lingrep_without_dictionary();
         cmd.args(["--json", command, "--corpus"])
@@ -513,15 +505,7 @@ fn selective_prepared_queries_preserve_records_and_report_skipped_matcher_work()
     .unwrap();
     let dictionary = MiniDictionary::new();
     let artifact = directory.path().join("selective.lingcorpus");
-    let built = lingrep()
-        .args(["corpus", "build", "--dict-path"])
-        .arg(dictionary.path())
-        .arg("--output")
-        .arg(&artifact)
-        .arg(&root)
-        .output()
-        .unwrap();
-    crate::support::assert_success(&built);
+    crate::support::build_test_corpus(dictionary.path(), &root, &artifact);
     let query = |command: &str, predicate: &str, extra: &[&str]| {
         let mut cmd = crate::support::lingrep_without_dictionary();
         cmd.args(["--json", command, "--corpus"])

@@ -55,12 +55,21 @@ class SelectedCargoTests(unittest.TestCase):
             )
             (root / "src/lib.rs").write_text(
                 '#[test] fn selected() {}\n'
+                '#[test] fn another() {}\n'
                 '#[test] #[ignore] fn opt_in() {}\n'
                 '#[test] fn failing() { panic!("fixture failure"); }\n'
             )
             (root / "tests").mkdir()
             (root / "tests/empty.rs").touch()
+            runner = 'target."cfg(all())".runner=' + json.dumps([str(RUNNER), "--each"])
             for label, arguments, expected in [
+                ("both filters", ["--config", runner, "--", "select", "anoth"], 0),
+                ("stale filter", ["--config", runner, "--", "select", "gone"], 1),
+                ("all named cases", ["--", "--exact", "selected", "another"], 0),
+                ("one stale case", ["--", "--exact", "selected", "gone"], 1),
+                ("exact last", ["--", "selected", "gone", "--exact"], 1),
+                ("trailing flag", ["--", "--exact", "selected", "gone", "--nocapture"], 1),
+                ("option value", ["--", "--exact", "--color", "never", "selected", "gone"], 1),
                 ("substring", ["select"], 0),
                 ("exact", ["--", "selected", "--exact"], 0),
                 ("colored summary", ["--", "selected", "--exact", "--color", "always"], 0),
@@ -81,7 +90,7 @@ class SelectedCargoTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                     if expected == 1:
-                        self.assertIn("no tests executed", result.stdout + result.stderr)
+                        self.assertIn("tests executed", result.stdout + result.stderr)
                     elif expected == 101:
                         self.assertIn("fixture failure", result.stdout + result.stderr)
                         self.assertNotIn("no tests executed", result.stdout + result.stderr)
